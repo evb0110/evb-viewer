@@ -579,6 +579,13 @@ impl BinWriter {
         self.f64(size.height_points);
     }
 
+    fn placement(&mut self, placement: &PdfImagePlacement) {
+        self.f64(placement.x_points);
+        self.f64(placement.y_points);
+        self.f64(placement.width_points);
+        self.f64(placement.height_points);
+    }
+
     fn bilevel(&mut self, stream: &BilevelStream) -> Result<()> {
         self.u32(stream.width);
         self.u32(stream.height);
@@ -718,6 +725,15 @@ impl<'a> BinReader<'a> {
 
     fn page_size(&mut self) -> Result<PdfPageSize> {
         Ok(PdfPageSize {
+            width_points: self.f64()?,
+            height_points: self.f64()?,
+        })
+    }
+
+    fn placement(&mut self) -> Result<PdfImagePlacement> {
+        Ok(PdfImagePlacement {
+            x_points: self.f64()?,
+            y_points: self.f64()?,
             width_points: self.f64()?,
             height_points: self.f64()?,
         })
@@ -875,24 +891,26 @@ pub(crate) fn encode_prepared_page_batch(
                 match placement {
                     Some(place) => {
                         writer.u8(1);
-                        writer.f64(place.x_points);
-                        writer.f64(place.y_points);
-                        writer.f64(place.width_points);
-                        writer.f64(place.height_points);
+                        writer.placement(place);
                     }
                     None => writer.u8(0),
                 }
                 writer.u16(*rotation_degrees);
             }
+            // Tags 2 and 3 retain their original wire format. Tags 6 and 7
+            // carry the same layers followed by a shared PDF placement.
             PreparedPage::Layered(layered) => {
-                writer.u8(2);
+                writer.u8(if layered.placement.is_some() { 6 } else { 2 });
                 writer.page_size(&layered.page_size);
                 writer.layered_image(&layered.background)?;
                 writer.bilevel(&layered.foreground_mask)?;
                 writer.opt_rgb(layered.foreground_color);
+                if let Some(placement) = &layered.placement {
+                    writer.placement(placement);
+                }
             }
             PreparedPage::SoftLayered(soft) => {
-                writer.u8(3);
+                writer.u8(if soft.placement.is_some() { 7 } else { 3 });
                 writer.page_size(&soft.page_size);
                 writer.layered_image(&soft.background)?;
                 writer.u32(soft.foreground_alpha.width);
@@ -900,6 +918,9 @@ pub(crate) fn encode_prepared_page_batch(
                 writer.bytes(soft.foreground_alpha.decode_params.as_bytes())?;
                 writer.bytes(&soft.foreground_alpha.data)?;
                 writer.opt_rgb(soft.foreground_color);
+                if let Some(placement) = &soft.placement {
+                    writer.placement(placement);
+                }
             }
             PreparedPage::AffineMaskedLayered(affine) => {
                 writer.u8(4);
@@ -1042,12 +1063,14 @@ enum PreparedPageRef<'a> {
     },
     Layered {
         page_size: PdfPageSize,
+        placement: Option<PdfImagePlacement>,
         background: LayeredPdfImageRef<'a>,
         foreground_mask: BilevelStreamRef<'a>,
         foreground_color: Option<[u8; 3]>,
     },
     SoftLayered {
         page_size: PdfPageSize,
+        placement: Option<PdfImagePlacement>,
         background: LayeredPdfImageRef<'a>,
         foreground_alpha: SoftMaskStreamRef<'a>,
         foreground_color: Option<[u8; 3]>,
@@ -1109,22 +1132,26 @@ impl PreparedPageRef<'_> {
             }
             Self::Layered {
                 page_size,
+                placement,
                 background,
                 foreground_mask,
                 foreground_color,
             } => PreparedPage::Layered(Box::new(LayeredPdfPage {
                 page_size: *page_size,
+                placement: *placement,
                 background: background.to_owned_image(),
                 foreground_mask: foreground_mask.to_owned_stream(),
                 foreground_color: *foreground_color,
             })),
             Self::SoftLayered {
                 page_size,
+                placement,
                 background,
                 foreground_alpha,
                 foreground_color,
             } => PreparedPage::SoftLayered(Box::new(SoftLayeredPdfPage {
                 page_size: *page_size,
+                placement: *placement,
                 background: background.to_owned_image(),
                 foreground_alpha: SoftMaskStream {
                     width: foreground_alpha.width,
@@ -1227,12 +1254,7 @@ fn decode_prepared_page_batch_ref(
                 };
                 let placement = match reader.u8()? {
                     0 => None,
-                    1 => Some(PdfImagePlacement {
-                        x_points: reader.f64()?,
-                        y_points: reader.f64()?,
-                        width_points: reader.f64()?,
-                        height_points: reader.f64()?,
-                    }),
+                    1 => Some(reader.placement()?),
                     other => {
                         return Err(Box::new(NativeError::new(
                             NativeErrorCode::InvalidRequest,
@@ -1256,19 +1278,20 @@ fn decode_prepared_page_batch_ref(
                     rotation_degrees,
                 }
             }
-            2 => {
+            tag @ (2 | 6) => {
                 let page_size = reader.page_size()?;
                 let background = reader.layered_image_ref()?;
                 let foreground_mask = reader.bilevel_ref()?;
                 let foreground_color = reader.opt_rgb()?;
                 PreparedPageRef::Layered {
                     page_size,
+                    placement: (tag == 6).then(|| reader.placement()).transpose()?,
                     background,
                     foreground_mask,
                     foreground_color,
                 }
             }
-            3 => {
+            tag @ (3 | 7) => {
                 let page_size = reader.page_size()?;
                 let background = reader.layered_image_ref()?;
                 let width = reader.u32()?;
@@ -1278,6 +1301,7 @@ fn decode_prepared_page_batch_ref(
                 let foreground_color = reader.opt_rgb()?;
                 PreparedPageRef::SoftLayered {
                     page_size,
+                    placement: (tag == 7).then(|| reader.placement()).transpose()?,
                     background,
                     foreground_alpha: SoftMaskStreamRef {
                         width,
@@ -3107,6 +3131,8 @@ mod tests {
             "layered-jpeg\t72.0000\t72.0000\t85\tbg.ppm\tmask.pbm".to_string(),
             "layered-color-jpeg\t72.0000\t72.0000\t85\tbg.ppm\tmask.pbm\t10\t20\t30".to_string(),
             "soft-layered-jpeg\t72.0000\t72.0000\t85\tbg.ppm\talpha.pgm".to_string(),
+            "layered-jpeg\t72.0000\t72.0000\t85\tbg.ppm\tmask.pbm\t3\t4\t61\t58".to_string(),
+            "soft-layered-jpeg\t72.0000\t72.0000\t85\tbg.ppm\talpha.pgm\t3\t4\t61\t58".to_string(),
             "image\t72.0000\t72.0000\tlate.jp2".to_string(),
         ];
 
@@ -3171,6 +3197,21 @@ mod tests {
             batches.push(batch);
         }
 
+        // Existing layers keep their tags and payloads. Placed layers append
+        // only their rectangle after those same compressed image bytes.
+        let tag_offset = PREPARED_PAGE_MAGIC.len() + 20;
+        for (plain, placed, old_tag, new_tag) in [(1, 4, 2, 6), (3, 5, 3, 7)] {
+            let original = &batches[plain];
+            let positioned = &batches[placed];
+            assert_eq!(original[tag_offset], old_tag);
+            assert_eq!(positioned[tag_offset], new_tag);
+            assert_eq!(positioned.len(), original.len() + 32);
+            assert_eq!(
+                &positioned[tag_offset + 1..original.len()],
+                &original[tag_offset + 1..]
+            );
+        }
+
         // Emit in order via HostPdfSession
         let begin_req = HostPdfSessionBeginRequest {
             total_specs: lines.len() as u64,
@@ -3187,12 +3228,33 @@ mod tests {
         }
         let (session_sink, summary) = session.finish().unwrap();
         let session_pdf = session_sink.into_dense_bytes();
-        assert_eq!(summary.page_count, 5);
-        assert_eq!(summary.processed_specs, 5);
+        assert_eq!(summary.page_count, 7);
+        let text = String::from_utf8_lossy(&session_pdf);
+        for name in ["Bg5", "FgMask5", "Bg6", "FgSoft6"] {
+            assert!(text.contains(&format!(
+                "q 61.0000 0 0 58.0000 3.0000 4.0000 cm /{name} Do Q"
+            )));
+        }
+        for name in ["Bg2", "FgMask2", "Bg4", "FgSoft4"] {
+            assert!(text.contains(&format!("q 72.0000 0 0 72.0000 0 0 cm /{name} Do Q")));
+        }
+        assert_eq!(summary.processed_specs, 7);
         assert_eq!(
             session_pdf, baseline_pdf,
             "HostPdfSession output must be byte-for-byte identical to BuildPdf"
         );
+
+        // Prepared pages are another input boundary. Corrupt the height to
+        // overflow the MediaBox even though the original manifest was valid.
+        for mut batch in batches.into_iter().skip(4).take(2) {
+            let height = batch.len() - 8;
+            batch[height..].copy_from_slice(&72_f64.to_le_bytes());
+            let mut session = HostPdfSession::begin(RecordingSink::new(), &begin_req).unwrap();
+            let error = session.write_prepared_batch(&batch).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("Invalid image placement rectangle"));
+        }
     }
 
     #[test]

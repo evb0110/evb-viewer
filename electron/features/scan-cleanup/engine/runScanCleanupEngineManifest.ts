@@ -166,6 +166,7 @@ const ALLOWED_MANIFEST_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
     output: new Set([
         'outputPath',
         'metadataPath',
+        'allowPdfPlacement',
         'bilevelOutputPath',
         'backgroundOutputPath',
         'foregroundMaskOutputPath',
@@ -1334,6 +1335,7 @@ async function resolveManifestInkCalibration(
 
 function buildRenderOutputPlanes(page: INativeScanCleanupPageV3): OutputPlanes[] {
     return page.outputs.map((output) => ({
+        ...(output.allowPdfPlacement === true ? { allowPdfPlacement: true } : {}),
         bilevel: output.bilevelOutputPath != null,
         ...(output.backgroundOutputPath != null ? { background: backgroundFileOfPath(output.backgroundOutputPath) } : {}),
         foregroundMask: output.foregroundMaskOutputPath != null,

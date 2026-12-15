@@ -257,35 +257,40 @@ fn picture_noise_floor(evidence: PreparedModeEvidence<'_>) -> f64 {
 // 6 pt map labels on a 360 dpi plate calibrate at 12 px with crisp 4.8 px
 // strokes and binarize cleanly (their source stores them as bilevel).
 const MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX: f64 = 4.0;
-// Calibration uses each component's widest inscribed disk. In body text
-// a three-pixel stem already measures 4 px next to a one-pixel crossbar.
-// Use the measured print floor there. Sparse titles retain the lower
-// floor so the stencil can still recover faint pencil marks.
-const MIN_DENSE_TEXT_STROKE_WIDTH_PX: f64 = 4.8;
+// In body text a half-pixel edge decision must cost at most a tenth
+// of a stem. The calibrated diameter includes one pixel between the
+// outermost ink centres and the first paper centres. Do not count that
+// grid allowance as ink. Sparse titles keep the pencil-recovery policy.
+const MIN_DENSE_TEXT_INK_WIDTH_PX: f64 = 0.5 / 0.10;
 const MIN_BILEVEL_SOURCE_X_HEIGHT_PX: f64 = 10.0;
 const MIN_SOFT_EDGE_TO_INK_RATIO: f64 = 0.05;
 const UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR: f64 = 180.0;
 
 pub(crate) fn should_veto_bilevel_fidelity(
-    calibration_valid: bool,
-    source_stroke_width_px: f64,
-    source_x_height_px: f64,
-    source_dpi: f64,
-    soft_edge_to_ink_ratio: f64,
-    text_line_count: usize,
+    calibration: PageCalibration,
+    median_line_height: usize,
+    diagnostics: &OutputModeDiagnostics,
 ) -> bool {
-    if text_line_count == 0 || soft_edge_to_ink_ratio < MIN_SOFT_EDGE_TO_INK_RATIO {
+    if diagnostics.text_line_count == 0
+        || diagnostics.soft_edge_to_ink_ratio < MIN_SOFT_EDGE_TO_INK_RATIO
+    {
         return false;
     }
-    if calibration_valid {
-        let min_stroke = if text_line_count >= DENSE_TEXT_MIN_LINES {
-            MIN_DENSE_TEXT_STROKE_WIDTH_PX
-        } else {
-            MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
-        };
-        source_stroke_width_px < min_stroke || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
+    if diagnostics.text_line_count >= DENSE_TEXT_MIN_LINES {
+        // An unresolved preview can merge several letters into one thick
+        // component. Scaling it by the PDF's DPI would certify the blur as
+        // well-sampled print. Require measurable body text on the analysis
+        // grid itself. A glyph's x-height cannot exceed its whole line.
+        let measured_height = calibration.x_height_px.min(median_line_height as f64);
+        return !calibration.valid
+            || measured_height < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
+            || diagnostics.calibrated_source_stroke_width_px - 1.0 < MIN_DENSE_TEXT_INK_WIDTH_PX;
+    }
+    if calibration.valid {
+        diagnostics.calibrated_source_stroke_width_px < MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
+            || diagnostics.calibrated_source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
     } else {
-        source_dpi < UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR
+        diagnostics.source_dpi < UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR
     }
 }
 
@@ -301,58 +306,38 @@ pub(crate) fn protect_bilevel_text_fidelity(
     mut recommendation: OutputModeRecommendation,
     calibration: PageCalibration,
     source_dpi: f64,
-    text_line_count: usize,
+    median_line_height: usize,
     text_soft_edge_to_ink_ratio: Option<f64>,
 ) -> OutputModeRecommendation {
     let analysis_dpi = calibration.effective_dpi.max(1.0);
     let source_scale = source_dpi.max(1.0) / analysis_dpi;
-    let source_stroke_width_px = calibration.stroke_width_px * source_scale;
+    // The distance transform measures between pixel centres. Its doubled
+    // radius includes one analysis pixel from the two outer half-pixels.
+    // Scaling that extra pixel as ink inflates the estimate on thumbnails:
+    // a 2√2 px cross at half size would appear to have a 5.66 px stem.
+    // Remove the grid allowance before scaling and restore one source pixel.
+    let source_stroke_width_px =
+        (calibration.stroke_width_px * source_scale - (source_scale - 1.0).max(0.0)).max(0.0);
     let source_x_height_px = calibration.x_height_px * source_scale;
     let soft_edge_to_ink_ratio = text_soft_edge_to_ink_ratio.unwrap_or_else(|| {
         recommendation.diagnostics.relative_midtone_fraction
             / recommendation.diagnostics.ink_fraction.max(1e-9)
     });
-    // Tall letters can still have thin, antialiased strokes. Let the
-    // sampling check below decide whether both dimensions suffice. Only
-    // measured crispness can justify a stencil on an undersampled page.
-    let crisp_stencil =
-        soft_edge_to_ink_ratio <= 0.35 && is_bimodal_stencil_page(&recommendation.diagnostics);
-    let undersampled_soft_text = !crisp_stencil
-        && should_veto_bilevel_fidelity(
-            calibration.valid,
-            source_stroke_width_px,
-            source_x_height_px,
-            source_dpi,
-            soft_edge_to_ink_ratio,
-            text_line_count,
-        );
-    // A raster cleanup render cannot reuse the source PDF's bilevel object:
-    // it thresholds the normalized quality raster again. Therefore the mere
-    // existence of a compact source layer is not fidelity evidence for the
-    // newly generated foreground. When a genuine photograph shares the page
-    // with undersampled soft text, keep the whole result continuous-tone.
-    // Large low-midtone/bimodal picture fields are maps and line art; their
-    // Mixed representation remains useful and does not take this photo path.
-    let line_art_picture = is_line_art_picture(&recommendation.diagnostics);
-    let undersampled_photo_dominant_mixed = recommendation.mode == OutputMode::Mixed
-        && recommendation.diagnostics.significant_picture
-        && !line_art_picture
-        && should_veto_bilevel_fidelity(
-            calibration.valid,
-            source_stroke_width_px,
-            source_x_height_px,
-            source_dpi,
-            soft_edge_to_ink_ratio,
-            text_line_count,
-        );
-    let fidelity_veto = recommendation.reason != OutputModeRecommendationReason::Blank
-        && ((recommendation.mode == OutputMode::Bw && undersampled_soft_text)
-            || undersampled_photo_dominant_mixed);
     recommendation.diagnostics.source_dpi = source_dpi;
     recommendation.diagnostics.analysis_dpi = analysis_dpi;
     recommendation.diagnostics.calibrated_source_stroke_width_px = source_stroke_width_px;
     recommendation.diagnostics.calibrated_source_x_height_px = source_x_height_px;
     recommendation.diagnostics.soft_edge_to_ink_ratio = soft_edge_to_ink_ratio;
+    let undersampled =
+        should_veto_bilevel_fidelity(calibration, median_line_height, &recommendation.diagnostics);
+    let crisp_stencil =
+        soft_edge_to_ink_ratio <= 0.35 && is_bimodal_stencil_page(&recommendation.diagnostics);
+    let photographic_mixed = recommendation.mode == OutputMode::Mixed
+        && recommendation.diagnostics.significant_picture
+        && !is_line_art_picture(&recommendation.diagnostics);
+    let fidelity_veto = recommendation.reason != OutputModeRecommendationReason::Blank
+        && undersampled
+        && ((recommendation.mode == OutputMode::Bw && !crisp_stencil) || photographic_mixed);
     recommendation.diagnostics.bilevel_fidelity_veto = fidelity_veto;
     if fidelity_veto {
         let preserves_color = recommendation.mode == OutputMode::Mixed
@@ -480,6 +465,23 @@ pub(crate) fn is_bimodal_stencil_page(diagnostics: &OutputModeDiagnostics) -> bo
     diagnostics.outside_tonal_fraction <= 0.06 || isolated_line_art_tone
 }
 
+/// A downsampled stencil can look soft, and averaging a hairline into a
+/// neighbouring stroke can make a soft scan look crisp. For a text-only
+/// stencil candidate use the actual samples if we have them, omitting the
+/// scanner frame. A thumbnail alone cannot supply this measurement.
+pub(crate) fn native_stencil_edge_ratio(
+    source: &GrayImage,
+    recommendation: &OutputModeRecommendation,
+) -> Option<f64> {
+    if recommendation.mode != OutputMode::Bw
+        || !is_bimodal_stencil_page(&recommendation.diagnostics)
+    {
+        return None;
+    }
+    let tone = luminance_evidence_region(source, blank_interior_bounds(source));
+    (tone.ink_fraction > 0.0).then(|| tone.relative_midtone_fraction / tone.ink_fraction)
+}
+
 /// Measures antialiased edge samples only around detected text.
 ///
 /// A page-wide ratio confuses gray scanner bars, gutter shadows and tonal
@@ -557,8 +559,7 @@ pub(crate) fn recommend_output_mode_with_tone(
     recommend_output_mode_with_tone_and_masks(evidence, outside_tone, ModeMaskRequest::ALL)
 }
 
-/// Evaluates mode recommendation and only constructs the optional faint-stroke
-/// and chroma binary masks requested by the caller.
+/// Evaluates the recommendation and returns only the masks requested by the caller.
 pub(crate) fn recommend_output_mode_with_tone_and_masks(
     evidence: PreparedModeEvidence<'_>,
     outside_tone: crate::text_tone::OutsideTonalEvidence,
@@ -877,6 +878,23 @@ pub(crate) fn recommend_output_mode(
     (recommendation, faint_strokes)
 }
 
+/// A large photograph beside text can be separated cleanly. Independent
+/// color outside the vetted plates can instead be the substrate of a table
+/// or illustration, whose pale rows would be lost between saturated pixels.
+/// Keep the in-sheet denominator used for the chroma census.
+pub(crate) fn color_dominates_outside_pictures(
+    colored_fraction: f64,
+    chroma: Option<&BinaryImage>,
+    pictures: &BinaryImage,
+) -> bool {
+    colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR
+        && chroma.is_some_and(|color| {
+            let outside = color.subtract(pictures).count_black();
+            colored_fraction * outside as f64
+                >= COLOR_DOMINANT_FRACTION_FLOOR * color.count_black() as f64
+        })
+}
+
 /// Auto's mode and preserved/rejected shallow masks share a census and tonal hysteresis.
 fn recommend_output_mode_and_chroma(
     evidence: PreparedModeEvidence<'_>,
@@ -903,14 +921,8 @@ fn recommend_output_mode_and_chroma(
     } else {
         evidence.text_line_count
     };
-    let (chroma, chroma_mask) = if masks.chroma_mask {
-        chroma_evidence_and_mask(evidence.analysis, evidence.analysis_rgb, chroma_text_lines)
-    } else {
-        (
-            chroma_evidence(evidence.analysis, evidence.analysis_rgb, chroma_text_lines),
-            None,
-        )
-    };
+    let (chroma, chroma_mask) =
+        chroma_evidence_and_mask(evidence.analysis, evidence.analysis_rgb, chroma_text_lines);
     let picture_fraction = if evidence.source_effectively_blank {
         0.0
     } else {
@@ -965,11 +977,17 @@ fn recommend_output_mode_and_chroma(
         let tinted_text_with_picture_owner = evidence.picture_tone_evidence
             && chroma.paper_tint >= 8.0
             && luminance.ink_fraction <= COLOR_TEXT_MAX_INK_FRACTION;
+        let dominant_color = (chroma.colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR
+            && evidence.text_line_count <= COLOR_DOMINANT_MAX_TEXT_LINES)
+            || color_dominates_outside_pictures(
+                chroma.colored_fraction,
+                chroma_mask.as_ref(),
+                evidence.picture_mask,
+            );
         if significant_color
             && (significant_picture || tinted_text_with_picture_owner)
             && has_text
-            && !(chroma.colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR
-                && evidence.text_line_count <= COLOR_DOMINANT_MAX_TEXT_LINES)
+            && !dominant_color
         {
             return (
                 OutputMode::Mixed,
@@ -1331,7 +1349,11 @@ fn recommend_output_mode_and_chroma(
             bilevel_fidelity_veto: false,
         },
     };
-    (recommendation, faint_strokes, chroma_mask)
+    (
+        recommendation,
+        faint_strokes,
+        chroma_mask.filter(|_| masks.chroma_mask),
+    )
 }
 
 /// Returns whether a bounded raw scan contains no meaningful luminance or
@@ -1769,6 +1791,7 @@ mod tests {
         };
         let mut genuine_photo = classify(&gray, Some(&rgb));
         genuine_photo.mode = OutputMode::Mixed;
+        genuine_photo.diagnostics.text_line_count = 8;
         genuine_photo.diagnostics.significant_picture = true;
         genuine_photo.diagnostics.significant_color = false;
         genuine_photo.diagnostics.picture_fraction = 0.55;
@@ -3058,6 +3081,65 @@ mod tests {
             recommendation.diagnostics.picture_fraction >= PICTURE_NOISE_FLOOR,
             "{recommendation:?}"
         );
+    }
+
+    #[test]
+    fn auto_preserves_colored_rows_outside_a_photo_even_on_a_dense_text_page() {
+        let (_, mut rgb) = text_page([245; 3]);
+        let mut picture = BinaryImage::new(rgb.width(), rgb.height());
+        // A well-localized plate beside eight lines of text. The plate alone
+        // covers enough of the leaf to exceed the color-dominance threshold.
+        for y in 24..236 {
+            for x in 238..342 {
+                let base = synthetic_photo_value(x, y);
+                rgb.set(
+                    x,
+                    y,
+                    [base, base.saturating_sub(20), base.saturating_add(55)],
+                );
+                picture.set(x, y, true);
+            }
+        }
+        let select = |rgb: &RgbImage, keep_mask| {
+            let gray = rgb_to_gray(rgb);
+            let (recommendation, _, chroma) = recommend_output_mode_and_chroma(
+                PreparedModeEvidence {
+                    source_effectively_blank: false,
+                    analysis: &gray,
+                    flattened: &gray,
+                    analysis_rgb: Some(rgb),
+                    picture_mask: &picture,
+                    picture_tone_evidence: true,
+                    text_line_count: 8,
+                },
+                ModeMaskRequest {
+                    faint_strokes: false,
+                    chroma_mask: keep_mask,
+                },
+            );
+            assert_eq!(chroma.is_some(), keep_mask);
+            assert!(recommendation.diagnostics.colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR);
+            recommendation.mode
+        };
+        assert_eq!(select(&rgb, true), OutputMode::Mixed);
+
+        // Tinted bands alternate with low-chroma rows that would be punched
+        // through to white if only their saturated neighbors owned tone.
+        for y in 16..240 {
+            for x in 12..222 {
+                if rgb.get(x, y) == [245; 3] {
+                    let tint = if (y / 28) % 2 == 0 {
+                        [58, 121, 45]
+                    } else {
+                        [138, 145, 133]
+                    };
+                    rgb.set(x, y, tint);
+                }
+            }
+        }
+        for keep_mask in [true, false] {
+            assert_eq!(select(&rgb, keep_mask), OutputMode::Color);
+        }
     }
 
     #[test]

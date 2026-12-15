@@ -454,7 +454,6 @@ export function createDesktopScanCleanupRendererPreview(
                 sourceBackgroundDpi: facts.dominantRaster?.backgroundDpi,
                 dominantRaster: facts.dominantRaster,
                 accumulator,
-                rasterizedByMatching: facts.rasterizedByMatching,
                 warningEvents: facts.warningEvents,
                 serializeRawEncode: true,
                 keepWarmOnCancel: false,

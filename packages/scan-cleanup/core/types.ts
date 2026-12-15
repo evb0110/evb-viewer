@@ -931,6 +931,7 @@ export interface IScanCleanupOutputPageForSummary {
         | 'matchedCanvasIntrinsicOverflowTopPx'
         | 'outputHeightPx'
         | 'outputWidthPx'
+        | 'pdfImagePlacement'
         | 'placementOffsetXPx'
         | 'placementOffsetYPx'
         | 'sourceRegion'

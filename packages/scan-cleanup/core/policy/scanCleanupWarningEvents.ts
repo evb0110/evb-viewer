@@ -131,9 +131,8 @@ function describeScanCleanupWarningEvent(event: TScanCleanupWarningEvent) {
             );
         case 'matched-canvas-document-dpi-normalized':
             return (
-                `Matched page size normalized this document at ${String(Math.round(event.canvasDpi))} DPI ` +
-                `instead of the ${String(Math.round(event.finestPageDpi))} DPI its finest page was rendered at, ` +
-                'to keep one shared page inside the output pixel budget'
+                `Matched page size uses a ${String(Math.round(event.canvasDpi))} DPI placement grid to stay within the pixel budget. ` +
+                `Individual scans can retain up to ${String(Math.round(event.finestPageDpi))} DPI.`
             );
         case 'matched-canvas-page-dpi-capped':
             return (

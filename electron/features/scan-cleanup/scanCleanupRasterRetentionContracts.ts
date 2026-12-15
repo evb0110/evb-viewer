@@ -18,14 +18,8 @@ import type { createPdfPageSizeStore, IPdfPageSize, IPdfPageSizeStore } from '@e
 import type { IPdfJobDecryptScope } from '@electron/pdf/sourceDpiDetection';
 import { chainJobBrokerRunContext, type IJobBrokerRunContext, type TTerminationProofSink } from '@electron/resources/jobBroker';
 import type { atomicReplace } from '@electron/utils/atomicReplace';
-import type {
-    IScanCleanupDocumentCanvasAccumulator,
-    resolveScanCleanupDocumentCanvasFromAccumulator,
-} from '@evb/scan-cleanup/core/policy/documentCanvas';
-import {
-    type IScanCleanupPreviewDocumentFacts,
-    scanCleanupPageNeedsMatchedResample,
-} from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
+import type { IScanCleanupDocumentCanvasAccumulator } from '@evb/scan-cleanup/core/policy/documentCanvas';
+import type { IScanCleanupPreviewDocumentFacts } from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
 import type {
     IDetectedPageRaster,
     IPdfMrcLayers,
@@ -133,43 +127,6 @@ export interface IBoundedPreviewGeometry {
 
 export function isScanCleanupSignalAborted(signal: AbortSignal) {
     return signal.aborted;
-}
-
-/** Check matched-canvas resampling without building a page-number collection. */
-export async function hasBoundedMatchedRasterResample(input: {
-    canvas: NonNullable<ReturnType<typeof resolveScanCleanupDocumentCanvasFromAccumulator>>;
-    layoutByPage: IScanCleanupPreviewRequest['layoutByPage'];
-    options: IScanCleanupPreviewRequest['options'];
-    pageSizeStore: IPdfPageSizeStore;
-    rasterSource: IScanCleanupPageRasterSource;
-}) {
-    let resampleRequired = false;
-    await input.pageSizeStore.forEachChunk(async (chunk) => {
-        if (resampleRequired) {
-            return;
-        }
-        for (let offset = 0; offset < chunk.pages.length; offset += RASTER_PAGE_SOURCE_PROBE_BATCH_PAGES) {
-            const pages = chunk.pages.slice(offset, offset + RASTER_PAGE_SOURCE_PROBE_BATCH_PAGES);
-            const rasters = input.rasterSource.detected
-                ? await Promise.all(pages.map((page) => Promise.resolve(input.rasterSource.getPageRaster(page.pageNumber))))
-                : pages.map(() => undefined);
-            for (const [index, page] of pages.entries()) {
-                if (
-                    scanCleanupPageNeedsMatchedResample({
-                        page,
-                        carriesRaster: !input.rasterSource.detected || rasters[index] !== undefined,
-                        canvas: input.canvas,
-                        options: input.options,
-                        layoutByPage: input.layoutByPage,
-                    })
-                ) {
-                    resampleRequired = true;
-                    return;
-                }
-            }
-        }
-    });
-    return resampleRequired;
 }
 
 export interface IDetectionResult {

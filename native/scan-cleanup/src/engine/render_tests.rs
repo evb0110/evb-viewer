@@ -2360,6 +2360,36 @@ mod tests {
     }
 
     #[test]
+    fn reduced_analysis_preserves_diluted_ink_just_outside_a_box() {
+        let mut source = single_page_fixture();
+        // A thin edge averaging 10 levels below paper in the thumbnail
+        // represents a 40-level stroke on one of four original rows.
+        for x in 22..30 {
+            source.set(x, 31, 235);
+        }
+        let top = |source_dpi| {
+            analyze_page(
+                &source,
+                &CleanupOptions {
+                    dpi: 150.0,
+                    source_dpi: Some(source_dpi),
+                    normalize_illumination: false,
+                    crop_content: true,
+                    layout: crate::LayoutMode::Single,
+                    ..CleanupOptions::default()
+                },
+            )
+            .unwrap()
+            .outputs[0]
+            .content_box
+            .unwrap()
+            .y
+        };
+        assert_eq!(top(150.0), 32.0);
+        assert_eq!(top(600.0), 31.5);
+    }
+
+    #[test]
     fn analysis_rect_mapping_expands_each_edge_by_at_most_half_a_sample() {
         let source = GrayImage::new(800, 1_000, 0);
         let rect = Rect::new(31.25, 47.75, 113.5, 207.25);
@@ -2377,6 +2407,7 @@ mod tests {
         for support in [
             SourceContentSupport::Rectilinear {
                 image: &source,
+                sample_scale: 1.0,
                 to_source: Affine::IDENTITY,
                 acquisition_excluded: None,
             },
@@ -3139,7 +3170,7 @@ mod tests {
             (pale_photo_plate_fixture().width(), pale_photo_plate_fixture().height()),
         );
         assert!(!output.effectively_blank);
-        assert!(output.mixed_layers.is_some());
+        assert!(output.mixed_layers.is_none(), "a gray plate must not be published as a low-resolution background");
         assert!(minimum <= 232, "pale plate was whitened: minimum={minimum}");
         assert!(output
             .metadata
@@ -3566,6 +3597,87 @@ mod tests {
             output.metadata.output_mode,
             output.metadata.text_tone_diagnostics,
         );
+    }
+
+    #[test]
+    fn mixed_preserves_dominant_unowned_color_on_only_the_affected_leaf() {
+        let mut color = RgbImage::new(720, 260, [245; 3]);
+        let mut gray = GrayImage::new(720, 260, 245);
+        // A striped table with little luminance contrast between green and
+        // neutral rows. The text on the facing leaf has no independent color.
+        for y in 16..240 {
+            let (rgb, luma) = if (y / 10) % 2 == 0 {
+                ([127, 192, 94], 161)
+            } else {
+                ([153; 3], 153)
+            };
+            for x in 16..330 {
+                color.set(x, y, rgb);
+                gray.set(x, y, luma);
+            }
+        }
+        for row in 0..8 {
+            for column in 0..14 {
+                let top = 18 + row * 28;
+                for left in [18 + column * 22, 378 + column * 22] {
+                    for y in top..top + 14 {
+                        for x in left..left + 12 {
+                            if x < left + 2 || y < top + 2 || y >= top + 12 {
+                                color.set(x, y, [24; 3]);
+                                gray.set(x, y, 24);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let options = CleanupOptions {
+            output_mode: OutputMode::Mixed,
+            dpi: 150.0,
+            normalize_illumination: true,
+            crop_content: false,
+            match_page_size: false,
+            margins_mm: None,
+            margins_pixels: Some([0.0; 4]),
+            layout: crate::LayoutMode::TwoPage,
+            manual_split_x: Some(crate::NormalizedSplit {
+                x: 0.5,
+                rotation: OrthogonalRotation::None,
+            }),
+            ..CleanupOptions::default()
+        };
+        for final_render in [true, false] {
+            let result = clean_page_with_color_and_calibration_config(
+                &gray,
+                Some(&color),
+                None,
+                None,
+                None,
+                &options,
+                0,
+                CalibrationConfig::default(),
+                None,
+                None,
+                PageRenderPolicy {
+                    recommend_output_mode: false,
+                    create_mixed_layers: final_render,
+                    create_mixed_composite: !final_render,
+                    ..PageRenderPolicy::COMPLETE
+                },
+                &mut PageStageTimings::default(),
+            )
+            .unwrap();
+            assert_eq!(result.outputs.len(), 2);
+            let table = &result.outputs[0];
+            assert_eq!(table.metadata.output_mode, OutputMode::Color);
+            assert!(!table.metadata.illumination_normalized);
+            assert!(table.mixed_layers.is_none());
+            let rgb = table.color_image.as_ref().expect("continuous color plate");
+            for (x, y) in [(70, 35), (70, 25), (18, 18)] {
+                assert_eq!(rgb.get(x, y), color.get(x, y));
+            }
+            assert_eq!(result.outputs[1].metadata.output_mode, OutputMode::Mixed);
+        }
     }
 
     #[test]
@@ -8564,6 +8676,7 @@ mod tests {
             1_000.0,
             SourceContentSupport::Rectilinear {
                 image: &source,
+                sample_scale: 1.0,
                 to_source: Affine::IDENTITY,
                 acquisition_excluded: Some((&acquisition_mask, 0.5, 0.5)),
             },

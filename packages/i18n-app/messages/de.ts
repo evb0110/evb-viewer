@@ -315,8 +315,6 @@ export default {
         },
         pageSize: {
             match: 'Seitengrößen angleichen',
-            matchLosslessNote:
-                'Seiten mit einer vom Dokument abweichenden Auflösung werden neu gerendert, damit alle Ausgabeseiten dasselbe Raster teilen.',
             ink: 'Inhalt folgen',
             topLeft: 'Oben links',
             topCenter: 'Oben mittig',

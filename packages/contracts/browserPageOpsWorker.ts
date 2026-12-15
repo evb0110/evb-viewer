@@ -88,6 +88,7 @@ export const SCAN_CLEANUP_RASTER_REQUEST_SCHEMA = v.strictObject({
     renderBox: v.picklist(['cropBox', 'mediaBox', 'viewport']),
     includeAnnotations: v.optional(v.boolean()),
     nativeSamplesOnly: v.optional(v.boolean()),
+    preferNativeSamples: v.optional(v.boolean()),
     slice: v.optional(
         v.strictObject({
             x: nonNegativeIntegerSchema,

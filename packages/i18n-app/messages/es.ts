@@ -314,8 +314,6 @@ export default {
         },
         pageSize: {
             match: 'Igualar el tamaño de las páginas',
-            matchLosslessNote:
-                'Las páginas cuya resolución difiere del documento se vuelven a renderizar, de modo que todas las páginas compartan una misma cuadrícula.',
             ink: 'Seguir contenido',
             topLeft: 'Arriba izquierda',
             topCenter: 'Arriba centrado',

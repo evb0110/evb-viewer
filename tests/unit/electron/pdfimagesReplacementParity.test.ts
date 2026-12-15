@@ -31,7 +31,6 @@ import { pageOpsPort } from '@tests/helpers/scanCleanupTestPorts';
 const execFileAsync = promisify(execFile);
 
 const ORACLE_PDFIMAGES = resolveExternalPdfOracle('pdfimages');
-const ORACLE_PDFTOPPM = resolveExternalPdfOracle('pdftoppm');
 const WASM_PATH = resolvePdfPageOpsWasmPath();
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -568,7 +567,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
 
         const doc = await PDFDocument.create();
-        // Pages 1 & 2 embed real decodable 16x24 sRGB JP2 backgrounds so real bundled pdftoppm decodes real RGB PPM pixels.
+        // Pages 1 and 2 embed gradients that expose even a one-pixel stretch of the 16x24 JP2 background.
         const page1Payloads = addMrcPageToDocument(doc, {
             tag: 'P1',
             decode: [1, 0],
@@ -647,7 +646,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         expect(sha256Hex(i2Fg2)).toBe(sha256Hex(page2Payloads.fgPayload));
         expect(sha256Hex(i2Mask2)).toBe(sha256Hex(page2Payloads.maskPayload));
 
-        // Verify real pdftoppm decoded 16x24 RGB background PPM dimensions and pixels!
+        // Verify the decoded 16x24 RGB backgrounds.
         const parsedBg1 = parseBinaryPpm(i2Bg1);
         const parsedBg2 = parseBinaryPpm(i2Bg2);
         expect(parsedBg1).toMatchObject({ magic: 'P6', width: 16, height: 24, maxVal: 255 });
@@ -658,7 +657,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         expect(parsedBg1.pixels[0]!).toBeGreaterThan(parsedBg1.pixels[2]! + 100);
         expect(parsedBg2.pixels[2]!).toBeGreaterThan(parsedBg2.pixels[0]! + 100);
 
-        // Compare foreground, mask, AND Op 47-decoded background PPM byte-for-byte against external Poppler oracle!
+        // Compare foreground, mask and decoded background with independent Poppler extraction.
         {
             const rawPrefix = join(scratch, 'poppler-all');
             await execFileAsync(ORACLE_PDFIMAGES, ['-f', '1', '-l', '2', '-all', pdfPath, rawPrefix]);
@@ -676,11 +675,11 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
             const popplerBgPdf = join(scratch, 'poppler-backgrounds.pdf');
             const popplerBgPrefix = join(scratch, 'poppler-bg-ppm');
             await wrapJp2FilesIntoPdf([popplerBg1Path, popplerBg2Path], popplerBgPdf, 16, 24);
-            await execFileAsync(ORACLE_PDFTOPPM, ['-f', '1', '-l', '2', '-r', '72', popplerBgPdf, popplerBgPrefix]);
-            const popplerBgPpm1 = await readFile(`${popplerBgPrefix}-1.ppm`);
-            const popplerBgPpm2 = await readFile(`${popplerBgPrefix}-2.ppm`);
-            expect(sha256Hex(i2Bg1)).toBe(sha256Hex(popplerBgPpm1));
-            expect(sha256Hex(i2Bg2)).toBe(sha256Hex(popplerBgPpm2));
+            // pdfimages emits the original samples. pdftoppm would first stretch the
+            // placement to 17x25, then clip it back to the same nominal 16x24.
+            await execFileAsync(ORACLE_PDFIMAGES, [popplerBgPdf, popplerBgPrefix]);
+            expect(i2Bg1).toEqual(await readFile(`${popplerBgPrefix}-000.ppm`));
+            expect(i2Bg2).toEqual(await readFile(`${popplerBgPrefix}-001.ppm`));
         }
     });
 

@@ -1096,6 +1096,55 @@ fn overlay_text_filters_each_split_page_to_its_visible_source_half() {
 }
 
 #[test]
+fn overlay_text_keeps_transforms_at_the_start_of_a_text_object() {
+    let source = path("ocr-transform-source", "pdf");
+    let input = path("ocr-transform-input", "pdf");
+    let output = path("ocr-transform-output", "pdf");
+    let instructions = path("ocr-transform-instructions", "json");
+    // PyMuPDF can put a morph immediately after BT. These two transforms
+    // put the first word at x=120. The next object starts back at x=20.
+    save_single_page(
+        &source,
+        b"q BT 1 0 0 1 50 0 cm 2 0 0 1 30 0 cm 1 0 0 1 20 80 Tm /F1 8 Tf 3 Tr (RIGHT) Tj ET Q
+          BT 1 0 0 1 20 40 Tm /F1 8 Tf 3 Tr (LEFT) Tj ET"
+            .to_vec(),
+        dictionary! {"Font" => dictionary! {"F1" => dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier",
+        }}},
+    );
+    for split in [false, true] {
+        if split {
+            save_half_pages(&input, 2);
+            write(&instructions, br#"{"pages":[
+                {"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0],"filterToOutputPage":true},
+                {"sourcePageIndex":0,"outputPageIndex":1,"matrix":[1,0,0,1,-100,0],"filterToOutputPage":true}
+            ]}"#).unwrap();
+        } else {
+            save_identity_overlay_target(&input, &instructions);
+        }
+        let result = run_overlay_text(&input, &source, &output, &instructions);
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        let boxes = |page| {
+            let extracted = pdftotext_page(&output, page, &["-bbox"]);
+            assert!(extracted.status.success());
+            String::from_utf8(extracted.stdout).unwrap()
+        };
+        let first = boxes(1);
+        assert!((bbox_word_x(&first, "LEFT") - 20.0).abs() < 0.1);
+        if split {
+            let second = boxes(2);
+            assert!(!first.contains("RIGHT") && !second.contains("LEFT"));
+            assert!((bbox_word_x(&second, "RIGHT") - 20.0).abs() < 0.1);
+        } else {
+            assert!((bbox_word_x(&first, "RIGHT") - 120.0).abs() < 0.1);
+        }
+    }
+    for file in [source, input, output, instructions] {
+        let _ = remove_file(file);
+    }
+}
+
+#[test]
 fn overlay_text_keeps_text_state_selected_outside_text_objects() {
     // Internet Archive OCR layers select the font and render mode before BT,
     // using standard Courier without a Widths array.
