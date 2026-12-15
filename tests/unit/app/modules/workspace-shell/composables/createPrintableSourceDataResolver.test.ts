@@ -18,6 +18,10 @@ import { createPrintableSourceDataResolver } from '@app/modules/workspace-shell/
 import { useWorkspacePdfShare } from '@app/modules/workspace-shell/composables/useWorkspacePdfShare';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { TEST_PDF_SAVE_BYTE_ROUTE_DECISION } from '@tests/unit/app/modules/pdf-viewer/runtime/save/testPdfSaveByteRouteDecision';
+import {
+    createComment,
+    createHarness as createNoteHarness,
+} from '@tests/unit/app/modules/workspace-shell/composables/useAnnotationNoteWindowsTestFixtures';
 
 const PRINT_FRONTIER_REVISION = requireDocumentRevisionToken('print-frontier-revision');
 const WORKING_COPY_REF = requireDocumentRef('browser://documents/print-working');
@@ -156,7 +160,7 @@ function createResolverHarness(
     };
 }
 
-function createShareHarness() {
+function createShareHarness(notes?: ReturnType<typeof createNoteHarness>['windows']) {
     const controller = createWorkspaceDocumentController({ tabId: 'share' });
     const workingCopyPath = ref<TDocumentRef | null>(WORKING_COPY_REF);
     const activeTabId = ref<string | undefined>('share');
@@ -181,7 +185,8 @@ function createShareHarness() {
             workingCopyPath,
             activeTabId,
             wasEncrypted,
-            prepareDrafts: async () => true,
+            prepareDrafts: () => notes?.persistAllAnnotationNotes() ?? Promise.resolve(true),
+            hasAnnotationDrafts: () => Boolean(notes?.getAnnotationNoteDraftsChangeSignature().length),
             runWithDocumentOperationLease,
             readMutationFrontier: () => frontier.value,
             createPrintableSourceBlob: harness.createPrintableSourceBlob,
@@ -235,6 +240,35 @@ describe('createPrintableSourceDataResolver', () => {
                 },
             };
         });
+    });
+
+    it('does not snapshot or share a PDF if another annotation draft appeared during the flush', async () => {
+        const first = createComment();
+        const other = createComment({ id: 'other', annotationId: 'other', stableKey: 'ann:0:other:0' });
+        const { deps, windows } = createNoteHarness(first);
+        deps.annotationComments.value = [first, other];
+        windows.handleOpenAnnotationNote(first);
+        windows.handleOpenAnnotationNote(other);
+        windows.updateAnnotationNoteText(first.stableKey, 'First draft');
+        const saving = Promise.withResolvers<void>();
+        const saved = Promise.withResolvers<boolean>();
+        deps.updateAnnotationCommentInViewer.mockImplementationOnce(() => {
+            saving.resolve();
+            return saved.promise;
+        });
+
+        const h = createShareHarness(windows);
+        const pending = h.workspace.handleSharePdf();
+        await saving.promise;
+        windows.updateAnnotationNoteText(other.stableKey, 'Second draft');
+        saved.resolve(true);
+        await pending;
+
+        expect(windows.findAnnotationNoteWindow(other.stableKey)).toMatchObject({ dirty: true, draftText: 'Second draft' });
+        expect(h.runSaveTransaction).not.toHaveBeenCalled();
+        expect(h.share).not.toHaveBeenCalled();
+        expect(h.reportFailure).toHaveBeenCalledOnce();
+        h.expectUncommitted();
     });
 
     it('shares the unsaved annotation snapshot with its own name, without committing it or replacing the working copy', async () => {

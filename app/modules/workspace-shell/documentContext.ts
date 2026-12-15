@@ -431,6 +431,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 await recovery.commitDrafts('reported');
                 return annotations.persistAllAnnotationNotes();
             },
+            hasAnnotationDrafts: () => annotations.getAnnotationNoteDraftsChangeSignature().length > 0,
             runWithDocumentOperationLease: runExclusive,
             readMutationFrontier: controller.readMutationFrontier,
             createPrintableSourceBlob: printableSource.createPrintableSourceBlob,

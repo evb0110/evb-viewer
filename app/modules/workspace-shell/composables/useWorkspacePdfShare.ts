@@ -11,6 +11,7 @@ interface IWorkspacePdfShareOptions {
     activeTabId: Readonly<Ref<string | undefined>>;
     wasEncrypted: Readonly<Ref<boolean | undefined>>;
     prepareDrafts: () => Promise<boolean>;
+    hasAnnotationDrafts: () => boolean;
     runWithDocumentOperationLease: TRunWithDocumentOperationLease;
     readMutationFrontier: () => string | null;
     createPrintableSourceBlob: ReturnType<typeof createPrintableSourceDataResolver>['createPrintableSourceBlob'];
@@ -44,7 +45,9 @@ export function useWorkspacePdfShare(options: IWorkspacePdfShareOptions) {
         try {
             await options.runWithDocumentOperationLease('share-pdf', async (holder) => {
                 signal.throwIfAborted();
-                if (!(await options.prepareDrafts())) {
+                // Flushing saves only the drafts present at its start. A clean
+                // note can become dirty while a different note is saving.
+                if (!(await options.prepareDrafts()) || options.hasAnnotationDrafts()) {
                     throw new Error('Could not prepare annotation drafts for sharing');
                 }
                 signal.throwIfAborted();
