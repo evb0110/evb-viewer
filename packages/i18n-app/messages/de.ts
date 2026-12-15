@@ -1221,9 +1221,9 @@ export default {
             },
             groups: {
                 selected: 'Ausgewählt',
-                installed: 'Ready',
-                missing: 'Download required',
-                unavailable: 'Availability unavailable',
+                installed: 'Installiert',
+                missing: 'Download erforderlich',
+                unavailable: 'Verfügbarkeit unbekannt',
             },
             retryDownload: 'Starten Sie OCR erneut, um den Download des Sprachmodells zu wiederholen.',
             noResults: 'Keine passenden Sprachen',

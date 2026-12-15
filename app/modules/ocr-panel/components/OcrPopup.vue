@@ -94,7 +94,7 @@
                                 :name="supersessionRadioName"
                                 :items="supersessionChoiceItems"
                                 value-key="value"
-                                :variant="isCompactViewport ? 'card' : 'list'"
+                                :variant="isTouchControls ? 'card' : 'list'"
                                 :ui="listRadioGroupUi"
                             >
                                 <template #legend>
@@ -133,7 +133,7 @@
                                         <UCheckbox
                                             :model-value="replaceOnlyEvbModel"
                                             :label="t('ocr.supersession.onlyEvb')"
-                                            :variant="isCompactViewport ? 'card' : 'list'"
+                                            :variant="isTouchControls ? 'card' : 'list'"
                                             :ui="checkboxUi"
                                             @update:model-value="replaceOnlyEvbModel = $event === true"
                                         />
@@ -310,9 +310,7 @@
                                                     <span
                                                         :class="{
                                                             'sr-only':
-                                                                isCompactViewport &&
-                                                                group.key === 'missing' &&
-                                                                item.modelState === 'missing',
+                                                                isTouchControls && group.key === 'missing' && item.modelState === 'missing',
                                                         }"
                                                     >
                                                         {{ t(getLanguageModelStateLabelKey(item.modelState), undefined) }}
@@ -504,12 +502,14 @@ import { OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE } from '@app/modules/ocr-panel/ru
 import type { TOcrLanguageModelDisplayState, TOcrPopupPresenter } from '@app/modules/ocr-panel/runtime/useOcrPopupPresenter';
 import type { TOcrPageRange } from '@app/utils/ocr/ocrTypes';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
-import { useWindowSize } from '@vueuse/core';
+import { useMediaQuery, useWindowSize } from '@vueuse/core';
 import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { I18nT } from 'vue-i18n';
 
 const { t } = useTypedI18n();
 const { isCompactViewport } = useCompactViewport();
+const isCoarsePointer = useMediaQuery('(pointer: coarse)');
+const isTouchControls = computed(() => isCompactViewport.value || isCoarsePointer.value);
 type TOcrPageSegmentationLabelKey = Extract<TTranslationKey, `ocr.pageSegmentation.options.${string}`>;
 type TOcrPageSegmentationHelpKey = Extract<TTranslationKey, `ocr.pageSegmentation.help.${string}`>;
 type TOcrSupersessionChoice = 'missing-only' | 'repeat';
@@ -1237,11 +1237,14 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .ocr-body {
-    @include app.compact-browser {
+    @include app.touch-browser {
         .supersession-advanced-toggle,
         .copy-logs,
+        .language-chip-toggle,
+        .chip-promote-button,
         :deep(.custom-input input),
-        :deep(.ocr-layout-select) {
+        :deep(.ocr-layout-select),
+        :deep(.ocr-segmented-item) {
             min-block-size: var(--app-compact-touch-target);
         }
 
@@ -1250,10 +1253,12 @@ function getLanguageModelStateIcon(state: string) {
             justify-content: center;
         }
 
-        :deep(.ocr-segmented-item) {
-            min-block-size: var(--app-compact-touch-target);
+        .language-chip-group {
+            align-items: stretch;
         }
+    }
 
+    @include app.compact-browser {
         .language-picker-header {
             position: sticky;
             top: 0;
@@ -1289,7 +1294,6 @@ function getLanguageModelStateIcon(state: string) {
 
         .language-chip-toggle,
         .chip-promote-button {
-            min-block-size: var(--app-compact-touch-target);
             scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-12xl));
         }
 

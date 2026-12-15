@@ -1213,9 +1213,9 @@ export default {
             },
             groups: {
                 selected: 'Geselecteerd',
-                installed: 'Ready',
-                missing: 'Download required',
-                unavailable: 'Availability unavailable',
+                installed: 'Geïnstalleerd',
+                missing: 'Download vereist',
+                unavailable: 'Beschikbaarheid onbekend',
             },
             retryDownload: 'Voer OCR opnieuw uit om het taalmodel opnieuw te downloaden.',
             noResults: 'Geen overeenkomende talen',

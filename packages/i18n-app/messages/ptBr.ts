@@ -1212,9 +1212,9 @@ export default {
             },
             groups: {
                 selected: 'Selecionados',
-                installed: 'Ready',
-                missing: 'Download required',
-                unavailable: 'Availability unavailable',
+                installed: 'Instalados',
+                missing: 'Download necessário',
+                unavailable: 'Disponibilidade desconhecida',
             },
             retryDownload: 'Execute o OCR novamente para tentar baixar o modelo de idioma.',
             noResults: 'Nenhum idioma correspondente',
