@@ -142,21 +142,27 @@ class MainActivity : BridgeActivity() {
         timer.removeCallbacks(timeout)
         if (!retired && !healthy) Ota.failed(this)
         retired = true
+        disposeWebView(view)
+        // Start a fresh renderer at the same origin/profile. Browser workspace
+        // recovery reopens persisted OPFS checkpoints on its normal cold path.
+        if (!isFinishing && !isDestroyed) recreate()
+    }
+
+    // Capacitor normally destroys the WebView on window detach. An activity
+    // replaced during startup can be destroyed before its window ever attaches.
+    private fun disposeWebView(view: WebView) {
         (view.parent as? ViewGroup)?.removeView(view)
         documents.close()
         bridge.onDestroy()
         bridge = null
         view.destroy()
-        // Start a fresh renderer at the same origin/profile. Browser workspace
-        // recovery reopens persisted OPFS checkpoints on its normal cold path.
-        if (!isFinishing && !isDestroyed) recreate()
     }
 
     override fun onDestroy() {
         retired = true
         timer.removeCallbacks(timeout)
         cameraRequest = null
-        if (bridge != null && ::documents.isInitialized) documents.close()
+        bridge?.webView?.let(::disposeWebView)
         super.onDestroy()
     }
 }
