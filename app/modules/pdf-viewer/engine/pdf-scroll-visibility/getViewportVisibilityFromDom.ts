@@ -115,6 +115,7 @@ export function getViewportVisibilityFromLayout(
     totalPages: number,
     metrics: IPdfPageLayoutMetrics | null,
     physicalScrollOrigin = 0,
+    options?: { trackExtentPx?: number | undefined },
 ): IViewportVisibilityResult | null {
     if (!metrics || metrics.base.totalPages !== totalPages) {
         return null;
@@ -131,8 +132,13 @@ export function getViewportVisibilityFromLayout(
         return null;
     }
     const viewportLeft = Math.max(0, container.scrollLeft);
-    const viewportRight = viewportLeft + container.clientWidth;
-    const trackWidth = Math.max(container.clientWidth, container.scrollWidth);
+    const clientWidth = container.clientWidth;
+    const viewportRight = viewportLeft + clientWidth;
+    const trackExtent =
+        options?.trackExtentPx !== undefined && Number.isFinite(options.trackExtentPx) && options.trackExtentPx >= 0
+            ? options.trackExtentPx
+            : container.scrollWidth;
+    const trackWidth = Math.max(clientWidth, trackExtent);
     let firstVisiblePage: TPageNumber | null = null;
     let lastVisiblePage: TPageNumber | null = null;
     let mostVisiblePage: TPageNumber | null = null;
@@ -288,7 +294,7 @@ export function getViewportVisibility(
     totalPages: number,
     metrics: IPdfPageLayoutMetrics | null,
     physicalScrollOrigin = 0,
-    options?: { preferLayout?: boolean },
+    options?: { preferLayout?: boolean; trackExtentPx?: number | undefined },
 ): IViewportVisibilityResult {
     if (!container || totalPages <= 0) {
         return {
@@ -297,7 +303,7 @@ export function getViewportVisibility(
         };
     }
     if (options?.preferLayout) {
-        const layoutVisibility = getViewportVisibilityFromLayout(container, totalPages, metrics, physicalScrollOrigin);
+        const layoutVisibility = getViewportVisibilityFromLayout(container, totalPages, metrics, physicalScrollOrigin, options);
         if (layoutVisibility && (layoutVisibility.range || layoutVisibility.mostVisiblePage !== null)) {
             return layoutVisibility;
         }
@@ -305,5 +311,5 @@ export function getViewportVisibility(
     const domVisibility = getViewportVisibilityFromDom(container, totalPages);
     return domVisibility.range || domVisibility.mostVisiblePage !== null
         ? domVisibility
-        : (getViewportVisibilityFromLayout(container, totalPages, metrics, physicalScrollOrigin) ?? domVisibility);
+        : (getViewportVisibilityFromLayout(container, totalPages, metrics, physicalScrollOrigin, options) ?? domVisibility);
 }
