@@ -1737,6 +1737,7 @@ textarea,
         margin: 0;
         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
         transform: none;
+        translate: none;
         border: 0;
         border-radius: 0;
         background: var(--ui-bg);
@@ -1876,10 +1877,12 @@ textarea,
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px) and (max-height: 500px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser']
-        [role='dialog'].app-task-page[data-slot='content']
-        > :is([data-slot='header'], [data-slot='footer']) {
-        max-block-size: 30dvh;
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content']:not(:has(> .app-task-page-panel)) {
         overflow-y: auto;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body']:not(.app-task-page-panel) {
+        flex: 0 0 auto;
+        overflow: visible;
     }
 }
