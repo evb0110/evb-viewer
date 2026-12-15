@@ -1170,6 +1170,20 @@
     scrollbar-color: var(--app-scrollbar-thumb) var(--app-scrollbar-track);
 }
 
+/* Toast actions are full sentences in some languages: wrap them instead of truncating. */
+.app-toast [data-slot='actions'] button {
+    max-inline-size: 100%;
+    block-size: auto;
+}
+
+.app-toast [data-slot='actions'] button [data-slot='label'] {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-align: start;
+}
+
 .app-toast-failure-description {
     display: flex;
     flex-direction: column;

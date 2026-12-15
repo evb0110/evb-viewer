@@ -963,7 +963,8 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         expect(await visibleMain.getByRole('heading', { name: 'Start', exact: true }).count()).toBe(1);
 
         // Switch Start section to Settings and confirm no nested <main> landmark is mounted.
-        await page.locator('.start-rail button', { hasText: 'Settings' }).click();
+        // On a phone Start offers Settings beside Combine; Back returns to Recent.
+        await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Settings', exact: true }).click();
         await page.locator('.settings-grid').waitFor({
             state: 'visible',
             timeout: 15_000,
@@ -990,7 +991,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
                 (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
             ),
         ).toBe(true);
-        await page.locator('.start-rail button', { hasText: 'Recent' }).click();
+        expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
 
         // Open a text PDF fixture on mobile.
         const chooserPromise = page.waitForEvent('filechooser');
@@ -1433,7 +1434,7 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         await dialog.waitFor();
         await page.setViewportSize({ width: 320, height: 786 });
         await dialog.getByRole('button', { name: /Recognition options/ }).tap();
-        const dictionaries = dialog.getByText('Use dictionaries', { exact: true });
+        const dictionaries = dialog.locator('.ocr-segmented-label', { hasText: /^Use dictionaries$/u });
         const fragments = await dictionaries.evaluate((element) => {
             const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
             while (walker.nextNode()) {
@@ -1492,7 +1493,7 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         expect((await scanPages.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         const recentSearch = page.getByRole('searchbox', { name: 'Search recent files' });
         expect((await recentSearch.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-        expect((await start.locator('.start-rail').boundingBox())!.y).toBeGreaterThanOrEqual(48);
+        expect((await start.getByRole('navigation', { name: 'Workspace' }).boundingBox())!.y).toBeGreaterThanOrEqual(48);
         await page.setViewportSize({ width: 900, height: 1100 });
         expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
             48,
@@ -1695,13 +1696,15 @@ it.each([
             expect((await closeButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
             await expectTouchButtonRows(dialog.locator('.ocr-dialog-footer button'), 1);
             await dialog.locator('.recognition-toggle').tap();
-            const helpTrigger = dialog.getByRole('button', { name: help, exact: true });
+            // On a phone the explanation expands in place from a disclosure.
+            const helpTrigger = dialog.locator('summary').and(dialog.getByLabel(help, { exact: true }));
             expect((await helpTrigger.boundingBox())!.height).toBeGreaterThanOrEqual(48);
             expect((await helpTrigger.boundingBox())!.width).toBeGreaterThanOrEqual(48);
             await helpTrigger.tap();
-            await page.locator('.ocr-setting-help-options').waitFor({ state: 'visible' });
+            const helpOptions = helpTrigger.locator('xpath=ancestor::details[1]').locator('.ocr-setting-help-options');
+            await helpOptions.waitFor({ state: 'visible' });
             await helpTrigger.tap();
-            await page.locator('.ocr-setting-help-options').waitFor({ state: 'hidden' });
+            await helpOptions.waitFor({ state: 'hidden' });
             expect(await helpTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
             await dialog.locator('.language-summary').tap();
             const languagePage = page.locator('.ocr-dialog-content');

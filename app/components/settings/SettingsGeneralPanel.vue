@@ -223,9 +223,11 @@ function updateUiScale(value: TUiScalePreference) {
 
 .settings-section {
     @include app.compact-browser {
+        /* Stacked rows already share one border through the vertical table variant. */
         :deep(.settings-scale-options .settings-radio-item) {
             min-inline-size: var(--app-compact-touch-target);
             min-block-size: var(--app-compact-touch-target);
+            margin-block-start: 0;
         }
 
         .settings-suppress-switch :deep(label[data-slot='label']) {

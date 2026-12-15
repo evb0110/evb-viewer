@@ -57,7 +57,7 @@ it('keeps compact Start, Settings and the combine queue reachable with Back', as
         const page = await context.newPage();
         await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-        await page.getByRole('button', { name: 'Settings', exact: true }).tap();
+        await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Settings', exact: true }).tap();
         const settings = page.getByRole('heading', { name: 'Settings', level: 1, exact: true });
         await settings.waitFor();
         expect(await page.getByRole('main').count()).toBe(1);

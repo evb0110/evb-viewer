@@ -283,8 +283,14 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 .compact-task-featured-group {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
+}
+
+/* Featured tools share a row only while both names fit whole; enlarged text gives each its own row. */
+.compact-task-featured-group > .compact-task-entry {
+    flex: 1 1 0;
+    min-inline-size: min(100%, max-content);
 }
 
 .compact-task-entry {
@@ -307,7 +313,7 @@ function handleKeydown(event: KeyboardEvent) {
     min-width: 0;
     flex: 1;
     white-space: normal;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 
 .compact-task-icon {

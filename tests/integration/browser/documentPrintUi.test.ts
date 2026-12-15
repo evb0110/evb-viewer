@@ -10,6 +10,7 @@ import {
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
     openPdfFromChooser,
+    settleActiveOpen,
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
@@ -23,8 +24,10 @@ describe('browser document lifecycle UI', () => {
         try {
             const page = await context.newPage();
             await openPdfFromChooser(page, 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf');
-            await page.getByRole('button', { name: 'Menu', exact: true }).tap();
-            await page.getByRole('menuitem', { name: /^Print\.\.\./u }).tap();
+            await settleActiveOpen(page);
+            // On a phone document commands live in More tools; the app menu keeps app-level items.
+            await page.getByRole('button', { name: 'More tools', exact: true }).tap();
+            await page.getByRole('menuitem', { name: 'Print', exact: true }).tap();
             const dialog = page.getByRole('dialog', { name: 'Print', exact: true });
             await dialog.waitFor();
             const box = await dialog.boundingBox();

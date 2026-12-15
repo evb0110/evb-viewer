@@ -84,22 +84,27 @@ describe('browser OCR progress', () => {
             await settleActiveOpen(page);
             await page.getByRole('button', { name: toolbar.moreTools, exact: true }).click();
             await page.getByRole('menuitem', { name: ocr.button, exact: true }).click();
-            const dialog = page.getByRole('dialog', { name: ocr.runTitle });
-            await dialog.getByRole('checkbox').first().waitFor();
+            const dialog = page.getByRole('dialog').last();
+            // On a phone OCR summarizes the languages and opens them as their own page.
+            const languages = dialog.getByRole('button', { name: new RegExp(ocr.languages) });
+            await languages.waitFor();
             await page.evaluate(async () => {
                 await document.fonts.ready;
             });
             const option = dialog.getByText(ocr.customRange, { exact: true });
             const lines = await option.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
             expect.soft(Math.round(lines)).toBeLessThanOrEqual(2);
+            await languages.click();
             const name = ocr.languagePicker.searchPlaceholder;
             const input = dialog.getByRole('textbox', { name, exact: true });
             await input.click();
             expect(await input.getAttribute('placeholder')).toBeTruthy();
             expect.soft(await page.evaluate(inspectLayout)).not.toContainEqual(expect.stringContaining(name));
             expect(await dialog.getByRole('group', { name: ocr.languageModelState.missing, exact: true }).isVisible()).toBe(true);
-            await dialog.getByRole('button', { name: common.close, exact: true }).click();
-            await dialog.waitFor({ state: 'hidden' });
+            await dialog.getByRole('button', { name: common.back, exact: true }).click();
+            await languages.waitFor();
+            await page.getByRole('dialog', { name: ocr.runTitle }).getByRole('button', { name: common.close, exact: true }).click();
+            await page.getByRole('dialog', { name: ocr.runTitle }).waitFor({ state: 'hidden' });
         } finally {
             await page.context().close();
         }
