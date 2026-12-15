@@ -35,11 +35,15 @@ const { isCompactViewport } = useCompactViewport();
 </script>
 
 <style lang="scss" scoped>
+/* Columns are as wide as a dozen characters of the labels' own text, and ch grows
+   with Android's text zoom while rem does not, so enlarged text gets fewer, wider
+   columns instead of names split syllable by syllable. */
 .compact-tool-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
-    gap: var(--app-compact-modebar-gap);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(5.5rem, 12ch)), 1fr));
+    gap: var(--app-compact-modebar-gap) var(--app-space-3xl);
     padding-block-end: env(safe-area-inset-bottom, 0);
+    font-size: var(--app-text-size-caption);
 }
 
 .compact-tool-grid button {
@@ -53,7 +57,7 @@ const { isCompactViewport } = useCompactViewport();
     padding-block: var(--app-space-sm);
     border-radius: var(--app-radius-sm);
     font-size: var(--app-text-size-caption);
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     hyphens: auto;
 }
 

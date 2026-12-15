@@ -24,17 +24,22 @@ it('equalizes mixed-width pages from the compact View menu and shares the deskto
                 );
         await expect.poll(ratio).toBeCloseTo(2, 1);
 
-        const moreTools = page.getByRole('button', { name: 'More tools' });
+        // A phone keeps view commands one level down in More tools, under View.
+        const openView = async () => {
+            await page.getByRole('button', { name: 'More tools' }).tap();
+            await page.getByRole('menuitem', { name: 'View', exact: true }).tap();
+            await page.getByRole('dialog', { name: 'View', exact: true }).waitFor();
+        };
         const toggle = page.getByRole('menuitem', { name: 'Equalize page widths', exact: true });
-        await moreTools.tap();
+        await openView();
         await toggle.tap({ timeout: 5_000 });
         await expect.poll(ratio).toBeCloseTo(1, 2);
-        await moreTools.tap();
+        await openView();
         await toggle.locator('.overflow-menu-check').waitFor();
         await toggle.tap();
         await expect.poll(ratio).toBeCloseTo(2, 1);
 
-        await moreTools.tap();
+        await openView();
         await toggle.tap();
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.locator('.zoom-controls-display').click();

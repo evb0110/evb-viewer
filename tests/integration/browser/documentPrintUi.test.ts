@@ -27,6 +27,7 @@ describe('browser document lifecycle UI', () => {
             await settleActiveOpen(page);
             // On a phone document commands live in More tools; the app menu keeps app-level items.
             await page.getByRole('button', { name: 'More tools', exact: true }).tap();
+            await page.getByRole('menuitem', { name: 'File', exact: true }).tap();
             await page.getByRole('menuitem', { name: 'Print', exact: true }).tap();
             const dialog = page.getByRole('dialog', { name: 'Print', exact: true });
             await dialog.waitFor();

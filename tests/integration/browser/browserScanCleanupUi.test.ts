@@ -723,7 +723,10 @@ describe('browser Scan Cleanup workspace', () => {
                 const [badgeBox, iconBox] = await Promise.all([badge.boundingBox(), page.locator('.app-menu-trigger-icon').boundingBox()]);
                 expect(badgeBox).not.toBeNull();
                 expect(iconBox).not.toBeNull();
-                expect(iconBox!.x + iconBox!.width).toBeLessThanOrEqual(badgeBox!.x);
+                // Material's badge sits on the icon's top end corner, inside the 48px target.
+                expect(badgeBox!.x + badgeBox!.width).toBeGreaterThanOrEqual(iconBox!.x + iconBox!.width);
+                expect(badgeBox!.y).toBeLessThanOrEqual(iconBox!.y);
+                expect(badgeBox!.x).toBeGreaterThan(iconBox!.x);
                 await page.getByRole('button', { name: 'More tools' }).tap();
                 await expect
                     .poll(() =>

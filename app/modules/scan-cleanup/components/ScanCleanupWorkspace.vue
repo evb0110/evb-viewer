@@ -1453,8 +1453,10 @@ whenever(isRunning, () => {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         align-items: stretch;
-        gap: var(--app-compact-modebar-gap);
+        gap: var(--app-space-3xl);
         min-block-size: var(--app-compact-modebar-height);
+        padding: var(--app-space-3xl) var(--app-compact-page-inset);
+        background: var(--app-toolbar-bg);
         border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
     }
 }

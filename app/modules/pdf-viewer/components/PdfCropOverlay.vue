@@ -74,7 +74,7 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 });
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .crop-overlay {
     position: absolute;
     inset: 0;
@@ -137,6 +137,13 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
     to {
         opacity: 1;
         transform: translateX(-50%) translateY(0);
+    }
+}
+
+/* On a phone the mode bar below the page carries the hint and Cancel. */
+.crop-hint {
+    @include app.compact-browser {
+        display: none;
     }
 }
 </style>

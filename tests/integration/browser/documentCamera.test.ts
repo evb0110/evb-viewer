@@ -57,7 +57,8 @@ it('keeps compact Start, Settings and the combine queue reachable with Back', as
         const page = await context.newPage();
         await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-        await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Settings', exact: true }).tap();
+        await page.getByRole('button', { name: 'Menu', exact: true }).tap();
+        await page.getByRole('menuitem', { name: 'Settings', exact: true }).tap();
         const settings = page.getByRole('heading', { name: 'Settings', level: 1, exact: true });
         await settings.waitFor();
         expect(await page.getByRole('main').count()).toBe(1);
@@ -72,7 +73,8 @@ it('keeps compact Start, Settings and the combine queue reachable with Back', as
         }
         expect(boxes[1]!.top).toBeGreaterThanOrEqual(boxes[0]!.bottom - 1);
         expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
-        await page.getByRole('button', { name: 'Combine Files', exact: true }).tap();
+        await page.getByRole('button', { name: 'Menu', exact: true }).tap();
+        await page.getByRole('menuitem', { name: /^Combine Files/u }).tap();
         const input = page.locator('[data-combine-drop-zone] input[type=file]');
         const canvas = createCanvas(20, 20);
         const image = canvas.toBuffer('image/png');
