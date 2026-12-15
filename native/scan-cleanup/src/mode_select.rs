@@ -270,8 +270,13 @@ pub(crate) fn should_veto_bilevel_fidelity(
     calibration: PageCalibration,
     median_line_height: usize,
     diagnostics: &OutputModeDiagnostics,
+    source_glyphs_bilevel: bool,
 ) -> bool {
-    if diagnostics.text_line_count == 0
+    // A source stencil has no tonal edge to protect. Its soft analysis edges
+    // and quantized stem widths only describe the downsampled preview, and
+    // a continuous-tone rendition would add bytes without adding detail.
+    if source_glyphs_bilevel
+        || diagnostics.text_line_count == 0
         || diagnostics.soft_edge_to_ink_ratio < MIN_SOFT_EDGE_TO_INK_RATIO
     {
         return false;
@@ -306,6 +311,7 @@ pub(crate) fn protect_bilevel_text_fidelity(
     mut recommendation: OutputModeRecommendation,
     calibration: PageCalibration,
     source_dpi: f64,
+    source_glyphs_bilevel: bool,
     median_line_height: usize,
     text_soft_edge_to_ink_ratio: Option<f64>,
 ) -> OutputModeRecommendation {
@@ -328,8 +334,12 @@ pub(crate) fn protect_bilevel_text_fidelity(
     recommendation.diagnostics.calibrated_source_stroke_width_px = source_stroke_width_px;
     recommendation.diagnostics.calibrated_source_x_height_px = source_x_height_px;
     recommendation.diagnostics.soft_edge_to_ink_ratio = soft_edge_to_ink_ratio;
-    let undersampled =
-        should_veto_bilevel_fidelity(calibration, median_line_height, &recommendation.diagnostics);
+    let undersampled = should_veto_bilevel_fidelity(
+        calibration,
+        median_line_height,
+        &recommendation.diagnostics,
+        source_glyphs_bilevel,
+    );
     let crisp_stencil =
         soft_edge_to_ink_ratio <= 0.35 && is_bimodal_stencil_page(&recommendation.diagnostics);
     let photographic_mixed = recommendation.mode == OutputMode::Mixed
@@ -1867,7 +1877,7 @@ mod tests {
         genuine_photo.diagnostics.bimodality = 0.45;
 
         let protected_photo =
-            protect_bilevel_text_fidelity(genuine_photo, calibration, 150.0, 8, Some(0.2));
+            protect_bilevel_text_fidelity(genuine_photo, calibration, 150.0, false, 8, Some(0.2));
         assert_eq!(protected_photo.mode, OutputMode::Mixed);
         assert!(protected_photo.diagnostics.bilevel_fidelity_veto);
 
@@ -1876,9 +1886,39 @@ mod tests {
         line_art.diagnostics.midtone_fraction = 0.12;
         line_art.diagnostics.bimodality = 0.80;
         let protected_line_art =
-            protect_bilevel_text_fidelity(line_art, calibration, 150.0, 8, Some(0.2));
+            protect_bilevel_text_fidelity(line_art, calibration, 150.0, false, 8, Some(0.2));
         assert_eq!(protected_line_art.mode, OutputMode::Mixed);
         assert!(!protected_line_art.diagnostics.bilevel_fidelity_veto);
+    }
+
+    #[test]
+    fn a_source_stencil_keeps_dense_text_bilevel_despite_soft_analysis_edges() {
+        // A 400 ppi JBIG2 book page measured on the 150 dpi analysis grid:
+        // a 2√2 px distance-transform stem calibrates to 5.88 source px and
+        // the downsampled stencil reads as soft. Only a gray scan should take
+        // the continuous-tone fallback.
+        let (gray, _) = text_page([255, 255, 255]);
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 2.0 * std::f64::consts::SQRT_2,
+            x_height_px: 10.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let mut dense_text = classify(&gray, None);
+        dense_text.mode = OutputMode::Bw;
+        dense_text.reason = OutputModeRecommendationReason::BimodalText;
+        dense_text.diagnostics.text_line_count = 40;
+
+        let gray_scan =
+            protect_bilevel_text_fidelity(dense_text, calibration, 400.0, false, 12, Some(0.65));
+        assert!(gray_scan.diagnostics.bilevel_fidelity_veto);
+        assert_eq!(gray_scan.mode, OutputMode::Grayscale);
+
+        let stencil =
+            protect_bilevel_text_fidelity(dense_text, calibration, 400.0, true, 12, Some(0.65));
+        assert!(!stencil.diagnostics.bilevel_fidelity_veto);
+        assert_eq!(stencil.mode, OutputMode::Bw);
     }
 
     fn synthetic_photo_value(x: usize, y: usize) -> u8 {
