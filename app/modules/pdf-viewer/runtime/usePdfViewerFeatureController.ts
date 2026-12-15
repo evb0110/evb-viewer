@@ -134,6 +134,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         stopDrag,
         isViewerPanDragModeActive,
         isSelectionMarkupToolActive,
+        isPlacementToolActive,
         isTextSelectionModeActive,
         selectionMarkupStyle,
     } = usePdfViewerSelectionToolState({
@@ -177,6 +178,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
             isDragging,
             isViewerPanDragModeActive,
             isSelectionMarkupToolActive,
+            isPlacementToolActive,
             isTextSelectionModeActive,
             fitMode,
             zoomMode,
