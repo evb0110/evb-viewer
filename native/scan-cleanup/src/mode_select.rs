@@ -256,10 +256,12 @@ fn picture_noise_floor(evidence: PreparedModeEvidence<'_>) -> f64 {
 // soft scan calibrates at 8 px and visibly loses glyph topology, while
 // 6 pt map labels on a 360 dpi plate calibrate at 12 px with crisp 4.8 px
 // strokes and binarize cleanly (their source stores them as bilevel).
-// Calibration uses each component's widest inscribed disk. A three-pixel
-// stem already measures 4 px, even when a soft crossbar is barely one
-// pixel thick. Use the lower edge of the well-sampled print range.
-const MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX: f64 = 4.8;
+const MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX: f64 = 4.0;
+// Calibration uses each component's widest inscribed disk. In body text
+// a three-pixel stem already measures 4 px next to a one-pixel crossbar.
+// Use the measured print floor there. Sparse titles retain the lower
+// floor so the stencil can still recover faint pencil marks.
+const MIN_DENSE_TEXT_STROKE_WIDTH_PX: f64 = 4.8;
 const MIN_BILEVEL_SOURCE_X_HEIGHT_PX: f64 = 10.0;
 const MIN_SOFT_EDGE_TO_INK_RATIO: f64 = 0.05;
 const UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR: f64 = 180.0;
@@ -276,8 +278,12 @@ pub(crate) fn should_veto_bilevel_fidelity(
         return false;
     }
     if calibration_valid {
-        source_stroke_width_px < MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
-            || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
+        let min_stroke = if text_line_count >= DENSE_TEXT_MIN_LINES {
+            MIN_DENSE_TEXT_STROKE_WIDTH_PX
+        } else {
+            MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
+        };
+        source_stroke_width_px < min_stroke || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
     } else {
         source_dpi < UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR
     }
