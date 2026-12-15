@@ -71,7 +71,7 @@ export type BackgroundFile = "png" | "ppm" | "pgm";
  * the working-resolution raster that receives the selected threshold.
  */
 
-export type BinarizationDiagnostics = { route: BinarizationMode, robustContrast: number, illuminationDeviation: number, edgeDensity: number, estimatedStrokeWidthPx: number, darkBorderCoverage: number, otsuAdaptiveAgreement: number, spreadPlan?: SpreadBinarizationPlanDiagnostics, };
+export type BinarizationDiagnostics = { route: BinarizationMode, robustContrast: number, illuminationDeviation: number, edgeDensity: number, estimatedStrokeWidthPx: number, darkBorderCoverage: number, otsuAdaptiveAgreement: number, spreadPlan?: SpreadBinarizationPlanDiagnostics, captureDetailApplied?: boolean, };
 
 export type BinarizationMode = "otsu" | "sauvola" | "wolf" | "auto";
 
@@ -190,7 +190,7 @@ facingPairGeometry?: boolean, manualSplit?: NormalizedSplit | null, automaticSpl
  * acquisition marks and the certified cut's leaf boundaries. A direct
  * request without it measures the same geometry from canonical pixels.
  */
-sourceCleanupGeometry?: SourceCleanupGeometry | null, margins?: MarginsMm | null, dewarp?: DewarpOptions | null, experimental: ExperimentalOptions, rotationDegrees: OrthogonalRotation, excluded: boolean, skipBlankPages: boolean, maxPixels: number, maxDimensionPx: number, };
+sourceCleanupGeometry?: SourceCleanupGeometry | null, margins?: MarginsMm | null, dewarp?: DewarpOptions | null, experimental: ExperimentalOptions, rotationDegrees: OrthogonalRotation, excluded: boolean, skipBlankPages: boolean, maxPixels: number, maxDimensionPx: number, explicitlyRequestedBw?: boolean, };
 
 /**
  * Structured counterpart of `CleanupMetadata::warnings` for every condition

@@ -220,6 +220,7 @@ const binarizationDiagnosticsSchema = v.looseObject({
     estimatedStrokeWidthPx: finite,
     darkBorderCoverage: finite,
     otsuAdaptiveAgreement: finite,
+    captureDetailApplied: v.optional(v.boolean()),
     spreadPlan: v.optional(spreadBinarizationPlanSchema),
 });
 const inkConsistencySchema = v.looseObject({

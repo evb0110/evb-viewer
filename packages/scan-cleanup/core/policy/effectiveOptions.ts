@@ -430,6 +430,9 @@ export function resolveEffectiveScanCleanupOptions({
         options.outputMode === 'auto' &&
         pageOverride.outputModeOverride === undefined &&
         resolvedOutputMode === 'color';
+    // The leaf mode alone cannot tell an explicit monochrome request from
+    // Auto resolving to B&W (e.g. a single-page export or detail tile).
+    const explicitlyRequestedBw = !lossless && (pageOverride.outputModeOverride ?? options.outputMode) === 'bw';
     const hasBinaryLayer = outputMode === 'auto' || outputMode === 'bw' || outputMode === 'mixed';
     const dewarpRequested = !lossless && experimental.autoDewarp;
     const despeckleLevel = !lossless && hasBinaryLayer ? resolveScanCleanupDespeckleLevel(options) : 'off';
@@ -457,6 +460,7 @@ export function resolveEffectiveScanCleanupOptions({
         despeckle: despeckleLevel !== 'off',
         despeckleLevel,
         outputMode,
+        ...(explicitlyRequestedBw ? { explicitlyRequestedBw: true } : {}),
         ...(preferSoftAlphaForeground === undefined ? {} : { preferSoftAlphaForeground }),
         ...(resolvedTextToneDiagnostics === undefined ? {} : { resolvedTextToneDiagnostics }),
         ocrMode: false,
