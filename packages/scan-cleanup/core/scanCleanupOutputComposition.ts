@@ -433,9 +433,9 @@ export type TScanCleanupCombinePage<TPlane> =
       };
 
 /**
- * The composition one rendered output becomes: the page size it occupies,
- * the layer topology and compression. The finished bilevel plane is embedded
- * as is; it is never binarized a second time.
+ * Page size and image placement are in PDF points. A placement fits the
+ * stored planes on the sheet without changing their individual pixel grids.
+ * The finished bilevel plane is embedded without a second threshold pass.
  */
 export function planScanCleanupCombinePage<TPlane>(
     output: IScanCleanupRenderedOutput<TPlane>,

@@ -90,9 +90,9 @@ export type CleanupMetadata = { version: number, sourcePageIndex: number, half: 
  */
 cropRect: PixelRect, contentDiagnostics?: ContentDiagnostics, appliedMargins: AppliedMargins, softMarginsPx: [number, number, number, number], uniformCanvas: boolean, canvasPolicy: MatchedCanvasPolicy, canvasOverflow: boolean, matchedCanvasTargetWidthPx: number | null, matchedCanvasTargetHeightPx: number | null, matchedCanvasTargetWidthPoints: number | null, matchedCanvasTargetHeightPoints: number | null, 
 /**
- * Size the intrinsic raster takes on the matched canvas. A final run has
- * already resampled its raster to it; a preview reports it so the renderer
- * presents the page at the document's scale without a second render.
+ * Display size on the matched canvas, in canvas pixels. Previews and
+ * PDF image placements can retain a different intrinsic sample grid.
+ * Use the raster dimensions to read the actual stored samples.
  */
 matchedCanvasContentWidthPx: number | null, matchedCanvasContentHeightPx: number | null, 
 /**
