@@ -1394,7 +1394,8 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
         border: var(--app-hairline-height) solid ButtonText;
     }
 
-    .app-radio [data-slot='indicator']::after {
+    .app-radio [data-slot='indicator']::after,
+    [role='switch'] [data-slot='thumb'] {
         forced-color-adjust: preserve-parent-color;
         background-color: currentColor;
     }
