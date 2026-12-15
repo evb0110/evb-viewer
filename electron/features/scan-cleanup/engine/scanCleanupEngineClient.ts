@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveEngineHostRetention } from '@contracts/hostResourceProfile';
 import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
 import { SCAN_CLEANUP_IPC_PREFIX } from '@evb/scan-cleanup/core/scratchCleanup';
@@ -18,7 +19,7 @@ import {
     type JobBroker,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import { onHostMemoryPressureChange } from '@electron/resources/hostMemoryPressureMonitor';
+import { getConfiguredHostTotalRamBytes, onHostMemoryPressureChange } from '@electron/resources/hostMemoryPressureMonitor';
 import { readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
 import { abortErrorFromSignal, isAbortError, raceWithAbortSignal } from '@electron/utils/abort';
 import { getAppTempDir, getAppTempDirPath } from '@electron/utils/appTempDir';
@@ -26,7 +27,9 @@ import { createLogger } from '@electron/utils/createLogger';
 import {
     getDesktopEngineFamilyIdleSnapshot,
     holdDesktopEngineFamilyKeepalive,
+    notifyDesktopEngineFamilyLaneIdle,
     openDesktopEngineLane,
+    registerDesktopEngineFamilyIdleLanePolicy,
     type IDesktopEngineHostControllerIdleSnapshot,
     type IDesktopEngineLane,
     type IOpenDesktopEngineLaneOptions,
@@ -257,14 +260,18 @@ let nextLaneId = 1;
 let shutdownGeneration = 0;
 let totalWorkersSpawned = 0;
 let totalWorkersRecycled = 0;
-const SCAN_CLEANUP_WARM_POOL_IDLE_TTL_MS = 30_000;
 const allLiveGroups = new Set<IManagedEngineGroup>();
 const warmPoolGroups = new Set<IManagedEngineGroup>();
 const warmPoolSessionDepthByBroker = new Map<JobBroker, number>();
 const leaseStates = new WeakMap<IJobBrokerLease, ILeaseState>();
 const brokerMemoryReclaimers = new Map<JobBroker, () => void>();
 let unregisterHostMemoryPressureListener: (() => void) | null = null;
+let unregisterFamilyIdleLanePolicy: (() => void) | null = null;
 let activeSpillRoot: ISpillRootState | null = null;
+
+export function resolveScanCleanupWarmPoolIdleTtlMs(totalRamBytes = getConfiguredHostTotalRamBytes()): number {
+    return resolveEngineHostRetention(totalRamBytes).warmPoolIdleTtlMs;
+}
 let laneOpenerOverride: TScanCleanupEngineLaneOpener | null = null;
 let threadsTestOptionsOverride: IScanCleanupEngineThreadsTestOptions | null = null;
 let systemMemoryInfoReaderOverride: (() => ISystemMemoryInfo | null) | null = null;
@@ -349,8 +356,44 @@ function ensureHostMemoryPressureListener(): void {
     });
 }
 
+function ensureFamilyIdleLanePolicy(): void {
+    if (unregisterFamilyIdleLanePolicy !== null) {
+        return;
+    }
+    unregisterFamilyIdleLanePolicy = registerDesktopEngineFamilyIdleLanePolicy('scan-cleanup', {
+        hasProtectedLanes: () => {
+            if (warmPoolSessionDepthByBroker.size > 0) {
+                return true;
+            }
+            for (const group of allLiveGroups) {
+                if (group.busy || !group.inWarmPool) {
+                    return true;
+                }
+            }
+            return false;
+        },
+        hasReclaimableIdleLanes: () => {
+            for (const group of warmPoolGroups) {
+                if (!group.busy && !group.ending && (warmPoolSessionDepthByBroker.get(group.broker) ?? 0) === 0) {
+                    return true;
+                }
+            }
+            return false;
+        },
+        reclaimIdleLanes: () => {
+            for (const group of [...warmPoolGroups]) {
+                if (group.busy || group.ending || (warmPoolSessionDepthByBroker.get(group.broker) ?? 0) > 0) {
+                    continue;
+                }
+                retireWarmPoolGroup(group);
+            }
+        },
+    });
+}
+
 function parkGroupInWarmPool(group: IManagedEngineGroup): void {
     ensureHostMemoryPressureListener();
+    ensureFamilyIdleLanePolicy();
     group.leaseState.groups.delete(group);
     group.busy = false;
     if (group.ending || group.faulted || group.exited || group.lane.exited || group.retireForMemoryPressure) {
@@ -375,9 +418,10 @@ function parkGroupInWarmPool(group: IManagedEngineGroup): void {
     clearGroupIdleTimer(group);
     const timer = setTimeout(() => {
         retireWarmPoolGroup(group);
-    }, SCAN_CLEANUP_WARM_POOL_IDLE_TTL_MS);
+    }, resolveScanCleanupWarmPoolIdleTtlMs());
     timer.unref?.();
     group.idleTimer = timer;
+    notifyDesktopEngineFamilyLaneIdle('scan-cleanup');
 }
 
 function retireIdleManagedGroup(group: IManagedEngineGroup): void {
@@ -2592,6 +2636,8 @@ export async function shutdownScanCleanupEngineClient(): Promise<void> {
     shutdownGeneration += 1;
     unregisterHostMemoryPressureListener?.();
     unregisterHostMemoryPressureListener = null;
+    unregisterFamilyIdleLanePolicy?.();
+    unregisterFamilyIdleLanePolicy = null;
     warmPoolSessionDepthByBroker.clear();
     for (const unregister of brokerMemoryReclaimers.values()) {
         unregister();

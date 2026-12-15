@@ -43,8 +43,10 @@ const GIB = 1024 ** 3;
 
 export const HOST_MEMORY_VERY_LOW_2G_MAX_GIB = 2;
 export const HOST_MEMORY_VERY_LOW_4G_MAX_GIB = 4;
+export const HOST_MEMORY_COMPACT_8G_MAX_GIB = 8;
 export const HOST_MEMORY_VERY_LOW_2G_MAX_BYTES = HOST_MEMORY_VERY_LOW_2G_MAX_GIB * GIB;
 export const HOST_MEMORY_VERY_LOW_4G_MAX_BYTES = HOST_MEMORY_VERY_LOW_4G_MAX_GIB * GIB;
+export const HOST_MEMORY_COMPACT_8G_MAX_BYTES = HOST_MEMORY_COMPACT_8G_MAX_GIB * GIB;
 
 export const HOST_RASTER_POOL_RAM_FRACTION = 0.06;
 export const HOST_RASTER_POOL_MIN_BYTES = 128 * MIB;
@@ -170,8 +172,65 @@ export function createMemoryPressureHysteresis(options: IMemoryPressureHysteresi
 
 export const HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_2G_MS = 5_000;
 export const HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_4G_MS = 10_000;
+export const HOST_EMPTY_ENGINE_HOST_KEEPALIVE_COMPACT_8G_MS = 10_000;
+export const HOST_EMPTY_ENGINE_HOST_KEEPALIVE_STANDARD_MS = 30_000;
 export const HOST_IDLE_STATEFUL_LANE_TTL_VERY_LOW_2G_MS = 10_000;
 export const HOST_IDLE_STATEFUL_LANE_TTL_VERY_LOW_4G_MS = 20_000;
+
+export type TEngineHostRetentionBand = 'very-low-2g' | 'very-low-4g' | 'compact-8g' | 'standard';
+
+export interface IEngineHostRetentionPolicy {
+    readonly emptyKeepaliveMs: number;
+    readonly maxIdleFamilies: number | null;
+    readonly warmPoolIdleTtlMs: number;
+}
+
+const ENGINE_HOST_RETENTION_BY_BAND = {
+    'very-low-2g': {
+        emptyKeepaliveMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_2G_MS,
+        maxIdleFamilies: 1,
+        warmPoolIdleTtlMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_2G_MS,
+    },
+    'very-low-4g': {
+        emptyKeepaliveMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_4G_MS,
+        maxIdleFamilies: 1,
+        warmPoolIdleTtlMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_VERY_LOW_4G_MS,
+    },
+    'compact-8g': {
+        emptyKeepaliveMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_COMPACT_8G_MS,
+        maxIdleFamilies: 2,
+        warmPoolIdleTtlMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_COMPACT_8G_MS,
+    },
+    standard: {
+        emptyKeepaliveMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_STANDARD_MS,
+        maxIdleFamilies: null,
+        warmPoolIdleTtlMs: HOST_EMPTY_ENGINE_HOST_KEEPALIVE_STANDARD_MS,
+    },
+} as const satisfies Record<TEngineHostRetentionBand, IEngineHostRetentionPolicy>;
+
+/**
+ * Classifies OS-visible physical RAM into utility-process retention bands
+ * without widening `isConstrainedHostMemory` (`<= 4 GiB`).
+ */
+export function resolveEngineHostRetentionBand(totalRamBytes: number): TEngineHostRetentionBand {
+    if (typeof totalRamBytes !== 'number' || !Number.isFinite(totalRamBytes) || totalRamBytes <= 0) {
+        return 'standard';
+    }
+    if (totalRamBytes <= HOST_MEMORY_VERY_LOW_2G_MAX_BYTES) {
+        return 'very-low-2g';
+    }
+    if (totalRamBytes <= HOST_MEMORY_VERY_LOW_4G_MAX_BYTES) {
+        return 'very-low-4g';
+    }
+    if (totalRamBytes <= HOST_MEMORY_COMPACT_8G_MAX_BYTES) {
+        return 'compact-8g';
+    }
+    return 'standard';
+}
+
+export function resolveEngineHostRetention(totalRamBytes: number): IEngineHostRetentionPolicy {
+    return ENGINE_HOST_RETENTION_BY_BAND[resolveEngineHostRetentionBand(totalRamBytes)];
+}
 
 /**
  * Classifies positive OS-visible physical RAM into constrained bands while

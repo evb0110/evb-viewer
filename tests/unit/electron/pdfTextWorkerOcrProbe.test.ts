@@ -79,7 +79,7 @@ function createNodeWorkerLaneAdapter(workerPath: string, workerData: Record<stri
     });
     const lane: IDesktopEngineLane = Object.assign(emitter, {
         id: 1,
-        family: 'search' as const,
+        family: 'page-ops' as const,
         kind: 'pdf-text' as const,
         ready: readyDeferred.promise,
         get failure() {
@@ -348,7 +348,7 @@ parentPort.postMessage({
             };
             const lane: IDesktopEngineLane = Object.assign(emitter, {
                 id: 1,
-                family: 'search' as const,
+                family: 'page-ops' as const,
                 kind: 'pdf-text' as const,
                 ready: Promise.resolve({}),
                 failure: undefined,
@@ -467,7 +467,7 @@ parentPort.postMessage({
             batchCalls.push([...wd.pageNumbers]);
             const lane: IDesktopEngineLane = Object.assign(emitter, {
                 id: 1,
-                family: 'search' as const,
+                family: 'page-ops' as const,
                 kind: 'pdf-text' as const,
                 ready: Promise.resolve({}),
                 failure: undefined,

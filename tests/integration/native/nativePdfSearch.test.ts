@@ -182,7 +182,7 @@ function createBundledWorkerLane(start: IDesktopEngineLaneStartDescriptor): IDes
 
     return Object.assign(emitter, {
         id: 1,
-        family: 'search' as const,
+        family: start.kind === 'pdf-search' ? ('search' as const) : ('page-ops' as const),
         kind: start.kind,
         ready: readyDeferred.promise,
         get failure() {
