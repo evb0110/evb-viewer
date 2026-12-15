@@ -1,3 +1,5 @@
+import * as v from 'valibot';
+import { RELEASE_CHANNELS, isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
 import { createApkChecksumLoader } from '../../utils/apkChecksums';
 import { isIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
 import {
@@ -8,10 +10,12 @@ import {
     detectArchitecture,
     detectPlatform,
     getAssetExtension,
+    isEligibleChannelRelease,
     isInstallerAsset,
     normalizeInstallers,
     normalizeCanaryPercent,
     parseReleaseTagList,
+    selectNightlyRelease,
     selectReleaseForRollout,
     type ILatestReleaseResponse,
     type IReleaseInstaller,
@@ -31,7 +35,12 @@ type TDatedReleaseAsset = IGithubReleaseAsset & { updated_at: TIsoTimestamp };
 
 const RELEASE_COHORT_COOKIE = 'evb_release_cohort';
 const RELEASE_COHORT_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
-const releaseCatalogLoader = createReleaseCatalogLoader<TPublishedGithubRelease[]>();
+const channelQuery = v.optional(v.picklist(RELEASE_CHANNELS), 'stable');
+const releaseCatalogLoaders = {
+    stable: createReleaseCatalogLoader<TPublishedGithubRelease[]>(),
+    nightly: createReleaseCatalogLoader<TPublishedGithubRelease[]>(),
+};
+const CATALOG_PAGE_SIZE = 100;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
 const MIRROR_PROBE_TIMEOUT_MS = 1_200;
 // Mirror objects are immutable for as long as the tag stays in the retained
@@ -207,6 +216,12 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const config = useRuntimeConfig(event);
     setHeader(event, 'cache-control', 'private, no-store, max-age=0');
 
+    const parsed = v.safeParse(channelQuery, getQuery(event).channel);
+    if (!parsed.success) {
+        throw createError({ statusCode: 400, statusMessage: 'Expected a single stable or nightly release channel' });
+    }
+    const channel = parsed.output;
+
     const githubApiBase = parseHttpsUrl(String(config.githubApiBase || 'https://api.github.com'));
     if (!githubApiBase) {
         throw createError({
@@ -217,10 +232,17 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const githubOwner = String(config.githubOwner || 'evb0110');
     const githubRepo = String(config.githubRepo || 'evb-viewer');
     const githubToken = String(config.githubToken || '');
-    const releaseMirrorBaseUrl = parseHttpsUrl(String(config.releaseMirrorBaseUrl)) ?? '';
+    const releaseMirrorBaseUrl =
+        parseHttpsUrl(String(channel === 'nightly' ? config.releaseNightlyMirrorBaseUrl : config.releaseMirrorBaseUrl)) ?? '';
     const stableTags = parseReleaseTagList(String(config.releaseStableTags || ''));
     const canaryTag = String(config.releaseCanaryTag || '').trim() || null;
-    const configuredTags = Array.from(new Set([...stableTags, ...(canaryTag ? [canaryTag] : [])]));
+    const withdrawnTags = new Set(parseReleaseTagList(String(config.releaseWithdrawnTags || '')));
+    const configuredTags =
+        channel === 'nightly'
+            ? []
+            : Array.from(new Set([...stableTags, ...(canaryTag ? [canaryTag] : [])])).filter((tag) =>
+                  isReleaseTagForChannel(tag, 'stable'),
+              );
 
     const headers: Record<string, string> = {
         accept: 'application/vnd.github+json',
@@ -236,12 +258,23 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     async function fetchReleaseCatalog(signal: AbortSignal): Promise<TPublishedGithubRelease[]> {
         // ofetch ignores `timeout` when `signal` is supplied, so compose the
         // per-attempt deadline into `signal` directly via AbortSignal.any.
-        const releases = await $fetch<IGithubRelease[]>(`${githubRepositoryApiUrl}/releases`, {
-            headers,
-            query: { per_page: 100 },
-            retry: 0,
-            signal: AbortSignal.any([signal, AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS)]),
-        });
+        const page = (number: number) =>
+            $fetch<IGithubRelease[]>(`${githubRepositoryApiUrl}/releases`, {
+                headers,
+                query: { per_page: CATALOG_PAGE_SIZE, page: number },
+                retry: 0,
+                signal: AbortSignal.any([signal, AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS)]),
+            });
+        let releases = await page(1);
+        // Retention normally keeps both channels on page one. Don't strand
+        // Stable if a paused pruner fills that page with nightly releases.
+        if (
+            releases.length === CATALOG_PAGE_SIZE &&
+            (channel === 'nightly' || stableTags.length === 0) &&
+            !releases.some((release) => isPublishedGithubRelease(release) && isEligibleChannelRelease(release, channel, withdrawnTags))
+        ) {
+            releases = [...releases, ...(await page(2))];
+        }
         const exactReleases = await Promise.all(
             getMissingConfiguredReleaseTags(releases, configuredTags).map(async (tag) => {
                 try {
@@ -266,8 +299,8 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         stale: boolean;
     };
     try {
-        const cacheKey = JSON.stringify([githubApiBase, githubOwner, githubRepo, configuredTags]);
-        catalogResult = await releaseCatalogLoader({
+        const cacheKey = JSON.stringify([githubApiBase, githubOwner, githubRepo, configuredTags, [...withdrawnTags]]);
+        catalogResult = await releaseCatalogLoaders[channel]({
             cacheKey,
             fetchCatalog: async () => {
                 return fetchReleaseDataWithRetry({
@@ -290,21 +323,28 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         });
     }
 
-    const release = selectReleaseForRollout(
-        catalogResult.catalog,
-        {
-            canaryPercent: normalizeCanaryPercent(String(config.releaseCanaryPercent || '0')),
-            canaryTag,
-            stableTags,
-            withdrawnTags: new Set(parseReleaseTagList(String(config.releaseWithdrawnTags || ''))),
-        },
-        getReleaseCohortKey(event),
-    );
+    const release =
+        channel === 'nightly'
+            ? selectNightlyRelease(catalogResult.catalog, withdrawnTags)
+            : selectReleaseForRollout(
+                  catalogResult.catalog,
+                  {
+                      canaryPercent: normalizeCanaryPercent(String(config.releaseCanaryPercent || '0')),
+                      canaryTag,
+                      stableTags,
+                      withdrawnTags,
+                  },
+                  getReleaseCohortKey(event),
+              );
     if (!release) {
         throw createError({
             statusCode: 503,
             statusMessage:
-                stableTags.length > 0 ? 'No configured stable release is currently available' : 'No public release is currently available',
+                channel === 'nightly'
+                    ? 'No nightly release is currently available'
+                    : stableTags.length > 0
+                      ? 'No configured stable release is currently available'
+                      : 'No public release is currently available',
         });
     }
     const installers = await toInstallers(release, releaseMirrorBaseUrl);

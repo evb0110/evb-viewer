@@ -1,8 +1,7 @@
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The endpoint reads nothing off the event beyond the cookie helpers these
-// tests stub, so one stand-in serves every invocation.
+// H3 query and cookie helpers are stubbed for this in-process endpoint fixture.
 const eventStub = {} as never;
 
 const release = {
@@ -30,14 +29,126 @@ const release = {
     ],
 };
 
+async function channelHandler(config: Record<string, string> = {}) {
+    vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
+    vi.stubGlobal('useRuntimeConfig', () => ({
+        releaseMirrorBaseUrl: 'https://mirror.example.test/releases',
+        releaseNightlyMirrorBaseUrl: 'https://mirror.example.test/nightly/releases',
+        ...config,
+    }));
+    vi.stubGlobal('setHeader', vi.fn());
+    vi.stubGlobal('createError', (details: { statusCode: number; statusMessage: string }) =>
+        Object.assign(new Error(details.statusMessage), details),
+    );
+    const { default: handler } = await import(resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts'));
+    return handler;
+}
+
 describe('latest release endpoint policy', () => {
     beforeEach(() => {
         vi.resetModules();
+        vi.stubGlobal('getQuery', () => ({}));
     });
 
     afterEach(() => {
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
+    });
+
+    it.each(['preview', 'Nightly', '', ['stable', 'nightly'], ['nightly', 'nightly']].map((channel) => ({ channel })))(
+        'rejects unsupported or repeated channel values before reading GitHub (%j)',
+        async ({ channel }) => {
+            const fetchGithub = vi.fn();
+            vi.stubGlobal('getQuery', () => ({ channel }));
+            vi.stubGlobal('$fetch', fetchGithub);
+            const handler = await channelHandler();
+            await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 400 });
+            expect(fetchGithub).not.toHaveBeenCalled();
+        },
+    );
+
+    it('selects by channel without mixing cached catalogs, cohort cookies or mirrors', async () => {
+        const newest = 'v2.0.1-nightly.20261215.11';
+        const withdrawn = 'v2.0.1-nightly.20261215.12';
+        const nightly = (tag_name: string) => ({
+            ...release,
+            tag_name,
+            prerelease: true,
+            assets: release.assets.map((asset) => ({
+                ...asset,
+                name: asset.name.replace('2.0.0', tag_name.slice(1)),
+                browser_download_url: asset.browser_download_url.replaceAll('2.0.0', tag_name.slice(1)),
+            })),
+        });
+        const setCookie = vi.fn();
+        const probe = vi.fn(async () => ({ ok: true }));
+        let channel: string | undefined;
+        vi.stubGlobal('getQuery', () => ({ channel }));
+        vi.stubGlobal('setCookie', setCookie);
+        vi.stubGlobal('getCookie', vi.fn());
+        vi.stubGlobal('fetch', probe);
+        vi.stubGlobal(
+            '$fetch',
+            vi.fn(async () => [
+                nightly('v2.0.1-nightly.20261215.2'),
+                release,
+                nightly(withdrawn),
+                nightly(newest),
+                nightly('v2.0.2-nightly.20260229.1'),
+                { ...nightly('v2.0.3-nightly.20261215.1'), draft: true },
+                { ...nightly('v2.0.3-nightly.20261215.2'), published_at: null },
+            ]),
+        );
+        const handler = await channelHandler({
+            releaseCanaryPercent: '100',
+            releaseCanaryTag: newest,
+            releaseStableTags: release.tag_name,
+            releaseWithdrawnTags: withdrawn,
+        });
+        channel = 'nightly';
+        const response = await handler(eventStub);
+        expect(response.release.tag).toBe(newest);
+        expect(response.assets[0].mirrorDownloadUrl).toContain('https://mirror.example.test/nightly/releases/' + newest + '/');
+        expect(setCookie).not.toHaveBeenCalled();
+        channel = 'stable';
+        const stable = await handler(eventStub);
+        expect(stable.release.tag).toBe(release.tag_name);
+        expect(stable.assets[0].mirrorDownloadUrl).toContain('https://mirror.example.test/releases/v2.0.0/');
+        expect(setCookie).toHaveBeenCalledTimes(2);
+        channel = undefined;
+        expect((await handler(eventStub)).release.tag).toBe(release.tag_name);
+        channel = 'nightly';
+        expect((await handler(eventStub)).release.tag).toBe(newest);
+    });
+
+    it('reports unavailable instead of sending a stable release to a nightly client', async () => {
+        vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+        vi.stubGlobal(
+            '$fetch',
+            vi.fn(async () => [release]),
+        );
+        const handler = await channelHandler();
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+    });
+
+    it('preserves the default stable endpoint if the first catalog page is filled by prereleases', async () => {
+        const prereleases = Array.from({ length: 100 }, (_, i) => ({
+            ...release,
+            prerelease: true,
+            tag_name: 'v2.0.' + (i + 1) + '-nightly.20261215.1',
+        }));
+        const fetchGithub = vi.fn().mockResolvedValueOnce(prereleases).mockResolvedValueOnce([release]);
+        vi.stubGlobal('$fetch', fetchGithub);
+        vi.stubGlobal('setCookie', vi.fn());
+        vi.stubGlobal('getCookie', vi.fn());
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({ ok: false })),
+        );
+        const handler = await channelHandler();
+        expect((await handler(eventStub)).release.tag).toBe(release.tag_name);
+        expect(fetchGithub).toHaveBeenCalledTimes(2);
+        expect(fetchGithub.mock.calls[1]?.[1].query).toMatchObject({ page: 2, per_page: 100 });
     });
 
     it('sets a private response and an opaque cohort cookie without freezing a device recommendation', async () => {
