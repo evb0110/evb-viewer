@@ -230,7 +230,7 @@ function fileActions(file: IManagedPdf): DropdownMenuItem[][] {
             },
             {
                 label: t('localPdf.shareSaved'),
-                icon: 'i-ph-export',
+                icon: 'i-ph-share-network',
                 onSelect: () => void run('localPdf.shareFailed', () => documents.sharePdf(file.ref)),
             },
         ],

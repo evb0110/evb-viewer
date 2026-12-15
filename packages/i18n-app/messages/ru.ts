@@ -27,6 +27,8 @@ export default {
         more: 'Действия с «{name}»',
         exportSaved: 'Экспортировать сохранённую копию',
         shareSaved: 'Поделиться сохранённой копией',
+        shareCurrent: 'Поделиться PDF',
+        preparingShare: 'Готовим PDF…',
         delete: 'Удалить',
         deleteTitle: 'Удалить из EVB?',
         deleteDescription: 'Локальная копия со всеми правками будет удалена безвозвратно. Оригинал и экспортированные копии не изменятся.',
@@ -36,6 +38,7 @@ export default {
         closeFirst: 'Перед удалением закройте этот PDF во всех вкладках.',
         exportFailed: 'Не удалось экспортировать сохранённую копию.',
         shareFailed: 'Не удалось поделиться сохранённой копией.',
+        shareCurrentFailed: 'Не удалось поделиться этим PDF-файлом.',
     },
     androidShell: {
         engineChannel: 'Обработка документов',

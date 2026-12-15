@@ -27,12 +27,15 @@ import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IFailureToastAction } from '@app/composables/useFailureToast';
 
 export type TSaveDotState = 'idle' | 'saving' | 'failed' | 'dirty' | 'clean';
+export type TSharePdfState = 'ready' | 'disabled' | 'sharing';
 
 export interface IWorkspaceToolbarSnapshot {
     documentTitle: string;
     fileSizeLabel: string;
     saveDotState: TSaveDotState;
     localPdfSaveKey?: 'localPdf.saveManaged' | 'localPdf.saveCopy' | 'localPdf.saveSearchable' | undefined;
+    /** Absent when the host or document doesn't support sharing a current PDF. */
+    sharePdfState?: TSharePdfState | undefined;
     saveDotAriaLabel: string;
     annotationTool: TAnnotationTool;
     compactSearchOpen: boolean;
@@ -307,6 +310,7 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     handleRepairSave: () => Promise<boolean>;
     handleOptimizePdfForInteraction: () => Promise<boolean>;
     handleSaveAs: () => Promise<boolean>;
+    handleSharePdf: () => Promise<void>;
     handlePrint: () => void | Promise<void>;
     handlePrintCurrentPage: () => void | Promise<void>;
     handleUndo: () => void;

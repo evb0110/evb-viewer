@@ -589,6 +589,8 @@ export default {
         more: 'Ações para {name}',
         exportSaved: 'Exportar cópia salva',
         shareSaved: 'Compartilhar cópia salva',
+        shareCurrent: 'Compartilhar PDF',
+        preparingShare: 'Preparando o PDF…',
         delete: 'Excluir',
         deleteTitle: 'Excluir do EVB?',
         deleteDescription:
@@ -599,6 +601,7 @@ export default {
         closeFirst: 'Feche este PDF em todas as abas antes de excluí-lo.',
         exportFailed: 'Não foi possível exportar a cópia salva.',
         shareFailed: 'Não foi possível compartilhar a cópia salva.',
+        shareCurrentFailed: 'Não foi possível compartilhar este PDF.',
     },
     androidShell: {
         engineChannel: 'Processamento de documentos',

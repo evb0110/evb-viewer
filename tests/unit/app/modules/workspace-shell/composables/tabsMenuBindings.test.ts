@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { delay } from 'es-toolkit/promise';
-import { computed, ref, shallowRef } from 'vue';
+import { computed, effectScope, ref, shallowRef } from 'vue';
+import { useBrowserMenuItems } from '@app/composables/useBrowserMenuItems';
 import { useAppShellDirectionalTabs } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
 import { cast } from '@tests/helpers/cast';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -132,6 +133,39 @@ describe('registerTabsMenuBindings', () => {
             await flushMicrotasks();
             expect(workspaceCommands[commandName], commandName).toHaveBeenCalledTimes(1);
         }
+    });
+
+    it('shares from the active workspace without saving, and disconnects the menu when the shell closes', () => {
+        const first = createWorkspaceExposeFixture();
+        const second = createWorkspaceExposeFixture();
+        const shellActive = ref(true);
+        const deps = createDeps({ isActive: shellActive, activeWorkspace: shallowRef<IWorkspaceExpose | null>(first) });
+        const cleanups = registerBindings(createRegistryMenuApi().api, deps);
+        const scope = effectScope();
+        registeredCleanups.push(() => scope.stop());
+        const close = vi.fn();
+        const { sharePdfItems } = scope.run(() => useBrowserMenuItems(close))!;
+        expect(sharePdfItems(undefined)).toEqual([]);
+        expect(sharePdfItems('disabled')[0]?.disabled).toBe(true);
+        expect(sharePdfItems('sharing')[0]).toMatchObject({ disabled: true, loading: true });
+        const [share] = sharePdfItems('ready');
+        expect(share?.disabled).toBe(false);
+        deps.activeWorkspace.value = second;
+        share?.onSelect();
+        expect(close).toHaveBeenCalledOnce();
+        expect(first.handleSharePdf).not.toHaveBeenCalled();
+        expect(second.handleSharePdf).toHaveBeenCalledOnce();
+        expect(second.handleSave).not.toHaveBeenCalled();
+        expect(second.handleSaveAs).not.toHaveBeenCalled();
+        shellActive.value = false;
+        share?.onSelect();
+        expect(second.handleSharePdf).toHaveBeenCalledOnce();
+        for (const cleanup of cleanups) {
+            cleanup();
+        }
+        shellActive.value = true;
+        share?.onSelect();
+        expect(second.handleSharePdf).toHaveBeenCalledOnce();
     });
 
     it('keeps the queue flowing after a failed document-open request', async () => {

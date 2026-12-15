@@ -585,6 +585,8 @@ export default {
         more: 'Actions pour {name}',
         exportSaved: 'Exporter la copie enregistrée',
         shareSaved: 'Partager la copie enregistrée',
+        shareCurrent: 'Partager le PDF',
+        preparingShare: 'Préparation du PDF…',
         delete: 'Supprimer',
         deleteTitle: 'Supprimer d’EVB ?',
         deleteDescription:
@@ -595,6 +597,7 @@ export default {
         closeFirst: 'Fermez ce PDF dans tous les onglets avant de le supprimer.',
         exportFailed: 'Impossible d’exporter la copie enregistrée.',
         shareFailed: 'Impossible de partager la copie enregistrée.',
+        shareCurrentFailed: 'Impossible de partager ce PDF.',
     },
     androidShell: {
         engineChannel: 'Traitement des documents',

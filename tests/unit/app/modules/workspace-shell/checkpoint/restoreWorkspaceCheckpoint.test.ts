@@ -169,7 +169,7 @@ describe('restoreWorkspaceCheckpoint', () => {
         });
     });
 
-    it('restores a dirty signed-and-repaired tab with its original path and requiresSaveAsOnFirstSave without setting isGenerated', async () => {
+    it.each([true, false, undefined])('preserves protection (%s) and Save As on a restored signed, repaired PDF', async (wasEncrypted) => {
         const tabs = ref<ITab[]>([]);
         const documentSessions = useWorkspaceDocumentSessions({
             activeTabId: ref(null),
@@ -202,6 +202,7 @@ describe('restoreWorkspaceCheckpoint', () => {
                     workingCopyRef: signedWorking,
                     isDirty: true,
                     requiresSaveAsOnFirstSave: true,
+                    ...(wasEncrypted === undefined ? {} : { wasEncrypted }),
                 },
             ],
         });
@@ -253,6 +254,7 @@ describe('restoreWorkspaceCheckpoint', () => {
                 originalPath: signedOriginal,
                 recoveryDirtyBaseline: true,
                 requiresSaveAsOnFirstSave: true,
+                ...(wasEncrypted === undefined ? {} : { wasEncrypted }),
             },
         ]);
         expect(openResults[0]).not.toHaveProperty('isGenerated');

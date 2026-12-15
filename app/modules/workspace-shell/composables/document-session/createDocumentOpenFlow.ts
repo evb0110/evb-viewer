@@ -355,7 +355,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         if (!job || !isCurrentOpenRequest(openRequestId) || state.workingCopyPath.value !== result.workingPath) {
             return settleStaleOpenResult(result, 'stale-pdf-load');
         }
-        state.wasEncrypted.value = result.wasEncrypted === true;
+        state.wasEncrypted.value = result.recoveryDirtyBaseline ? result.wasEncrypted : result.wasEncrypted === true;
         trackOpenedDocument(result, openMethod);
         if (!isCurrentOpenRequest(openRequestId) || state.workingCopyPath.value !== result.workingPath) {
             return settleStaleOpenResult(result, 'stale-pdf-track');
@@ -608,6 +608,10 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
 
         // A replacement can paint while history and old-copy cleanup still wait. Publish its identity with its
         // source, before either can yield; only the open's own commit, current as just checked, starts a new document.
+        if (!options?.preserveHistory) {
+            // A checkpoint in this interval must not inherit the previous file's protection.
+            state.wasEncrypted.value = undefined;
+        }
         state.commitFile(
             {
                 ...(options?.originalPath ? { originalPath: options.originalPath } : {}),

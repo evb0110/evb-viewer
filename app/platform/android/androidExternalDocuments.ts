@@ -160,20 +160,24 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         try {
             while (active && pending) {
                 pending = false;
-                const { files } = await evbShell.takeDocumentIntent({});
-                if (!files.length) {
-                    continue;
-                }
-                pending = true;
-                const refs = await importSources(files, 'intent');
-                if (active) {
-                    receive(refs);
-                } else {
-                    await Promise.all(refs.map((ref) => browserDocumentStore.remove(ref)));
+                // Android consumes one batch at a time. A failed grant or stream
+                // must not strand the next share, including wakes during import.
+                try {
+                    const { files } = await evbShell.takeDocumentIntent({});
+                    if (!files.length) {
+                        continue;
+                    }
+                    pending = true;
+                    const refs = await importSources(files, 'intent');
+                    if (active) {
+                        receive(refs);
+                    } else {
+                        await Promise.all(refs.map((ref) => browserDocumentStore.remove(ref)));
+                    }
+                } catch (error) {
+                    BrowserLogger.warn('documents', 'Android document import failed', { error });
                 }
             }
-        } catch (error) {
-            BrowserLogger.warn('documents', 'Android document import failed', { error });
         } finally {
             draining = false;
         }
@@ -267,6 +271,16 @@ export function installAndroidDocuments() {
             } catch (error) {
                 return { success: false, error: getErrorMessage(error) };
             }
+        },
+        sharePdf(name, blob, beforeHandoff, signal) {
+            // Only finishDocument opens the chooser. Refuse a stale snapshot even
+            // when the last frame has already been acknowledged by the shell.
+            async function* checkedChunks() {
+                yield* blobChunks(blob);
+                await beforeHandoff();
+            }
+            const fileName = /\.pdf$/iu.test(name) ? name : name + '.pdf';
+            return sendDocument('share', fileName, 'application/pdf', blob.size, checkedChunks(), signal);
         },
         async share(ref) {
             const blob = await browserDocumentStore.readableBlob(ref);

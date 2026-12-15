@@ -15,6 +15,7 @@ import {
     createBlockingCloseToastOptions,
     describeBlockingActivity,
     describeOptimizeActivity,
+    describeSharePdfActivity,
     hasBlockingExportActivity,
     hasRunningDocumentActivity,
     syncBlockingCloseToast,
@@ -487,7 +488,7 @@ describe('the Optimize activity', () => {
 describe('describeBlockingActivity and hasBlockingExportActivity', () => {
     const t = cast<TTranslateFn>((key: string, params?: unknown) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`));
 
-    function createSessionWithLease(activeKind: 'save' | 'page-operation' | 'history' | null) {
+    function createSessionWithLease(activeKind: 'save' | 'page-operation' | 'history' | 'share-pdf' | null) {
         return {
             operationLease: {
                 activeKind: computed(() => activeKind),
@@ -497,6 +498,19 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
             },
         };
     }
+
+    it('offers Cancel while preparing a PDF for sharing, including when close is waiting', () => {
+        const cancel = vi.fn();
+        const activity = describeSharePdfActivity(true, cancel, t)!;
+        expect(activity).toMatchObject({ label: 'localPdf.preparingShare', surface: 'chip' });
+        const blocking = describeBlockingActivity(createSessionWithLease('share-pdf'), [activity], t);
+        blocking?.cancel?.();
+        expect(cancel).toHaveBeenCalledOnce();
+        const handoff = describeSharePdfActivity(true, undefined, t)!;
+        expect(handoff).not.toHaveProperty('cancel');
+        expect(createBlockingCloseToastOptions(handoff, t)).not.toHaveProperty('actions');
+        expect(describeSharePdfActivity(false, cancel, t)).toBeNull();
+    });
 
     it('returns the first running activity and ignores settled Optimize rows', () => {
         const cancelExport = vi.fn();
@@ -558,6 +572,9 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
         });
         expect(describeBlockingActivity(createSessionWithLease('history'), [], t)).toEqual({
             label: 'activity.operationHistory',
+        });
+        expect(describeBlockingActivity(createSessionWithLease('share-pdf'), [], t)).toEqual({
+            label: 'localPdf.preparingShare',
         });
         expect(describeBlockingActivity(createSessionWithLease('page-operation'), undefined, t)).toEqual({
             label: 'pageOps.operationInProgress',

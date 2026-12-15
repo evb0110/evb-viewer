@@ -10,6 +10,7 @@ export interface IWorkspaceDocumentRefs {
     sourceRef: TDocumentRef | null;
     workingCopyRef: TDocumentRef | null;
     requiresSaveAsOnFirstSave: boolean;
+    wasEncrypted?: boolean | undefined;
 }
 export interface IWorkspaceDocumentRecoveryPort {
     /** The document references the window's checkpoint names. Reading them costs nothing the document is not already holding. */

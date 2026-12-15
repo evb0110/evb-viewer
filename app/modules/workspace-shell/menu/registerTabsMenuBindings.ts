@@ -227,6 +227,9 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
 
     const cleanups = [
         cleanupSelectAllKeyDown,
+        subscribeBrowserMenuEvent('onMenuSharePdf')(() => {
+            runMenuAction('share-pdf', () => deps.activeWorkspace.value?.handleSharePdf());
+        }),
         subscribeBrowserMenuEvent('onMenuSelectAll')(() => {
             if (deps.isActive.value) {
                 selectAll();

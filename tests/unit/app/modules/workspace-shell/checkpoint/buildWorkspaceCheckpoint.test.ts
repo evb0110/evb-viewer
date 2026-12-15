@@ -7,6 +7,7 @@ import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireEpochMs } from '@contracts/timestamps';
 import type { TTabId } from '@contracts/windowTabs';
 import { requireTabId } from '@contracts/windowTabs';
+import { decodeStoredWorkspaceCheckpoint, toStoredWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { buildWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
@@ -33,7 +34,7 @@ import { createWorkspaceExposeFixture, setTestDocumentDirty } from '@tests/unit/
 
 describe('buildWorkspaceCheckpoint', () => {
     // Two tabs viewing one PDF, side by side; only `mountedTabIds` have a workspace.
-    function checkpointSharedDocument(options: { dirty: boolean; mountedTabIds: string[] }) {
+    function checkpointSharedDocument(options: { dirty: boolean; mountedTabIds: string[]; wasEncrypted?: boolean | undefined }) {
         const workingCopyRef = requireDocumentRef('/managed/working.pdf');
         const originalPath = requireDocumentRef('/documents/shared.pdf');
         const session = createWorkspaceDocumentController({ tabId: 'tab-1' });
@@ -66,6 +67,7 @@ describe('buildWorkspaceCheckpoint', () => {
                         getWorkspaceDocumentRefs: () => ({
                             sourceRef: originalPath,
                             workingCopyRef,
+                            wasEncrypted: options.wasEncrypted,
                             requiresSaveAsOnFirstSave: false,
                         }),
                         getToolbarSnapshot: () => toolbar,
@@ -130,6 +132,12 @@ describe('buildWorkspaceCheckpoint', () => {
             ['tab-1', true, 2],
             ['tab-2', true, 5],
         ]);
+    });
+
+    it.each([true, false, undefined])('round-trips original encryption (%s) for both views, including an unmounted tab', (wasEncrypted) => {
+        const { checkpoint } = checkpointSharedDocument({ dirty: true, mountedTabIds: ['tab-2'], wasEncrypted });
+        const restored = decodeStoredWorkspaceCheckpoint(toStoredWorkspaceCheckpoint(checkpoint));
+        expect(restored?.tabs.map((tab) => tab.wasEncrypted)).toEqual([wasEncrypted, wasEncrypted]);
     });
 
     it('names the shared working copy for a linked tab whose view is not mounted', () => {

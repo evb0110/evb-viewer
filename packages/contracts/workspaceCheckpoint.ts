@@ -136,6 +136,9 @@ const checkpointTabSchema = v.object({
     // Set by a claim: the file a rolled-back save kept beside the PDF, named when the tab reopens its working copy.
     keptOriginalPath: v.optional(documentRefSchema),
     requiresSaveAsOnFirstSave: v.optional(v.boolean()),
+    // Working bytes may already be decrypted. Absent on old checkpoints and
+    // orphan directories, where the original's protection is unknown.
+    wasEncrypted: v.optional(v.boolean()),
     isDirty: v.boolean(),
     isDjvu: v.boolean(),
     currentPage: v.nullable(

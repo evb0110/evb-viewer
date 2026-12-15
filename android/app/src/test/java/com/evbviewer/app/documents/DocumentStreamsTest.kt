@@ -5,6 +5,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DocumentStreamsTest {
+    @Test fun pdfIntentOnlyFillsInMissingProviderMetadata() {
+        val pdf = "application/pdf"
+        val binary = "application/octet-stream"
+        assertEquals(pdf, sourceMime(null, pdf))
+        assertEquals(pdf, sourceMime(binary, pdf))
+        assertEquals(binary, sourceMime(null, null))
+        assertEquals("image/vnd.djvu", sourceMime("image/vnd.djvu", pdf))
+        assertEquals("image/png", sourceMime("image/png", pdf))
+    }
+
+    @Test fun pdfShareTitlesWithDotsBecomeOpenablePdfNames() {
+        val name = "Invoice 12.03.2026"
+        val pdf = "application/pdf"
+        val resolvedMime = sourceMime("application/octet-stream", pdf)
+        assertEquals("$name.pdf", sourceName(name, resolvedMime, fromIntent = true))
+        assertEquals("Invoice.pdf", sourceName("Invoice", pdf, fromIntent = true))
+        assertEquals("$name.PDF", sourceName("$name.PDF", pdf, fromIntent = true))
+        assertEquals(name, sourceName(name, pdf, fromIntent = false))
+        assertEquals("$name.djvu", sourceName("$name.djvu", "image/vnd.djvu", fromIntent = true))
+        assertEquals("文".repeat(165) + " 12.03.2026.pdf", sourceName("文".repeat(200) + " 12.03.2026", pdf, fromIntent = true))
+    }
+
+    @Test fun sharedFileNamesKeepTheirExtensionWithinTheUtf8CacheLimit() {
+        val exact = "Ա".repeat(125) + "1.pdf"
+        assertEquals(exact, cacheFileName(safeName(exact)))
+        assertEquals("文".repeat(83) + ".pdf", cacheFileName(safeName("文".repeat(175) + ".pdf")))
+        assertEquals("📄".repeat(62) + ".pdf", cacheFileName(safeName("📄".repeat(120) + ".pdf")))
+        val title = "a".repeat(175) + ".pdf"
+        assertEquals(title, safeName("📄$title"))
+        assertEquals(".._A_B.pdf", cacheFileName(safeName("../A\\B.pdf")))
+    }
+
     @Test fun singleRangeOnly() {
         assertEquals(2L..4L, parseRange("bytes=2-7", 5))
         assertEquals(2L..4L, parseRange("bytes=2-", 5))

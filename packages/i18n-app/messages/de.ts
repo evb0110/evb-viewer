@@ -595,6 +595,8 @@ export default {
         more: 'Aktionen für {name}',
         exportSaved: 'Gespeicherte Kopie exportieren',
         shareSaved: 'Gespeicherte Kopie teilen',
+        shareCurrent: 'PDF teilen',
+        preparingShare: 'PDF wird vorbereitet…',
         delete: 'Löschen',
         deleteTitle: 'Aus EVB löschen?',
         deleteDescription:
@@ -605,6 +607,7 @@ export default {
         closeFirst: 'Schließen Sie dieses PDF vor dem Löschen in allen Tabs.',
         exportFailed: 'Die gespeicherte Kopie konnte nicht exportiert werden.',
         shareFailed: 'Die gespeicherte Kopie konnte nicht geteilt werden.',
+        shareCurrentFailed: 'Die PDF-Datei konnte nicht geteilt werden.',
     },
     androidShell: {
         engineChannel: 'Dokumentverarbeitung',

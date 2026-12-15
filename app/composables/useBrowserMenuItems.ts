@@ -1,3 +1,4 @@
+import type { TSharePdfState } from '@app/types/workspaceExpose';
 import {
     dispatchBrowserMenuEvent,
     onBrowserMenuDocumentStateChange,
@@ -31,6 +32,7 @@ interface IMenuEventItemOptions {
 }
 
 export function useBrowserMenuItems(close: () => void) {
+    const { t } = useTypedI18n();
     const menuState = shallowRef(readBrowserMenuDocumentState());
     onScopeDispose(
         onBrowserMenuDocumentStateChange((state) => {
@@ -77,5 +79,17 @@ export function useBrowserMenuItems(close: () => void) {
         return item;
     }
 
-    return { menuState, createMenuEventItem };
+    function sharePdfItems(state: TSharePdfState | undefined) {
+        if (!state) {
+            return [];
+        }
+        return [
+            createMenuEventItem('onMenuSharePdf', t('localPdf.shareCurrent'), 'i-ph-share-network', {
+                disabled: state !== 'ready',
+                loading: state === 'sharing',
+            }),
+        ];
+    }
+
+    return { menuState, createMenuEventItem, sharePdfItems };
 }

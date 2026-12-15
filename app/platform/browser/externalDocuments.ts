@@ -15,6 +15,8 @@ export interface IExternalDocuments {
     saveCopy: (fileName: string, blob: Blob, signal?: AbortSignal) => Promise<void>;
     printBlob: (blob: Blob, title: string, signal?: AbortSignal) => Promise<void>;
     printPdfData: IDocumentsPdfCapability['printPdfData'];
+    /** A live, detached PDF. Check its revision again before opening the system chooser. */
+    sharePdf?: (name: string, blob: Blob, beforeHandoff: () => Promise<void>, signal: AbortSignal) => Promise<void>;
     share: (ref: TDocumentRef) => Promise<boolean>;
 }
 

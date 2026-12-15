@@ -394,7 +394,7 @@ const hasShellItems = computed(() => (canUseAssistant && collapseTier >= 8) || s
 
 const { isCompactViewport } = useCompactViewport();
 const compactDocumentMenu = computed(() => isCompactViewport.value && documentInfo !== undefined);
-const { createMenuEventItem, menuState } = useBrowserMenuItems(close);
+const { createMenuEventItem, menuState, sharePdfItems } = useBrowserMenuItems(close);
 const compactDocumentDetails = computed(() => {
     if (!documentInfo) {
         return '';
@@ -425,6 +425,7 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     const groups = {
         file: [
             save,
+            ...sharePdfItems(info.sharePdfState),
             createMenuEventItem('onMenuSaveAs', t('toolbar.saveAs'), 'i-ph-download-simple', { disabled: mutationDisabled || !canSaveAs }),
             ...(info.canRepairSave
                 ? [createMenuEventItem('onMenuRepairSave', t('menu.repairAndSave'), 'i-ph-magic-wand', { disabled: mutationDisabled })]

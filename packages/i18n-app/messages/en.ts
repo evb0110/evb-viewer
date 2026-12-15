@@ -27,6 +27,8 @@ export default {
         more: 'Actions for {name}',
         exportSaved: 'Export saved copy',
         shareSaved: 'Share saved copy',
+        shareCurrent: 'Share PDF',
+        preparingShare: 'Preparing PDF…',
         delete: 'Delete',
         deleteTitle: 'Delete from EVB?',
         deleteDescription: 'This permanently deletes the local copy and its edits. The original and exported copies won’t change.',
@@ -36,6 +38,7 @@ export default {
         closeFirst: 'Close this PDF in all tabs before deleting it.',
         exportFailed: 'Could not export the saved copy.',
         shareFailed: 'Could not share the saved copy.',
+        shareCurrentFailed: 'Could not share this PDF.',
     },
     androidShell: {
         engineChannel: 'Document processing',

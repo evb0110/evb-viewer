@@ -56,6 +56,7 @@
                     v-model:open="shellToolbarAppMenuOpen"
                     :has-pdf="shellToolbarHasPdf"
                     :save-label="shellToolbarSnapshot.localPdfSaveKey ? t(shellToolbarSnapshot.localPdfSaveKey) : undefined"
+                    :share-pdf-state="shellToolbarSnapshot.sharePdfState"
                     :can-print="shellToolbarSnapshot.viewerCapabilities.print"
                     :can-save="shellToolbarSnapshot.canSave"
                     :can-save-as="shellToolbarSnapshot.viewerCapabilities.saveAs"

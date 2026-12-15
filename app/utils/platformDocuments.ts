@@ -17,6 +17,7 @@ import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import { getPlatformAPI } from '@app/utils/platform';
 import { isBrowserFullReadTooLargeError } from '@app/platform/browser/browserDocumentReadError';
+import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 
 export function getDocumentPickerCapability(): IDocumentsPickerCapability {
     return getPlatformAPI().documentPicker;
@@ -36,6 +37,10 @@ export function getDocumentFilesCapability(): IDocumentsFileIoCapability & IDocx
 
 export function getDocumentPdfCapability(): IDocumentsPdfCapability {
     return getPlatformAPI().documentPdf;
+}
+
+export function getDocumentPdfSharer() {
+    return getExternalDocuments()?.sharePdf;
 }
 
 export function getDocumentRecentFilesCapability(): IDocumentsRecentFilesCapability {
