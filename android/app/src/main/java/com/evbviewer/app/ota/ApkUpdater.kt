@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.evbviewer.app.BuildConfig
 import java.io.File
 import java.nio.file.Files
@@ -55,9 +57,11 @@ internal fun verifyArchive(pm: PackageManager, file: File, apk: Apk, pin: String
 
 internal fun permissionFailure(pm: PackageManager) = if (pm.canRequestPackageInstalls()) null else DENIED
 
-internal class ApkUpdater(private val activity: Activity) {
-    private val pm = activity.packageManager
-    private val directory = File(activity.cacheDir, "updates")
+// The download worker only has an application context. It can validate a
+// package, but has no API for starting Settings or creating an install session.
+internal class ApkCache(context: Context) {
+    private val pm = context.packageManager
+    private val directory = File(context.cacheDir, "updates")
     private fun destination(apk: Apk) = File(directory, apk.hash + ".apk")
 
     fun download(bundle: Bundle, feed: ReleaseFeed, progress: (Long, Long) -> Unit) {
@@ -80,7 +84,7 @@ internal class ApkUpdater(private val activity: Activity) {
     }
 
     @Suppress("DEPRECATION")
-    private fun inspect(apk: Apk): File {
+    fun inspect(apk: Apk): File {
         check(!BuildConfig.DEBUG && apk.code > BuildConfig.VERSION_CODE)
         val file = destination(apk)
         verifyArchive(pm, file, apk, BuildConfig.SIGNING_CERT_SHA256)
@@ -96,18 +100,26 @@ internal class ApkUpdater(private val activity: Activity) {
             false
         }
     }
+}
 
+internal fun Activity.canPrompt() = !isFinishing && !isDestroyed &&
+    (this as? LifecycleOwner)?.lifecycle?.currentState == Lifecycle.State.RESUMED
+
+internal class ApkUpdater(private val activity: Activity) {
+    private val pm = activity.packageManager
+    private val cache = ApkCache(activity)
     fun canInstall() = permissionFailure(pm) == null
 
     fun permission(): Boolean {
+        check(activity.canPrompt())
         if (canInstall()) return true
         val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
-        activity.runOnUiThread { runCatching { activity.startActivity(settings) } }
+        activity.runOnUiThread { if (activity.canPrompt()) runCatching { activity.startActivity(settings) } }
         return false
     }
 
     fun install(apk: Apk) {
-        val file = inspect(apk)
+        val file = cache.inspect(apk)
         check(canInstall())
         val installer = pm.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -129,6 +141,7 @@ internal class ApkUpdater(private val activity: Activity) {
                 val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val target = PendingIntent.getBroadcast(activity, id, result, flags)
                 check(prefs.edit().putInt("installing", apk.code).putInt("sessionId", id).commit())
+                check(activity.canPrompt())
                 session.commit(target.intentSender)
             }
         } catch (failure: Exception) {

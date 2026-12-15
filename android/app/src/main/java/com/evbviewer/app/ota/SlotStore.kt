@@ -125,6 +125,7 @@ internal class SlotStore(
         bundle: Bundle,
         remote: Artifacts,
         background: BackgroundTransfer? = null,
+        mayPublish: () -> Boolean = { true },
         progress: (Long, Long) -> Unit,
     ): StageResult {
         val before = state()
@@ -173,6 +174,7 @@ internal class SlotStore(
             if (!background.canTransfer()) return StageResult.DEFERRED
             if (!background.stillCurrent()) return StageResult.WITHDRAWN
         }
+        if (!mayPublish()) return StageResult.WITHDRAWN
         val target = slot(name)
         target.parentFile!!.mkdirs()
         check(target.deleteRecursively())

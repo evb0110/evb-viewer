@@ -81,6 +81,56 @@ class OtaTest {
         allowed: () -> Boolean = { true },
     ) = UpdateCheck(store(), channel, shell, abi, webView, allowed)
 
+    @Test fun redeliveredDownloadRequiresTheSameSignedOfferAndCurrentRollout() {
+        boot()
+        val channel = SignedChannel()
+        val request = DownloadRequest.from(UpdateOffer("available", bundle, apk = true))
+        fun restore(ticket: DownloadRequest = request, abi: Int = embedded.abi, webView: Int = embedded.minWebView) =
+            ticket.resolve(store(), channel, embedded.code, abi, webView)
+        val restored = requireNotNull(restore())
+        assertTrue(restored.apk)
+        assertEquals(bundle.apk, restored.bundle?.apk)
+        assertTrue(requireNotNull(restore(abi = 2)).apk)
+        val web = request.copy(apk = false)
+        assertFalse(requireNotNull(restore(web)).apk)
+        assertNull(restore(web, abi = 2))
+        assertNull(restore(webView = 123))
+        assertNull(restore(request.copy(digest = "0".repeat(64))))
+        channel.withdrawn = true
+        assertNull(restore())
+        channel.withdrawn = false
+        val original = store().state()
+        store().persist(original.copy(quarantined = setOf(request.version)))
+        assertNull(restore())
+        store().persist(original.copy(floor = bundle.apk.code + 10))
+        assertNull(restore())
+        store().persist(original.copy(writes = setOf(123)))
+        assertNull(restore())
+        assertEquals(0, channel.requests)
+    }
+
+    @Test fun cancelledOrWithdrawnManualTransferNeverPublishesAndReusesVerifiedBlobs() {
+        boot()
+        val channel = SignedChannel()
+        var cancelled = false
+        val skipped = store().stage(bundle, channel, mayPublish = { !cancelled }) { _, _ -> cancelled = true }
+        assertEquals(StageResult.WITHDRAWN, skipped)
+        assertNull(store().state().pending)
+        assertEquals(1, channel.requests)
+        assertEquals(StageResult.STAGED, store().stage(bundle, channel) { _, _ -> })
+        assertEquals(1, channel.requests)
+        assertEquals("A", store().state().pending)
+    }
+
+    @Test fun onlyAnExactPartialResponseCanAppendToTheSignedPackage() {
+        assertTrue(resumesPackage(206, 42L, 100L, "bytes 42-99/100"))
+        assertFalse(resumesPackage(200, 42L, 100L, null))
+        for (header in listOf(null, "bytes 0-99/100", "bytes 42-98/100", "bytes 42-99/101")) {
+            assertThrows(IllegalArgumentException::class.java) { resumesPackage(206, 42L, 100L, header) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { resumesPackage(206, 0L, 100L, "bytes 0-99/100") }
+    }
+
     @Test fun startupStagesVerifiedDeltaButLeavesRunningWorkspaceAloneUntilBoot() {
         boot()
         val channel = SignedChannel()

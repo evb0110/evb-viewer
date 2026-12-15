@@ -69,3 +69,33 @@ internal class UpdateCheck(
         }
     }
 }
+
+// Only these identifiers are delivered to Android. A restarted job must
+// authenticate the same manifest again, not download whatever is latest.
+internal data class DownloadRequest(
+    val id: String, val version: String, val digest: String, val apk: Boolean,
+) {
+    companion object {
+        fun from(offer: UpdateOffer): DownloadRequest {
+            val bundle = requireNotNull(offer.bundle)
+            return DownloadRequest(java.util.UUID.randomUUID().toString(), bundle.runtime.version, bundle.raw.sha256(), offer.apk)
+        }
+    }
+
+    fun resolve(
+        store: SlotStore, feed: UpdateChannel, shell: Int, abi: Int, webView: Int, verified: Bundle? = null,
+    ): UpdateOffer? {
+        val code = versionCode(version)
+        if (feed.latest() != version) {
+            store.cancelStaged(version)
+            return null
+        }
+        val state = store.state()
+        if (state.pending == state.active || version in state.quarantined || code <= shell || code < state.floor) return null
+        val bundle = verified ?: feed.manifest(version)
+        if (bundle.runtime.version != version || bundle.raw.sha256() != digest ||
+            bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) return null
+        if (!apk && (bundle.requiresApk(abi, shell) || code == state.floor)) return null
+        return UpdateOffer("available", bundle, apk = apk)
+    }
+}

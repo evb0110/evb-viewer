@@ -1,0 +1,188 @@
+package com.evbviewer.app.ota
+
+import android.app.Activity
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Network
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
+import androidx.webkit.WebViewCompat
+import com.evbviewer.app.BridgeAbi
+import com.evbviewer.app.BuildConfig
+import com.evbviewer.app.MainActivity
+
+internal const val UPDATE_JOB = 7402
+
+internal fun PersistableBundle.request() = DownloadRequest(
+    requireNotNull(getString("id")), requireNotNull(getString("version")), requireNotNull(getString("digest")), getBoolean("apk"),
+)
+
+internal data class DownloadState(
+    val request: DownloadRequest,
+    val offer: UpdateOffer? = null,
+    val phase: String = "downloading",
+    val received: Long = 0,
+    val total: Long = 0,
+) {
+    val percent get() = if (total > 0) (100L * received / total).toInt() else -1
+}
+
+/**
+ * Single owner for user-requested transfers. Android owns redelivery, not the
+ * WebView. State transitions and subscription changes run on the main thread;
+ * all file/network operations use the same serial worker as checks and installs.
+ */
+internal object UpdateDownloads {
+    private val main = Handler(Looper.getMainLooper())
+    private var listener: ((DownloadState) -> Unit)? = null
+    private var execution: CancellationSignal? = null
+    private var retired: String? = null
+    @Volatile var current: DownloadState? = null
+        private set
+
+    fun attach(context: Context, observer: (DownloadState) -> Unit) {
+        listener = observer
+        // A recreated process may have a job waiting for network, before onStartJob.
+        if (current == null && Build.VERSION.SDK_INT >= 34) {
+            val request = context.getSystemService(JobScheduler::class.java)
+                ?.getPendingJob(UPDATE_JOB)?.extras?.request()
+            if (request != null && request.id != retired) current = DownloadState(request)
+        }
+        current?.let(observer)
+    }
+
+    fun detach(observer: (DownloadState) -> Unit) {
+        if (listener === observer) listener = null
+    }
+
+    private fun publish(state: DownloadState) {
+        if (state.phase == "downloading") current = state
+        else {
+            retired = state.request.id
+            current = null
+        }
+        listener?.invoke(state)
+    }
+
+    fun enqueue(activity: Activity, offer: UpdateOffer): Boolean {
+        if (current != null || !activity.canPrompt()) return false
+        val request = DownloadRequest.from(offer)
+        val args = PersistableBundle().apply {
+            putString("id", request.id)
+            putString("version", request.version)
+            putString("digest", request.digest)
+            putBoolean("apk", request.apk)
+        }
+        val state = DownloadState(request, offer)
+        publish(state)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val job = JobInfo.Builder(UPDATE_JOB, ComponentName(activity, UpdateJob::class.java))
+                    .setUserInitiated(true)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setExtras(args)
+                if (offer.apk) job.setEstimatedNetworkBytes(requireNotNull(offer.bundle).apk.size, 0)
+                val scheduler = requireNotNull(activity.getSystemService(JobScheduler::class.java))
+                check(scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS)
+            } else {
+                checkNotNull(activity.startForegroundService(
+                    Intent(activity, UpdateService::class.java).putExtra("request", args)
+                ))
+            }
+        } catch (_: Exception) {
+            publish(state.copy(phase = "error"))
+            return false
+        }
+        (activity as? MainActivity)?.offerUpdateNotifications()
+        return true
+    }
+
+    fun cancel(context: Context, id: String) {
+        val state = current?.takeIf { it.request.id == id } ?: return
+        execution?.cancel()
+        execution = null
+        if (Build.VERSION.SDK_INT >= 34) context.getSystemService(JobScheduler::class.java)?.cancel(UPDATE_JOB)
+        else context.stopService(Intent(context, UpdateService::class.java))
+        publish(state.copy(phase = if (state.offer != null) "available" else "idle"))
+    }
+
+    fun stop(signal: CancellationSignal, retry: Boolean) {
+        if (execution !== signal) return
+        signal.cancel()
+        execution = null
+        val state = current ?: return
+        publish(state.copy(phase = if (retry) "downloading" else "error", received = 0, total = 0))
+    }
+
+    fun run(
+        context: Context, request: DownloadRequest, network: Network?,
+        notify: (Int) -> Unit, finish: () -> Unit,
+    ): CancellationSignal? {
+        if (retired == request.id || execution != null || current?.let { it.request != request } == true) return null
+        val initial = current ?: DownloadState(request).also(::publish)
+        val signal = CancellationSignal()
+        execution = signal
+        val app = context.applicationContext
+        Ota.worker.execute {
+            var state = initial
+            fun progress(received: Long, total: Long) {
+                signal.throwIfCanceled()
+                val next = state.copy(received = received, total = total)
+                if (next.percent == state.percent) return
+                state = next
+                main.post {
+                    if (execution === signal) {
+                        publish(next)
+                        notify(next.percent)
+                    }
+                }
+            }
+            val result = try {
+                signal.throwIfCanceled()
+                check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1)
+                val store = Ota.store(app)
+                val feed = ReleaseFeed(app, Ota.verifier, network, signal, ::progress)
+                val webView = WebViewCompat.getCurrentWebViewPackage(app)?.versionName
+                    ?.substringBefore('.')?.toIntOrNull() ?: 0
+                val offer = request.resolve(store, feed, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, webView, initial.offer?.bundle)
+                val bundle = offer?.bundle
+                if (bundle == null) {
+                    state.copy(phase = "no-update", offer = null)
+                } else {
+                    state = state.copy(offer = offer)
+                    signal.throwIfCanceled()
+                    val ready = if (request.apk) {
+                        ApkCache(app).download(bundle, feed, ::progress)
+                        signal.throwIfCanceled()
+                        // Never boot a staged web slot instead of this full upgrade.
+                        store.cancelStaged(request.version)
+                        true
+                    } else {
+                        store.stage(bundle, feed, mayPublish = {
+                            feed.latest(allowMirror = false) == request.version && !signal.isCanceled
+                        }, progress = ::progress) == StageResult.STAGED
+                    }
+                    if (ready) state.copy(phase = "downloaded") else state.copy(phase = "no-update", offer = null)
+                }
+            } catch (_: Exception) {
+                state.copy(phase = "error")
+            }
+            main.post {
+                // A stopped job can already have a replacement running. An old
+                // socket timeout must never end that job or publish stale UI.
+                if (execution === signal) {
+                    execution = null
+                    finish()
+                    publish(result)
+                }
+            }
+        }
+        return signal
+    }
+}

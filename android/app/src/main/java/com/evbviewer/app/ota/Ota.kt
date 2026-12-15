@@ -106,6 +106,17 @@ object Ota {
         val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         val updater = ApkUpdater(activity)
         var ready: Bundle? = null
+        val listener: (DownloadState) -> Unit = { state ->
+            button.isEnabled = state.phase != "downloading"
+            if (state.phase == "downloaded" && state.request.apk) {
+                ready = state.offer?.bundle
+                button.setText(R.string.recovery_install)
+            } else if (button.isEnabled) {
+                dialog.setMessage(activity.getString(R.string.recovery_failed))
+            }
+        }
+        UpdateDownloads.attach(activity, listener)
+        dialog.setOnDismissListener { UpdateDownloads.detach(listener) }
         button.setOnClickListener {
             button.isEnabled = false
             worker.execute {
@@ -121,14 +132,17 @@ object Ota {
                         // There is no renderer in recovery and thus no dirty workspace to flush.
                         if (updater.permission()) updater.install(bundle.apk)
                     } else {
-                        updater.download(bundle, feed) { _, _ -> }
-                        ready = bundle
-                        activity.runOnUiThread { button.setText(R.string.recovery_install) }
+                        activity.runOnUiThread {
+                            if (!UpdateDownloads.enqueue(activity, UpdateOffer("available", bundle, apk = true))) {
+                                button.isEnabled = true
+                                dialog.setMessage(activity.getString(R.string.recovery_failed))
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                     activity.runOnUiThread { dialog.setMessage(activity.getString(R.string.recovery_failed)) }
                 } finally {
-                    activity.runOnUiThread { button.isEnabled = true }
+                    activity.runOnUiThread { button.isEnabled = UpdateDownloads.current == null }
                 }
             }
         }
