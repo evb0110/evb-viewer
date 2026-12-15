@@ -21,3 +21,6 @@ mod split_real_fixtures;
 
 #[path = "support/cohort_sheets.rs"]
 mod cohort_sheets;
+
+#[path = "suite/phone_form_monochrome.rs"]
+mod phone_form_monochrome;

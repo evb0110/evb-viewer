@@ -306,3 +306,34 @@ pub(super) fn calibrate_ink(pages: &mut [Value]) -> Result<()> {
     }
     Ok(())
 }
+
+/// A saved B&W render passes through page_workflow's density reconciliation
+/// before thresholding. The lower-level clean_page entry does not.
+pub(super) fn render_final_bilevel(
+    input: Vec<u8>,
+    options: evb_scan_cleanup::CleanupOptions,
+) -> (Value, Vec<u8>) {
+    let response = request(
+        RequestOperation::RenderPage,
+        PlaneEncoding::Encoded,
+        json!({
+            "sourcePageIndex": 0,
+            "renderMode": "final",
+            "canvasScope": "document",
+            "options": options,
+            "outputs": [{ "bilevel": true }],
+        }),
+        &[(Attachment::Input, input)],
+    )
+    .unwrap();
+    let result = Response::decode(&response);
+    assert_eq!(result.outputs.len(), 1);
+    let output = &result.outputs[0];
+    let metadata = serde_json::from_slice(output.metadata).unwrap();
+    let bits = output
+        .planes
+        .iter()
+        .find(|(role, _)| PLANE_PATHS[*role as usize - 1] == "bilevelOutputPath")
+        .expect("explicit monochrome must produce a one-bit plane");
+    (metadata, bits.1.to_vec())
+}

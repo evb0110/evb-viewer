@@ -346,6 +346,84 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         expect(existsSync(nativeJournalPath)).toBe(false);
     });
 
+    it('carries an explicit B&W request to the engine without applying it to an Auto-resolved B&W leaf', async () => {
+        const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+        const dir = await createTempDir('evb-bw-photo-');
+        const image = await loadImage(await readFile('native/scan-cleanup/tests/fixtures/phone-form/photo-soft.jpg'));
+        const canvas = createCanvas(image.width, image.height);
+        canvas.getContext('2d').drawImage(image, 0, 0);
+        const inputPath = join(dir, 'photo.png');
+        await writeFile(inputPath, canvas.toBuffer('image/png'));
+        const manifestPath = join(dir, 'manifest.json');
+        const pages = [true, false].map((explicit, sourcePageIndex) => {
+            const name = explicit ? 'explicit' : 'auto';
+            return {
+                inputPath,
+                sourcePageIndex,
+                pageMetadataPath: join(dir, name + '-page.json'),
+                options: {
+                    dpi: 180,
+                    sourceDpi: 180,
+                    outputMode: 'bw',
+                    ...(explicit ? { explicitlyRequestedBw: true } : {}),
+                    despeckle: true,
+                    cropContent: false,
+                    matchPageSize: false,
+                    pageAlignment: 'top-center',
+                    layout: 'force-single',
+                    manualSkewDegrees: 0,
+                },
+                outputs: [
+                    {
+                        outputPath: join(dir, name + '.png'),
+                        metadataPath: join(dir, name + '.json'),
+                        bilevelOutputPath: join(dir, name + '.pbm'),
+                    },
+                ],
+            };
+        });
+        await writeFile(
+            manifestPath,
+            JSON.stringify({
+                version: 3,
+                operation: 'render',
+                renderMode: 'final',
+                canvasScope: 'document',
+                pages,
+            }),
+        );
+        await createTestBroker(2).run(
+            {
+                ownerId: 'test:bw-photo',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                memoryAdmissionTimeoutMs: null,
+                resources: { cpuTokens: 2, estimatedResidentBytes: GIB, nativeProcesses: 0, ioWeight: 1 },
+            },
+            async (brokerRun) => {
+                await runScanCleanupEngineManifest(
+                    'ignored',
+                    manifestPath,
+                    new AbortController().signal,
+                    () => undefined,
+                    () => undefined,
+                    { allowedPathRoot: dir, brokerRun },
+                );
+            },
+        );
+        const explicit = await readFile(join(dir, 'explicit.pbm'));
+        const automatic = await readFile(join(dir, 'auto.pbm'));
+        expect(explicit.subarray(0, 2).toString()).toBe('P4');
+        expect(automatic.subarray(0, 2).toString()).toBe('P4');
+        expect(explicit.equals(automatic)).toBe(false);
+        expect(JSON.parse(await readFile(join(dir, 'explicit.json'), 'utf8'))).toMatchObject({
+            binarizationDiagnostics: { captureDetailApplied: true },
+        });
+        expect(JSON.parse(await readFile(join(dir, 'auto.json'), 'utf8'))).not.toMatchObject({
+            binarizationDiagnostics: { captureDetailApplied: true },
+        });
+    }, 60_000);
+
     it('enforces allowedPathRoot containment before any read/write or worker spawn', async () => {
         const rootDir = await createTempDir('evb-p211-root-');
         const outsideDir = await createTempDir('evb-p211-outside-');

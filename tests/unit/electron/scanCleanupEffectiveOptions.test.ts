@@ -314,8 +314,31 @@ describe('effective scan cleanup options', () => {
             qualityPath: 'raster',
         });
         expect(lockedBwDetail.outputMode).toBe('bw');
+        expect(lockedBwDetail.explicitlyRequestedBw).toBeUndefined();
         expect(lockedBwDetail.despeckle).toBe(true);
         expect(lockedBwDetail.despeckleLevel).toBe('aggressive');
+    });
+
+    it('carries explicit monochrome provenance without changing Auto leaf modes', () => {
+        const effective = (
+            outputMode: IScanCleanupOptions['outputMode'],
+            override?: 'grayscale' | 'bw',
+            resolvedOutputMode: 'bw' | 'grayscale' = 'bw',
+        ) =>
+            resolveEffectiveScanCleanupOptions({
+                options: { ...options, outputMode },
+                pageOverride: createScanCleanupPageOverride(override === undefined ? {} : { outputModeOverride: override }),
+                resolvedOutputMode,
+                dpi: 180,
+                qualityPath: 'raster',
+            });
+
+        expect(effective('bw').explicitlyRequestedBw).toBe(true);
+        expect(effective('auto', 'bw').explicitlyRequestedBw).toBe(true);
+        expect(effective('auto')).toMatchObject({ outputMode: 'bw' });
+        expect(effective('auto').explicitlyRequestedBw).toBeUndefined();
+        expect(effective('bw', 'grayscale', 'grayscale').explicitlyRequestedBw).toBeUndefined();
+        expect(effective('auto', undefined, 'grayscale').explicitlyRequestedBw).toBeUndefined();
     });
 
     it('keeps preserve-original-quality analysis free of raster normalization', () => {

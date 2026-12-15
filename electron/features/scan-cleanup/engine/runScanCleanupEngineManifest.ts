@@ -211,6 +211,7 @@ const ALLOWED_MANIFEST_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
         'despeckle',
         'despeckleLevel',
         'outputMode',
+        'explicitlyRequestedBw',
         'preferSoftAlphaForeground',
         'resolvedTextToneDiagnostics',
         'ocrMode',
