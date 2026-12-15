@@ -176,3 +176,41 @@ it('runs OrientationNet via evb-scan-cleanup WASM op 8 on P5/P6 rasters and abst
     expect([0, 90, 180, 270]).toContain(pgmOutcome.result.detectedDegrees);
     expect(pgmOutcome.result.probabilities.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 4);
 });
+
+it('fuses PageLayoutNet into render-page identically to standalone op 6 on upright pages', async () => {
+    const { createOcrScanCleanupOptions } = await import('@contracts/scan-cleanup/ocrPreprocessing');
+    const { renderBrowserScanCleanupPage } = await import('@app/platform/browser-api/browserScanCleanupWasm');
+
+    loadStagedWasmFixture('public/wasm/evb-scan-cleanup.wasm');
+    const browser = installBrowserWasmHostShim(() => '.', [BROWSER_SCAN_CLEANUP_WASM_PATH]);
+    onTestFinished(() => browser.dispose());
+
+    const inputPpm = makeTwoColumnPagePnm(3);
+    const renderOutcome = await renderBrowserScanCleanupPage({
+        input: inputPpm,
+        planes: 'raw',
+        page: {
+            options: createOcrScanCleanupOptions('polarity-only', 300),
+            sourcePageIndex: 0,
+            canvasScope: 'page',
+            renderMode: 'preview',
+            detectOrientation: true,
+            analyzeLayout: true,
+        },
+    });
+    if (renderOutcome.status !== 'succeeded') {
+        throw new Error(`${renderOutcome.error.code}: ${renderOutcome.error.message}`);
+    }
+    const renderResult = renderOutcome.result;
+    expect(renderResult.orientation).toBeDefined();
+    expect(renderResult.layoutAnalysis).toBeDefined();
+
+    const composite = renderResult.outputs[0]!.planes[0]!;
+    const channels = composite.kind === 'gray8' ? 1 : 3;
+    const compositePnm = encodePnm(composite.width, composite.height, channels, composite.data);
+    const standaloneOutcome = await analyzeBrowserOcrPageLayout(compositePnm, 0);
+    if (standaloneOutcome.status !== 'succeeded') {
+        throw new Error(`${standaloneOutcome.error.code}: ${standaloneOutcome.error.message}`);
+    }
+    expect(renderResult.layoutAnalysis).toEqual(standaloneOutcome.result);
+});

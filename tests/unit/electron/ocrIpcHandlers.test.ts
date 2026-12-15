@@ -891,6 +891,48 @@ describe('OCR engine pool initKey affinity', () => {
             pool.terminate();
         }
     });
+
+    it('opens threaded lanes with maxThreads, charges cpuTokens, reuses them for 1-thread passes, and upgrades under-threaded idle lanes', async () => {
+        const broker = new JobBroker({
+            ...POOL_CAPACITY,
+            cpuTokens: 8,
+        });
+        const laneThreadRequests: Array<number | undefined> = [];
+        const pool = createOcrEnginePool({
+            size: () => 1,
+            tessdataDir: '/unused/models',
+            startLane: (laneOptions) => {
+                laneThreadRequests.push(laneOptions?.maxThreads);
+                return startFakeLane();
+            },
+            broker,
+        });
+        try {
+            const [english] = enginePasses('eng');
+
+            // 1-thread pass starts a single-threaded lane (no maxThreads override).
+            await pool.run({ image: new Uint8Array([0]), passes: [english!] }, new AbortController().signal);
+            expect(laneThreadRequests).toEqual([undefined]);
+
+            // 4-thread pass when pool is full retires the 1-thread idle lane and spawns a 4-thread lane,
+            // charging 4 cpuTokens while running.
+            const held = Promise.withResolvers<void>();
+            boundary.replyGate = held.promise;
+            const threadedRun = pool.run({ image: new Uint8Array([0]), passes: [english!], threads: 4 }, new AbortController().signal);
+            await vi.waitFor(() => expect(laneThreadRequests).toEqual([undefined, 4]));
+            expect(broker.getSnapshot().used.cpuTokens).toBe(4);
+            held.resolve();
+            await threadedRun;
+            boundary.replyGate = undefined;
+            expect(broker.getSnapshot().used.cpuTokens).toBe(0);
+
+            // Subsequent 1-thread pass reuses the warm 4-thread lane without respawning.
+            await pool.run({ image: new Uint8Array([0]), passes: [english!], threads: 1 }, new AbortController().signal);
+            expect(laneThreadRequests).toEqual([undefined, 4]);
+        } finally {
+            pool.terminate();
+        }
+    });
 });
 
 describe('createTesseractEngine WASM memory introspection', () => {

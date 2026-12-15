@@ -334,4 +334,99 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
         expect(detectSpy).toHaveBeenCalledTimes(1);
         expect(rotateSpy).not.toHaveBeenCalled();
     });
+
+    it('uses fused layoutAnalysis on upright non-upsampling pages and skips standalone analyzeLayout', async () => {
+        const analyzeLayoutSpy = vi.fn();
+        const renderOptionsSeen: Array<{ detectOrientation?: boolean; analyzeLayout?: boolean }> = [];
+        const precomputedLayout = {
+            gridWidth: 2,
+            gridHeight: 2,
+            roleGridBase64: Buffer.alloc(9 * 2 * 2, 0).toString('base64'),
+            columnGutters: [],
+            tableBoxes: [],
+            figureBoxes: [],
+        };
+
+        const result = await recognizeOcrPages<string>({
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            overlapLayoutAnalysis: true,
+            signal: new AbortController().signal,
+            renderPage: async (_pageNumber, _dpi, _signal, options) => {
+                renderOptionsSeen.push({
+                    ...(options?.detectOrientation === undefined ? {} : { detectOrientation: options.detectOrientation }),
+                    ...(options?.analyzeLayout === undefined ? {} : { analyzeLayout: options.analyzeLayout }),
+                });
+                return {
+                    image: 'rendered-pnm',
+                    width: 1000,
+                    height: 1500,
+                    orientation: {
+                        detectedDegrees: 0,
+                        confidence: 0.99,
+                        hasText: 0.96,
+                        probabilities: [0.99, 0.004, 0.003, 0.003],
+                    },
+                    layoutAnalysis: precomputedLayout,
+                };
+            },
+            detectOrientation: async () => null,
+            rotateRaster: async () => null,
+            analyzeLayout: analyzeLayoutSpy,
+            runEngine: async () => ({ passes: [{ stderr: '', outputs: [makeHocr('UprightWord', [100, 200, 300, 240], 95)] }] }),
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => new Uint8Array(),
+            acceptPage: async () => undefined,
+        });
+
+        expect(result.errors.items).toEqual([]);
+        expect(renderOptionsSeen).toEqual([{ detectOrientation: true, analyzeLayout: true }]);
+        expect(analyzeLayoutSpy).not.toHaveBeenCalled();
+    });
+
+    it('runs standalone analyzeLayout on rotated pages even when fused layout was requested', async () => {
+        const analyzeLayoutSpy = vi.fn(async () => ({
+            gridWidth: 2,
+            gridHeight: 2,
+            roleGridBase64: Buffer.alloc(9 * 2 * 2, 0).toString('base64'),
+            columnGutters: [],
+            tableBoxes: [],
+            figureBoxes: [],
+        }));
+
+        const result = await recognizeOcrPages<string>({
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            overlapLayoutAnalysis: true,
+            signal: new AbortController().signal,
+            renderPage: async () => ({
+                image: 'rendered-pnm',
+                width: 1000,
+                height: 1500,
+                orientation: {
+                    detectedDegrees: 90,
+                    confidence: 0.99,
+                    hasText: 0.95,
+                    probabilities: [0.003, 0.99, 0.004, 0.003],
+                },
+            }),
+            detectOrientation: async () => null,
+            rotateRaster: async () => ({ image: 'rotated-pnm', width: 1500, height: 1000 }),
+            analyzeLayout: analyzeLayoutSpy,
+            runEngine: async () => ({ passes: [{ stderr: '', outputs: [makeHocr('RotatedReadableText', [100, 200, 300, 240], 95)] }] }),
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => new Uint8Array(),
+            acceptPage: async () => undefined,
+        });
+
+        expect(result.errors.items).toEqual([]);
+        expect(analyzeLayoutSpy).toHaveBeenCalledTimes(1);
+        expect(analyzeLayoutSpy).toHaveBeenCalledWith(1, expect.objectContaining({ image: 'rotated-pnm' }), expect.any(AbortSignal));
+    });
 });

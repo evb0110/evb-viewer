@@ -523,12 +523,45 @@ describe('browser WASM bulk memory lowering', () => {
         );
         expect(() => lowerWasmBulkMemory(unknownGc)).toThrow(/Unknown WebAssembly instruction 0xfb/u);
 
+        const relaxedSimd = wasmModule(
+            wasmSection(1, wasmVector([[0x60, 0, 0]])),
+            wasmSection(2, wasmVector([memoryImport('memory', false)])),
+            wasmSection(3, wasmVector([[0]])),
+            wasmSection(
+                10,
+                wasmVector([
+                    wasmBody([
+                        0x41,
+                        0,
+                        0x41,
+                        1,
+                        0x41,
+                        1,
+                        ...MEMORY_FILL,
+                        0xfd,
+                        0x0c,
+                        ...Array.from({ length: 16 }, () => 0),
+                        0xfd,
+                        0x0c,
+                        ...Array.from({ length: 16 }, () => 0),
+                        0xfd,
+                        0x0c,
+                        ...Array.from({ length: 16 }, () => 0),
+                        0xfd,
+                        ...leb(0x105),
+                        0x1a,
+                    ]),
+                ]),
+            ),
+        );
+        expect(countWasmBulkMemory(lowerWasmBulkMemory(relaxedSimd).bytes)).toEqual({ copy: 0, fill: 0 });
+
         const unknownSimd = wasmModule(
             wasmSection(1, wasmVector([[0x60, 0, 0]])),
             wasmSection(3, wasmVector([[0]])),
-            wasmSection(10, wasmVector([wasmBody([0xfd, ...leb(0x100)])])),
+            wasmSection(10, wasmVector([wasmBody([0xfd, ...leb(0x114)])])),
         );
-        expect(() => lowerWasmBulkMemory(unknownSimd)).toThrow(/Unknown WebAssembly 0xfd instruction 256/u);
+        expect(() => lowerWasmBulkMemory(unknownSimd)).toThrow(/Unknown WebAssembly 0xfd instruction 276/u);
     });
 
     it('reads five- and ten-byte LEB128 immediates', () => {

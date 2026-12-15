@@ -107,8 +107,9 @@ export function tesseractPassOutputPath(plan: Pick<IOcrPassPlan, 'outputBase'>) 
  * Sauvola thresholding binarizes a gray or color page; a page the cleanup
  * already made bilevel is read as it is.
  */
-export function buildTesseractPassArgv(plan: IOcrPassPlan, raster: { bilevel: boolean }) {
+export function buildTesseractPassArgv(plan: IOcrPassPlan, raster: { bilevel: boolean; threads?: number | undefined }) {
     const { runtime } = plan;
+    const threads = typeof raster.threads === 'number' && Number.isSafeInteger(raster.threads) && raster.threads > 1 ? raster.threads : 1;
     return [
         BROWSER_OCR_ENGINE_IMAGE_PATH,
         plan.outputBase,
@@ -125,5 +126,6 @@ export function buildTesseractPassArgv(plan: IOcrPassPlan, raster: { bilevel: bo
         'tessedit_create_hocr=1',
         '-c',
         `hocr_char_boxes=${runtime.hocrCharBoxes ? 1 : 0}`,
+        ...(threads > 1 ? ['-c', `evb_num_threads=${threads}`] : []),
     ];
 }

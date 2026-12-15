@@ -85,6 +85,8 @@ const laneReplySchema = v.union([
     }),
 ]);
 
+const threadCountSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(16));
+
 const hostRequestSchema = v.variant('type', [
     v.object({
         type: v.literal('start'),
@@ -93,6 +95,7 @@ const hostRequestSchema = v.variant('type', [
         workerData: v.object({
             engineDir: v.string(),
             tessdataDir: v.string(),
+            maxThreads: v.optional(threadCountSchema),
         }),
     }),
     v.object({
@@ -104,8 +107,12 @@ const hostRequestSchema = v.variant('type', [
                 if (typeof value !== 'object' || value === null) {
                     return false;
                 }
-                const { image, passes } = value as { image?: unknown; passes?: unknown };
-                return (image instanceof Uint8Array || isOcrEngineImageFile(image)) && v.is(OCR_PASS_PLANS_SCHEMA, passes);
+                const { image, passes, threads } = value as { image?: unknown; passes?: unknown; threads?: unknown };
+                return (
+                    (image instanceof Uint8Array || isOcrEngineImageFile(image)) &&
+                    v.is(OCR_PASS_PLANS_SCHEMA, passes) &&
+                    (threads === undefined || v.is(threadCountSchema, threads))
+                );
             }),
         }),
     }),

@@ -127,7 +127,7 @@ async function runHarness() {
         broker: mainJobBroker,
         size: () => getOcrRuntimePolicy().globalPageSlots,
         tessdataDir: input.tessdataPath,
-        startLane: () => engineHost.startLane(),
+        startLane: (laneOptions) => engineHost.startLane(laneOptions),
     });
 
     // Keep an unrelated hidden sibling "viewer" window open on defaultSession throughout

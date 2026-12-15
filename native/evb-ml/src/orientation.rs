@@ -6,8 +6,8 @@
 //! confidence head for abstention on blank pages and full-page plates/maps.
 
 use crate::{
-    conv2d_3x3_s2_relu, ds_seq, linear, maxpool2d_2x2, resize_rgb_3ch, sigmoid, ConvParams,
-    DsBlockParams, EvbNetArchive,
+    conv2d_3x3_s2_relu, ds_seq, linear, maxpool2d_2x2, resize_gray_3ch, resize_rgb_3ch, sigmoid,
+    ConvParams, DsBlockParams, EvbNetArchive,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -31,6 +31,14 @@ pub fn detect_page_orientation(
     sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
 ) -> OrientationPrediction {
     global_orientation_model().predict_page(src_w, src_h, sample_rgb)
+}
+
+pub fn detect_page_orientation_gray(
+    src_w: usize,
+    src_h: usize,
+    sample_gray: impl FnMut(usize, usize) -> u8,
+) -> OrientationPrediction {
+    global_orientation_model().predict_page_gray(src_w, src_h, sample_gray)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -154,6 +162,32 @@ impl OrientationModel {
         src_h: usize,
         mut sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
     ) -> OrientationPrediction {
+        self.predict_page_crops(src_w, src_h, |x0, y0, side| {
+            resize_rgb_3ch(side, side, ORIENTATION_IN_SZ, ORIENTATION_IN_SZ, |x, y| {
+                sample_rgb(x0 + x, y0 + y)
+            })
+        })
+    }
+
+    pub fn predict_page_gray(
+        &self,
+        src_w: usize,
+        src_h: usize,
+        mut sample_gray: impl FnMut(usize, usize) -> u8,
+    ) -> OrientationPrediction {
+        self.predict_page_crops(src_w, src_h, |x0, y0, side| {
+            resize_gray_3ch(side, side, ORIENTATION_IN_SZ, ORIENTATION_IN_SZ, |x, y| {
+                sample_gray(x0 + x, y0 + y)
+            })
+        })
+    }
+
+    fn predict_page_crops(
+        &self,
+        src_w: usize,
+        src_h: usize,
+        mut build_crop: impl FnMut(usize, usize, usize) -> Vec<f32>,
+    ) -> OrientationPrediction {
         let min_dim = src_w.min(src_h).max(1);
         let side = ((min_dim as f32 * 0.45) as usize)
             .max(64)
@@ -177,9 +211,7 @@ impl OrientationModel {
         let mut active_crops = 0usize;
         let plane = ORIENTATION_IN_SZ * ORIENTATION_IN_SZ;
         for (x0, y0) in crops {
-            let input = resize_rgb_3ch(side, side, ORIENTATION_IN_SZ, ORIENTATION_IN_SZ, |x, y| {
-                sample_rgb(x0 + x, y0 + y)
-            });
+            let input = build_crop(x0, y0, side);
             // Skip CNN inference and abstain on blank / near-uniform crops that carry no text signal.
             let mut sum = 0.0f64;
             let mut sum_sq = 0.0f64;
