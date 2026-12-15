@@ -55,6 +55,11 @@ async function reachState(page: Page, origin: string, item: ICase, chooseFiles: 
     const { theme, uiScale, forcedColors } = profile;
     await seedBrowserViewer(page, origin, { locale, theme, uiScale });
     await openBrowserViewer(page, origin);
+    // The desktop reserves an empty status row until its workspace mounts.
+    // The recent list can already look stable while that row is still blank.
+    if (!profile.touch) {
+        await page.getByRole('contentinfo').waitFor();
+    }
     await page.waitForFunction(
         (expected) => {
             const root = document.documentElement;
