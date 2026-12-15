@@ -100,8 +100,8 @@ function createRegistryMenuApi() {
 
 describe('registerTabsMenuBindings', () => {
     const registeredCleanups: Array<() => void> = [];
-    const registerBindings: typeof registerTabsMenuBindings = (api, deps) => {
-        const cleanups = registerTabsMenuBindings(api, deps);
+    const registerBindings = (...args: Parameters<typeof registerTabsMenuBindings>) => {
+        const cleanups = registerTabsMenuBindings(...args);
         registeredCleanups.push(...cleanups);
         return cleanups;
     };
@@ -186,6 +186,31 @@ describe('registerTabsMenuBindings', () => {
         expect(openPathInAppropriateTab).toHaveBeenCalledTimes(2);
         expect(openPathInAppropriateTab).toHaveBeenNthCalledWith(1, '/docs/first.pdf');
         expect(openPathInAppropriateTab).toHaveBeenNthCalledWith(2, '/docs/second.pdf');
+    });
+
+    it.each([false, true])('opens queued external PDFs only after startup restore (disposed: %s)', async (disposed) => {
+        const restore = Promise.withResolvers<void>();
+        const deps = createDeps();
+        const menuApi = createRegistryMenuApi();
+        const cleanups = registerBindings(menuApi.api, deps, restore.promise);
+
+        menuApi.emitExternalPaths(['/docs/shared.pdf']);
+        await flushMicrotasks();
+        expect(deps.openPathsInAppropriateTab).not.toHaveBeenCalled();
+
+        if (disposed) {
+            for (const cleanup of cleanups) {
+                cleanup();
+            }
+        }
+        restore.resolve();
+        await flushMicrotasks();
+
+        if (disposed) {
+            expect(deps.openPathsInAppropriateTab).not.toHaveBeenCalled();
+        } else {
+            expect(deps.openPathsInAppropriateTab).toHaveBeenCalledExactlyOnceWith(['/docs/shared.pdf']);
+        }
     });
 });
 

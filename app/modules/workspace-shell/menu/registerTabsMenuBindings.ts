@@ -134,7 +134,7 @@ function registerWorkspaceMenuActions(menuApi: TStalePreloadMenuApi, deps: ITabs
  * Uses optional chaining on each binding so a stale preload (dev mode version
  * mismatch) degrades gracefully rather than crashing the renderer.
  */
-export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITabsMenuBindingDeps) {
+export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITabsMenuBindingDeps, startupRestore?: Promise<void>) {
     const api: TStalePreloadMenuApi = menuApi;
     const documentMenu = api.documentMenu;
     let documentOpenQueue: Promise<void> = Promise.resolve();
@@ -245,7 +245,13 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
             );
         }),
         documentMenu?.onMenuOpenExternalPaths?.((paths) => {
-            enqueueDocumentOpenAction('open-external-paths', () => deps.openPathsInAppropriateTab(paths));
+            // Android can drain a cold launch before the checkpoint replaces the tab graph.
+            enqueueDocumentOpenAction('open-external-paths', async () => {
+                await startupRestore;
+                if (!disposed) {
+                    await deps.openPathsInAppropriateTab(paths);
+                }
+            });
         }),
         documentMenu?.onMenuClearRecentFiles?.(() => {
             runMenuAction('clear-recentFiles', async () => {
