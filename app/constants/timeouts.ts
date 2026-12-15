@@ -9,6 +9,10 @@ export const SELECTION_CACHE_TTL_MS = 3000;
 
 export const PDF_PAGE_RENDER_TIMEOUT_MS = 15_000;
 
+// A large drawing compiles and paints in one worker call, without any
+// intermediate render continuations to refresh the canvas watchdog.
+export const PDF_LARGE_CONTENT_RENDER_TIMEOUT_MS = 60_000;
+
 export const PDF_PAGE_TEXT_LAYER_TIMEOUT_MS = 15_000;
 
 function readRendererHostTotalRamBytes(totalRamBytes?: number | null): number {
