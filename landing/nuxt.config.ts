@@ -1,5 +1,9 @@
 import { fileURLToPath } from 'node:url';
 
+import {
+    DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
+    DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
+} from '../packages/contracts/updateMirrorDefaults.mjs';
 import { DEFAULT_LOCALE, LOCALE_CODES } from '../packages/i18n-core/localeCodes';
 import { LOCALE_DEFINITIONS } from '../packages/i18n-core/localeDefinitions';
 import { USAGE_ANALYTICS_DEFAULT_ENDPOINT, USAGE_ANALYTICS_WEBSITE_IDS } from '../packages/usage-analytics/defaults';
@@ -111,8 +115,8 @@ export default defineNuxtConfig({
         githubOwner: process.env.NUXT_GITHUB_OWNER || 'evb0110',
         githubRepo: process.env.NUXT_GITHUB_REPO || 'evb-viewer',
         githubToken: process.env.NUXT_GITHUB_TOKEN || '',
-        releaseMirrorBaseUrl:
-            process.env.NUXT_RELEASE_MIRROR_BASE_URL || 'https://vps-420c0bae.vps.ovh.net/api/mss-backend/api/evb-viewer/releases',
+        releaseMirrorBaseUrl: process.env.NUXT_RELEASE_MIRROR_BASE_URL || DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
+        releaseNightlyMirrorBaseUrl: process.env.NUXT_RELEASE_NIGHTLY_MIRROR_BASE_URL || DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
         releaseStableTags: process.env.NUXT_RELEASE_STABLE_TAGS || '',
         releaseWithdrawnTags: process.env.NUXT_RELEASE_WITHDRAWN_TAGS || '',
         releaseCanaryTag: process.env.NUXT_RELEASE_CANARY_TAG || '',

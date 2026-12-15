@@ -1,3 +1,5 @@
+import { compareSemverTags, isReleaseTagForChannel, type TReleaseChannel } from '@contracts/releaseChannels.mjs';
+
 export interface IRolloutRelease {
     draft?: boolean;
     prerelease?: boolean;
@@ -36,17 +38,26 @@ export function normalizeCanaryPercent(value: string | number): number {
     return Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0;
 }
 
+/** The catalog page probe, explicit pins and automatic choices must agree. */
+export function isEligibleChannelRelease(release: IRolloutRelease, channel: TReleaseChannel, withdrawnTags: ReadonlySet<string>) {
+    return (
+        !release.draft &&
+        (channel === 'nightly' ? release.prerelease === true : !release.prerelease) &&
+        isReleaseTagForChannel(release.tag_name, channel) &&
+        !withdrawnTags.has(release.tag_name)
+    );
+}
+
 /** Selects public releases independently of GitHub's mutable `latest` flag. */
 export function selectReleaseForRollout<TRelease extends IRolloutRelease>(
     releases: readonly TRelease[],
     policy: IReleaseRolloutPolicy,
     cohortKey: string,
 ): TRelease | null {
-    const byTag = new Map(
-        releases
-            .filter((release) => !release.draft && !policy.withdrawnTags.has(release.tag_name))
-            .map((release) => [release.tag_name, release]),
-    );
+    // Pins and canaries can steer the stable channel, never opt a cohort into
+    // prereleases. GitHub's mutable flags alone are not a channel boundary.
+    const eligible = releases.filter((release) => isEligibleChannelRelease(release, 'stable', policy.withdrawnTags));
+    const byTag = new Map(eligible.map((release) => [release.tag_name, release]));
     const canary = policy.canaryTag ? byTag.get(policy.canaryTag) : undefined;
     if (canary && stableHash(cohortKey) % 10_000 < Math.round(policy.canaryPercent * 100)) {
         return canary;
@@ -60,5 +71,22 @@ export function selectReleaseForRollout<TRelease extends IRolloutRelease>(
         }
         return null;
     }
-    return releases.find((release) => !release.draft && !release.prerelease && !policy.withdrawnTags.has(release.tag_name)) ?? null;
+    return eligible[0] ?? null;
+}
+
+/** A nightly has no stable fallback: on Android the two packages have different identities. */
+export function selectNightlyRelease<TRelease extends IRolloutRelease>(
+    releases: readonly TRelease[],
+    withdrawnTags: ReadonlySet<string>,
+): TRelease | null {
+    let newest: TRelease | null = null;
+    for (const release of releases) {
+        if (!isEligibleChannelRelease(release, 'nightly', withdrawnTags)) {
+            continue;
+        }
+        if (!newest || compareSemverTags(release.tag_name, newest.tag_name) > 0) {
+            newest = release;
+        }
+    }
+    return newest;
 }

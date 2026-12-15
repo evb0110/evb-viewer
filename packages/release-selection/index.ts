@@ -42,5 +42,11 @@ export {
     shouldRetryReleaseFetch,
 } from '@releaseSelection/latestReleaseRetry';
 
-export { normalizeCanaryPercent, parseReleaseTagList, selectReleaseForRollout } from '@releaseSelection/releaseRolloutPolicy';
+export {
+    isEligibleChannelRelease,
+    normalizeCanaryPercent,
+    parseReleaseTagList,
+    selectNightlyRelease,
+    selectReleaseForRollout,
+} from '@releaseSelection/releaseRolloutPolicy';
 export type { IReleaseRolloutPolicy, IRolloutRelease } from '@releaseSelection/releaseRolloutPolicy';
