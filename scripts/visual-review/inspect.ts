@@ -5,6 +5,28 @@ export function inspectLayout() {
     if (root.scrollWidth > root.clientWidth + 1) {
         hints.push(`Page extends ${root.scrollWidth - root.clientWidth}px beyond the viewport`);
     }
+    // A region that scrolls vertically inside another one that does too
+    // traps the wheel: the inner box swallows it until its own end.
+    // (No named helpers: the evaluated source must not reference bundler shims.)
+    const scrollers = [...document.body.querySelectorAll('*')].filter(
+        (element) =>
+            element.scrollHeight > element.clientHeight + 1 &&
+            ['auto', 'scroll'].includes(getComputedStyle(element).overflowY) &&
+            element.checkVisibility(),
+    );
+    const scrolling = document.scrollingElement;
+    if (scrolling && scrolling.scrollHeight > scrolling.clientHeight + 1) {
+        scrollers.push(scrolling);
+    }
+    for (const element of scrollers) {
+        const outer = scrollers.find((candidate) => candidate !== element && candidate.contains(element));
+        if (outer) {
+            const [inner, host] = [element, outer].map((node) =>
+                [node.tagName.toLowerCase(), ...[...node.classList].slice(0, 2)].join('.'),
+            );
+            hints.push(`Nested vertical scroll: ${inner} inside ${host}`);
+        }
+    }
     for (const element of document.querySelectorAll<HTMLElement>(
         'dialog,[role=dialog],[role=menu],button,[role=tab],[role=menuitem],label,input:placeholder-shown',
     )) {
