@@ -71,6 +71,7 @@ export interface IScanCleanupPreviewFailure {
 
 interface IUseScanCleanupPreviewSessionOptions {
     active: () => boolean;
+    holdSameKeyRebuild?: (() => boolean) | undefined;
     authoritativeLayoutByPage: ComputedRef<ReadonlyMap<number, TScanCleanupLayoutClassification>>;
     documentCanvasSignature: Readonly<Ref<string>>;
     /** Per-page detection evidence read lazily for cache keys and preview requests. */
@@ -167,6 +168,14 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     // rebuild on purpose: a second stale answer for the same key keeps the base
     // without a detail instead of rebuilding forever.
     let staleBaseRebuiltFor: string | null = null;
+    // A detail request can rediscover a cached page whose engine base was
+    // evicted. Keep its valid pixels and edit controls together until the
+    // gesture finishes; changing even the session key would unmount them.
+    const detailRebuild = shallowRef<{
+        previous: IScanCleanupPreviewFrame;
+        replacement: IScanCleanupPreviewResult;
+        requestSequence: number;
+    } | null>(null);
     // The base preview admission: each schedule passes its request and delay.
     let previewRequestDelayMs = 0;
     const previewRequest = useTimeoutFn(
@@ -556,6 +565,29 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         cache.set(key, previewResult);
     }
 
+    watch(
+        [detailRebuild, () => options.holdSameKeyRebuild?.()],
+        ([pending, held]) => {
+            if (!pending || held) {
+                return;
+            }
+            detailRebuild.value = null;
+            const { previous, replacement, requestSequence } = pending;
+            if (requestSequence !== sequence || !options.active() || frame.value !== previous || cacheKey() !== previous.key) {
+                return;
+            }
+            // A refreshed engine ID needs one new presentation, just like
+            // explicit Retry. Publish it and update its cache atomically.
+            userPresentationGeneration += 1;
+            cachePreview(previous.key, replacement);
+            retainPageMetadata(replacement.pageNumber, replacement.pageMetadata);
+            showFrame(previous.key, replacement);
+        },
+        // Pointer-up clears the drag before emitting its edit. Let the edit's
+        // key invalidate the old rebuild before considering publication.
+        { flush: 'post' },
+    );
+
     function invalidateDetailRequest() {
         detailSequence += 1;
         detailLoading.value = false;
@@ -569,6 +601,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
 
     function cancel(invalidateRawCache = true) {
         sequence += 1;
+        detailRebuild.value = null;
         previewRequest.stop();
         invalidateDetailRequest();
         staleBaseRebuiltFor = null;
@@ -602,7 +635,8 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         cancel(false);
     }
 
-    function schedule(immediate = false) {
+    function schedule(immediate = false, rebuild?: IScanCleanupPreviewFrame) {
+        detailRebuild.value = null;
         // Base-preview identity owns detail identity. Invalidate detail work
         // before the availability guard so source removal/deactivation cannot
         // leave an older viewport render or its failure alive.
@@ -649,7 +683,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         ) {
             detail.value = null;
         }
-        const cached = requiresAuthoritativePlacement(requestOptions, key) ? undefined : cache.get(key);
+        const cached = rebuild || requiresAuthoritativePlacement(requestOptions, key) ? undefined : cache.get(key);
         if (cached) {
             if (inFlightPreviewPages.size > 0) {
                 void enqueueCancelPreview(previousTarget ?? lastCancelTarget, false);
@@ -691,7 +725,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                     return;
                 }
                 const resolvedKey = cacheKey(requestPage, requestOptions, requestSourcePath, resolvedPlacementAnchors);
-                const resolvedCached = cache.get(resolvedKey);
+                const resolvedCached = rebuild ? undefined : cache.get(resolvedKey);
                 if (resolvedCached) {
                     showFrame(resolvedKey, resolvedCached);
                     loading.value = false;
@@ -713,6 +747,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                     requestId,
                 );
                 if (previewResult === null) {
+                    return;
+                }
+                if (rebuild) {
+                    if (requestSequence === sequence && rebuild.key === resolvedKey) {
+                        detailRebuild.value = { previous: rebuild, replacement: previewResult, requestSequence };
+                    }
                     return;
                 }
                 cachePreview(resolvedKey, previewResult);
@@ -863,9 +903,9 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 // The host no longer holds the named base: rebuild it once per
                 // base key. Any other canceled tile was retired for newer work,
                 // which asks for its own tile.
-                if (wireResult.staleBase === true && staleBaseRebuiltFor !== baseKey) {
+                if (wireResult.staleBase === true && staleBaseRebuiltFor !== baseKey && frame.value?.key === baseKey) {
                     staleBaseRebuiltFor = baseKey;
-                    retry();
+                    schedule(false, frame.value);
                 }
                 return;
             }

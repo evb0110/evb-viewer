@@ -41,7 +41,7 @@ import {
     cleanedPreviewBytes,
     assertBrowserScope,
     select,
-    dragPlacementToCenter,
+    dragPlacementThroughPreviewRebuild,
     conversionModes,
     prepareConversionSource,
     inspectConversionPdf,
@@ -338,6 +338,15 @@ async function exercisePageListResize(page: Page) {
 // ink before the facing alignment oracle reads the settled preview.
 async function exercisePlacementPopover(page: Page) {
     const trigger = page.locator('[data-placement-trigger]');
+    const leftPixels = page.locator('.cleaned-outputs [data-output-half="left"] img.preview-pixel');
+    const inkPixelsUrl = await leftPixels.getAttribute('src');
+    const fitDensityPercent = () =>
+        page
+            .locator('.preview-surface')
+            .evaluate((element) => Number(element.getAttribute('data-preview-zoom-percent')) * devicePixelRatio);
+    // Do not let the first Ink frame populate the detail cache, even on a slow
+    // run. The taller viewport asks for its first detail only after Center owns the worker base.
+    await expect.poll(fitDensityPercent).toBeLessThan(100);
     const popover = page.getByRole('radiogroup', {
         name: 'Content placement',
         exact: true,
@@ -370,25 +379,45 @@ async function exercisePlacementPopover(page: Page) {
     expect(await trigger.getAttribute('aria-expanded')).toBe('false');
     await expect.poll(() => trigger.evaluate((element) => element === document.activeElement)).toBe(true);
     await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
+    const centerPixelsUrl = await leftPixels.getAttribute('src');
+    expect(centerPixelsUrl, 'Center must present a different base before returning to cached Follow ink').not.toBe(inkPixelsUrl);
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await expect.poll(fitDensityPercent).toBeGreaterThan(100);
 
     await page.keyboard.press('Enter');
     await popover.waitFor({ state: 'visible' });
     expect(await trigger.getAttribute('aria-expanded')).toBe('true');
     await expect.poll(() => option('Center').evaluate((element) => element === document.activeElement)).toBe(true);
+    // Returning to the cached ink frame does not restore the worker's retained
+    // base, now owned by Center. Hold the real background rebuild response.
+    await page.evaluate((index) => {
+        (Reflect.get(window, '__sc3bProbe') as IProbe).holdNextBasePreviewPage = index;
+    }, FACING_FIXTURE_INDEX);
     await option('Follow ink').click();
     await popover.waitFor({ state: 'hidden' });
     expect(await trigger.getAttribute('aria-expanded')).toBe('false');
     await expect.poll(() => trigger.textContent().then((text) => text?.trim())).toBe('Follow ink');
     await expect.poll(() => trigger.evaluate((element) => element === document.activeElement)).toBe(true);
-    await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
-    await expect
-        .poll(() =>
-            page
-                .locator('.placement-control')
-                .first()
-                .evaluate((element) => element.closest('[inert]') === null),
-        )
-        .toBe(true);
+    // The cached pixels remain usable while the background refresh is held;
+    // unlike the normal preview-ready predicate, this allows its progress bar.
+    await page.waitForFunction(
+        (centerUrl) => {
+            const images = [...document.querySelectorAll<HTMLImageElement>('.cleaned-outputs img.preview-pixel')];
+            const leftImage = images.find((image) => image.closest('[data-output-half="left"]') !== null);
+            const control = leftImage?.closest('.uniform-canvas')?.querySelector('.placement-control');
+            return (
+                images.length === 2 &&
+                images.every((image) => image.complete && image.naturalWidth > 0) &&
+                leftImage?.getAttribute('src') !== centerUrl &&
+                control?.closest('[inert]') === null
+            );
+        },
+        centerPixelsUrl,
+        { timeout: 30_000 },
+    );
+    await page.waitForFunction(() => (Reflect.get(window, '__sc3bProbe') as IProbe).heldBasePreview !== null, undefined, {
+        timeout: 30_000,
+    });
 }
 
 // Cleaned output pages are always composed on white paper in the saved PDF, so
@@ -468,7 +497,7 @@ async function exerciseDarkThemeCleanedPaper(page: Page) {
 
 describe('browser Scan Cleanup workspace', () => {
     it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
-        const context = await lifecycle.browser.newContext({ viewport: { width: 1440, height: 950 } });
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1440, height: 600 } });
         try {
             const page = await context.newPage();
             await installProbe(page);
@@ -502,7 +531,7 @@ describe('browser Scan Cleanup workspace', () => {
             expect(left!.tallestColumnShare).toBeLessThan(0.42);
 
             const leftControl = page.locator('.placement-control[aria-label*="left half"]');
-            await dragPlacementToCenter(page, leftControl);
+            await dragPlacementThroughPreviewRebuild(page, leftControl);
             await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
             await expect
                 .poll(async () => {
