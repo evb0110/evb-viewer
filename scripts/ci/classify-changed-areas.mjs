@@ -1593,7 +1593,9 @@ export function selectLocalPrelandChecks(files, options = {}) {
         jobs.has('browser_integration') ||
         jobs.has('landing') ||
         jobs.has('windows_atomic_pdf_replacement') ||
-        sortedUnitProjects.some((project) => project !== 'unit-policy' && project !== 'unit-scripts');
+        // unit-scripts loads the staged public/wasm files (CLI renderers, import contracts), so a
+        // pinned prebuilt bump must be restaged before it runs, as CI does.
+        sortedUnitProjects.some((project) => project !== 'unit-policy');
     const shouldRecommendLinuxHost = jobs.has('browser_integration') || jobs.has('electron_e2e') || needsDesktopBuild || needsRust;
 
     /** @type {{host: string, gates: string[]}[]} */
@@ -1633,6 +1635,8 @@ export function selectLocalPrelandChecks(files, options = {}) {
             preparation.push('node scripts/build-scan-primitives-simd-oracle.mjs');
         }
         if (unitProjects.has('unit-electron')) {
+            // Process-identity tests query the native supervisor, as CI's unit jobs do.
+            preparation.push('node scripts/build-native-tool.mjs windows-job-launcher');
             preparation.push('pnpm run build:electron');
         }
         commands.push([...preparation, `pnpm exec vitest run ${projectFlags}`].join(' && '));

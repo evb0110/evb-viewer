@@ -7,6 +7,10 @@ import { listWorkflowRuns } from './github-workflow-run.mjs';
 import { run } from './shared.mjs';
 import { verifyMirrorObjects } from './verifyReleaseMirror.mjs';
 
+// The release workflow reads these public pins from repository variables; a local
+// status check fetches the same values so its mirror verdict matches CI's.
+const MIRROR_REPOSITORY_VARIABLES = ['EVB_ANDROID_TRUSTED_OTA_KEYS', 'EVB_ANDROID_SIGNING_CERT_SHA256'];
+
 /** @param {string} version */
 const REQUIRED_ASSETS = (version) => [
     `EVB-Viewer-${version}-arm64.dmg`,
@@ -44,9 +48,13 @@ export async function summarizeReleaseStatus(
     const workflow = runs.find((item) => item.displayTitle === `Release ${tag}`) ?? null;
     let mirror = 'not checked';
     try {
+        const mirrorEnv = { ...env };
+        for (const name of MIRROR_REPOSITORY_VARIABLES) {
+            mirrorEnv[name] ||= runCommand('gh', ['variable', 'get', name]).trim();
+        }
         await verifyMirrorObjectsFn({
             tag,
-            env,
+            env: mirrorEnv,
         });
         mirror = `matches ${tag}`;
     } catch (error) {
@@ -85,7 +93,9 @@ export function formatReleaseStatus(status) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
-    const tag = process.argv[2]?.trim();
+    // `pnpm run release:status -- <tag>` forwards the separator.
+    const args = process.argv[2] === '--' ? process.argv.slice(3) : process.argv.slice(2);
+    const tag = args[0]?.trim();
     if (!tag) {
         throw new Error('Usage: release-status.mjs <release tag>');
     }

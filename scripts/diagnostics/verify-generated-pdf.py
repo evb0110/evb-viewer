@@ -13,9 +13,12 @@ import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+# Pillow is needed only to measure and draw renders; the decoder-failure
+# classifier must stay importable on hosts without it.
+if TYPE_CHECKING:
+    from PIL import Image, ImageFont
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -109,6 +112,8 @@ def sha256(path: Path) -> str:
 
 
 def metrics(path: Path) -> ImageMetrics:
+    from PIL import Image, ImageOps
+
     image = Image.open(path).convert("RGB")
     grayscale = ImageOps.grayscale(image)
     histogram = grayscale.histogram()
@@ -268,6 +273,8 @@ def classify_decoder_failures(
 
 
 def load_font(size: int) -> ImageFont.ImageFont:
+    from PIL import ImageFont
+
     candidates = (
         Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
@@ -279,6 +286,8 @@ def load_font(size: int) -> ImageFont.ImageFont:
 
 
 def fitted_thumbnail(path: Path, width: int, height: int) -> Image.Image:
+    from PIL import Image
+
     image = Image.open(path).convert("RGB")
     image.thumbnail((width, height), Image.Resampling.LANCZOS)
     canvas = Image.new("RGB", (width, height), "white")
@@ -301,6 +310,8 @@ def create_contact_sheet(
     cell_height = 500
     header_height = 52
     row_label_width = 84
+    from PIL import Image, ImageDraw
+
     sheet = Image.new(
         "RGB",
         (
