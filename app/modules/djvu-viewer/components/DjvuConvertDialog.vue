@@ -545,6 +545,10 @@ function handleConvert() {
     align-items: start;
     gap: var(--app-space-sm) var(--app-space-3xl);
     font-size: var(--app-text-size-body-sm);
+
+    @include app.compact-browser {
+        grid-template-columns: minmax(0, 1fr) fit-content(45%);
+    }
 }
 
 .convert-info-row {
@@ -554,6 +558,11 @@ function handleConvert() {
 .convert-info-label {
     min-width: 0;
     color: var(--ui-text-muted);
+
+    @include app.compact-browser {
+        hyphens: auto;
+        overflow-wrap: anywhere;
+    }
 }
 
 .convert-info-value {
@@ -567,6 +576,12 @@ function handleConvert() {
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
     color: var(--ui-text);
+}
+
+.convert-info-row:not(.convert-file-row) > .convert-info-value {
+    @include app.compact-browser {
+        text-align: end;
+    }
 }
 
 .convert-file-row {
