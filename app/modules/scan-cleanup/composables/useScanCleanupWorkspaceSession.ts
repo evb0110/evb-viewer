@@ -149,6 +149,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         active: options.active,
         holdSameKeyRebuild: options.holdSameKeyRebuild,
         authoritativeLayoutByPage: detection.authoritativeLayoutByPage,
+        detectionPending: detection.pending,
         documentCanvasSignature: detection.documentCanvasSignature,
         getPreviewPageEvidence: detection.getPreviewPageEvidence,
         documentRevision,

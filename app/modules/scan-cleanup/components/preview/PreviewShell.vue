@@ -222,6 +222,7 @@
                             :alt-by-half="cleanedAltByHalf"
                             :detail-styles="detailRegionStyles"
                             :detail-urls="activeDetailPixelUrls"
+                            :editable="previewEditsEnabled"
                             :inert="!cleanedLayerVisible"
                             :match-page-size="matchPageSize"
                             :outputs="renderedOutputs"
@@ -230,7 +231,7 @@
                             @set-fit-area="setOutputFitArea"
                         >
                             <template
-                                v-if="previewEditsEnabled"
+                                v-if="previewEditsShown"
                                 #paper-overlay="{ output }"
                             >
                                 <PlacementOverlay
@@ -736,6 +737,7 @@ const {
     source,
     layoutClassification,
     layoutDetectionComplete,
+    layoutDetectionInterrupted,
     rotationDegrees,
     activity,
     activityTimeline,
@@ -768,6 +770,7 @@ const {
     source?: IDocumentPageSource | null;
     layoutClassification?: IScanCleanupPreviewMetadata['layoutClassification'] | undefined;
     layoutDetectionComplete?: boolean;
+    layoutDetectionInterrupted?: boolean;
     rotationDegrees?: TScanCleanupPageRotation;
     activity?: IScanCleanupActivity | null;
     activityTimeline?: IScanCleanupActivityTimeline | null;
@@ -842,6 +845,9 @@ const {
     captureFramePresentation,
     presentationTransitionKey: () => resultPresentationKey,
     frameIsSettled: (presentation) => presentation.resultCurrent && presentation.settled,
+    // A stopped or failed run cannot send a settled plan. Show the latest
+    // valid pair, still marked provisional, so a later run may settle it.
+    revealProvisional: () => layoutDetectionInterrupted === true && resultCurrent === true && result?.pageNumber === pageNumber,
     holdPresented: () => dragTransaction.active.value,
     onPresentedChanged: (hadPreviousFrame) => {
         void nextTick(() => {
@@ -877,11 +883,43 @@ const previewPresentationNoticeCurrent = computed(
         resultCurrent !== false &&
         (resultPresentationKey === undefined || (displayedPresentation.value.resultCurrent && displayedFrameIdentityCurrent.value)),
 );
-// The source-frame editors stay on screen while a same-page edit refreshes the
-// preview, so a zone or cut the user just placed does not vanish, but they take
-// input only once the shown frame is current.
+// Crop outlines, the split line and zones belong to the displayed pixels.
+// A same-page refresh can pin those pixels until detection settles. Keep
+// their overlays on screen together, but never start edits on a stale frame.
 const previewEditsShown = computed(() => presentationResult.value?.pageNumber === pageNumber && effectiveError.value === '' && !disabled);
 const previewEditsEnabled = computed(() => previewEditsShown.value && previewPresentationCurrent.value);
+// A keyboard nudge itself makes the editors inert. Browsers blur a focused
+// descendant in that case. Restore only the same surviving control on the
+// same page, and never take focus back from a user who moved elsewhere.
+let suspendedEditor: HTMLElement | null = null;
+watch([previewEditsEnabled, previewEditsShown, () => pageNumber], ([enabled, shown, page], [wasEnabled, , previousPage]) => {
+    if (!shown || page !== previousPage) {
+        suspendedEditor = null;
+        return;
+    }
+    if (!enabled && wasEnabled) {
+        const focused = document.activeElement;
+        suspendedEditor =
+            focused instanceof HTMLElement &&
+            previewSurface.value?.contains(focused) &&
+            focused.matches('.content-handle, .content-overlay, .placement-control, .cutter-control')
+                ? focused
+                : null;
+    }
+});
+watch(
+    previewEditsEnabled,
+    (enabled) => {
+        if (enabled && suspendedEditor) {
+            const target = suspendedEditor;
+            suspendedEditor = null;
+            if (document.activeElement === document.body && target.isConnected && !target.closest('[inert]')) {
+                target.focus({ preventScroll: true });
+            }
+        }
+    },
+    { flush: 'post' },
+);
 const {
     canPanPreview,
     canZoomIn,
@@ -2029,21 +2067,12 @@ watch(
     },
 );
 watch(
-    [() => disabled, () => pageNumber, () => resultPresentationKey, () => displayedCleanedFrame.value?.result, previewEditsEnabled],
-    (
-        [isDisabled, currentPageNumber, currentResultPresentationKey, displayedResult, editsEnabled],
-        [, previousPageNumber, previousResultPresentationKey, previousDisplayedResult, previousEditsEnabled],
-    ) => {
-        if (
-            isDisabled ||
-            currentPageNumber !== previousPageNumber ||
-            currentResultPresentationKey !== previousResultPresentationKey ||
-            displayedResult !== previousDisplayedResult ||
-            editsEnabled !== previousEditsEnabled
-        ) {
-            dragTransaction.cancel();
-        }
-    },
+    // A replan may temporarily make the pinned frame read-only. A gesture
+    // already captured on those exact pixels owns its snapshot until release.
+    // Retiring the frame, changing user intent, hiding the editors or leaving
+    // the page still aborts it.
+    [() => pageNumber, () => resultPresentationKey, () => displayedCleanedFrame.value?.result, previewEditsShown],
+    () => dragTransaction.cancel(),
 );
 watch(
     [previewTransformScale, () => presentationResult.value?.pageNumber],
@@ -2420,10 +2449,12 @@ watch(
     place-items: center;
 }
 
-/* Cleaned output pages are always composed on white paper in the final PDF,
-   so keep the cleaned canvas paper white in dark mode too; the loading
-   skeleton below overrides this back to the themed page surface. */
+/* The final PDF and its cleaned preview use white paper even in dark
+   mode. Keep the dark-on-white editor ink with the paper, not the chrome.
+   The loading skeleton below uses the themed page surface. */
 :deep(.uniform-canvas) {
+    --paper-ink: var(--color-brand-700);
+
     position: relative;
     min-height: 0;
     flex: none;
@@ -2486,7 +2517,7 @@ watch(
 :deep(.placement-control:focus-visible),
 :deep(.placed-image:focus-visible),
 :deep(.content-overlay:focus-visible) {
-    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--paper-ink);
     outline-offset: var(--app-space-xs);
 }
 
@@ -2557,7 +2588,21 @@ watch(
 
 :deep(.content-overlay) {
     box-sizing: border-box;
-    box-shadow: 0 0 0 var(--app-hairline-height) var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--paper-ink);
+}
+
+/* Keep the edge in place under the offset keyboard focus ring. */
+:deep(.content-overlay:focus-visible) {
+    box-shadow: 0 0 0 var(--app-hairline-height) var(--paper-ink);
+}
+
+/* Forced colors suppress shadows and can paint the divider as its
+   background. System outlines preserve both guides without moving them. */
+@media (forced-colors: active) {
+    :deep(.content-overlay),
+    :deep(.cutter-line) {
+        outline: var(--app-hairline-height) solid Highlight;
+    }
 }
 
 :deep(.content-overlay.is-pass-through) {
@@ -2579,9 +2624,9 @@ watch(
     inset: 50% auto auto 50%;
     width: var(--app-scan-content-handle-size);
     height: var(--app-scan-content-handle-size);
-    border: var(--app-hairline-height) solid var(--ui-primary);
+    border: var(--app-hairline-height) solid var(--paper-ink);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg);
+    background: var(--color-white);
     content: '';
     opacity: 0;
     transform: translate(-50%, -50%);

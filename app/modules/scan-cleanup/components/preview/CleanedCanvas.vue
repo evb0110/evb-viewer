@@ -26,7 +26,7 @@
                     <div
                         class="placed-image"
                         :class="{
-                            'is-draggable': matchPageSize,
+                            'is-draggable': matchPageSize && editable,
                             'is-drag-placeholder': activePlacementHalf === output.metadata.half,
                         }"
                         :style="output.imageStyle"
@@ -62,10 +62,12 @@
                         :style="output.marginBoundaryStyle"
                         aria-hidden="true"
                     />
-                    <slot
-                        name="paper-overlay"
-                        :output="output"
-                    />
+                    <div :inert="!editable">
+                        <slot
+                            name="paper-overlay"
+                            :output="output"
+                        />
+                    </div>
                 </div>
             </div>
         </div>
@@ -82,6 +84,7 @@ defineProps<{
     altByHalf: Partial<Record<TScanCleanupOutputHalf, string>>;
     detailUrls: Partial<Record<TScanCleanupOutputHalf, string>>;
     detailStyles?: Partial<Record<TScanCleanupOutputHalf, CSSProperties>>;
+    editable: boolean;
     matchPageSize: boolean;
     outputs: IRenderedScanCleanupOutput[];
     showMarginBoundary?: boolean;
