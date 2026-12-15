@@ -2,7 +2,7 @@
     <div
         ref="startScroll"
         class="empty-state"
-        :class="{ 'is-compact-task': isCompactViewport && activeSection !== 'recent' }"
+        :class="{ 'is-compact-task': isCompactViewport && activeSection !== 'recent', 'is-tool-section': activeSection !== 'recent' }"
     >
         <div
             class="start-shell"
@@ -526,7 +526,21 @@ function openFile() {
     overflow: hidden auto;
     background: var(--app-start-bg);
     color: var(--ui-text);
-    container-type: inline-size;
+    container: start-pane / size;
+}
+
+/* Settings and Combine scroll inside their own page. A floor on Start here
+   would only add a second, shorter scroll around them in a short window. */
+.empty-state.is-tool-section .start-shell {
+    --app-start-shell-min-height: 0px;
+}
+
+/* Too short for the open panel and a usable recent list, Start scrolls as one
+   page rather than wrapping the list's own scroll in a few pixels of another. */
+@container start-pane (max-height: 32rem) {
+    .empty-state:not(.is-tool-section) {
+        @include start-single-scroll;
+    }
 }
 
 .start-shell {

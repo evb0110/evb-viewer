@@ -25,7 +25,7 @@
                 class="work-caret"
             />
         </summary>
-        <ol class="work-entries app-scrollbar">
+        <ol class="work-entries">
             <li
                 v-for="entry in entries"
                 :key="entry.item.id"
@@ -155,11 +155,10 @@ const entries = computed(() =>
     transform: rotate(90deg);
 }
 
+/* An opened work log grows the conversation, which already scrolls. */
 .work-entries {
-    max-height: var(--app-assistant-work-max-height);
     margin: 0;
     padding: 0 0 0 var(--app-assistant-work-indent);
-    overflow: auto;
     list-style: none;
 }
 

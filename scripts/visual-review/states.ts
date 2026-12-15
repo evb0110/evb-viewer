@@ -42,6 +42,17 @@ async function command({ page, messages }: IScene, name: string) {
     await page.getByRole('menu').waitFor({ state: 'hidden' });
 }
 
+// Start's rail becomes the app menu on a phone, which may name the entry differently.
+async function startSection({ page, messages, compact }: IScene, name: string, menuName = name) {
+    if (!compact) {
+        await button(page.locator('.start-shell'), name).click();
+        return;
+    }
+    await button(page, messages.toolbar.appMenu).click();
+    await page.getByRole('menuitem', { name: menuName, exact: true }).click();
+    await page.getByRole('menu').waitFor({ state: 'hidden' });
+}
+
 async function showSearch(scene: IScene, query: string) {
     const { page, messages, compact } = scene;
     if (compact) {
@@ -79,8 +90,9 @@ export const STATES = [
         id: 'settings',
         review: 'Check the selected theme, interface size, labels and hint wrapping.',
         fixture: null,
-        show: async ({ page, messages }) => {
-            await button(page.locator('.start-shell'), messages.toolbar.settings).click();
+        show: async (scene) => {
+            const { page, messages } = scene;
+            await startSection(scene, messages.toolbar.settings);
             return page.getByRole('textbox', { name: messages.settings.author, exact: true });
         },
     },
@@ -88,8 +100,9 @@ export const STATES = [
         id: 'combine',
         review: 'Check the file drop area, file-type explanation and chooser.',
         fixture: null,
-        show: async ({ page, messages }) => {
-            await button(page.locator('.start-shell'), messages.dialogs.combineFiles).click();
+        show: async (scene) => {
+            const { page, messages } = scene;
+            await startSection(scene, messages.dialogs.combineFiles, messages.menu.combineFiles);
             return button(page, messages.combinePdf.chooseFiles);
         },
     },
@@ -98,8 +111,9 @@ export const STATES = [
         review: 'Check filename truncation, file order and the placement of reorder and remove controls.',
         fixture: null,
         files: [FIXTURES.text, FIXTURES.scan, FIXTURES.comments],
-        show: async ({ page, messages, chooseFiles }) => {
-            await button(page.locator('.start-shell'), messages.dialogs.combineFiles).click();
+        show: async (scene) => {
+            const { page, messages, chooseFiles } = scene;
+            await startSection(scene, messages.dialogs.combineFiles, messages.menu.combineFiles);
             await chooseFiles(messages.combinePdf.chooseFiles);
             return page.locator('[data-combine-row][aria-setsize="3"]').first();
         },
