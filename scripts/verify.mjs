@@ -1,0 +1,551 @@
+#!/usr/bin/env node
+
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { getChangedFiles, selectLocalPrelandChecks } from './ci/classify-changed-areas.mjs';
+
+const OXLINT_ARGS = [
+    'exec',
+    'oxlint',
+    'app',
+    'electron',
+    'packages',
+    'scripts',
+    'server',
+    'tests',
+    'landing',
+    'vitest.config.ts',
+    'vitest.shared.config.ts',
+    'oxlint-plugin-invariants.mjs',
+    '.dependency-cruiser.cjs',
+    'nuxt.config.ts',
+    '--deny-warnings',
+    '--report-unused-disable-directives',
+];
+
+const DEPCRUISE_EXT_PATTERN = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|vue)$/u;
+const STYLELINT_FILE_PATTERN = /^(?:app|landing\/app)\/.*\.(?:vue|scss|css)$/u;
+const PRETTIER_FILE_PATTERN = /\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue|css|scss|json|jsonc)$/u;
+const UNIT_APP_FULL_TRIGGER_PATTERN = /^(?:vitest.*\.ts|tests\/setup.*\.ts|nuxt\.config\.ts|package\.json)$/u;
+const LANDING_SCOPE_PREFIXES = [
+    'landing/',
+    'packages/contracts/',
+    'packages/i18n-core/',
+    'packages/release-selection/',
+    'packages/usage-analytics/',
+];
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   command: string,
+ *   args: string[],
+ *   env?: Record<string, string>,
+ * }} IVerifyStep
+ */
+
+/**
+ * @typedef {{
+ *   base: string | null,
+ *   full: boolean,
+ *   noTests: boolean,
+ *   json: boolean,
+ * }} IVerifyArgs
+ */
+
+/**
+ * @typedef {{
+ *   files: string[] | null,
+ *   mergeBase: string | null,
+ *   full: boolean,
+ *   noTests: boolean,
+ *   prerequisites: IVerifyStep[],
+ *   checks: IVerifyStep[],
+ *   ciGated: string[],
+ *   requiredHostGates: Array<{host: string, gates: string[]}>,
+ * }} IVerifyPlan
+ */
+
+/** @param {string[]} argv @returns {IVerifyArgs} */
+export function parseVerifyArgs(argv = process.argv.slice(2)) {
+    /** @type {string | null} */
+    let base = null;
+    let full = false;
+    let noTests = false;
+    let json = false;
+
+    for (let index = 0; index < argv.length; index += 1) {
+        const arg = argv[index] ?? '';
+        if (arg === '--full') {
+            full = true;
+        } else if (arg === '--no-tests') {
+            noTests = true;
+        } else if (arg === '--json') {
+            json = true;
+        } else if (arg === '--base') {
+            const next = argv[index + 1];
+            if (!next || next.startsWith('-')) {
+                throw new Error('Missing value for --base <rev>.');
+            }
+            base = next;
+            index += 1;
+        } else if (arg.startsWith('--base=')) {
+            const value = arg.slice('--base='.length);
+            if (!value) {
+                throw new Error('Missing value for --base=<rev>.');
+            }
+            base = value;
+        } else {
+            throw new Error(`Unknown argument: ${arg}. Usage: pnpm verify [--base <rev>] [--full] [--no-tests] [--json]`);
+        }
+    }
+
+    return { base, full, noTests, json };
+}
+
+/** @param {string} filePath @returns {string} */
+function normalizePath(filePath) {
+    return filePath.split(path.sep).join('/').replace(/^\.\//u, '');
+}
+
+/** @param {string} dir @returns {number} */
+function newestMtimeInTree(dir) {
+    if (!existsSync(dir)) {
+        return 0;
+    }
+    let newest = 0;
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+        if (entry.name === 'node_modules' || entry.name === '.nuxt' || entry.name === 'dist') {
+            continue;
+        }
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            const sub = newestMtimeInTree(fullPath);
+            if (sub > newest) {
+                newest = sub;
+            }
+        } else if (entry.isFile()) {
+            const mtime = statSync(fullPath).mtimeMs;
+            if (mtime > newest) {
+                newest = mtime;
+            }
+        }
+    }
+    return newest;
+}
+
+/** @param {string} cwd @returns {boolean} */
+export function isElectronBuildStale(cwd) {
+    const mainBundle = path.join(cwd, 'dist-electron', 'main.js');
+    if (!existsSync(mainBundle)) {
+        return true;
+    }
+    const bundleMtime = statSync(mainBundle).mtimeMs;
+    const buildScript = path.join(cwd, 'scripts', 'build-electron.mjs');
+    if (existsSync(buildScript) && statSync(buildScript).mtimeMs > bundleMtime) {
+        return true;
+    }
+    const newestSource = Math.max(newestMtimeInTree(path.join(cwd, 'electron')), newestMtimeInTree(path.join(cwd, 'packages')));
+    return newestSource > bundleMtime;
+}
+
+/**
+ * @param {{
+ *   files: string[] | null,
+ *   mergeBase: string | null,
+ *   full?: boolean,
+ *   noTests?: boolean,
+ *   cwd?: string,
+ *   fileExists?: (relativePath: string) => boolean,
+ *   electronBuildStale?: boolean,
+ *   env?: NodeJS.ProcessEnv,
+ * }} options
+ * @returns {IVerifyPlan}
+ */
+export function buildVerifyPlan({
+    files,
+    mergeBase,
+    full = false,
+    noTests = false,
+    cwd = process.cwd(),
+    fileExists = (relativePath) => existsSync(path.join(cwd, relativePath)),
+    electronBuildStale = undefined,
+    env = process.env,
+}) {
+    const normalizedFiles = files === null ? null : files.map(normalizePath).filter(Boolean);
+    const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
+    const changedFiles = normalizedFiles ?? [];
+
+    /** @type {IVerifyStep[]} */
+    const prerequisites = [];
+    if (plan.needs_wasm) {
+        prerequisites.push({
+            name: 'wasm',
+            command: 'node',
+            args: ['scripts/ensure-wasm-artifacts.mjs'],
+        });
+    }
+    if (!noTests && plan.unit_projects.includes('integration-wasm')) {
+        prerequisites.push({
+            name: 'simd-oracle',
+            command: 'node',
+            args: ['scripts/build-scan-primitives-simd-oracle.mjs'],
+        });
+    }
+    if (!noTests && plan.unit_projects.includes('unit-electron')) {
+        prerequisites.push({
+            name: 'native-tools',
+            command: 'node',
+            args: ['scripts/build-native-tool.mjs', 'windows-job-launcher'],
+        });
+        const needsElectronBuild = electronBuildStale ?? isElectronBuildStale(cwd);
+        if (needsElectronBuild) {
+            prerequisites.push({
+                name: 'build:electron',
+                command: 'pnpm',
+                args: ['run', 'build:electron'],
+            });
+        }
+    }
+
+    /** @type {IVerifyStep[]} */
+    const checks = [];
+
+    // 1. oxlint (whole repo)
+    checks.push({
+        name: 'oxlint',
+        command: 'pnpm',
+        args: OXLINT_ARGS,
+    });
+
+    // 2. depcruise
+    const needsDepcruise = full || normalizedFiles === null || changedFiles.some((file) => DEPCRUISE_EXT_PATTERN.test(file));
+    if (needsDepcruise) {
+        checks.push({
+            name: 'depcruise',
+            command: 'pnpm',
+            args: ['run', 'check:architecture'],
+        });
+    }
+
+    // 3. stylelint
+    if (full || normalizedFiles === null) {
+        checks.push({
+            name: 'stylelint',
+            command: 'pnpm',
+            args: [
+                'exec',
+                'stylelint',
+                'app/**/*.{vue,scss,css}',
+                'landing/app/**/*.{vue,scss,css}',
+                '--cache',
+                '--cache-location',
+                '.devkit/cache/stylelint',
+                '--cache-strategy',
+                'content',
+            ],
+        });
+    } else {
+        const stylelintFiles = changedFiles.filter((file) => STYLELINT_FILE_PATTERN.test(file) && fileExists(file));
+        if (stylelintFiles.length > 0) {
+            checks.push({
+                name: 'stylelint',
+                command: 'pnpm',
+                args: [
+                    'exec',
+                    'stylelint',
+                    '--cache',
+                    '--cache-location',
+                    '.devkit/cache/stylelint',
+                    '--cache-strategy',
+                    'content',
+                    ...stylelintFiles,
+                ],
+            });
+        }
+    }
+
+    // 4. prettier
+    if (full || normalizedFiles === null) {
+        checks.push({
+            name: 'prettier',
+            command: 'pnpm',
+            args: ['run', 'format:check'],
+        });
+    } else {
+        const prettierFiles = changedFiles.filter((file) => PRETTIER_FILE_PATTERN.test(file) && fileExists(file));
+        if (prettierFiles.length > 0) {
+            checks.push({
+                name: 'prettier',
+                command: 'pnpm',
+                args: ['exec', 'prettier', '--check', '--ignore-unknown', ...prettierFiles],
+            });
+        }
+    }
+
+    // 5. typecheck
+    const vitestWillRun = !noTests && plan.unit_projects.length > 0;
+    const landingChanged =
+        full || normalizedFiles === null || changedFiles.some((file) => LANDING_SCOPE_PREFIXES.some((prefix) => file.startsWith(prefix)));
+    const typecheckArgs = full
+        ? ['scripts/run-nuxt-typecheck.mjs', '--all']
+        : ['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped', ...(landingChanged ? ['--include-landing'] : [])];
+    /** @type {Record<string, string> | undefined} */
+    const typecheckEnv =
+        vitestWillRun && !env.EVB_TYPECHECK_WORKERS
+            ? {
+                  EVB_TYPECHECK_WORKERS: '3',
+              }
+            : undefined;
+    checks.push({
+        name: 'typecheck',
+        command: 'node',
+        args: typecheckArgs,
+        ...(typecheckEnv ? { env: typecheckEnv } : {}),
+    });
+
+    // 6. vitest
+    if (!noTests && plan.unit_projects.length > 0) {
+        const fullUnitApp =
+            full || normalizedFiles === null || !mergeBase || changedFiles.some((file) => UNIT_APP_FULL_TRIGGER_PATTERN.test(file));
+        const useChangedForUnitApp = plan.unit_projects.includes('unit-app') && !fullUnitApp;
+
+        if (useChangedForUnitApp && mergeBase) {
+            checks.push({
+                name: 'vitest:unit-app',
+                command: 'pnpm',
+                args: ['exec', 'vitest', 'run', '--project', 'unit-app', '--changed', mergeBase],
+            });
+            const otherProjects = plan.unit_projects.filter((project) => project !== 'unit-app');
+            if (otherProjects.length > 0) {
+                checks.push({
+                    name: 'vitest',
+                    command: 'pnpm',
+                    args: ['exec', 'vitest', 'run', ...otherProjects.flatMap((project) => ['--project', project])],
+                });
+            }
+        } else {
+            checks.push({
+                name: 'vitest',
+                command: 'pnpm',
+                args: ['exec', 'vitest', 'run', ...plan.unit_projects.flatMap((project) => ['--project', project])],
+            });
+        }
+    }
+
+    // 7. Rust checks
+    if (plan.needs_rust) {
+        checks.push({
+            name: 'lint:rust',
+            command: 'pnpm',
+            args: ['run', 'lint:rust'],
+        });
+        if (!noTests) {
+            checks.push({
+                name: 'test:rust',
+                command: 'pnpm',
+                args: ['run', 'test:rust'],
+            });
+        }
+    }
+
+    /** @type {string[]} */
+    const ciGated = [];
+    if (plan.browser_specs.length > 0) {
+        ciGated.push(`browser-integration (${plan.browser_specs.length} spec${plan.browser_specs.length === 1 ? '' : 's'})`);
+    }
+    if (plan.electron_lanes.length > 0) {
+        ciGated.push(`electron-e2e (${plan.electron_lanes.join(', ')})`);
+    }
+    if (plan.needs_desktop_build) {
+        ciGated.push('build:desktop');
+    }
+    if (plan.needs_native_integration) {
+        ciGated.push('native-integration');
+    }
+    if (plan.needs_scan_cleanup_oracles) {
+        ciGated.push('scan-cleanup-oracles');
+    }
+
+    return {
+        files: normalizedFiles,
+        mergeBase,
+        full,
+        noTests,
+        prerequisites,
+        checks,
+        ciGated,
+        requiredHostGates: plan.required_host_gates,
+    };
+}
+
+/** @param {string | null} requestedBase @returns {string | null} */
+function resolveMergeBase(requestedBase) {
+    const candidates = requestedBase ? [requestedBase] : ['origin/main', 'main'];
+    for (const candidate of candidates) {
+        try {
+            return execFileSync('git', ['merge-base', candidate, 'HEAD'], {
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'ignore'],
+            }).trim();
+        } catch {
+            // Try next candidate
+        }
+    }
+    return requestedBase;
+}
+
+/**
+ * @param {IVerifyStep} step
+ * @param {{cwd: string, capture: boolean}} options
+ * @returns {Promise<{name: string, durationMs: number, ok: boolean, exitCode: number, output: string}>}
+ */
+function runStep(step, { cwd, capture }) {
+    const startMs = Date.now();
+    return new Promise((resolve) => {
+        const child = spawn(step.command, step.args, {
+            cwd,
+            env: step.env ? { ...process.env, ...step.env } : process.env,
+            stdio: capture ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+        });
+        /** @type {string[]} */
+        const chunks = [];
+        const prefix = `[${step.name}] `;
+        const handleData = (/** @type {Buffer} */ chunk) => {
+            const text = chunk.toString('utf8');
+            chunks.push(text);
+            if (!capture) {
+                const lines = text.split('\n');
+                for (let index = 0; index < lines.length; index += 1) {
+                    const line = lines[index] ?? '';
+                    if (index === lines.length - 1 && line === '') {
+                        continue;
+                    }
+                    process.stdout.write(`${prefix}${line}\n`);
+                }
+            }
+        };
+        child.stdout?.on('data', handleData);
+        child.stderr?.on('data', handleData);
+        child.once('error', (error) => {
+            const durationMs = Date.now() - startMs;
+            const message = error instanceof Error ? error.message : String(error);
+            if (!capture) {
+                process.stderr.write(`${prefix}${message}\n`);
+            }
+            resolve({
+                name: step.name,
+                durationMs,
+                ok: false,
+                exitCode: 1,
+                output: `${chunks.join('')}\n${message}`.trim(),
+            });
+        });
+        child.once('close', (code) => {
+            const durationMs = Date.now() - startMs;
+            const exitCode = code ?? 1;
+            resolve({
+                name: step.name,
+                durationMs,
+                ok: exitCode === 0,
+                exitCode,
+                output: chunks.join(''),
+            });
+        });
+    });
+}
+
+/** @param {number} durationMs @returns {string} */
+function formatDuration(durationMs) {
+    return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+/** @returns {Promise<number>} */
+async function main() {
+    const parsed = parseVerifyArgs();
+    const cwd = process.cwd();
+    const mergeBase = resolveMergeBase(parsed.base);
+    const files = mergeBase ? getChangedFiles({ base: mergeBase, head: 'HEAD', includeWorktree: true }) : null;
+    const plan = buildVerifyPlan({
+        files,
+        mergeBase,
+        full: parsed.full,
+        noTests: parsed.noTests,
+        cwd,
+    });
+
+    /** @type {Array<{name: string, durationMs: number, ok: boolean, exitCode: number, output: string}>} */
+    const prereqResults = [];
+    for (const step of plan.prerequisites) {
+        const result = await runStep(step, { cwd, capture: parsed.json });
+        prereqResults.push(result);
+        if (!result.ok) {
+            if (parsed.json) {
+                process.stdout.write(
+                    `${JSON.stringify(
+                        {
+                            ok: false,
+                            plan,
+                            prerequisites: prereqResults.map(({ output: _output, ...rest }) => rest),
+                            checks: [],
+                        },
+                        null,
+                        2,
+                    )}\n`,
+                );
+            } else {
+                process.stderr.write(`\nPrerequisite "${step.name}" failed (exit ${result.exitCode}).\n`);
+            }
+            return result.exitCode || 1;
+        }
+    }
+
+    const checkResults = await Promise.all(plan.checks.map((step) => runStep(step, { cwd, capture: parsed.json })));
+    const allResults = [...prereqResults, ...checkResults];
+    const ok = allResults.every((result) => result.ok);
+
+    if (parsed.json) {
+        process.stdout.write(
+            `${JSON.stringify(
+                {
+                    ok,
+                    plan,
+                    prerequisites: prereqResults.map(({ output: _output, ...rest }) => rest),
+                    checks: checkResults.map(({ output: _output, ...rest }) => rest),
+                },
+                null,
+                2,
+            )}\n`,
+        );
+        return ok ? 0 : 1;
+    }
+
+    const nameWidth = Math.max(12, ...allResults.map((result) => result.name.length));
+    process.stdout.write('\n');
+    process.stdout.write(`${'Step'.padEnd(nameWidth)}  ${'Duration'.padStart(8)}  Status\n`);
+    process.stdout.write(`${'-'.repeat(nameWidth + 18)}\n`);
+    for (const result of allResults) {
+        const status = result.ok ? 'PASS' : `FAIL (${result.exitCode})`;
+        process.stdout.write(`${result.name.padEnd(nameWidth)}  ${formatDuration(result.durationMs).padStart(8)}  ${status}\n`);
+    }
+
+    if (plan.ciGated.length > 0) {
+        process.stdout.write(`\nCI gates these (not run locally): ${plan.ciGated.join(', ')}\n`);
+    }
+    if (plan.requiredHostGates.length > 0) {
+        const formatted = plan.requiredHostGates.map(({ host, gates }) => `${host}: ${gates.join(', ')}`).join('; ');
+        process.stdout.write(`Required local host gates (to-do): ${formatted}\n`);
+    }
+
+    return ok ? 0 : 1;
+}
+
+const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+    process.exitCode = await main();
+}
