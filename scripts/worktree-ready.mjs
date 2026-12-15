@@ -226,7 +226,7 @@ export function runWorktreeReady({ root = projectRoot } = {}) {
     });
 
     runTimedStep('3/7 restore WASM + SIMD oracles', () => {
-        runCommandChecked(process.execPath, [path.join(root, 'scripts', 'ensure-wasm-artifacts.mjs'), '--restore-only'], root);
+        runCommandChecked(process.execPath, [path.join(root, 'scripts', 'ensure-wasm-artifacts.mjs')], root);
         runCommandChecked(process.execPath, [path.join(root, 'scripts', 'build-scan-primitives-simd-oracle.mjs'), '--restore-only'], root);
     });
 
