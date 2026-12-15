@@ -9,6 +9,7 @@ import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBun
 import {
     getDesktopPageOpsSessionAffinity,
     PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
+    RENDER_PDF_PAGE_TILE_PPM_INSTRUCTIONS_SCHEMA,
     type IDesktopPageOpsReplyMap,
     type TDesktopPageOpsKind,
     type TDesktopPageOpsReply,
@@ -37,6 +38,7 @@ import {
     getCloneStagingDirPath,
     getDesktopPageOpsWriteTarget,
     PdfPageOpsNativeError,
+    resolvePdfTileWasmPath,
     type IDesktopPageOpsAppendExtents,
     type IDesktopPageOpsHostOptions,
 } from '@node-runtime/pdfPageOpsHost';
@@ -79,6 +81,7 @@ const PAGE_OPS_OP48_DEFAULT_MAX_MEMORY_BYTES = 512 * MIB;
 const PAGE_OPS_OP48_HARD_MAX_MEMORY_BYTES = 1024 * MIB;
 // Base WASM decode buffer (~4 B/px) plus main-process RGBA8 readback (4 B/px).
 const PAGE_OPS_DECODE_PAGE_IMAGE_BYTES_PER_PIXEL = 8;
+const PAGE_OPS_TILE_PPM_MAX_TILE_PIXELS = 4_000_000;
 // Matches DEFAULT_NATIVE_COMMAND_TIMEOUT_MS in runNativeCommand.ts (15 minutes).
 const DEFAULT_PAGE_OPS_TIMEOUT_MS = 15 * 60 * 1_000;
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
@@ -569,6 +572,15 @@ export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest): Re
                     : PDF_PAGE_IMAGE_MAX_PIXELS;
             return withResidentBytes(PAGE_OPS_RASTER_BASE_RESIDENT_BYTES + boundedPixels * PAGE_OPS_DECODE_PAGE_IMAGE_BYTES_PER_PIXEL);
         }
+        case 'renderPdfPageTilePpm': {
+            const width = readPositiveFiniteNumber(request.instructions?.widthPx);
+            const height = readPositiveFiniteNumber(request.instructions?.heightPx);
+            const boundedTilePixels =
+                width !== undefined && height !== undefined
+                    ? Math.min(width * height, PAGE_OPS_TILE_PPM_MAX_TILE_PIXELS)
+                    : PAGE_OPS_TILE_PPM_MAX_TILE_PIXELS;
+            return withResidentBytes(PAGE_OPS_RASTER_BASE_RESIDENT_BYTES + boundedTilePixels * PAGE_OPS_DECODE_PAGE_IMAGE_BYTES_PER_PIXEL);
+        }
         default:
             return PAGE_OPS_WASM_RESOURCES;
     }
@@ -577,6 +589,7 @@ export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest): Re
 function isPixelSizedRequest(request: TDesktopPageOpsRequest) {
     return (
         request.kind === 'renderScanCleanupRaster' ||
+        request.kind === 'renderPdfPageTilePpm' ||
         request.kind === 'extractMrcDecoded' ||
         request.kind === 'extractMrcDecodedTuple' ||
         request.kind === 'decodePageImage'
@@ -592,6 +605,16 @@ function decodeWorkerError(reply: Extract<TWorkerReply, { ok: false }>) {
 }
 
 function prepareAbortedWriteRollback(request: TDesktopPageOpsRequest): IAbortedWriteRollback {
+    if (request.kind === 'renderPdfPageTilePpm') {
+        const stagedOutputPath = createTempSiblingPath(request.outputPath);
+        return {
+            stagedOutputPath,
+            deferredCommit: {
+                stagedPath: stagedOutputPath,
+                finalPath: request.outputPath,
+            },
+        };
+    }
     const target = getDesktopPageOpsWriteTarget(request);
     if (!target) {
         return {};
@@ -640,9 +663,13 @@ function toWorkerRequest(task: IPageOpsTask, rollback: IAbortedWriteRollback): T
 }
 
 function toHostOptions(
-    task: Pick<IPageOpsTask, 'maxResponseBytes' | 'appendExtents' | 'passwordEmpty'>,
+    task: Pick<IPageOpsTask, 'wasmPath' | 'request' | 'maxResponseBytes' | 'appendExtents' | 'passwordEmpty'>,
     rollback: IAbortedWriteRollback,
 ): IPageOpsWorkerHostWireOptions {
+    const tileWasmPath =
+        task.request.kind === 'renderPdfPageTilePpm'
+            ? (resolvePdfTileWasmPath({ pageOpsWasmPath: task.wasmPath }) ?? undefined)
+            : undefined;
     return {
         ...(rollback.stagedOutputPath === undefined ? {} : { stagedOutputPath: rollback.stagedOutputPath }),
         ...(rollback.stagedOutputPaths === undefined ? {} : { stagedOutputPaths: rollback.stagedOutputPaths }),
@@ -653,6 +680,7 @@ function toHostOptions(
             ? {}
             : { textBoxAppearanceOutputPath: rollback.textBoxAppearanceOutputPath }),
         ...(rollback.pageImageOutputPath === undefined ? {} : { pageImageOutputPath: rollback.pageImageOutputPath }),
+        ...(tileWasmPath === undefined ? {} : { tileWasmPath }),
     };
 }
 
@@ -1060,6 +1088,17 @@ function runPageOpsJob(
             return Promise.reject(new PdfPageOpsNativeError('invalid-request', 'Invalid read-viewer-data query'));
         }
         requestSnapshot = { kind: 'readViewerData', inputPath: requestSnapshot.inputPath, query: parsed.output };
+    } else if (requestSnapshot.kind === 'renderPdfPageTilePpm') {
+        const parsed = v.safeParse(RENDER_PDF_PAGE_TILE_PPM_INSTRUCTIONS_SCHEMA, requestSnapshot.instructions, { abortEarly: true });
+        if (!parsed.success) {
+            return Promise.reject(new PdfPageOpsNativeError('invalid-request', 'Invalid render-pdf-page-tile-ppm instructions'));
+        }
+        requestSnapshot = {
+            kind: 'renderPdfPageTilePpm',
+            inputPath: requestSnapshot.inputPath,
+            outputPath: requestSnapshot.outputPath,
+            instructions: parsed.output,
+        };
     }
     let appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
     if (options.appendExtents !== undefined) {

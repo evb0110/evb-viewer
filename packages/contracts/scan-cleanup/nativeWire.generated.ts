@@ -823,7 +823,15 @@ inkConsistency?: WasmRenderInkConsistencyV3 | null,
  * `detailsJson`. Orientation errors are isolated so preprocessing still
  * succeeds with `orientation: null`.
  */
-detectOrientation?: boolean, };
+detectOrientation?: boolean, 
+/**
+ * When true on a single-output render, runs `PageLayoutNet` on the
+ * published composite plane in-memory (unless `detectOrientation` was also
+ * requested and predicted a high-confidence non-zero rotation) and returns
+ * `{"layoutAnalysis": ...}` in `detailsJson`. Layout errors are isolated
+ * so preprocessing still succeeds with `layoutAnalysis: null`.
+ */
+analyzeLayout?: boolean, };
 
 /**
  * The ink sample returned for one producer MRC page, or null when ineligible,

@@ -1,4 +1,5 @@
 export {
+    drainScanCleanupWarmPool,
     getScanCleanupEngineHostIdleSnapshot,
     getScanCleanupEngineIdentity,
     holdScanCleanupEngineHostKeepalive,
@@ -7,6 +8,7 @@ export {
     runScanCleanupEngineCall,
     shutdownScanCleanupEngineClient,
     withScanCleanupEngineSession,
+    withScanCleanupWarmPoolSession,
     type IScanCleanupEngineCallOptions,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
 export {

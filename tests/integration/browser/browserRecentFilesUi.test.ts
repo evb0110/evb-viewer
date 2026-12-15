@@ -3,6 +3,9 @@ import { resolve } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import type { Download } from 'playwright';
 import { describe, expect, it } from 'vitest';
+import { LOCALE_MESSAGES } from '@i18n-app';
+import { inspectLayout } from '@scripts/visual-review/inspect';
+import { openBrowserViewer, seedBrowserViewer } from './browserViewer';
 import { readDownloadBytes } from './browserIntegrationChromium';
 import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
@@ -17,6 +20,24 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('fits the French recent-file prompt on a phone while keeping the full search label', async () => {
+        const page = await lifecycle.browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
+        try {
+            await seedBrowserViewer(page, lifecycle.origin, { locale: 'fr', theme: 'light', uiScale: 'default' });
+            await openBrowserViewer(page, lifecycle.origin);
+            const name = LOCALE_MESSAGES.fr.emptyState.searchRecentFiles;
+            const input = page.getByRole('searchbox', { name, exact: true });
+            await input.waitFor();
+            expect(await input.getAttribute('placeholder')).toBeTruthy();
+            await page.evaluate(async () => {
+                await document.fonts.ready;
+            });
+            expect(await page.evaluate(inspectLayout)).not.toContainEqual(expect.stringContaining(name));
+        } finally {
+            await page.close();
+        }
+    });
+
     it.each(['clean-open', 'clear-recent'])(
         'retains both notes in the download and stored copies through Save As and Save (%s)',
         async (mode) => {

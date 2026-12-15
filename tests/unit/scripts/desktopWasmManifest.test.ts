@@ -25,6 +25,7 @@ const rolePaths = {
     search: 'public/wasm/evb-pdf-search.wasm',
     djvu: 'public/wasm/evb-djvulibre.wasm',
     ocr: 'public/wasm/evb-tesseract.wasm',
+    'ocr-threads': 'public/wasm/evb-tesseract-threads.wasm',
     'scan-cleanup': 'public/wasm/evb-scan-cleanup.wasm',
     'scan-cleanup-threads': 'public/wasm/evb-scan-cleanup-threads.wasm',
     'pdf-image-combine-host': 'resources/wasm/evb-pdf-image-combine-host.wasm',

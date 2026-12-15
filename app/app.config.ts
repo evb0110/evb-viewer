@@ -115,7 +115,11 @@ export default defineAppConfig({
         // With no radio dot, the selected surface itself conveys the state.
         radioGroup: {
             variants: {
-                indicator: { hidden: { item: 'app-choice--segment' } },
+                indicator: {
+                    start: { base: 'app-radio' },
+                    end: { base: 'app-radio' },
+                    hidden: { item: 'app-choice--segment' },
+                },
                 variant: {
                     card: { item: 'app-choice' },
                     table: {

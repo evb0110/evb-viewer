@@ -91,6 +91,7 @@
                 :status="updatesStatus"
                 @check="handleCheckForUpdates"
                 @download="handleDownloadUpdate"
+                @defer="deferUpdate"
                 @install="handleInstallUpdate"
                 @skip="handleSkipUpdate"
             />
@@ -271,6 +272,7 @@ const { settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure,
 const { discardPendingDiagnostics, resendPendingDiagnosticOnce } = useRuntimeErrorReports();
 const {
     checkForUpdates,
+    deferUpdate,
     downloadUpdate,
     ensureInitialized: ensureUpdatesInitialized,
     installUpdateNow,

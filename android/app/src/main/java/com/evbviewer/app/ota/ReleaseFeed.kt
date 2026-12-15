@@ -1,6 +1,10 @@
 package com.evbviewer.app.ota
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.CancellationSignal
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -13,6 +17,7 @@ import java.net.URL
 import java.util.Timer
 import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.schedule
+import kotlin.concurrent.thread
 import org.json.JSONObject
 
 private const val LATEST = "https://evb-viewer.com/api/releases/latest"
@@ -21,6 +26,10 @@ private const val GITHUB = "https://github.com/evb0110/evb-viewer/releases/downl
 private const val COHORT = "evb_release_cohort"
 
 private class RolloutPaused : Exception()
+
+// Not an IOException: a mirror bound to the same lost network cannot help.
+internal class JobNetworkLost(cause: IOException) : Exception(cause)
+
 private val metadataTimer = Timer("EVB metadata timeout", true)
 
 // Share one time budget across the primary, fallback and detached signature.
@@ -34,30 +43,83 @@ internal class MetadataDeadline(private val now: () -> Long = System::nanoTime) 
     }
 }
 
-private class Bounded(source: InputStream, private var remaining: Long, private val deadline: MetadataDeadline?) : FilterInputStream(source) {
+private class Bounded(
+    source: InputStream,
+    private var remaining: Long,
+    private val deadline: MetadataDeadline?,
+    private val signal: CancellationSignal?,
+    private val progress: ((Long) -> Unit)?,
+) : FilterInputStream(source) {
+    private val limit = remaining
     private fun consume(n: Int) {
+        signal?.throwIfCanceled()
         deadline?.remainingMs()
         if (n > 0) remaining -= n
         if (remaining < 0) throw IOException("Oversize response")
+        if (n > 0) progress?.invoke(limit - remaining)
     }
     override fun read() = super.read().also { if (it >= 0) consume(1) }
     override fun read(buffer: ByteArray, offset: Int, length: Int) =
         super.read(buffer, offset, length).also { consume(it) }
 }
 
-internal class ReleaseFeed(context: Context, private val verifier: ManifestVerifier) : UpdateChannel {
+// A server may ignore Range and reply with the full package. Only an
+// exact response for this signed size may be appended to the hash-named file.
+internal fun resumesPackage(status: Int, offset: Long, size: Long, contentRange: String?): Boolean {
+    if (status == 200) return false
+    require(status == 206 && offset in 1 until size && contentRange == "bytes $offset-${size - 1}/$size")
+    return true
+}
+
+// Open the private file before making a request. An unwritable cache is not
+// a network outage and must not trigger a second download from the mirror.
+internal fun receivePackage(
+    partial: File, apk: Apk, progress: (Long, Long) -> Unit,
+    fetch: (mirror: Boolean, offset: Long, consume: (InputStream, Boolean) -> Unit) -> Unit,
+) {
+    // The previous process can die between syncing the last byte and rename.
+    if (partial.matchesDigest(apk.size, apk.hash)) return
+    FileOutputStream(partial, true).use { output ->
+        fun receive(mirror: Boolean) {
+            val offset = partial.length().takeIf { it in 1 until apk.size } ?: 0L
+            fetch(mirror, offset) { input, resumed ->
+                val start = if (resumed) offset else 0L
+                if (!resumed) output.channel.truncate(0)
+                input.copyExact(output, apk.size - start) { progress(start + it, apk.size) }
+            }
+        }
+        try { receive(false) } catch (_: IOException) { receive(true) }
+    }
+}
+
+internal class ReleaseFeed(
+    context: Context,
+    private val verifier: ManifestVerifier,
+    private val network: Network? = null,
+    private val signal: CancellationSignal? = null,
+    private val zipProgress: ((Long, Long) -> Unit)? = null,
+) : UpdateChannel {
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 
     private fun <T> get(
-        url: String, limit: Long, offset: Long = 0, deadline: MetadataDeadline? = null, read: (InputStream, Boolean) -> T,
+        url: String, limit: Long, offset: Long = 0, deadline: MetadataDeadline? = null,
+        progress: ((Long, Long) -> Unit)? = null, read: (InputStream, Boolean) -> T,
     ): T {
-        val connection = URL(url).openConnection() as HttpsURLConnection
+        signal?.throwIfCanceled()
+        val address = URL(url)
+        val connection = (network?.openConnection(address) ?: address.openConnection()) as HttpsURLConnection
         // responseCode reads headers inside Android's HTTP stack. A slow stream
         // can keep it busy without ever triggering the socket inactivity timeout.
         val timeout = deadline?.let {
             metadataTimer.schedule(it.remainingMs().toLong()) { connection.disconnect() }
         }
         try {
+            // Disconnect a blocked read off the JobService / notification main thread.
+            signal?.setOnCancelListener {
+                thread(isDaemon = true, name = "EVB cancel transfer") { runCatching { connection.disconnect() } }
+            }
+            signal?.throwIfCanceled()
             connection.connectTimeout = deadline?.remainingMs()?.coerceAtMost(6000) ?: 12000
             connection.readTimeout = deadline?.remainingMs()?.coerceAtMost(6000) ?: 30000
             connection.setRequestProperty("Accept-Encoding", "identity")
@@ -69,12 +131,7 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
             val status = connection.responseCode
             deadline?.remainingMs()
             val resumed = when (status) {
-                200 -> false
-                206 -> {
-                    require(offset > 0 && connection.getHeaderField("Content-Range") ==
-                        "bytes $offset-${limit - 1}/$limit")
-                    true
-                }
+                200, 206 -> resumesPackage(status, offset, limit, connection.getHeaderField("Content-Range"))
                 else -> {
                     // The rollout endpoint uses 503 when every release is withdrawn.
                     // A reachable policy decision must never fall through to a stale tag.
@@ -91,11 +148,19 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
             }
             val max = if (resumed) limit - offset else limit
             require(connection.contentLengthLong <= max)
-            return connection.inputStream.use { read(Bounded(it, max, deadline), resumed) }
+            val length = connection.contentLengthLong
+            val report = progress?.takeIf { length > 0 }?.let { callback -> { bytes: Long -> callback(bytes, length) } }
+            return connection.inputStream.use { read(Bounded(it, max, deadline, signal, report), resumed) }
         } catch (failure: IOException) {
+            signal?.throwIfCanceled()
+            if (network != null && connectivity?.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) {
+                throw JobNetworkLost(failure)
+            }
             deadline?.remainingMs()
             throw failure
         } finally {
+            signal?.setOnCancelListener(null)
             timeout?.cancel()
             connection.disconnect()
         }
@@ -140,20 +205,14 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
     }
 
     override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) {
-        get("$GITHUB/${bundle.tag}/${bundle.prefix}-web.zip", MAX_DOWNLOAD) { input, _ -> consume(input) }
+        get("$GITHUB/${bundle.tag}/${bundle.prefix}-web.zip", MAX_DOWNLOAD, progress = zipProgress) { input, _ -> consume(input) }
     }
 
     fun download(bundle: Bundle, partial: File, progress: (Long, Long) -> Unit) {
         val apk = bundle.apk
-        fun fetch(base: String) {
-            val offset = partial.length().takeIf { it in 1 until apk.size } ?: 0L
-            get("$base/${bundle.tag}/${apk.name}", apk.size, offset) { input, resumed ->
-                val start = if (resumed) offset else 0L
-                FileOutputStream(partial, resumed).use { output ->
-                    input.copyExact(output, apk.size - start) { progress(start + it, apk.size) }
-                }
-            }
+        receivePackage(partial, apk, progress) { mirror, offset, consume ->
+            val base = if (mirror) "$MIRROR/releases" else GITHUB
+            get("$base/${bundle.tag}/${apk.name}", apk.size, offset, read = consume)
         }
-        try { fetch(GITHUB) } catch (_: IOException) { fetch("$MIRROR/releases") }
     }
 }

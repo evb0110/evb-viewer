@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
+import { pixelChanges } from '@scripts/visual-review/compare';
 import { buildPdfWithUnsupportedText } from '@tests/helpers/pdfWithUnsupportedText';
 import {
     lifecycle,
@@ -24,6 +25,26 @@ async function searchFor(page: Page, term: string) {
 }
 
 describe('browser document lifecycle UI', () => {
+    it('distinguishes the selected sidebar tab in forced colors after focus moves into search', async () => {
+        const page = await lifecycle.browser.newPage({ forcedColors: 'active', viewport: { width: 1440, height: 900 } });
+        try {
+            await openPdfFromChooser(page, 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf');
+            await page.locator('.page_container--rendered canvas').first().waitFor();
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            const tab = page.getByRole('tab', { name: 'Search', exact: true });
+            const snapshot = () => tab.screenshot({ animations: 'disabled', scale: 'css' });
+            const inactive = await snapshot();
+            await searchFor(page, 'no-matches');
+            await page.mouse.move(0, 0);
+            await page.locator('.document-search-bar input:focus').waitFor();
+            expect(await tab.getAttribute('aria-selected')).toBe('true');
+            const selected = await snapshot();
+            expect(pixelChanges(inactive, selected).pixels).toBeGreaterThan(0);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('finds and highlights matches on either side of a page without a usable font encoding', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 900 } });
         try {

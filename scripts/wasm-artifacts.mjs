@@ -31,7 +31,7 @@ const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
  * The pinned OCR build (BROWSER_OCR_ENGINE_REVISION in the OCR contract).
  * The browser URLs are generated from the staged binary and glue bytes.
  */
-export const TESSERACT_ENGINE_REVISION = '5.5.3-r4';
+export const TESSERACT_ENGINE_REVISION = '5.5.3-r5';
 
 /**
  * @param {import('./lib/wasm-binary-abi.mjs').TValType[]} params
@@ -299,11 +299,11 @@ export const PREBUILT_WASM_FILES = [
         url: `${EVB_PDF_RS_RELEASE_URL}/evb-pdf-tile.wasm`,
     },
     {
-        bytes: 2537574,
+        bytes: 2635889,
         label: 'Tesseract OCR engine WASM',
         publicRelativePath: 'public/wasm/evb-tesseract.wasm',
         revisionedPublicRelativePath: `public/wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`,
-        sha256: '4db2e5d265cb7cad6fef8ba54ee1de66fbf102a399c6919eaddc01685e2a4837',
+        sha256: '1b094d303d3d2b65916fe0cda913f5be79ecf2391b3c8cc9dde1d1c7583b485a',
         url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`,
     },
     {
@@ -313,6 +313,20 @@ export const PREBUILT_WASM_FILES = [
         revisionedPublicRelativePath: `public/wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.mjs`,
         sha256: 'f2212ad432f1e733bb776e87717f0876b4e1e7ea8500d5f0996510d65b28be75',
         url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-${TESSERACT_ENGINE_REVISION}.mjs`,
+    },
+    {
+        bytes: 2664023,
+        label: 'Threaded Tesseract OCR engine WASM',
+        publicRelativePath: 'public/wasm/evb-tesseract-threads.wasm',
+        sha256: '99de68060b91dafdf5bdea5db76978559297894190155a7eea775fe1f0c15e06',
+        url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-threads-${TESSERACT_ENGINE_REVISION}.wasm`,
+    },
+    {
+        bytes: 88588,
+        label: 'Threaded Tesseract OCR engine module',
+        publicRelativePath: 'public/wasm/evb-tesseract-threads.mjs',
+        sha256: '54b1b88681e124874f11a900cac39e8e85bb76ac730e5e384af0ad7f87ca3e14',
+        url: `${PREBUILT_WASM_BASE_URL}/evb-tesseract-threads-${TESSERACT_ENGINE_REVISION}.mjs`,
     },
     // scripts/build-qpdf-wasm.sh, the unified qpdf engine for desktop and browser.
     {

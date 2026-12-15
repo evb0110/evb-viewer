@@ -18,7 +18,7 @@ export function generateAndroidStrings(res: string) {
     for (const code of LOCALE_CODES) {
         const locale = LOCALE_MESSAGES[code];
         const directory = join(res, code === DEFAULT_LOCALE ? 'values' : `values-${code.replace('-', '-r')}`);
-        const resources = { appName: locale.app.title, ...locale.androidShell };
+        const resources = { appName: locale.app.title, updateDownloading: locale.updates.downloadingTitle, ...locale.androidShell };
         const lines = Object.entries(resources).map(([key, value]) => {
             const name = key.replaceAll(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
             return `    <string name="${name}" formatted="false">${escapeResource(value)}</string>`;

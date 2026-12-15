@@ -10,6 +10,7 @@ const requiredNonWorkerUnpackEntries = [
     'dist-electron/package.json',
     // The OCR, DjVuLibre, PDF search, scan-cleanup (single and threaded), PDF image-combine host, PDF page-ops, and qpdf WASM engines that worker threads read by path.
     'nuxt-output/public/wasm/evb-tesseract.*',
+    'nuxt-output/public/wasm/evb-tesseract-threads.*',
     'nuxt-output/public/wasm/evb-djvulibre.*',
     'nuxt-output/public/wasm/evb-pdf-search.wasm',
     'nuxt-output/public/wasm/evb-pdf-page-ops.wasm',

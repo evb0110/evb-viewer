@@ -39,11 +39,14 @@ import {
     PDF_CONFORMANCE_FACTS_SCHEMA,
     PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
     PDF_PAGE_IMAGE_MAX_REPORT_BYTES,
+    RENDER_PDF_PAGE_TILE_PPM_INSTRUCTIONS_SCHEMA,
     type IDesktopPageOpsReplyMap,
+    type IRenderPdfPageTilePpmInstructions,
     type TDesktopPageOpsKind,
     type TDesktopPageOpsMutations,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
+import { PDF_RASTER_LIMIT_PRESETS } from '@contracts/pdfRasterJob';
 import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeatureSchemas';
 import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS, normalizePdfNativeTextBoxAppearanceMetadata } from '@contracts/nativePdfTextBoxAppearance';
 import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
@@ -121,6 +124,7 @@ import {
     createPdfPageTileRunner,
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
+    openPdfPageTileSession,
     type IPdfPageTileRunner,
     type IPdfPageTileSession,
 } from '@wasm-runtime/pdfPageTile';
@@ -3094,6 +3098,254 @@ function runRenderPageTile(
     }
 }
 
+const TILE_PPM_MAX_EDGE_PX = 4096;
+const TILE_PPM_MAX_PIXELS = 4_000_000;
+const PDF_POINTS_PER_INCH = 72;
+
+function normalizeZero(value: number): number {
+    return Object.is(value, -0) ? 0 : value;
+}
+
+function packRgbaToRgb(rgba: Uint8Array, rgb: Uint8Array, pixelCount: number): void {
+    let src = 0;
+    let dst = 0;
+    for (let i = 0; i < pixelCount; i += 1) {
+        rgb[dst] = rgba[src]!;
+        rgb[dst + 1] = rgba[src + 1]!;
+        rgb[dst + 2] = rgba[src + 2]!;
+        src += 4;
+        dst += 3;
+    }
+}
+
+function computeTilePpmTransform(
+    box: IRenderPdfPageTilePpmInstructions['box'],
+    rotation: IRenderPdfPageTilePpmInstructions['rotation'],
+    userUnit: number,
+    dpi: number,
+): readonly [number, number, number, number, number, number] {
+    const totalScale = (dpi / PDF_POINTS_PER_INCH) * userUnit;
+    const x0 = box.xPoints;
+    const y0 = box.yPoints;
+    const x1 = x0 + box.widthPoints;
+    const y1 = y0 + box.heightPoints;
+    let a: number;
+    let b: number;
+    let c: number;
+    let d: number;
+    switch (rotation) {
+        case 0:
+            a = totalScale;
+            b = 0;
+            c = 0;
+            d = -totalScale;
+            break;
+        case 90:
+            a = 0;
+            b = totalScale;
+            c = totalScale;
+            d = 0;
+            break;
+        case 180:
+            a = -totalScale;
+            b = 0;
+            c = 0;
+            d = totalScale;
+            break;
+        case 270:
+            a = 0;
+            b = -totalScale;
+            c = -totalScale;
+            d = 0;
+            break;
+        default:
+            return assertNever(rotation, 'Unexpected PDF page rotation');
+    }
+    const corner0X = a * x0 + c * y0;
+    const corner0Y = b * x0 + d * y0;
+    const corner1X = a * x1 + c * y1;
+    const corner1Y = b * x1 + d * y1;
+    const e = normalizeZero(-Math.min(corner0X, corner1X));
+    const f = normalizeZero(-Math.min(corner0Y, corner1Y));
+    return [normalizeZero(a), normalizeZero(b), normalizeZero(c), normalizeZero(d), e, f];
+}
+
+function runRenderPdfPageTilePpm(
+    runner: IPdfPageOpsWasmRunner,
+    request: TDesktopPageOpsRequest<'renderPdfPageTilePpm'>,
+    host: IDesktopPageOpsHostOptions,
+): IDesktopPageOpsReplyMap['renderPdfPageTilePpm'] {
+    const parsed = v.safeParse(RENDER_PDF_PAGE_TILE_PPM_INSTRUCTIONS_SCHEMA, request.instructions, { abortEarly: true });
+    if (!parsed.success) {
+        invalidRequest('Invalid render-pdf-page-tile-ppm instructions');
+    }
+    const instructions = parsed.output;
+    const maxPixels = Math.min(instructions.maxPixels, PDF_RASTER_LIMIT_PRESETS.ocr.maxPixels);
+    const maxDimensionPx = Math.min(instructions.maxDimensionPx, PDF_RASTER_LIMIT_PRESETS.ocr.maxDimensionPx);
+    const { widthPx, heightPx, pageNumber, dpi, box, rotation, userUnit, renderBox, intent, layerPolicy } = instructions;
+    if (
+        widthPx > maxDimensionPx ||
+        heightPx > maxDimensionPx ||
+        widthPx * heightPx > maxPixels ||
+        !Number.isSafeInteger(widthPx * heightPx * 3 + 64)
+    ) {
+        throw new PdfPageOpsNativeError(
+            'too-large',
+            `PDF page tile PPM ${String(widthPx)}x${String(heightPx)} exceeds limits (${String(maxPixels)} pixels, ${String(maxDimensionPx)} px max dimension)`,
+        );
+    }
+
+    const targetPath = host.stagedOutputPath ?? request.outputPath;
+    if (targetPath.length === 0) {
+        invalidRequest('render-pdf-page-tile-ppm requires an output path');
+    }
+    if (sameFileSync(request.inputPath, targetPath)) {
+        invalidRequest('Output path must not overwrite the input PDF');
+    }
+    assertNotSymlinkTarget(targetPath, 'Output path');
+    if (lstatExists(targetPath)) {
+        invalidRequest(`render-pdf-page-tile-ppm output path already exists: ${targetPath}`);
+    }
+
+    const maxSliceBytes = resolveBoundedJsonMaxBytes(host, PDF_VIEWER_SLICE_MAX_BYTES);
+    const maxOutputBytes = maxSliceBytes + BYTES_HEADER.bytes;
+    const sliceOptionsRequest: TPdfPageTileRequest = {
+        pageNumber,
+        width: 1,
+        height: 1,
+        matrix: [1, 0, 0, 1, 0, 0],
+        opaque: true,
+        intent,
+        box: renderBox,
+        ...(layerPolicy === undefined ? {} : { layerPolicy }),
+    };
+    const tail = encodePdfViewerSliceOptions(sliceOptionsRequest);
+    const tileModule = host.tileWasmModule ?? loadPdfTileWasmModuleSync({ wasmPath: host.tileWasmPath });
+
+    const slice = withHostFiles({ sourcePaths: [request.inputPath], verifyWitness: true }, (io) => {
+        const sourceId = runner.viewerSessionId(io);
+        const rawResponse = runner.runFileRequest(
+            encodeFileRequest({
+                operation: OPERATION_CODES.readViewerSlice,
+                sourceCount: 1,
+                afterPage: sourceId,
+                pages: [pageNumber],
+                tail,
+            }),
+            io,
+            { maxOutputBytes },
+        );
+        if (rawResponse.byteLength > maxOutputBytes) {
+            throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops read-viewer-slice response exceeded ${maxOutputBytes} bytes`);
+        }
+        let decoded: Uint8Array;
+        try {
+            decoded = decodePdfViewerSliceResponse(rawResponse);
+        } catch (error) {
+            throw new PdfPageOpsNativeError(
+                'invalid-request',
+                error instanceof Error ? error.message : 'evb-pdf-page-ops returned an invalid viewer slice response',
+            );
+        }
+        if (decoded.byteLength === 0 || decoded.byteLength > maxSliceBytes) {
+            throw new PdfPageOpsNativeError(
+                decoded.byteLength > maxSliceBytes ? 'too-large' : 'invalid-request',
+                decoded.byteLength > maxSliceBytes
+                    ? `evb-pdf-page-ops read-viewer-slice payload exceeded ${maxSliceBytes} bytes`
+                    : 'evb-pdf-page-ops read-viewer-slice returned an empty viewer slice',
+            );
+        }
+        return { result: decoded, commitOutput: false };
+    });
+
+    const [a, b, c, d, e, f] = computeTilePpmTransform(box, rotation, userUnit, dpi);
+    const header = Buffer.from(`P6\n${String(widthPx)} ${String(heightPx)}\n255\n`, 'ascii');
+    const headerBytes = header.byteLength;
+    const rowStrideBytes = widthPx * 3;
+    const expectedTotalBytes = headerBytes + widthPx * heightPx * 3;
+    const maxTileWidth = Math.min(widthPx, TILE_PPM_MAX_EDGE_PX);
+    const maxTileHeight = Math.max(1, Math.min(heightPx, TILE_PPM_MAX_EDGE_PX, Math.floor(TILE_PPM_MAX_PIXELS / maxTileWidth)));
+    const fullWidthBands = maxTileWidth === widthPx;
+
+    const session = openPdfPageTileSession(tileModule, slice);
+    const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+    let fd: number | null = null;
+    try {
+        fd = openSync(targetPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | noFollow, 0o600);
+        if (!writeExactSync(fd, header, 0, null)) {
+            throw new PdfPageOpsNativeError('io', `Short write while writing P6 header: ${targetPath}`);
+        }
+        let reusableRgb = new Uint8Array(fullWidthBands ? maxTileWidth * maxTileHeight * 3 : maxTileWidth * 3);
+        for (let top = 0; top < heightPx; top += maxTileHeight) {
+            const tileHeight = Math.min(maxTileHeight, heightPx - top);
+            for (let left = 0; left < widthPx; left += maxTileWidth) {
+                const tileWidth = Math.min(maxTileWidth, widthPx - left);
+                const expectedTileBytes = tileWidth * tileHeight * 4;
+                const pixels = session.render({
+                    width: tileWidth,
+                    height: tileHeight,
+                    opaque: true,
+                    matrix: [a, b, c, d, normalizeZero(e - left), normalizeZero(f - top)],
+                });
+                if (!(pixels instanceof Uint8Array) || !(pixels.buffer instanceof ArrayBuffer) || pixels.byteLength !== expectedTileBytes) {
+                    throw new PdfPageOpsNativeError(
+                        'native-failure',
+                        `evb-pdf-tile returned ${pixels instanceof Uint8Array ? pixels.byteLength : 'non-binary'} bytes for expected ${expectedTileBytes}-byte tile`,
+                    );
+                }
+                if (fullWidthBands) {
+                    const rgbByteLength = tileWidth * tileHeight * 3;
+                    if (reusableRgb.byteLength < rgbByteLength) {
+                        reusableRgb = new Uint8Array(rgbByteLength);
+                    }
+                    const rgbSlice = reusableRgb.subarray(0, rgbByteLength);
+                    packRgbaToRgb(pixels, rgbSlice, tileWidth * tileHeight);
+                    if (!writeExactSync(fd, rgbSlice, headerBytes + top * rowStrideBytes, null)) {
+                        throw new PdfPageOpsNativeError('io', `Short write while writing tiled P6 band: ${targetPath}`);
+                    }
+                } else {
+                    const tileRowBytes = tileWidth * 3;
+                    const rowSlice = reusableRgb.subarray(0, tileRowBytes);
+                    for (let row = 0; row < tileHeight; row += 1) {
+                        const rgbaRow = pixels.subarray(row * tileWidth * 4, (row + 1) * tileWidth * 4);
+                        packRgbaToRgb(rgbaRow, rowSlice, tileWidth);
+                        if (!writeExactSync(fd, rowSlice, headerBytes + (top + row) * rowStrideBytes + left * 3, null)) {
+                            throw new PdfPageOpsNativeError('io', `Short write while writing tiled P6 row: ${targetPath}`);
+                        }
+                    }
+                }
+            }
+        }
+        closeSync(fd);
+        fd = null;
+        const st = lstatSync(targetPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size !== expectedTotalBytes) {
+            throw new PdfPageOpsNativeError('io', 'Tiled P6 PPM staged file size did not match expected byte length');
+        }
+        return {
+            written: true,
+            width: widthPx,
+            height: heightPx,
+            byteLength: expectedTotalBytes,
+        };
+    } catch (error) {
+        if (fd !== null) {
+            try {
+                closeSync(fd);
+            } catch {
+                // Best-effort close on unwind.
+            }
+        }
+        unlinkBestEffortSync(targetPath);
+        if (isErrnoException(error) && (error.code === 'ENOSPC' || error.code === 'EDQUOT')) {
+            throw new PdfPageOpsNativeError('io', getErrorMessage(error));
+        }
+        throw error;
+    } finally {
+        session.close();
+    }
+}
+
 function runRenderPageTileStaged(
     runner: IPdfPageOpsWasmRunner,
     inputPath: string,
@@ -3970,6 +4222,9 @@ function dispatchDesktopPageOpsRequest(
         case 'renderScanCleanupRaster':
         case 'extractMrcDecoded':
             return runScanCleanupRasterWrite(runner, request, host);
+
+        case 'renderPdfPageTilePpm':
+            return runRenderPdfPageTilePpm(runner, request, host);
 
         case 'extractMrcDecodedTuple':
             return runExtractMrcDecodedTuple(runner, request, host);

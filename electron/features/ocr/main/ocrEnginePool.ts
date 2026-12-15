@@ -70,6 +70,8 @@ interface IEngineWorker {
     cachedModels: Map<TOcrModelCode, number>;
     /** The `initKey` of the instance the worker's engine keeps warm, or null when it keeps none. */
     warmInitKey: string | null;
+    /** Maximum intra-page threads this worker lane was started with. */
+    maxThreads: number;
     /**
      * The pass request this worker waits on. While the broker still queues it
      * the worker runs nothing, so work short of memory may end it like an idle
@@ -99,7 +101,7 @@ export interface IOcrEnginePoolOptions {
     /** Where the installed models are, to charge each pass for the ones it loads. */
     tessdataDir: string;
     /** Starts a worker: an engine lane in the OCR utility process. */
-    startLane: () => IOcrEngineLane;
+    startLane: (laneOptions?: { maxThreads?: number | undefined }) => IOcrEngineLane;
     /** The broker charged for each worker: a core while it runs a pass, its memory until it exits. */
     broker: JobBroker;
     /** Recycle a worker between pages once its retained WASM linear memory exceeds this cap. */
@@ -286,7 +288,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
      * other scripts, with broker memory reclamation evicting idle lanes if RAM
      * is tight); else any idle worker.
      */
-    const acquire = async (signal: AbortSignal, initKey: string | undefined): Promise<IEngineWorker> => {
+    const acquire = async (signal: AbortSignal, initKey: string | undefined, requiredThreads: number): Promise<IEngineWorker> => {
         for (;;) {
             signal.throwIfAborted();
             if (closed) {
@@ -294,7 +296,8 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
             }
             if (underchargedExiting.size === 0) {
                 const idleWorkers = [...workers].filter((entry) => !entry.busy && !entry.ending);
-                const matchingIdle = initKey !== undefined ? idleWorkers.find((entry) => entry.warmInitKey === initKey) : idleWorkers[0];
+                const capableIdle = idleWorkers.filter((entry) => entry.maxThreads >= requiredThreads);
+                const matchingIdle = initKey !== undefined ? capableIdle.find((entry) => entry.warmInitKey === initKey) : capableIdle[0];
                 if (matchingIdle) {
                     clearTimeout(matchingIdle.idleTimer);
                     matchingIdle.busy = true;
@@ -312,16 +315,24 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                         memoryLeases: [],
                         cachedModels: new Map(),
                         warmInitKey: null,
+                        maxThreads: requiredThreads,
                         admission: null,
                     };
                     workers.add(entry);
                     return entry;
                 }
-                const idle = idleWorkers[0];
+                const idle = capableIdle[0];
                 if (idle) {
                     clearTimeout(idle.idleTimer);
                     idle.busy = true;
                     return idle;
+                }
+                // Pool is at capacity with an idle lane that has fewer threads than
+                // needed: retire it so the next iteration opens a lane with `requiredThreads`.
+                const underThreadedIdle = idleWorkers[0];
+                if (underThreadedIdle) {
+                    void end(underThreadedIdle);
+                    continue;
                 }
             }
             await new Promise<void>((resolve) => {
@@ -416,16 +427,17 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
         }
     };
 
-    // A worker and the lease for the core and memory a pass adds to it.
+    // A worker and the lease for the core(s) and memory a pass adds to it.
     const admitPass = async (
         signal: AbortSignal,
         ownerId: string,
         modelSizes: ReadonlyMap<TOcrModelCode, number>,
         workingBytes: number,
         initKey: string | undefined,
+        requestedThreads: number,
     ) => {
         for (;;) {
-            const entry = await acquire(signal, initKey);
+            const entry = await acquire(signal, initKey, requestedThreads);
             const growth = Math.max(0, resolvePassBytes(entry, modelSizes, workingBytes) - entry.residentBytes);
             const admission = new AbortController();
             const request: IJobBrokerRequest = {
@@ -434,7 +446,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
                 resources: {
-                    cpuTokens: Math.min(1, broker.getSnapshot().capacity.cpuTokens),
+                    cpuTokens: Math.min(requestedThreads, broker.getSnapshot().capacity.cpuTokens),
                     estimatedResidentBytes: growth,
                     nativeProcesses: 0,
                     ioWeight: 0,
@@ -491,7 +503,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
             }
             if (!entry.worker) {
                 try {
-                    const worker = options.startLane();
+                    const worker = options.startLane(entry.maxThreads > 1 ? { maxThreads: entry.maxThreads } : undefined);
                     // An idle worker that fails must not throw into the main process.
                     worker.on('error', () => end(entry));
                     worker.on('exit', () => exited(entry));
@@ -512,9 +524,25 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
 
     const runPass = async (request: TDesktopOcrEngineRequest, signal: AbortSignal, ownerId: string): Promise<IOcrEngineResult> => {
         const { capacity } = broker.getSnapshot();
+        const requestedThreads =
+            typeof request.threads === 'number' && Number.isSafeInteger(request.threads) && request.threads > 1
+                ? Math.min(request.threads, Math.max(1, capacity.cpuTokens))
+                : 1;
         const modelSizes = await readModelBytes(resolveTesseractRequestModels(request));
-        const workingBytes = resolveOcrLaneResources(sumOcrModelBytes(modelSizes), request.image, capacity).estimatedResidentBytes;
-        const { entry, growth, passLease } = await admitPass(signal, ownerId, modelSizes, workingBytes, request.passes[0]?.initKey);
+        const workingBytes = resolveOcrLaneResources(
+            sumOcrModelBytes(modelSizes),
+            request.image,
+            capacity,
+            requestedThreads,
+        ).estimatedResidentBytes;
+        const { entry, growth, passLease } = await admitPass(
+            signal,
+            ownerId,
+            modelSizes,
+            workingBytes,
+            request.passes[0]?.initKey,
+            requestedThreads,
+        );
         entry.residentBytes += growth;
         // The worker keeps what the pass added and the models it read; the
         // core goes back. Actual retained WASM linear memory is charged to
@@ -775,7 +803,7 @@ export function runOcrEngine(request: TDesktopOcrEngineRequest, signal: AbortSig
             broker: mainJobBroker,
             size: () => getOcrRuntimePolicy().globalPageSlots,
             tessdataDir,
-            startLane: () => host.startLane(),
+            startLane: (laneOptions) => host.startLane(laneOptions),
         });
     }
     return appPool.run(request, signal, ownerId);

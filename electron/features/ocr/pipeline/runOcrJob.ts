@@ -48,6 +48,7 @@ import {
     tryAnalyzeOcrPageLayout,
     tryAnalyzeOcrTableGrid,
     tryDetectOcrPageOrientation,
+    withOcrScanCleanupSession,
 } from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import { writeSearchablePdf } from '@electron/features/ocr/pipeline/writeSearchablePdf';
 import {
@@ -189,13 +190,19 @@ function orderOcrBatchPagesByEngineRecipe<TPage extends { pageNumber: number; la
  * Pages one job recognizes at once, and the threads each page's native
  * cleanup may use: desktop's page slots, within the CPU the job broker grants.
  */
-function getOcrPageConcurrency(pageCount: number, _paths: IOcrPipelinePaths, options: IOcrSearchablePdfOptions) {
+function getOcrPageConcurrency(
+    pageCount: number,
+    _paths: IOcrPipelinePaths,
+    options: IOcrSearchablePdfOptions,
+    maxConcurrentPassesPerPage = 1,
+) {
     const globalPageSlots = getOcrRuntimePolicy().globalPageSlots;
     const cpuTokens = mainJobBroker.getSnapshot().capacity.cpuTokens;
     const resolved = resolveOcrPageConcurrency({
         globalPageSlots,
         cpuTokens,
         maxPageConcurrency: getOcrConcurrency(pageCount),
+        maxConcurrentPassesPerPage,
         preprocessingMode: options.preprocessingMode,
     });
     const enginePoolLanes = resolveOcrPageConcurrency({
@@ -228,7 +235,7 @@ function createJobOcrEngine(job: Pick<IOcrJob, 'jobId' | 'paths' | 'runEngine' |
                 kind: 'ocr-engine-pass',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: resolveOcrLaneResources(modelBytes, request.image, mainJobBroker.getSnapshot().capacity),
+                resources: resolveOcrLaneResources(modelBytes, request.image, mainJobBroker.getSnapshot().capacity, request.threads),
                 signal,
             },
             () => job.runEngine(request, signal),
@@ -396,6 +403,9 @@ async function recognizeOcrJobPages(stage: {
             }
 
             publish(batchFirstPage, batchOffset, { phase: 'dpi-inspection' });
+            // Overlap the two independent read-only PDF probes while keeping progress phase order.
+            const pageSizeProbePromise = pageSizeSource.read(sourcePdfPath, pageNumbers);
+            void pageSizeProbePromise.catch(() => undefined);
             const sourceDpi =
                 options.renderDpi === undefined
                     ? await detectSourceDpiDetails(sourcePdfPath, log, jobSignal, pageNumbers, undefined, undefined, undefined, {
@@ -413,14 +423,23 @@ async function recognizeOcrJobPages(stage: {
                       })
                     : null;
             publish(batchFirstPage, batchOffset, { phase: 'page-size-probing' });
-            const pageSizeProbe = await pageSizeSource.read(sourcePdfPath, pageNumbers);
+            const pageSizeProbe = await pageSizeProbePromise;
             if (pageSizeProbe.status === 'degraded' && !pageSizeWarningReported) {
                 warnings.push(pageSizeProbe.message);
                 pageSizeWarningReported = true;
             }
             const { pageSizes } = pageSizeProbe;
             const { sourceDpiByPage, documentDpi } = await readPhysicalOcrSourceDpi(sourceDpi, pageSizes, pageNumbers);
-            const { lanes, cleanupThreads, enginePoolLanes } = getOcrPageConcurrency(targetPages.length, paths, options);
+            const maxConcurrentPassesPerPage = pagesToRecognize.reduce(
+                (max, page) => Math.max(max, planMultilingualScriptPasses(page.languages as readonly TOcrLanguageCode[]).passes.length),
+                1,
+            );
+            const { lanes, cleanupThreads, engineThreads, enginePoolLanes } = getOcrPageConcurrency(
+                Math.max(1, pagesToRecognize.length),
+                paths,
+                options,
+                maxConcurrentPassesPerPage,
+            );
             const extractionDpi = resolveOcrExtractionDpi(documentDpi ?? options.renderDpi);
 
             const batchOffCropPages = pagesToRecognize
@@ -1332,6 +1351,7 @@ async function recognizeOcrJobPages(stage: {
                         cleanupMode,
                         cleanupThreads,
                         detectOrientation: renderOptions?.detectOrientation === true,
+                        analyzeLayout: renderOptions?.analyzeLayout === true,
                         brokerOwnerId: `ocr:${job.jobId}`,
                         log,
                         signal: pageSignal,
@@ -1359,8 +1379,10 @@ async function recognizeOcrJobPages(stage: {
             };
 
             const runPageEngine = async (request: TDesktopOcrEngineRequest, engineSignal: AbortSignal) => {
+                const requestWithThreads: TDesktopOcrEngineRequest =
+                    engineThreads > 1 && request.threads === undefined ? { ...request, threads: engineThreads } : request;
                 try {
-                    return await runEngine(request, engineSignal);
+                    return await runEngine(requestWithThreads, engineSignal);
                 } catch (error) {
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                         if (isOcrEngineImageFile(request.image)) {
@@ -1394,85 +1416,96 @@ async function recognizeOcrJobPages(stage: {
             let batch: Awaited<ReturnType<typeof recognizeOcrPages<IOcrEngineImageFile>>>;
             try {
                 publish(batchFirstPage, batchOffset, { phase: 'processing' });
-                batch = await recognizeOcrPages({
-                    pages: scheduledPages,
-                    extractionDpi,
-                    sourceDpiByPage,
-                    options,
-                    lanes,
-                    enginePoolLanes,
-                    overlapLayoutAnalysis: enginePoolLanes > 1,
-                    signal: jobSignal,
-                    renderPage,
-                    releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path, { triggerEagerPrefetch: true }),
-                    detectOrientation: (pageNumber, raster, orientationSignal) =>
-                        runNativeOcrAnalyzer(raster.image.path, () =>
-                            tryDetectOcrPageOrientation(raster.image.path, pageNumber, log, orientationSignal, `ocr:${job.jobId}`),
-                        ),
-                    rotateRaster: async (_pageNumber, raster, clockwiseDegrees) => {
-                        const rotatedPath = `${raster.image.path}-rot${clockwiseDegrees}-${randomUUID()}.pnm`;
-                        const rotated = await rotateOcrPnmFile(raster.image.path, clockwiseDegrees, rotatedPath).catch(() => null);
-                        if (rotated === null) {
-                            await rm(rotatedPath, { force: true }).catch(() => undefined);
-                            return null;
-                        }
-                        return {
-                            ...rotated,
-                            release: () => {
-                                if (retainedUnprovenRasterPaths.has(rotatedPath)) {
-                                    return undefined;
-                                }
-                                return rm(rotatedPath, { force: true }).catch(() => undefined);
-                            },
-                        };
-                    },
-                    analyzeLayout: (pageNumber, raster, layoutSignal) =>
-                        runNativeOcrAnalyzer(raster.image.path, () =>
-                            tryAnalyzeOcrPageLayout(raster.image.path, pageNumber, log, layoutSignal, `ocr:${job.jobId}`),
-                        ),
-                    analyzeTableGrid: (pageNumber, raster, tableBbox, words, tableSignal) =>
-                        runNativeOcrAnalyzer(raster.image.path, () =>
-                            tryAnalyzeOcrTableGrid(raster.image.path, pageNumber, tableBbox, words, log, tableSignal, `ocr:${job.jobId}`),
-                        ),
-                    cropRaster: async (_pageNumber, raster, cropPx) => {
-                        const cropPath = `${raster.image.path}-col-${randomUUID()}.pnm`;
-                        const cropped = await cropOcrPnmFile(raster.image.path, cropPx, cropPath).catch(() => null);
-                        if (cropped === null) {
-                            await rm(cropPath, { force: true }).catch(() => undefined);
-                            return null;
-                        }
-                        return {
-                            ...cropped,
-                            width: cropped.image.width,
-                            height: cropped.image.height,
-                            release: () => {
-                                if (retainedUnprovenRasterPaths.has(cropPath)) {
-                                    return undefined;
-                                }
-                                return rm(cropPath, { force: true }).catch(() => undefined);
-                            },
-                        };
-                    },
-                    runEngine: runPageEngine,
-                    prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
-                    earlyPrintModels,
-                    earlyPrintDictionaries,
-                    readModel: (code: TOcrModelCode) => readFile(join(paths.tessdataPath, `${code}.traineddata`)),
-                    restorePage: async (pageNumber) =>
-                        restorablePages.has(pageNumber)
-                            ? await restoreOcrPageCheckpoint(checkpointDir, pageNumber, activeRasterBackend)
-                            : null,
-                    acceptPage: (page) =>
-                        persistOcrPageCheckpoint(checkpointDir, page, {
-                            rasterBackend: rasterBackendByPage.get(page.pageNumber) ?? activeRasterBackend,
-                        }),
-                    onPageDone: (pageNumber, activePages, processed) => {
-                        publish(pageNumber, batchOffset + processed, {
-                            phase: 'processing',
-                            activePages: [...activePages],
-                        });
-                    },
-                });
+                batch = await withOcrScanCleanupSession(() =>
+                    recognizeOcrPages({
+                        pages: scheduledPages,
+                        extractionDpi,
+                        sourceDpiByPage,
+                        options,
+                        lanes,
+                        enginePoolLanes,
+                        overlapLayoutAnalysis: enginePoolLanes > 1,
+                        signal: jobSignal,
+                        renderPage,
+                        releaseRaster: (pageNumber, raster) =>
+                            removeRasterFile(pageNumber, raster.image.path, { triggerEagerPrefetch: true }),
+                        detectOrientation: (pageNumber, raster, orientationSignal) =>
+                            runNativeOcrAnalyzer(raster.image.path, () =>
+                                tryDetectOcrPageOrientation(raster.image.path, pageNumber, log, orientationSignal, `ocr:${job.jobId}`),
+                            ),
+                        rotateRaster: async (_pageNumber, raster, clockwiseDegrees) => {
+                            const rotatedPath = `${raster.image.path}-rot${clockwiseDegrees}-${randomUUID()}.pnm`;
+                            const rotated = await rotateOcrPnmFile(raster.image.path, clockwiseDegrees, rotatedPath).catch(() => null);
+                            if (rotated === null) {
+                                await rm(rotatedPath, { force: true }).catch(() => undefined);
+                                return null;
+                            }
+                            return {
+                                ...rotated,
+                                release: () => {
+                                    if (retainedUnprovenRasterPaths.has(rotatedPath)) {
+                                        return undefined;
+                                    }
+                                    return rm(rotatedPath, { force: true }).catch(() => undefined);
+                                },
+                            };
+                        },
+                        analyzeLayout: (pageNumber, raster, layoutSignal) =>
+                            runNativeOcrAnalyzer(raster.image.path, () =>
+                                tryAnalyzeOcrPageLayout(raster.image.path, pageNumber, log, layoutSignal, `ocr:${job.jobId}`),
+                            ),
+                        analyzeTableGrid: (pageNumber, raster, tableBbox, words, tableSignal) =>
+                            runNativeOcrAnalyzer(raster.image.path, () =>
+                                tryAnalyzeOcrTableGrid(
+                                    raster.image.path,
+                                    pageNumber,
+                                    tableBbox,
+                                    words,
+                                    log,
+                                    tableSignal,
+                                    `ocr:${job.jobId}`,
+                                ),
+                            ),
+                        cropRaster: async (_pageNumber, raster, cropPx) => {
+                            const cropPath = `${raster.image.path}-col-${randomUUID()}.pnm`;
+                            const cropped = await cropOcrPnmFile(raster.image.path, cropPx, cropPath).catch(() => null);
+                            if (cropped === null) {
+                                await rm(cropPath, { force: true }).catch(() => undefined);
+                                return null;
+                            }
+                            return {
+                                ...cropped,
+                                width: cropped.image.width,
+                                height: cropped.image.height,
+                                release: () => {
+                                    if (retainedUnprovenRasterPaths.has(cropPath)) {
+                                        return undefined;
+                                    }
+                                    return rm(cropPath, { force: true }).catch(() => undefined);
+                                },
+                            };
+                        },
+                        runEngine: runPageEngine,
+                        prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
+                        earlyPrintModels,
+                        earlyPrintDictionaries,
+                        readModel: (code: TOcrModelCode) => readFile(join(paths.tessdataPath, `${code}.traineddata`)),
+                        restorePage: async (pageNumber) =>
+                            restorablePages.has(pageNumber)
+                                ? await restoreOcrPageCheckpoint(checkpointDir, pageNumber, activeRasterBackend)
+                                : null,
+                        acceptPage: (page) =>
+                            persistOcrPageCheckpoint(checkpointDir, page, {
+                                rasterBackend: rasterBackendByPage.get(page.pageNumber) ?? activeRasterBackend,
+                            }),
+                        onPageDone: (pageNumber, activePages, processed) => {
+                            publish(pageNumber, batchOffset + processed, {
+                                phase: 'processing',
+                                activePages: [...activePages],
+                            });
+                        },
+                    }),
+                );
             } finally {
                 draining = true;
                 // A settling run can start another (a re-planned range suffix);

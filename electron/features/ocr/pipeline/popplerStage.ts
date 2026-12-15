@@ -249,10 +249,12 @@ export interface IRenderOcrPagesWithPdfRasterHostInput {
     maxScratchBytes?: number;
     /** Optional raster-host opener override for plain-Node unit harnesses. */
     openRasterJob?: typeof openPdfRasterJob;
-    /** Optional PageOps WASM path override (`null` disables Rust Op 48 pre-pass). */
+    /** Optional PageOps WASM path override (`null` disables Rust raster pre-pass). */
     pageOpsWasmPath?: string | null;
     /** Optional PageOps runner override for unit tests. */
     runPageOps?: TRunDesktopPageOps;
+    /** Enable in-worker `evb-pdf-tile` P6 fallback when Op 48 declines; defaults to `openRasterJob === undefined`. */
+    useWorkerTileRaster?: boolean;
     onUnprovenTermination: (error: unknown) => void;
     log: TWorkerLog;
     signal: AbortSignal;
@@ -323,12 +325,13 @@ async function withSerializedPdfRasterHost<T>(signal: AbortSignal, fn: () => Pro
 
 /**
  * Renders one or more OCR pages through range-backed Rust `pdf-page-ops` Op 48
- * (`compatibility: 'exact'`, `includeAnnotations: true`) when eligible, falling
- * back only unsupported or unprobed pages to the isolated hidden-renderer
- * PDF raster host (`intent: 'display'`, `annotations: 'enable'`,
- * `channels: 3`) under D26. Avoids launching the host when Op 48 covers the batch,
+ * (`compatibility: 'exact'`, `includeAnnotations: true`) and in-worker
+ * `evb-pdf-tile` tiled P6 rendering when eligible, falling back only
+ * unsupported or unprobed pages to the serialized hidden-renderer PDF raster
+ * host (`intent: 'display'`, `annotations: 'enable'`, `channels: 3`) under D26.
+ * Pure-WASM Rust rasterization runs without acquiring the BrowserWindow queue,
  * preserves broker budgeting and staged file lifecycles, and proves K1 OS
- * renderer/worker exit before returning staged PPM paths.
+ * worker/renderer exit before returning staged PPM paths.
  */
 export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWithPdfRasterHostInput): Promise<IOcrHostRasterBatchResult> {
     if (input.targets.length === 0) {
@@ -337,283 +340,294 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
             failedPages: [],
         };
     }
-    return withSerializedPdfRasterHost(input.signal, async () => {
-        let rustResult: Awaited<ReturnType<typeof renderOcrPagesWithRust>>;
-        try {
-            rustResult = await renderOcrPagesWithRust(input, OCR_RASTER_PAGE_TIMEOUT_MS);
-        } catch (rustError) {
-            if (getUnprovenNativeTerminationDetail(rustError) !== undefined) {
-                input.onUnprovenTermination(rustError);
-            }
-            throw rustError;
-        }
 
-        const {
+    let rustResult: Awaited<ReturnType<typeof renderOcrPagesWithRust>>;
+    try {
+        rustResult = await renderOcrPagesWithRust(input, OCR_RASTER_PAGE_TIMEOUT_MS);
+    } catch (rustError) {
+        if (getUnprovenNativeTerminationDetail(rustError) !== undefined) {
+            input.onUnprovenTermination(rustError);
+        }
+        throw rustError;
+    }
+
+    const {
+        renderedPages: rustRenderedPages,
+        failedPages: rustFailedPages,
+        fallbackTargets,
+        retainedBytes: rustRetainedBytes,
+        pinnedSourceWitness: rustPinnedSourceWitness,
+        stagedDir: rustStagedDir,
+        cleanupStagedOutputs: cleanupRustStagedOutputs,
+    } = rustResult;
+
+    if (fallbackTargets.length === 0) {
+        const hasRustOutputs = rustRenderedPages.length > 0 && rustStagedDir !== undefined && cleanupRustStagedOutputs !== undefined;
+        return {
             renderedPages: rustRenderedPages,
             failedPages: rustFailedPages,
-            fallbackTargets,
-            retainedBytes: rustRetainedBytes,
-            pinnedSourceWitness: rustPinnedSourceWitness,
-            stagedDir: rustStagedDir,
-            cleanupStagedOutputs: cleanupRustStagedOutputs,
-        } = rustResult;
+            ...(hasRustOutputs ? { stagedDir: rustStagedDir, cleanupStagedOutputs: cleanupRustStagedOutputs } : {}),
+        };
+    }
 
-        if (fallbackTargets.length === 0) {
-            const hasRustOutputs = rustRenderedPages.length > 0 && rustStagedDir !== undefined && cleanupRustStagedOutputs !== undefined;
-            return {
-                renderedPages: rustRenderedPages,
-                failedPages: rustFailedPages,
-                ...(hasRustOutputs ? { stagedDir: rustStagedDir, cleanupStagedOutputs: cleanupRustStagedOutputs } : {}),
-            };
-        }
-
-        const targetOrder = new Map<number, number>();
-        input.targets.forEach((target, index) => {
-            targetOrder.set(target.pageNumber, index);
-        });
-        const orderByTarget = <T extends { pageNumber: number }>(items: readonly T[]): T[] =>
-            [...items].sort((left, right) => (targetOrder.get(left.pageNumber) ?? 0) - (targetOrder.get(right.pageNumber) ?? 0));
-
-        const hostRenderedPages: IOcrHostRasterRenderedPage[] = [];
-        const hostFailedPages: IOcrHostRasterPageFailure[] = [];
-        let hostJob: IPdfRasterJob | null = null;
-        const openJob = input.openRasterJob ?? openPdfRasterJob;
-        const usesDerivedView =
-            input.derivedView != null && fallbackTargets.some((target) => target.kind === 'render' && target.hostPlan.requiresRemoveCrop);
-
-        const effectiveExpectedSourceWitness = input.expectedSourceWitness ?? rustPinnedSourceWitness;
-        try {
-            hostJob = await openJob({
-                sourcePath: usesDerivedView ? input.derivedView!.path : input.sourcePdfPath,
-                ...(usesDerivedView
-                    ? { derivedView: input.derivedView! }
-                    : effectiveExpectedSourceWitness
-                      ? { expectedSourceWitness: effectiveExpectedSourceWitness }
-                      : {}),
-                limitPreset: 'ocr',
-                scratchRoot: input.scratchRoot,
-                ownerId: input.brokerOwnerId,
-                priority: 'user',
-                ...(input.broker === undefined ? {} : { broker: input.broker }),
-                ...(input.brokerRun === undefined ? {} : { brokerRun: input.brokerRun }),
-                ...(input.maxScratchBytes === undefined ? {} : { maxScratchBytes: input.maxScratchBytes }),
-                signal: input.signal,
+    try {
+        return await withSerializedPdfRasterHost(input.signal, async () => {
+            const targetOrder = new Map<number, number>();
+            input.targets.forEach((target, index) => {
+                targetOrder.set(target.pageNumber, index);
             });
-            let retainedCallerPagesBytes = rustRetainedBytes;
-            for (let index = 0; index < fallbackTargets.length; index += 1) {
-                const target = fallbackTargets[index]!;
-                try {
-                    let targetBox: IPdfRasterBox;
-                    let targetRotation: TPdfRasterQuarterRotation;
-                    let targetUserUnit: number;
-                    let targetDpi: number;
+            const orderByTarget = <T extends { pageNumber: number }>(items: readonly T[]): T[] =>
+                [...items].sort((left, right) => (targetOrder.get(left.pageNumber) ?? 0) - (targetOrder.get(right.pageNumber) ?? 0));
 
-                    if (target.kind === 'probe') {
-                        if (typeof hostJob.probePage !== 'function') {
-                            hostFailedPages.push({
-                                pageNumber: target.pageNumber,
-                                code: 'UNPROVABLE_GEOMETRY',
-                                message: `Cannot probe page ${target.pageNumber} geometry (${target.probeReason})`,
+            const hostRenderedPages: IOcrHostRasterRenderedPage[] = [];
+            const hostFailedPages: IOcrHostRasterPageFailure[] = [];
+            let hostJob: IPdfRasterJob | null = null;
+            const openJob = input.openRasterJob ?? openPdfRasterJob;
+            const usesDerivedView =
+                input.derivedView != null &&
+                fallbackTargets.some((target) => target.kind === 'render' && target.hostPlan.requiresRemoveCrop);
+
+            const effectiveExpectedSourceWitness = input.expectedSourceWitness ?? rustPinnedSourceWitness;
+            try {
+                hostJob = await openJob({
+                    sourcePath: usesDerivedView ? input.derivedView!.path : input.sourcePdfPath,
+                    ...(usesDerivedView
+                        ? { derivedView: input.derivedView! }
+                        : effectiveExpectedSourceWitness
+                          ? { expectedSourceWitness: effectiveExpectedSourceWitness }
+                          : {}),
+                    limitPreset: 'ocr',
+                    scratchRoot: input.scratchRoot,
+                    ownerId: input.brokerOwnerId,
+                    priority: 'user',
+                    ...(input.broker === undefined ? {} : { broker: input.broker }),
+                    ...(input.brokerRun === undefined ? {} : { brokerRun: input.brokerRun }),
+                    ...(input.maxScratchBytes === undefined ? {} : { maxScratchBytes: input.maxScratchBytes }),
+                    signal: input.signal,
+                });
+                let retainedCallerPagesBytes = rustRetainedBytes;
+                for (let index = 0; index < fallbackTargets.length; index += 1) {
+                    const target = fallbackTargets[index]!;
+                    try {
+                        let targetBox: IPdfRasterBox;
+                        let targetRotation: TPdfRasterQuarterRotation;
+                        let targetUserUnit: number;
+                        let targetDpi: number;
+
+                        if (target.kind === 'probe') {
+                            if (typeof hostJob.probePage !== 'function') {
+                                hostFailedPages.push({
+                                    pageNumber: target.pageNumber,
+                                    code: 'UNPROVABLE_GEOMETRY',
+                                    message: `Cannot probe page ${target.pageNumber} geometry (${target.probeReason})`,
+                                });
+                                continue;
+                            }
+                            const probed = await hostJob.probePage({
+                                page: target.pageNumber,
+                                timeoutMs: OCR_RASTER_PAGE_TIMEOUT_MS,
+                                signal: input.signal,
                             });
-                            continue;
+                            const xPoints = probed.view[0];
+                            const yPoints = probed.view[1];
+                            const widthPoints = probed.view[2] - probed.view[0];
+                            const heightPoints = probed.view[3] - probed.view[1];
+                            if (
+                                !isFinitePositivePdfBox(xPoints, yPoints, widthPoints, heightPoints) ||
+                                !Number.isFinite(probed.userUnit) ||
+                                probed.userUnit <= 0
+                            ) {
+                                hostFailedPages.push({
+                                    pageNumber: target.pageNumber,
+                                    code: 'UNPROVABLE_GEOMETRY',
+                                    message: `Page ${target.pageNumber} geometry remains unprovable after probe (${target.probeReason})`,
+                                });
+                                continue;
+                            }
+                            const probedDims = resolvePdfRasterDimensions(
+                                {
+                                    widthPoints,
+                                    heightPoints,
+                                    rotation: probed.rotate,
+                                    userUnit: probed.userUnit,
+                                },
+                                target.dpi,
+                            );
+                            if (!isPdfRasterWithinLimits(probedDims.widthPx, probedDims.heightPx, PDF_RASTER_LIMIT_PRESETS.ocr)) {
+                                hostFailedPages.push({
+                                    pageNumber: target.pageNumber,
+                                    code: 'RASTER_TOO_LARGE',
+                                    message: formatOcrRasterTooLargeMessage(probedDims.widthPx, probedDims.heightPx),
+                                });
+                                continue;
+                            }
+                            targetBox = { xPoints, yPoints, widthPoints, heightPoints };
+                            targetRotation = probed.rotate;
+                            targetUserUnit = probed.userUnit;
+                            targetDpi = target.dpi;
+                        } else {
+                            targetBox = target.hostPlan.box;
+                            targetRotation = target.hostPlan.rotation;
+                            targetUserUnit = target.hostPlan.userUnit;
+                            targetDpi = target.hostPlan.dpi;
                         }
-                        const probed = await hostJob.probePage({
+
+                        const rendered = await hostJob.renderPage({
                             page: target.pageNumber,
+                            box: targetBox,
+                            rotation: targetRotation,
+                            userUnit: targetUserUnit,
+                            dpi: targetDpi,
+                            intent: OCR_RASTER_PAINT_OPTIONS.intent,
+                            annotations: OCR_RASTER_PAINT_OPTIONS.annotations,
+                            channels: OCR_RASTER_PAINT_OPTIONS.channels,
                             timeoutMs: OCR_RASTER_PAGE_TIMEOUT_MS,
+                            retainedCallerPagesBytes,
                             signal: input.signal,
                         });
-                        const xPoints = probed.view[0];
-                        const yPoints = probed.view[1];
-                        const widthPoints = probed.view[2] - probed.view[0];
-                        const heightPoints = probed.view[3] - probed.view[1];
-                        if (
-                            !isFinitePositivePdfBox(xPoints, yPoints, widthPoints, heightPoints) ||
-                            !Number.isFinite(probed.userUnit) ||
-                            probed.userUnit <= 0
-                        ) {
-                            hostFailedPages.push({
-                                pageNumber: target.pageNumber,
-                                code: 'UNPROVABLE_GEOMETRY',
-                                message: `Page ${target.pageNumber} geometry remains unprovable after probe (${target.probeReason})`,
-                            });
-                            continue;
+                        retainedCallerPagesBytes += rendered.bytes;
+                        hostRenderedPages.push({
+                            pageNumber: target.pageNumber,
+                            outputPath: rendered.outputPath,
+                            bytes: rendered.bytes,
+                            width: rendered.width,
+                            height: rendered.height,
+                        });
+                    } catch (pageError) {
+                        if (!isOcrPageFailureHostError(pageError, input.signal)) {
+                            throw pageError;
                         }
-                        const probedDims = resolvePdfRasterDimensions(
-                            {
-                                widthPoints,
-                                heightPoints,
-                                rotation: probed.rotate,
-                                userUnit: probed.userUnit,
-                            },
-                            target.dpi,
-                        );
-                        if (!isPdfRasterWithinLimits(probedDims.widthPx, probedDims.heightPx, PDF_RASTER_LIMIT_PRESETS.ocr)) {
-                            hostFailedPages.push({
-                                pageNumber: target.pageNumber,
-                                code: 'RASTER_TOO_LARGE',
-                                message: formatOcrRasterTooLargeMessage(probedDims.widthPx, probedDims.heightPx),
-                            });
-                            continue;
+                        input.log('warn', 'OCR page failed on PDF raster host', {
+                            pageNumber: target.pageNumber,
+                            code: pageError.code,
+                            stage: pageError.stage,
+                            reason: pageError.message,
+                        });
+                        hostFailedPages.push({
+                            pageNumber: target.pageNumber,
+                            code: pageError.code,
+                            message: pageError.message,
+                        });
+                        if (DOCUMENT_LEVEL_FAILURE_CODES.has(pageError.code)) {
+                            for (let rest = index + 1; rest < fallbackTargets.length; rest += 1) {
+                                hostFailedPages.push({
+                                    pageNumber: fallbackTargets[rest]!.pageNumber,
+                                    code: pageError.code,
+                                    message: pageError.message,
+                                });
+                            }
+                            break;
                         }
-                        targetBox = { xPoints, yPoints, widthPoints, heightPoints };
-                        targetRotation = probed.rotate;
-                        targetUserUnit = probed.userUnit;
-                        targetDpi = target.dpi;
-                    } else {
-                        targetBox = target.hostPlan.box;
-                        targetRotation = target.hostPlan.rotation;
-                        targetUserUnit = target.hostPlan.userUnit;
-                        targetDpi = target.hostPlan.dpi;
-                    }
-
-                    const rendered = await hostJob.renderPage({
-                        page: target.pageNumber,
-                        box: targetBox,
-                        rotation: targetRotation,
-                        userUnit: targetUserUnit,
-                        dpi: targetDpi,
-                        intent: OCR_RASTER_PAINT_OPTIONS.intent,
-                        annotations: OCR_RASTER_PAINT_OPTIONS.annotations,
-                        channels: OCR_RASTER_PAINT_OPTIONS.channels,
-                        timeoutMs: OCR_RASTER_PAGE_TIMEOUT_MS,
-                        retainedCallerPagesBytes,
-                        signal: input.signal,
-                    });
-                    retainedCallerPagesBytes += rendered.bytes;
-                    hostRenderedPages.push({
-                        pageNumber: target.pageNumber,
-                        outputPath: rendered.outputPath,
-                        bytes: rendered.bytes,
-                        width: rendered.width,
-                        height: rendered.height,
-                    });
-                } catch (pageError) {
-                    if (!isOcrPageFailureHostError(pageError, input.signal)) {
-                        throw pageError;
-                    }
-                    input.log('warn', 'OCR page failed on PDF raster host', {
-                        pageNumber: target.pageNumber,
-                        code: pageError.code,
-                        stage: pageError.stage,
-                        reason: pageError.message,
-                    });
-                    hostFailedPages.push({
-                        pageNumber: target.pageNumber,
-                        code: pageError.code,
-                        message: pageError.message,
-                    });
-                    if (DOCUMENT_LEVEL_FAILURE_CODES.has(pageError.code)) {
-                        for (let rest = index + 1; rest < fallbackTargets.length; rest += 1) {
-                            hostFailedPages.push({
-                                pageNumber: fallbackTargets[rest]!.pageNumber,
-                                code: pageError.code,
-                                message: pageError.message,
-                            });
+                        if (hostJob.isClosed === true) {
+                            // A sink/stream failure (e.g. ENOSPC/EDQUOT) tore down the host while
+                            // preserving already-verified pages; stop here so the caller checkpoints
+                            // the prefix and re-dispatches remaining targets on a fresh host.
+                            break;
                         }
-                        break;
-                    }
-                    if (hostJob.isClosed === true) {
-                        // A sink/stream failure (e.g. ENOSPC/EDQUOT) tore down the host while
-                        // preserving already-verified pages; stop here so the caller checkpoints
-                        // the prefix and re-dispatches remaining targets on a fresh host.
-                        break;
                     }
                 }
-            }
-            const keepHostStagedOutputs = hostRenderedPages.length > 0;
-            const activeJob = hostJob;
-            hostJob = null;
-            // Prove K1 renderer exit and release the raster broker lease BEFORE
-            // feeding staged PPMs to preprocessing/Tesseract.
-            await activeJob.close({
-                keepStagedOutputs: keepHostStagedOutputs,
-                reason: keepHostStagedOutputs ? 'OCR raster batch rendered' : 'OCR raster batch failed on all pages',
-            });
-            const hasRustOutputs = rustRenderedPages.length > 0 && cleanupRustStagedOutputs !== undefined;
-            const combinedRendered = orderByTarget([...rustRenderedPages, ...hostRenderedPages]);
-            const combinedFailed = orderByTarget([...rustFailedPages, ...hostFailedPages]);
-            if (hasRustOutputs && keepHostStagedOutputs) {
-                return {
-                    renderedPages: combinedRendered,
-                    failedPages: combinedFailed,
-                    cleanupStagedOutputs: async () => {
-                        await Promise.all([
-                            cleanupRustStagedOutputs().catch(() => undefined),
-                            activeJob.cleanupStagedOutputs().catch(() => undefined),
-                        ]);
-                    },
-                };
-            }
-            if (hasRustOutputs) {
-                return {
-                    renderedPages: combinedRendered,
-                    failedPages: combinedFailed,
-                    ...(rustStagedDir === undefined ? {} : { stagedDir: rustStagedDir }),
-                    cleanupStagedOutputs: cleanupRustStagedOutputs,
-                };
-            }
-            return {
-                renderedPages: combinedRendered,
-                failedPages: combinedFailed,
-                ...(keepHostStagedOutputs ? { stagedDir: activeJob.stagedDir, cleanupStagedOutputs: activeJob.cleanupStagedOutputs } : {}),
-            };
-        } catch (hostError) {
-            let closeError: unknown;
-            if (hostJob !== null) {
-                try {
-                    await hostJob.close({
-                        keepStagedOutputs: false,
-                        reason: getErrorMessage(hostError),
-                    });
-                } catch (teardownError) {
-                    closeError = teardownError;
-                }
+                const keepHostStagedOutputs = hostRenderedPages.length > 0;
+                const activeJob = hostJob;
                 hostJob = null;
-            }
-            // K1: Unproven renderer termination takes precedence; never continue or delete host scratch.
-            const terminationFailure = closeError ?? hostError;
-            if (getUnprovenNativeTerminationDetail(terminationFailure) !== undefined) {
-                // Rust worker exit was already proven; clean up Rust's separate scratch dir while retaining host scratch.
-                await cleanupRustStagedOutputs?.().catch(() => undefined);
-                // Abort the job's queued runs before this window releases its FIFO turn.
-                input.onUnprovenTermination(terminationFailure);
-                throw terminationFailure;
-            }
-            if (closeError !== undefined) {
-                await cleanupRustStagedOutputs?.().catch(() => undefined);
-                throw closeError;
-            }
-            if (isOcrPageFailureHostError(hostError, input.signal)) {
-                input.log('warn', 'OCR raster batch failed on PDF raster host', {
-                    firstPage: fallbackTargets[0]!.pageNumber,
-                    lastPage: fallbackTargets.at(-1)!.pageNumber,
-                    code: hostError.code,
-                    stage: hostError.stage,
-                    reason: hostError.message,
+                // Prove K1 renderer exit and release the raster broker lease BEFORE
+                // feeding staged PPMs to preprocessing/Tesseract.
+                await activeJob.close({
+                    keepStagedOutputs: keepHostStagedOutputs,
+                    reason: keepHostStagedOutputs ? 'OCR raster batch rendered' : 'OCR raster batch failed on all pages',
                 });
-                const fallbackFailures: IOcrHostRasterPageFailure[] = fallbackTargets.map((target) => ({
-                    pageNumber: target.pageNumber,
-                    code: hostError.code,
-                    message: hostError.message,
-                }));
-                const combinedFailed =
-                    rustFailedPages.length > 0 ? orderByTarget([...rustFailedPages, ...fallbackFailures]) : fallbackFailures;
                 const hasRustOutputs = rustRenderedPages.length > 0 && cleanupRustStagedOutputs !== undefined;
+                const combinedRendered = orderByTarget([...rustRenderedPages, ...hostRenderedPages]);
+                const combinedFailed = orderByTarget([...rustFailedPages, ...hostFailedPages]);
+                if (hasRustOutputs && keepHostStagedOutputs) {
+                    return {
+                        renderedPages: combinedRendered,
+                        failedPages: combinedFailed,
+                        cleanupStagedOutputs: async () => {
+                            await Promise.all([
+                                cleanupRustStagedOutputs().catch(() => undefined),
+                                activeJob.cleanupStagedOutputs().catch(() => undefined),
+                            ]);
+                        },
+                    };
+                }
+                if (hasRustOutputs) {
+                    return {
+                        renderedPages: combinedRendered,
+                        failedPages: combinedFailed,
+                        ...(rustStagedDir === undefined ? {} : { stagedDir: rustStagedDir }),
+                        cleanupStagedOutputs: cleanupRustStagedOutputs,
+                    };
+                }
                 return {
-                    renderedPages: rustRenderedPages,
+                    renderedPages: combinedRendered,
                     failedPages: combinedFailed,
-                    ...(hasRustOutputs
-                        ? {
-                              ...(rustStagedDir === undefined ? {} : { stagedDir: rustStagedDir }),
-                              cleanupStagedOutputs: cleanupRustStagedOutputs,
-                          }
+                    ...(keepHostStagedOutputs
+                        ? { stagedDir: activeJob.stagedDir, cleanupStagedOutputs: activeJob.cleanupStagedOutputs }
                         : {}),
                 };
+            } catch (hostError) {
+                let closeError: unknown;
+                if (hostJob !== null) {
+                    try {
+                        await hostJob.close({
+                            keepStagedOutputs: false,
+                            reason: getErrorMessage(hostError),
+                        });
+                    } catch (teardownError) {
+                        closeError = teardownError;
+                    }
+                    hostJob = null;
+                }
+                // K1: Unproven renderer termination takes precedence; never continue or delete host scratch.
+                const terminationFailure = closeError ?? hostError;
+                if (getUnprovenNativeTerminationDetail(terminationFailure) !== undefined) {
+                    // Rust worker exit was already proven; clean up Rust's separate scratch dir while retaining host scratch.
+                    await cleanupRustStagedOutputs?.().catch(() => undefined);
+                    // Abort the job's queued runs before this window releases its FIFO turn.
+                    input.onUnprovenTermination(terminationFailure);
+                    throw terminationFailure;
+                }
+                if (closeError !== undefined) {
+                    await cleanupRustStagedOutputs?.().catch(() => undefined);
+                    throw closeError;
+                }
+                if (isOcrPageFailureHostError(hostError, input.signal)) {
+                    input.log('warn', 'OCR raster batch failed on PDF raster host', {
+                        firstPage: fallbackTargets[0]!.pageNumber,
+                        lastPage: fallbackTargets.at(-1)!.pageNumber,
+                        code: hostError.code,
+                        stage: hostError.stage,
+                        reason: hostError.message,
+                    });
+                    const fallbackFailures: IOcrHostRasterPageFailure[] = fallbackTargets.map((target) => ({
+                        pageNumber: target.pageNumber,
+                        code: hostError.code,
+                        message: hostError.message,
+                    }));
+                    const combinedFailed =
+                        rustFailedPages.length > 0 ? orderByTarget([...rustFailedPages, ...fallbackFailures]) : fallbackFailures;
+                    const hasRustOutputs = rustRenderedPages.length > 0 && cleanupRustStagedOutputs !== undefined;
+                    return {
+                        renderedPages: rustRenderedPages,
+                        failedPages: combinedFailed,
+                        ...(hasRustOutputs
+                            ? {
+                                  ...(rustStagedDir === undefined ? {} : { stagedDir: rustStagedDir }),
+                                  cleanupStagedOutputs: cleanupRustStagedOutputs,
+                              }
+                            : {}),
+                    };
+                }
+                await cleanupRustStagedOutputs?.().catch(() => undefined);
+                throw hostError;
             }
+        });
+    } catch (queueError) {
+        if (getUnprovenNativeTerminationDetail(queueError) === undefined) {
             await cleanupRustStagedOutputs?.().catch(() => undefined);
-            throw hostError;
         }
-    });
+        throw queueError;
+    }
 }
 
 /** Maximum RGB PPM bytes plus header space for a page of unknown size. */

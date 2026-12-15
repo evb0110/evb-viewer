@@ -1162,7 +1162,7 @@ export default {
             unavailable: 'Beschikbaarheid onbekend',
         },
         languagePicker: {
-            searchPlaceholder: 'Herkenningstalen of codes zoeken',
+            searchPlaceholder: 'Zoek op naam of code',
             selectionCount: '{selected} van {max}',
             primaryBadge: 'Primair',
             makePrimary: 'Primair maken',
@@ -1213,9 +1213,7 @@ export default {
             },
             groups: {
                 selected: 'Geselecteerd',
-                installed: 'Ready',
-                missing: 'Download required',
-                unavailable: 'Availability unavailable',
+                installed: 'Geïnstalleerd',
             },
             retryDownload: 'Voer OCR opnieuw uit om het taalmodel opnieuw te downloaden.',
             noResults: 'Geen overeenkomende talen',
@@ -1857,7 +1855,6 @@ export default {
         recentFiles: 'Recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
         removeFromRecent: 'Uit recente bestanden verwijderen',
-        searchPlaceholder: 'Recente bestanden zoeken',
         searchRecentFiles: 'Recente bestanden zoeken',
         noRecentFiles: 'Nog geen recente bestanden',
         noSearchResults: 'Geen overeenkomende recente bestanden',

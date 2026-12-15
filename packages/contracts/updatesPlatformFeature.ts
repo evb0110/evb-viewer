@@ -11,6 +11,8 @@ const appUpdatePhaseSchema = v.picklist(
 export const appUpdateStatusSchema = v.object(
     {
         // A staged workspace restarts locally. Only a full APK goes through Android's installer.
+        // Only an explicit Android transfer can be deferred while it is in progress.
+        androidCanCancel: v.optional(v.boolean()),
         androidPayload: v.optional(v.picklist(['web', 'apk'])),
         reason: v.optional(
             v.picklist(

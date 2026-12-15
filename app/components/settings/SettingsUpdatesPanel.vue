@@ -8,11 +8,19 @@
             >{{ statusText }}</p
         >
         <div class="settings-updates-actions">
-            <AppProgressBar
-                v-if="status.phase === 'downloading'"
-                class="settings-updates-progress"
-                :value="downloadPercent"
-            />
+            <template v-if="status.phase === 'downloading'">
+                <AppProgressBar
+                    class="settings-updates-progress"
+                    :value="downloadPercent"
+                />
+                <UButton
+                    v-if="systemInstaller && status.androidCanCancel"
+                    :label="t('androidShell.cancel')"
+                    color="neutral"
+                    variant="outline"
+                    @click="emit('defer')"
+                />
+            </template>
             <template v-else-if="status.phase === 'downloaded'">
                 <UButton
                     :label="t(usesPackageInstaller(status) ? 'updates.systemInstallAction' : 'updates.installAction')"
@@ -69,6 +77,7 @@ const { isCheckInProgress, status } = defineProps<{
 const emit = defineEmits<{
     check: [];
     download: [];
+    defer: [];
     install: [];
     skip: [];
 }>();

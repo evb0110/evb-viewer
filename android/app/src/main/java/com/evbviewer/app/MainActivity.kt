@@ -3,6 +3,7 @@ package com.evbviewer.app
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -38,6 +39,17 @@ class MainActivity : BridgeActivity() {
         if (granted && !retired) request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
         else request.deny()
     }
+    // Notification access is optional. Never gate a transfer on the answer
+    // or ask at startup. Settings also exposes progress and cancellation.
+    private val updateNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    internal fun offerUpdateNotifications() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val prefs = getSharedPreferences("updates", MODE_PRIVATE)
+        if (prefs.getBoolean("askedNotifications", false)) return
+        prefs.edit().putBoolean("askedNotifications", true).apply()
+        updateNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private val timeout = Runnable {
         if (!retired && !healthy && Ota.failed(this)) {
             retired = true

@@ -139,12 +139,117 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
 /// `is_blank_scan_candidate` is a strict superset because chroma only vetoes
 /// blankness.
 pub(crate) fn may_fail_closed_blank(gray: &GrayImage, dpi: f64) -> bool {
-    is_effectively_blank(gray, dpi)
-        || leaf_interior_is_blank(gray, dpi)
+    whole_or_interior_is_blank(gray, dpi)
         || is_blank_scan_candidate(
             &build_analysis_level(gray, dpi, ANALYSIS_DPI_CEILING).image,
             None,
         )
+}
+
+#[inline]
+fn accumulate_hist_4way(
+    slice: &[u8],
+    h0: &mut [u32; 256],
+    h1: &mut [u32; 256],
+    h2: &mut [u32; 256],
+    h3: &mut [u32; 256],
+) {
+    let chunks = slice.chunks_exact(8);
+    let remainder = chunks.remainder();
+    for chunk in chunks {
+        let i0 = chunk[0] as usize;
+        let i1 = chunk[1] as usize;
+        let i2 = chunk[2] as usize;
+        let i3 = chunk[3] as usize;
+        h0[i0] = h0[i0].wrapping_add(1);
+        h1[i1] = h1[i1].wrapping_add(1);
+        h2[i2] = h2[i2].wrapping_add(1);
+        h3[i3] = h3[i3].wrapping_add(1);
+        let i4 = chunk[4] as usize;
+        let i5 = chunk[5] as usize;
+        let i6 = chunk[6] as usize;
+        let i7 = chunk[7] as usize;
+        h0[i4] = h0[i4].wrapping_add(1);
+        h1[i5] = h1[i5].wrapping_add(1);
+        h2[i6] = h2[i6].wrapping_add(1);
+        h3[i7] = h3[i7].wrapping_add(1);
+    }
+    for &value in remainder {
+        let idx = value as usize;
+        h0[idx] = h0[idx].wrapping_add(1);
+    }
+}
+
+/// Evaluates `is_effectively_blank(gray, dpi) || leaf_interior_is_blank(gray, dpi)`
+/// in a single 4-way unrolled pass over `gray` with exact bit-identical histograms.
+fn whole_or_interior_is_blank(gray: &GrayImage, dpi: f64) -> bool {
+    let data = gray.data();
+    if data.is_empty() {
+        return true;
+    }
+    let w = gray.width();
+    let h = gray.height();
+    let stride = gray.stride();
+    let inset_x = (w as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
+    let inset_y = (h as f64 * LEAF_EDGE_BAND_FRACTION) as usize;
+    let inner_w = w.saturating_sub(inset_x.saturating_mul(2));
+    let inner_h = h.saturating_sub(inset_y.saturating_mul(2));
+    if inner_w == 0 || inner_h == 0 || stride != w {
+        return is_effectively_blank(gray, dpi) || leaf_interior_is_blank(gray, dpi);
+    }
+
+    let mut ih0 = [0u32; 256];
+    let mut ih1 = [0u32; 256];
+    let mut ih2 = [0u32; 256];
+    let mut ih3 = [0u32; 256];
+    let mut bh0 = [0u32; 256];
+    let mut bh1 = [0u32; 256];
+    let mut bh2 = [0u32; 256];
+    let mut bh3 = [0u32; 256];
+
+    let inner_x_end = inset_x + inner_w;
+    let inner_y_end = inset_y + inner_h;
+
+    if inset_y > 0 {
+        accumulate_hist_4way(&data[..inset_y * w], &mut bh0, &mut bh1, &mut bh2, &mut bh3);
+    }
+    for y in inset_y..inner_y_end {
+        let row = &data[y * w..(y + 1) * w];
+        accumulate_hist_4way(&row[..inset_x], &mut bh0, &mut bh1, &mut bh2, &mut bh3);
+        accumulate_hist_4way(
+            &row[inset_x..inner_x_end],
+            &mut ih0,
+            &mut ih1,
+            &mut ih2,
+            &mut ih3,
+        );
+        accumulate_hist_4way(&row[inner_x_end..], &mut bh0, &mut bh1, &mut bh2, &mut bh3);
+    }
+    if inner_y_end < h {
+        accumulate_hist_4way(
+            &data[inner_y_end * w..h * w],
+            &mut bh0,
+            &mut bh1,
+            &mut bh2,
+            &mut bh3,
+        );
+    }
+    if h * w < data.len() {
+        accumulate_hist_4way(&data[h * w..], &mut bh0, &mut bh1, &mut bh2, &mut bh3);
+    }
+
+    let mut interior_hist = [0usize; 256];
+    let mut total_hist = [0usize; 256];
+    for i in 0..256 {
+        let ic = ih0[i] as usize + ih1[i] as usize + ih2[i] as usize + ih3[i] as usize;
+        let bc = bh0[i] as usize + bh1[i] as usize + bh2[i] as usize + bh3[i] as usize;
+        interior_hist[i] = ic;
+        total_hist[i] = ic + bc;
+    }
+    let total_area = w.saturating_mul(h);
+    let inner_area = inner_w.saturating_mul(inner_h);
+    histogram_is_effectively_blank(&total_hist, data.len(), total_area, dpi)
+        || histogram_is_effectively_blank(&interior_hist, inner_area, inner_area, dpi)
 }
 
 pub(super) fn leaf_interior_is_blank(gray: &GrayImage, dpi: f64) -> bool {

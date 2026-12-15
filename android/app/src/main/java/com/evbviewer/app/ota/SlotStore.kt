@@ -6,10 +6,18 @@ import java.io.InputStream
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import org.json.JSONArray
 import org.json.JSONObject
+
+// Exactly one side can win: cancellation, or the final pending-slot write.
+// No network call or disk sync needs to block the main thread to decide it.
+internal class PublicationGate {
+    private val open = AtomicBoolean(true)
+    fun claim() = open.compareAndSet(true, false)
+}
 
 internal fun File.syncDir() = FileChannel.open(toPath()).use { it.force(true) }
 internal fun File.atomicWrite(bytes: ByteArray) {
@@ -27,11 +35,19 @@ internal fun InputStream.copyExact(output: FileOutputStream, size: Long, progres
         if (count == -1) break
         total += count
         require(total <= size)
-        output.write(buffer, 0, count)
+        try {
+            output.write(buffer, 0, count)
+        } catch (failure: java.io.IOException) {
+            throw IllegalStateException("Cannot write update cache", failure)
+        }
         progress(total)
     }
     require(total == size)
-    output.fd.sync()
+    try {
+        output.fd.sync()
+    } catch (failure: java.io.IOException) {
+        throw IllegalStateException("Cannot sync update cache", failure)
+    }
 }
 
 internal interface Artifacts {
@@ -125,6 +141,8 @@ internal class SlotStore(
         bundle: Bundle,
         remote: Artifacts,
         background: BackgroundTransfer? = null,
+        mayPublish: () -> Boolean = { true },
+        publication: PublicationGate? = null,
         progress: (Long, Long) -> Unit,
     ): StageResult {
         val before = state()
@@ -173,6 +191,7 @@ internal class SlotStore(
             if (!background.canTransfer()) return StageResult.DEFERRED
             if (!background.stillCurrent()) return StageResult.WITHDRAWN
         }
+        if (!mayPublish()) return StageResult.WITHDRAWN
         val target = slot(name)
         target.parentFile!!.mkdirs()
         check(target.deleteRecursively())
@@ -182,6 +201,7 @@ internal class SlotStore(
         // Never publish a partial slot, or replace a slot that became active during I/O.
         synchronized(Ota) {
             require(before == state())
+            if (publication != null && !publication.claim()) return StageResult.WITHDRAWN
             persist(before.copy(pending = name, candidate = bundle.runtime.version, bootAttempts = 0))
         }
         val keep = bundle.assets.mapTo(mutableSetOf()) { it.hash }

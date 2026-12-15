@@ -1468,4 +1468,114 @@ describe.runIf(existsSync(REAL_WASM_PATH))('Real Rust Op 48 WASM OCR raster exec
         await mixedResult.cleanupStagedOutputs!();
         expect(mixedHost.cleanupCount).toBe(1);
     });
+
+    it('renders annotated, vector, and JPEG scan pages via in-worker evb-pdf-tile P6 without launching BrowserWindow fallback', async () => {
+        const tileWasmPath = resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm');
+        if (!existsSync(tileWasmPath)) {
+            return;
+        }
+        const wasmRunner = createPdfPageOpsWasmRunner(wasmModule!);
+        const seenKinds: string[] = [];
+        const runPageOps: TRunDesktopPageOps = async (_wasmPath, request) => {
+            seenKinds.push(request.kind);
+            return executeDesktopPageOpsRequest(wasmRunner, request, { tileWasmPath }) as never;
+        };
+        const witness = await readFileIdentity(scanPdfPath);
+        const unusedHost = createMockHostOpener(tempDir);
+
+        // Page 1 (exact scan -> Op 48), Page 4 (annotated scan -> tile P6), Page 5 (vector text -> tile P6).
+        const result = await renderOcrPagesWithPdfRasterHost({
+            sourcePdfPath: scanPdfPath,
+            expectedSourceWitness: witness,
+            scratchRoot: tempDir,
+            targets: [
+                makeRenderTarget(1, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 }),
+                makeRenderTarget(4, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 }),
+                makeRenderTarget(5, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 }),
+            ],
+            brokerOwnerId: 'ocr:real-wasm-tile-ppm',
+            openRasterJob: unusedHost.openRasterJob,
+            useWorkerTileRaster: true,
+            pageOpsWasmPath: REAL_WASM_PATH,
+            runPageOps,
+            onUnprovenTermination: vi.fn(),
+            log: vi.fn(),
+            signal: new AbortController().signal,
+        });
+
+        expect(unusedHost.openRasterJob).not.toHaveBeenCalled();
+        expect(seenKinds).toContain('renderPdfPageTilePpm');
+        expect(result.failedPages).toEqual([]);
+        expect(result.renderedPages.map(({ pageNumber, width, height }) => ({ pageNumber, width, height }))).toEqual([
+            { pageNumber: 1, width: 144, height: 108 },
+            { pageNumber: 4, width: 144, height: 108 },
+            { pageNumber: 5, width: 144, height: 108 },
+        ]);
+        for (const page of result.renderedPages) {
+            const bytes = await readFile(page.outputPath);
+            const header = parsePnmHeader(bytes)!;
+            expect(header).toMatchObject({ format: 'P6', width: 144, height: 108 });
+            expect(bytes.byteLength).toBe(computePnmByteLength(144, 108, 3).totalBytes);
+        }
+        await result.cleanupStagedOutputs!();
+    });
+
+    it('runs pure-WASM Rust rasterization concurrently without blocking on the BrowserWindow serialization queue', async () => {
+        const witness = await readFileIdentity(scanPdfPath);
+        let releaseHostOpen!: () => void;
+        const hostOpenStarted = new Promise<void>((resolve) => {
+            releaseHostOpen = resolve;
+        });
+        let allowHostFinish!: () => void;
+        const hostGate = new Promise<void>((resolve) => {
+            allowHostFinish = resolve;
+        });
+
+        const slowHost = createMockHostOpener(tempDir, {
+            onOpen: async () => {
+                releaseHostOpen();
+                await hostGate;
+            },
+        });
+
+        // Start a BrowserWindow fallback batch (pageOpsWasmPath: null) that holds the BrowserWindow queue.
+        const slowFallbackPromise = renderOcrPagesWithPdfRasterHost({
+            sourcePdfPath: scanPdfPath,
+            expectedSourceWitness: witness,
+            scratchRoot: tempDir,
+            targets: [makeRenderTarget(1, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 })],
+            brokerOwnerId: 'ocr:slow-host-queue',
+            openRasterJob: slowHost.openRasterJob,
+            pageOpsWasmPath: null,
+            onUnprovenTermination: vi.fn(),
+            log: vi.fn(),
+            signal: new AbortController().signal,
+        });
+
+        await hostOpenStarted;
+
+        // While the BrowserWindow queue is held, a pure-WASM tile/Op48 batch completes immediately!
+        const wasmRunner = createPdfPageOpsWasmRunner(wasmModule!);
+        const tileWasmPath = resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm');
+        const fastRustResult = await renderOcrPagesWithPdfRasterHost({
+            sourcePdfPath: scanPdfPath,
+            expectedSourceWitness: witness,
+            scratchRoot: tempDir,
+            targets: [makeRenderTarget(1, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 })],
+            brokerOwnerId: 'ocr:parallel-wasm',
+            pageOpsWasmPath: REAL_WASM_PATH,
+            useWorkerTileRaster: true,
+            runPageOps: async (_wasmPath, request) => executeDesktopPageOpsRequest(wasmRunner, request, { tileWasmPath }) as never,
+            onUnprovenTermination: vi.fn(),
+            log: vi.fn(),
+            signal: new AbortController().signal,
+        });
+        expect(fastRustResult.renderedPages).toHaveLength(1);
+        await fastRustResult.cleanupStagedOutputs!();
+
+        allowHostFinish();
+        const slowResult = await slowFallbackPromise;
+        expect(slowResult.renderedPages).toHaveLength(1);
+        await slowResult.cleanupStagedOutputs!();
+    });
 });
