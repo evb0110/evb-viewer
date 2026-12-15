@@ -38,7 +38,8 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         val reason = if (transfer.phase == "error") {
             if (transfer.offer == null) "check-failed" else "download-failed"
         } else null
-        val version = if (transfer.phase == "no-update" || transfer.phase == "idle") null else transfer.request.version
+        val version = if (transfer.phase == "no-update" || transfer.phase == "idle") null else
+            transfer.offer?.bundle?.runtime?.version ?: transfer.request.version.ifEmpty { null }
         publish(status(transfer.phase, reason, version, requestedHere = transfer.phase != "available").apply {
             if (transfer.phase == "downloading") {
                 put("androidCanCancel", true)
@@ -128,6 +129,8 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
             manual = request != Operation.STARTUP
             try {
                 action()
+            } catch (_: InstallDeferred) {
+                publish(status("downloaded", requestedHere = false))
             } catch (error: Exception) {
                 val reason = if (request.failure == "check-failed" && error is SocketTimeoutException) "check-timed-out" else request.failure
                 publish(status("error", reason))
@@ -188,7 +191,9 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     fun checkUpdate(call: PluginCall) = checkLatest(call)
 
     @PluginMethod
-    fun downloadUpdate(call: PluginCall) = activity.runOnUiThread {
+    fun downloadUpdate(call: PluginCall) = activity.runOnUiThread { admitDownload(call) }
+
+    @Synchronized private fun admitDownload(call: PluginCall) {
         val offer = candidate
         val downloadable = current.optString("phase") == "available" || current.optString("reason") == "download-failed"
         // Schedule in the tap's visible window, before any network round trip.

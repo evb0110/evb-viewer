@@ -119,6 +119,15 @@ object Ota {
         dialog.setOnDismissListener { UpdateDownloads.detach(listener) }
         button.setOnClickListener {
             button.isEnabled = false
+            val selected = ready
+            if (selected == null) {
+                if (BuildConfig.DEBUG || BuildConfig.VERSION_CODE <= 1 || BuildConfig.TRUSTED_OTA_KEYS.isBlank() ||
+                    !UpdateDownloads.enqueueRecovery(activity)) {
+                    button.isEnabled = true
+                    dialog.setMessage(activity.getString(R.string.recovery_failed))
+                }
+                return@setOnClickListener
+            }
             worker.execute {
                 try {
                     check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank())
@@ -128,19 +137,17 @@ object Ota {
                     val state = store(activity).state()
                     require(bundle.apk.code > BuildConfig.VERSION_CODE && bundle.apk.code >= state.floor)
                     require(bundle.runtime.minWebView <= webView && state.writes.all { it in bundle.runtime.reads })
-                    if (ready?.apk == bundle.apk) {
-                        // There is no renderer in recovery and thus no dirty workspace to flush.
-                        if (updater.permission()) updater.install(bundle.apk)
-                    } else {
-                        activity.runOnUiThread {
-                            if (!UpdateDownloads.enqueue(activity, UpdateOffer("available", bundle, apk = true), recovery = true)) {
-                                button.isEnabled = true
-                                dialog.setMessage(activity.getString(R.string.recovery_failed))
-                            }
-                        }
-                    }
+                    require(selected.apk == bundle.apk && selected.raw.contentEquals(bundle.raw))
+                    // There is no renderer in recovery and thus no dirty workspace to flush.
+                    if (updater.permission()) updater.install(bundle.apk)
+                } catch (_: InstallDeferred) {
+                    // Keep the verified selection for a fresh tap on return.
                 } catch (_: Exception) {
-                    activity.runOnUiThread { dialog.setMessage(activity.getString(R.string.recovery_failed)) }
+                    activity.runOnUiThread {
+                        ready = null
+                        button.setText(R.string.recovery_check)
+                        dialog.setMessage(activity.getString(R.string.recovery_failed))
+                    }
                 } finally {
                     activity.runOnUiThread { button.isEnabled = UpdateDownloads.current == null }
                 }

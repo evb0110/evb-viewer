@@ -105,13 +105,17 @@ internal class ApkCache(context: Context) {
 internal fun Activity.canPrompt() = !isFinishing && !isDestroyed &&
     (this as? LifecycleOwner)?.lifecycle?.currentState == Lifecycle.State.RESUMED
 
+// Losing the foreground is a deferral, not a bad APK. A later tap still
+// must flush the workspace and repeat all verification and permission checks.
+internal class InstallDeferred : Exception()
+
 internal class ApkUpdater(private val activity: Activity) {
     private val pm = activity.packageManager
     private val cache = ApkCache(activity)
     fun canInstall() = permissionFailure(pm) == null
 
     fun permission(): Boolean {
-        check(activity.canPrompt())
+        if (!activity.canPrompt()) throw InstallDeferred()
         if (canInstall()) return true
         val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
         activity.runOnUiThread { if (activity.canPrompt()) runCatching { activity.startActivity(settings) } }
@@ -141,7 +145,7 @@ internal class ApkUpdater(private val activity: Activity) {
                 val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val target = PendingIntent.getBroadcast(activity, id, result, flags)
                 check(prefs.edit().putInt("installing", apk.code).putInt("sessionId", id).commit())
-                check(activity.canPrompt())
+                if (!activity.canPrompt()) throw InstallDeferred()
                 session.commit(target.intentSender)
             }
         } catch (failure: Exception) {

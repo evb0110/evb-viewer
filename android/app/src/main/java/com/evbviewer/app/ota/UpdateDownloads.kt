@@ -42,6 +42,7 @@ internal object UpdateDownloads {
     private val main = Handler(Looper.getMainLooper())
     private var listener: ((DownloadState) -> Unit)? = null
     private var execution: CancellationSignal? = null
+    private var publication: PublicationGate? = null
     private var retired: String? = null
     @Volatile var current: DownloadState? = null
         private set
@@ -70,9 +71,13 @@ internal object UpdateDownloads {
         listener?.invoke(state)
     }
 
-    fun enqueue(activity: Activity, offer: UpdateOffer, recovery: Boolean = false): Boolean {
+    fun enqueue(activity: Activity, offer: UpdateOffer) =
+        enqueue(activity, DownloadRequest.from(offer), offer)
+
+    fun enqueueRecovery(activity: Activity) = enqueue(activity, DownloadRequest.recoveryProbe(), null)
+
+    private fun enqueue(activity: Activity, request: DownloadRequest, offer: UpdateOffer?): Boolean {
         if (current != null || !activity.canPrompt()) return false
-        val request = DownloadRequest.from(offer, recovery)
         val args = PersistableBundle().apply {
             putString("id", request.id)
             putString("version", request.version)
@@ -88,7 +93,7 @@ internal object UpdateDownloads {
                     .setUserInitiated(true)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setExtras(args)
-                if (offer.apk) job.setEstimatedNetworkBytes(requireNotNull(offer.bundle).apk.size, 0)
+                if (offer?.apk == true) job.setEstimatedNetworkBytes(requireNotNull(offer.bundle).apk.size, 0)
                 val scheduler = requireNotNull(activity.getSystemService(JobScheduler::class.java))
                 check(scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS)
             } else {
@@ -106,19 +111,23 @@ internal object UpdateDownloads {
 
     fun cancel(context: Context, id: String) {
         val state = current?.takeIf { it.request.id == id } ?: return
+        if (publication?.claim() == false) return
         execution?.cancel()
         execution = null
+        publication = null
         if (Build.VERSION.SDK_INT >= 34) context.getSystemService(JobScheduler::class.java)?.cancel(UPDATE_JOB)
         else context.stopService(Intent(context, UpdateService::class.java))
         publish(state.copy(phase = if (state.offer != null) "available" else "idle"))
     }
 
-    fun stop(signal: CancellationSignal, retry: Boolean) {
-        if (execution !== signal) return
+    fun stop(signal: CancellationSignal, retry: Boolean): Boolean {
+        if (execution !== signal || publication?.claim() == false) return false
         signal.cancel()
         execution = null
-        val state = current ?: return
+        publication = null
+        val state = current ?: return false
         publish(state.copy(phase = if (retry) "downloading" else "error", received = 0, total = 0))
+        return true
     }
 
     fun run(
@@ -129,6 +138,8 @@ internal object UpdateDownloads {
         val initial = current ?: DownloadState(request).also(::publish)
         val signal = CancellationSignal()
         execution = signal
+        val gate = if (request.apk) null else PublicationGate()
+        publication = gate
         val app = context.applicationContext
         Ota.worker.execute {
             var state = initial
@@ -151,7 +162,12 @@ internal object UpdateDownloads {
                 val feed = ReleaseFeed(app, Ota.verifier, network, signal, ::progress)
                 val webView = WebViewCompat.getCurrentWebViewPackage(app)?.versionName
                     ?.substringBefore('.')?.toIntOrNull() ?: 0
-                val offer = request.resolve(store, feed, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, webView, initial.offer?.bundle)
+                val prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
+                val offer = request.resolve(
+                    store, feed, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, webView, initial.offer?.bundle,
+                    recoveryTarget = if (request.recovery) prefs.getString("recoveryTarget", null) else null,
+                    rememberRecovery = { prefs.edit().putString("recoveryTarget", it).commit() },
+                )
                 val bundle = offer?.bundle
                 if (bundle == null) {
                     state.copy(phase = "no-update", offer = null)
@@ -162,12 +178,12 @@ internal object UpdateDownloads {
                         ApkCache(app).download(bundle, feed, ::progress)
                         signal.throwIfCanceled()
                         // Never boot a staged web slot instead of this full upgrade.
-                        store.cancelStaged(request.version)
+                        store.cancelStaged(bundle.runtime.version)
                         true
                     } else {
                         store.stage(bundle, feed, mayPublish = {
                             feed.latest(allowMirror = false) == request.version && !signal.isCanceled
-                        }, progress = ::progress) == StageResult.STAGED
+                        }, publication = gate, progress = ::progress) == StageResult.STAGED
                     }
                     if (ready) state.copy(phase = "downloaded") else state.copy(phase = "no-update", offer = null)
                 }
@@ -179,6 +195,7 @@ internal object UpdateDownloads {
                 // socket timeout must never end that job or publish stale UI.
                 if (execution === signal) {
                     execution = null
+                    publication = null
                     finish()
                     publish(result)
                 }

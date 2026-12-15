@@ -145,6 +145,51 @@ class OtaTest {
         assertEquals("A", store().state().pending)
     }
 
+    @Test fun recoveryProbeBindsTheFirstSignedTargetBeforeAcceptingPayloadBytes() {
+        boot()
+        val probe = DownloadRequest.recoveryProbe()
+        val channel = SignedChannel()
+        var target: String? = null
+        var writes = 0
+        fun recover(ticket: DownloadRequest = probe) = ticket.resolve(
+            store(), channel, embedded.code, embedded.abi, embedded.minWebView,
+            recoveryTarget = target, rememberRecovery = { writes++; target = it; true },
+        )
+        assertNull(recover(probe.copy(recovery = false)))
+        assertNull(recover(probe.copy(apk = false)))
+        channel.withdrawn = true
+        assertNull(recover())
+        assertNull(target)
+        channel.withdrawn = false
+        assertEquals(bundle.apk, recover()?.bundle?.apk)
+        assertEquals(bundle.apk, recover()?.bundle?.apk)
+        assertEquals(1, writes)
+        target = probe.id + ":different-release"
+        assertNull(recover())
+        assertEquals(1, writes)
+        // Only a new explicit recovery check can bind a different target.
+        assertEquals(bundle.apk, recover(DownloadRequest.recoveryProbe())?.bundle?.apk)
+        assertEquals(2, writes)
+        assertEquals(0, channel.requests)
+    }
+
+    @Test fun cancellingAfterTheRolloutCheckWinsBeforeThePendingWrite() {
+        boot()
+        val channel = SignedChannel()
+        val cancelled = PublicationGate()
+        val result = store().stage(bundle, channel, publication = cancelled, mayPublish = {
+            assertTrue(cancelled.claim())
+            true
+        }) { _, _ -> }
+        assertEquals(StageResult.WITHDRAWN, result)
+        assertNull(store().state().pending)
+        val completed = PublicationGate()
+        assertEquals(StageResult.STAGED, store().stage(bundle, channel, publication = completed) { _, _ -> })
+        assertFalse(completed.claim())
+        assertEquals("A", store().state().pending)
+        assertEquals(1, channel.requests)
+    }
+
     @Test fun unavailableDiskAndCompletedPartNeverStartAnotherNetworkRequest() {
         val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
         fun receive(file: File) = receivePackage(file, apk, { _, _ -> }) { _, _, _ -> fail("unexpected GET") }

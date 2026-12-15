@@ -76,6 +76,8 @@ internal data class DownloadRequest(
     val id: String, val version: String, val digest: String, val apk: Boolean, val recovery: Boolean = false,
 ) {
     companion object {
+        fun recoveryProbe() = DownloadRequest(java.util.UUID.randomUUID().toString(), "", "", apk = true, recovery = true)
+
         fun from(offer: UpdateOffer, recovery: Boolean = false): DownloadRequest {
             val bundle = requireNotNull(offer.bundle)
             return DownloadRequest(java.util.UUID.randomUUID().toString(), bundle.runtime.version, bundle.raw.sha256(), offer.apk, recovery)
@@ -84,20 +86,34 @@ internal data class DownloadRequest(
 
     fun resolve(
         store: SlotStore, feed: UpdateChannel, shell: Int, abi: Int, webView: Int, verified: Bundle? = null,
+        recoveryTarget: String? = null, rememberRecovery: (String) -> Boolean = { false },
     ): UpdateOffer? {
-        val code = versionCode(version)
-        if (feed.latest() != version) {
-            store.cancelStaged(version)
+        // Recovery has no renderer and no pre-existing offer. Admit the job
+        // on the tap, then bind its first verified target before downloading.
+        val probe = recovery && apk && version.isEmpty() && digest.isEmpty()
+        if (!probe && version.isEmpty()) return null
+        val latest = feed.latest()
+        val selected = if (probe) latest ?: return null else version
+        val code = versionCode(selected)
+        if (latest != selected) {
+            store.cancelStaged(selected)
             return null
         }
         val state = store.state()
         if (code <= shell || code < state.floor) return null
         // A quarantined workspace may be the reason native recovery is open.
         // It must not prevent replacing the app with a verified, newer APK.
-        if (!(apk && recovery) && (state.pending == state.active || version in state.quarantined)) return null
-        val bundle = verified ?: feed.manifest(version)
-        if (bundle.runtime.version != version || bundle.raw.sha256() != digest ||
-            bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) return null
+        if (!(apk && recovery) && (state.pending == state.active || selected in state.quarantined)) return null
+        val bundle = verified ?: feed.manifest(selected)
+        if (bundle.runtime.version != selected || bundle.runtime.minWebView > webView ||
+            !state.writes.all { it in bundle.runtime.reads }) return null
+        val hash = bundle.raw.sha256()
+        if (probe) {
+            val target = "$id:$selected:$hash"
+            if (recoveryTarget?.startsWith("$id:") == true) {
+                if (target != recoveryTarget) return null
+            } else if (!rememberRecovery(target)) return null
+        } else if (hash != digest) return null
         if (!apk && (bundle.requiresApk(abi, shell) || code == state.floor)) return null
         return UpdateOffer("available", bundle, apk = apk)
     }

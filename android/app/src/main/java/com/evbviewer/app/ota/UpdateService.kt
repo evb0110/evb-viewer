@@ -11,6 +11,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Network
 import android.os.CancellationSignal
 import android.os.PersistableBundle
 import android.os.PowerManager
@@ -34,7 +35,7 @@ private fun Context.notification(request: DownloadRequest, percent: Int): Notifi
     return Notification.Builder(this, CHANNEL)
         .setSmallIcon(android.R.drawable.stat_sys_download)
         .setContentTitle(getString(R.string.update_downloading))
-        .setContentText(request.version)
+        .setContentText(request.version.ifEmpty { getString(R.string.recovery_check) })
         .setOnlyAlertOnce(true).setOngoing(true)
         .setContentIntent(open)
         .setProgress(100, percent.coerceAtLeast(0), percent < 0)
@@ -52,8 +53,13 @@ class CancelUpdate : BroadcastReceiver() {
 class UpdateJob : JobService() {
     private var signal: CancellationSignal? = null
 
-    override fun onStartJob(params: JobParameters): Boolean {
+    private var network: Network? = null
+
+    override fun onStartJob(params: JobParameters): Boolean = start(params)
+
+    private fun start(params: JobParameters): Boolean {
         val request = params.extras.request()
+        network = params.network
         fun show(percent: Int) {
             setNotification(params, UPDATE_JOB, notification(request, percent), JOB_END_NOTIFICATION_POLICY_REMOVE)
         }
@@ -65,14 +71,23 @@ class UpdateJob : JobService() {
         return signal != null
     }
 
+    override fun onNetworkChanged(params: JobParameters) {
+        val previous = signal ?: return
+        if (params.network == network || params.extras.request() != UpdateDownloads.current?.request) return
+        // Interrupt sockets bound to the old network. The same serial worker
+        // revalidates the target and resumes the hash-bound partial, never
+        // opening a second connection while the old transfer is still running.
+        if (UpdateDownloads.stop(previous, retry = true) && !start(params)) jobFinished(params, false)
+    }
+
     override fun onStopJob(params: JobParameters): Boolean {
         val running = signal ?: return false
+        if (params.extras.request() != UpdateDownloads.current?.request) return false
         signal = null
         val retry = params.stopReason != JobParameters.STOP_REASON_CANCELLED_BY_APP &&
             params.stopReason != JobParameters.STOP_REASON_USER &&
             params.stopReason != JobParameters.STOP_REASON_TIMEOUT
-        UpdateDownloads.stop(running, retry)
-        return retry && running.isCanceled
+        return UpdateDownloads.stop(running, retry) && retry
     }
 }
 
