@@ -630,11 +630,16 @@ pub(super) fn chroma_evidence_and_mask(
         text_line_count,
     );
 
+    let background_scale = [
+        background_mean / background[0],
+        background_mean / background[1],
+        background_mean / background[2],
+    ];
     let balanced_rgb = |pixel: [u8; 3]| -> [f64; 3] {
         [
-            f64::from(pixel[0]) * background_mean / background[0],
-            f64::from(pixel[1]) * background_mean / background[1],
-            f64::from(pixel[2]) * background_mean / background[2],
+            f64::from(pixel[0]) * background_scale[0],
+            f64::from(pixel[1]) * background_scale[1],
+            f64::from(pixel[2]) * background_scale[2],
         ]
     };
 
@@ -720,7 +725,7 @@ pub(super) fn chroma_evidence_and_mask(
     // lies wholly within reach of neutral ink, while a colored mark has pixels
     // of its own beyond it.
     let components = ComponentMap::from_binary(&chroma_mask);
-    let fringe_pixels = (text_line_count > 0).then(|| {
+    let fringe_pixels = (text_line_count > 0 && !components.components().is_empty()).then(|| {
         let ink_cutoff = ink_otsu.min(bright_cutoff.saturating_sub(12));
         let neutral_ink = BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| {
             gray.get(x, y) <= ink_cutoff && !chroma_mask.get(x, y) && !sheet.is_outside_sheet(x, y)

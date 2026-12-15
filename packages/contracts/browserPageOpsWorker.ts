@@ -97,6 +97,7 @@ export const SCAN_CLEANUP_RASTER_REQUEST_SCHEMA = v.strictObject({
         }),
     ),
     maxPixels: positiveIntegerSchema,
+    maxSourceImagePixels: v.optional(positiveIntegerSchema),
 });
 
 /**

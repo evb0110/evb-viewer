@@ -106,23 +106,13 @@ pub(crate) fn detect_skew_excluding(
 }
 
 pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
-    let ink_points = collect_ink_points(binary);
-    if ink_points.len() < 32 {
+    let runs = ColumnRuns::from_binary(binary);
+    if runs.total_black < 32 {
         return DeskewResult::default();
     }
     let coarse: Vec<(f64, f64)> = (-7..=7)
         .into_par_iter()
-        .map(|angle| {
-            (
-                f64::from(angle),
-                projection_score_points(
-                    binary.width(),
-                    binary.height(),
-                    &ink_points,
-                    f64::from(angle),
-                ),
-            )
-        })
+        .map(|angle| (f64::from(angle), runs.projection_score(f64::from(angle))))
         .collect();
     let average = coarse.iter().map(|entry| entry.1).sum::<f64>() / coarse.len() as f64;
     let &(mut best_angle, mut best_score) = coarse
@@ -134,9 +124,9 @@ pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
         let minus = best_angle - step;
         let plus = best_angle + step;
         let score_candidate = |candidate: f64| {
-            (-7.0..=7.0).contains(&candidate).then(|| {
-                projection_score_points(binary.width(), binary.height(), &ink_points, candidate)
-            })
+            (-7.0..=7.0)
+                .contains(&candidate)
+                .then(|| runs.projection_score(candidate))
         };
         let (minus_score, plus_score) =
             parallel::join(|| score_candidate(minus), || score_candidate(plus));
@@ -167,17 +157,181 @@ pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
     }
 }
 
-#[cfg(test)]
-fn projection_score(binary: &BinaryImage, correction_degrees: f64) -> f64 {
-    let ink_points = collect_ink_points(binary);
-    projection_score_points(
-        binary.width(),
-        binary.height(),
-        &ink_points,
-        correction_degrees,
-    )
+/// Vertical black runs grouped by column in CSR layout so each candidate skew
+/// angle computes `tangent * (x - center_x)` once per non-empty column and
+/// updates the projection histogram in O(runs) via a difference array.
+struct ColumnRuns {
+    width: usize,
+    height: usize,
+    total_black: usize,
+    col_offsets: Vec<usize>,
+    runs: Vec<(u32, u32)>,
 }
 
+impl ColumnRuns {
+    fn from_binary(binary: &BinaryImage) -> Self {
+        let width = binary.width();
+        let height = binary.height();
+        let wpl = binary.words_per_line();
+        let words = binary.words();
+        if width == 0 || height == 0 {
+            return Self {
+                width,
+                height,
+                total_black: 0,
+                col_offsets: vec![0; width + 1],
+                runs: Vec::new(),
+            };
+        }
+        let mut col_counts = vec![0usize; width];
+        let mut prev_row = vec![0u32; wpl];
+        let mut total_black = 0usize;
+        for y in 0..height {
+            let row = &words[y * wpl..(y + 1) * wpl];
+            for (wi, (&curr, prev)) in row.iter().zip(prev_row.iter_mut()).enumerate() {
+                total_black += curr.count_ones() as usize;
+                let mut started = curr & !*prev;
+                *prev = curr;
+                let base_x = wi * 32;
+                while started != 0 {
+                    let bit = started.leading_zeros() as usize;
+                    started &= !(1u32 << (31 - bit));
+                    let x = base_x + bit;
+                    if x < width {
+                        col_counts[x] += 1;
+                    }
+                }
+            }
+        }
+        let mut col_offsets = Vec::with_capacity(width + 1);
+        let mut total_runs = 0usize;
+        col_offsets.push(0);
+        for &count in &col_counts {
+            total_runs += count;
+            col_offsets.push(total_runs);
+        }
+        let mut runs = vec![(0u32, 0u32); total_runs];
+        let mut write_pos = col_offsets[..width].to_vec();
+        let mut run_start_y = vec![0u32; width];
+        prev_row.fill(0);
+        for y in 0..height {
+            let row = &words[y * wpl..(y + 1) * wpl];
+            let y_u32 = y as u32;
+            for (wi, (&curr, prev)) in row.iter().zip(prev_row.iter_mut()).enumerate() {
+                let p = *prev;
+                if curr == p {
+                    continue;
+                }
+                *prev = curr;
+                let base_x = wi * 32;
+                let mut started = curr & !p;
+                while started != 0 {
+                    let bit = started.leading_zeros() as usize;
+                    started &= !(1u32 << (31 - bit));
+                    let x = base_x + bit;
+                    if x < width {
+                        run_start_y[x] = y_u32;
+                    }
+                }
+                let mut ended = p & !curr;
+                while ended != 0 {
+                    let bit = ended.leading_zeros() as usize;
+                    ended &= !(1u32 << (31 - bit));
+                    let x = base_x + bit;
+                    if x < width {
+                        let slot = write_pos[x];
+                        runs[slot] = (run_start_y[x], y_u32);
+                        write_pos[x] = slot + 1;
+                    }
+                }
+            }
+        }
+        let height_u32 = height as u32;
+        for (wi, &p) in prev_row.iter().enumerate() {
+            let mut ended = p;
+            let base_x = wi * 32;
+            while ended != 0 {
+                let bit = ended.leading_zeros() as usize;
+                ended &= !(1u32 << (31 - bit));
+                let x = base_x + bit;
+                if x < width {
+                    let slot = write_pos[x];
+                    runs[slot] = (run_start_y[x], height_u32);
+                    write_pos[x] = slot + 1;
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            total_black,
+            col_offsets,
+            runs,
+        }
+    }
+
+    fn projection_score(&self, correction_degrees: f64) -> f64 {
+        let tangent = correction_degrees.to_radians().tan();
+        let center_x = self.width as f64 * 0.5;
+        let padding = (self.width as f64 * 7.0f64.to_radians().tan()).ceil() as isize + 2;
+        let profile_len = self.height + (padding * 2) as usize;
+        let profile_len_i = profile_len as isize;
+        let mut diff = vec![0i32; profile_len + 1];
+        // Adding an integer `y < height` to `dx` cannot perturb the rounding
+        // direction (even across zero) whenever `dx`'s fractional part stays
+        // further from 0.5 than the maximum ULP at `height + |dx|`.
+        let max_magnitude = (self.height as f64 + self.width as f64 * 0.15).max(1.0);
+        let half_guard = (max_magnitude * f64::EPSILON * 4.0).max(1e-9);
+        for x in 0..self.width {
+            let start = self.col_offsets[x];
+            let end = self.col_offsets[x + 1];
+            if start == end {
+                continue;
+            }
+            let dx = tangent * (x as f64 - center_x);
+            let fl = dx.floor();
+            let frac = dx - fl;
+            if (frac - 0.5).abs() > half_guard {
+                let shift = fl as isize + isize::from(frac >= 0.5) + padding;
+                for &(y0, y1) in &self.runs[start..end] {
+                    let s0 = y0 as isize + shift;
+                    let s1 = y1 as isize + shift;
+                    if s1 > 0 && s0 < profile_len_i {
+                        diff[s0.max(0) as usize] += 1;
+                        diff[s1.min(profile_len_i) as usize] -= 1;
+                    }
+                }
+            } else {
+                for &(y0, y1) in &self.runs[start..end] {
+                    for y in y0..y1 {
+                        let shifted = (f64::from(y) + dx).round() as isize + padding;
+                        if shifted >= 0 && shifted < profile_len_i {
+                            let idx = shifted as usize;
+                            diff[idx] += 1;
+                            diff[idx + 1] -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        let mut sum = 0.0f64;
+        let mut prev = diff[0] as u32;
+        for &delta in &diff[1..profile_len] {
+            let curr = (prev as i32 + delta) as u32;
+            let difference = f64::from(curr) - f64::from(prev);
+            sum += difference * difference;
+            prev = curr;
+        }
+        sum
+    }
+}
+
+#[cfg(test)]
+fn projection_score(binary: &BinaryImage, correction_degrees: f64) -> f64 {
+    ColumnRuns::from_binary(binary).projection_score(correction_degrees)
+}
+
+#[cfg(test)]
 fn collect_ink_points(binary: &BinaryImage) -> Vec<(usize, usize)> {
     let mut points = Vec::with_capacity(binary.count_black());
     for y in 0..binary.height() {
@@ -197,6 +351,7 @@ fn collect_ink_points(binary: &BinaryImage) -> Vec<(usize, usize)> {
     points
 }
 
+#[cfg(test)]
 fn projection_score_points(
     width: usize,
     height: usize,
@@ -395,5 +550,41 @@ mod tests {
             "expected abstention on shallow paper streaks beside light photo, got {:?}",
             streak_abstained
         );
+    }
+
+    #[test]
+    fn column_runs_projection_score_is_bit_identical_to_point_reference() {
+        let mut page = text_page(257, 231);
+        // Include edge pixels on row 0, last row, col 0, last col, and single-pixel runs.
+        for x in (0..257).step_by(7) {
+            page.set(x, 0, true);
+            page.set(x, 230, true);
+            page.set(x, (x * 13) % 231, true);
+        }
+        let runs = ColumnRuns::from_binary(&page);
+        let points = collect_ink_points(&page);
+        assert_eq!(runs.total_black, points.len());
+        let angles = [
+            -7.0,
+            -4.375,
+            -2.5,
+            -1.0,
+            -0.125,
+            0.0,
+            0.0009765625,
+            0.5,
+            1.25,
+            3.3333,
+            7.0,
+        ];
+        for angle in angles {
+            let fast = runs.projection_score(angle);
+            let reference = projection_score_points(page.width(), page.height(), &points, angle);
+            assert_eq!(
+                fast.to_bits(),
+                reference.to_bits(),
+                "projection score diverged at angle {angle}: fast={fast} vs ref={reference}"
+            );
+        }
     }
 }

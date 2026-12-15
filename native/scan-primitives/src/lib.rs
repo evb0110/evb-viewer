@@ -20,7 +20,7 @@ pub mod threshold;
 mod wasm_simd_oracle;
 
 pub use binary::BinaryImage;
-pub use components::{Component, ComponentMap};
+pub use components::{Component, ComponentMap, ComponentRuns};
 pub use geometry::{Affine, Line, Point, Polygon, Projective, Rect};
 pub use gray::{GrayImage, GrayView};
 pub use rgb::RgbImage;

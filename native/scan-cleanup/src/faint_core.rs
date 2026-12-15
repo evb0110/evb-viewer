@@ -30,20 +30,29 @@ pub(crate) fn faint_stroke_masks(
     // stays rejected without dropping faint pencil annotations.
     const MINIMUM_FAINT_MARK_PEAK_DEPTH: u8 = 24;
     let minimum_peak_depth = MINIMUM_FAINT_MARK_PEAK_DEPTH;
-    let marks = BinaryImage::from_fn_parallel(image.width(), image.height(), |x, y| {
-        paper.saturating_sub(image.get(x, y)) >= BLANK_EDGE_DIFFERENCE
-    });
+    let marks = if paper >= BLANK_EDGE_DIFFERENCE {
+        let cutoff = paper - BLANK_EDGE_DIFFERENCE;
+        if cutoff == u8::MAX {
+            BinaryImage::from_row_words(image.width(), image.height(), |_y, out| {
+                out.fill(u32::MAX);
+            })
+        } else {
+            scan_primitives::threshold::threshold_global(image, cutoff + 1)
+        }
+    } else {
+        BinaryImage::new(image.width(), image.height())
+    };
     let map = ComponentMap::from_binary(&marks);
+    let runs = map.runs_by_component();
     let component_depth_bounds = |component: &Component| {
         let mut max_depth = 0u8;
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if map.label_at(x, y) == component.label {
-                    let depth = paper.saturating_sub(image.get(x, y));
-                    max_depth = max_depth.max(depth);
-                    if f64::from(depth) >= maximum_depth {
-                        return (false, max_depth);
-                    }
+        for &(ry, rx0, rx1) in runs.runs_for(component.label) {
+            let row = image.row(ry as usize);
+            for &px in &row[rx0 as usize..rx1 as usize] {
+                let depth = paper.saturating_sub(px);
+                max_depth = max_depth.max(depth);
+                if f64::from(depth) >= maximum_depth {
+                    return (false, max_depth);
                 }
             }
         }
@@ -55,40 +64,57 @@ pub(crate) fn faint_stroke_masks(
         .map(component_depth_bounds)
         .collect();
     let shallow: Vec<_> = bounds.iter().map(|&(is_shallow, _)| is_shallow).collect();
-    let widths = map.maximum_values_by_component(
-        &scan_primitives::distance::squared_euclidean_distance(&marks.invert()),
-    );
-    let preserved = map.retain(|component| {
+    let mut candidate_indices = Vec::new();
+    for (idx, component) in map.components().iter().enumerate() {
+        let (is_shallow, max_depth) = bounds[idx];
+        if !is_shallow || max_depth < minimum_peak_depth {
+            continue;
+        }
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
         let (span, minor) = (width.max(height), width.min(height));
-        let belongs = |x, y| map.label_at(x, y) == component.label;
-        let (is_shallow, max_depth) = bounds[component.label as usize - 1];
-        // Curvature scales with this contour's bounds, not the surrounding page.
-        // Rectilinear glyphs have few corners; stroke diameter is bounded first.
-        is_shallow
-            && max_depth >= minimum_peak_depth
-            && minor.saturating_mul(8) >= span
-            && (widths[component.label as usize] as usize).saturating_mul(64)
-                <= minor.saturating_mul(minor)
+        if minor.saturating_mul(8) >= span
             && component.left > 0
             && component.top > 0
             && component.right + 1 < image.width()
             && component.bottom + 1 < image.height()
             && !is_leaf_edge_strip(component, image.width(), image.height())
-            && {
-                let curved = (component.top..=component.bottom)
-                    .flat_map(|y| (component.left..=component.right).map(move |x| (x, y)))
-                    .filter(|&(x, y)| {
-                        belongs(x, y)
-                            && belongs(x - 1, y) != belongs(x + 1, y)
-                            && belongs(x, y - 1) != belongs(x, y + 1)
-                    })
-                    .count();
-                curved.saturating_mul(2) >= width.saturating_add(height)
+        {
+            candidate_indices.push(idx);
+        }
+    }
+    let preserved = if candidate_indices.is_empty() {
+        BinaryImage::new(image.width(), image.height())
+    } else {
+        let widths = map.maximum_inscribed_radius_squared(&marks);
+        let mut keep = vec![false; map.components().len() + 1];
+        for idx in candidate_indices {
+            let component = &map.components()[idx];
+            let width = component.right - component.left + 1;
+            let height = component.bottom - component.top + 1;
+            let minor = width.min(height);
+            if (widths[component.label as usize] as usize).saturating_mul(64)
+                > minor.saturating_mul(minor)
+            {
+                continue;
             }
-            && has_continuous_faint_core(&map, component, image, paper)
-    });
+            let belongs = |x, y| map.label_at(x, y) == component.label;
+            let curved = (component.top..=component.bottom)
+                .flat_map(|y| (component.left..=component.right).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    belongs(x, y)
+                        && belongs(x - 1, y) != belongs(x + 1, y)
+                        && belongs(x, y - 1) != belongs(x, y + 1)
+                })
+                .count();
+            if curved.saturating_mul(2) >= width.saturating_add(height)
+                && has_continuous_faint_core(&map, component, image, paper)
+            {
+                keep[component.label as usize] = true;
+            }
+        }
+        map.retain(|component| keep[component.label as usize])
+    };
     split(&map, &shallow, preserved)
 }
 
@@ -216,35 +242,27 @@ pub(crate) fn printed_core(strokes: &BinaryImage, gray: &GrayImage) -> BinaryIma
     debug_assert_eq!((strokes.width(), strokes.height()), (width, height));
     let map = ComponentMap::from_binary(strokes);
     let mut deepest = vec![0u8; map.components().len() + 1];
-    let words_per_line = strokes.words_per_line();
-    let words = strokes.words();
-    for y in 0..height {
+    map.for_each_run(|y, start, end, label| {
         let gray_row = gray.row(y);
-        for (word_x, &word) in words[y * words_per_line..(y + 1) * words_per_line]
-            .iter()
-            .enumerate()
-        {
-            if word == 0 {
-                continue;
-            }
-            let base_x = word_x * 32;
-            let mut remaining = word;
-            while remaining != 0 {
-                let bit = remaining.leading_zeros() as usize;
-                let x = base_x + bit;
-                let label = map.label_at(x, y) as usize;
-                let depth = paper.saturating_sub(gray_row[x]);
-                if depth > deepest[label] {
-                    deepest[label] = depth;
-                }
-                remaining ^= 1u32 << (31 - bit);
+        let target = &mut deepest[label as usize];
+        let mut best = *target;
+        for &px in &gray_row[start..end] {
+            let depth = paper.saturating_sub(px);
+            if depth > best {
+                best = depth;
             }
         }
-    }
-    let core = BinaryImage::from_fn_parallel(width, height, |x, y| {
-        strokes.get(x, y)
-            && f64::from(paper.saturating_sub(gray.get(x, y)))
-                >= CORE_DEPTH_FRACTION * f64::from(deepest[map.label_at(x, y) as usize])
+        *target = best;
+    });
+    let mut core = BinaryImage::new(width, height);
+    map.for_each_run(|y, start, end, label| {
+        let gray_row = gray.row(y);
+        let threshold = CORE_DEPTH_FRACTION * f64::from(deepest[label as usize]);
+        for (x, &px) in gray_row[start..end].iter().enumerate() {
+            if f64::from(paper.saturating_sub(px)) >= threshold {
+                core.set(start + x, y, true);
+            }
+        }
     });
     join_split_cores(strokes, &map, core, gray, paper)
 }
@@ -272,28 +290,14 @@ fn join_split_cores(
         pieces[map.label_at(x, piece.top) as usize] += 1;
     }
     let mut pixels = Vec::new();
-    let words_per_line = footprint.words_per_line();
-    let words = footprint.words();
-    for y in 0..footprint.height() {
-        for (word_x, &word) in words[y * words_per_line..(y + 1) * words_per_line]
-            .iter()
-            .enumerate()
-        {
-            if word == 0 {
-                continue;
-            }
-            let base_x = word_x * 32;
-            let mut remaining = word;
-            while remaining != 0 {
-                let bit = remaining.leading_zeros() as usize;
-                let x = base_x + bit;
-                if pieces[map.label_at(x, y) as usize] > 1 {
-                    pixels.push(y * width + x);
-                }
-                remaining ^= 1u32 << (31 - bit);
+    map.for_each_run(|y, start, end, label| {
+        if pieces[label as usize] > 1 {
+            let row_off = y * width;
+            for x in start..end {
+                pixels.push(row_off + x);
             }
         }
-    }
+    });
     if pixels.is_empty() {
         return core;
     }

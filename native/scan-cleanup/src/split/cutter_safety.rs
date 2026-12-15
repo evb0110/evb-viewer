@@ -440,22 +440,26 @@ impl ProtectedSupport {
             }
         }
         // Word continuations: the narrow gaps between strokes of one row.
+        // Traverse stored runs directly in ascending column order per row instead
+        // of querying `label_at` on every pixel.
         let word_gap = (x_height * 0.45).ceil().max(2.0) as usize;
-        for y in 0..height {
-            let mut previous: Option<usize> = None;
-            for x in 0..width {
-                let label = map.label_at(x, y);
-                if label == 0 || !kept[label as usize] {
-                    continue;
-                }
-                if let Some(last) = previous {
-                    if x > last + 1 && x - last <= word_gap {
-                        block(last, x);
-                    }
-                }
-                previous = Some(x);
+        let mut current_row = usize::MAX;
+        let mut previous_end: Option<usize> = None;
+        map.for_each_run(|y, start, end, label| {
+            if !kept[label as usize] {
+                return;
             }
-        }
+            if y != current_row {
+                current_row = y;
+                previous_end = None;
+            }
+            if let Some(last) = previous_end {
+                if start > last + 1 && start - last <= word_gap {
+                    block(last, start);
+                }
+            }
+            previous_end = Some(end - 1);
+        });
         Self {
             blocked,
             preferred_padding: px_per_mm.ceil().max(2.0) as usize,

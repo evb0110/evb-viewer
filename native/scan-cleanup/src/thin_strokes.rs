@@ -102,12 +102,92 @@ pub(crate) fn restored_thin_strokes(
     };
     let scale = ValleyScale::from_calibration(calibration);
     let local_paper = erode_gray(raw, scale.paper_radius, scale.paper_radius);
-    let valleys = BinaryImage::from_fn_parallel(raw.width(), raw.height(), |x, y| {
-        let paper = i16::from(local_paper.get(x, y));
-        // The pixel is the darker of its pair, so it holds half the depth.
-        !binary.get(x, y)
-            && 2 * (paper - i16::from(raw.get(x, y))) >= contrast.depth
-            && is_valley(raw, paper, x, y, scale.radius, contrast)
+    // `2 * (paper - raw) >= contrast.depth` <=> `paper - raw >= ceil(contrast.depth / 2)`
+    // (when `contrast.depth > 0`, which is guaranteed since `MIN_VALLEY_DEPTH == 40`).
+    let min_delta = ((contrast.depth.max(0) + 1) / 2).min(255) as u8;
+    let valleys = BinaryImage::from_row_words(raw.width(), raw.height(), |y, out_row| {
+        let raw_row = raw.row(y);
+        let lp_row = local_paper.row(y);
+        let bin_words = binary.row_words(y);
+        let width = raw_row.len();
+        let full_words = width / 32;
+        for wi in 0..full_words {
+            let bw = bin_words[wi];
+            if bw == u32::MAX {
+                continue;
+            }
+            let base = wi * 32;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let mut candidates = {
+                use core::arch::wasm32::{
+                    i8x16_bitmask, u8x16_ge, u8x16_splat, u8x16_sub_sat, v128, v128_load,
+                };
+                let v_min = u8x16_splat(min_delta);
+                let rp = raw_row.as_ptr();
+                let lp = lp_row.as_ptr();
+                let (m0, m1) = unsafe {
+                    let r0 = v128_load(rp.add(base).cast::<v128>());
+                    let r1 = v128_load(rp.add(base + 16).cast::<v128>());
+                    let p0 = v128_load(lp.add(base).cast::<v128>());
+                    let p1 = v128_load(lp.add(base + 16).cast::<v128>());
+                    (
+                        i8x16_bitmask(u8x16_ge(u8x16_sub_sat(p0, r0), v_min)),
+                        i8x16_bitmask(u8x16_ge(u8x16_sub_sat(p1, r1), v_min)),
+                    )
+                };
+                let mask = (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits());
+                mask & !bw
+            };
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            let mut candidates = {
+                let mut mask = 0u32;
+                let not_bw = !bw;
+                let mut rem = not_bw;
+                while rem != 0 {
+                    let bit = rem.leading_zeros() as usize;
+                    let bm = 1u32 << (31 - bit);
+                    rem &= !bm;
+                    let x = base + bit;
+                    if lp_row[x].saturating_sub(raw_row[x]) >= min_delta {
+                        mask |= bm;
+                    }
+                }
+                mask
+            };
+            if candidates == 0 {
+                continue;
+            }
+            let mut word = 0u32;
+            while candidates != 0 {
+                let bit = candidates.leading_zeros() as usize;
+                let bm = 1u32 << (31 - bit);
+                candidates &= !bm;
+                let x = base + bit;
+                if is_valley(raw, i16::from(lp_row[x]), x, y, scale.radius, contrast) {
+                    word |= bm;
+                }
+            }
+            out_row[wi] = word;
+        }
+        let rem_base = full_words * 32;
+        if rem_base < width {
+            let bw = bin_words[full_words];
+            let mut word = 0u32;
+            for bit in 0..(width - rem_base) {
+                let bm = 1u32 << (31 - bit);
+                if bw & bm != 0 {
+                    continue;
+                }
+                let x = rem_base + bit;
+                let paper = i16::from(lp_row[x]);
+                if 2 * (paper - i16::from(raw_row[x])) >= contrast.depth
+                    && is_valley(raw, paper, x, y, scale.radius, contrast)
+                {
+                    word |= bm;
+                }
+            }
+            out_row[full_words] = word;
+        }
     });
     if valleys.count_black() == 0 {
         return none();
@@ -123,10 +203,22 @@ fn valley_contrast(
     page_paper: u8,
 ) -> Option<ValleyContrast> {
     let mut ink = [0usize; 256];
+    let width = raw.width();
     for y in 0..raw.height() {
-        for (x, &value) in raw.row(y).iter().enumerate() {
-            if binary.get(x, y) {
-                ink[usize::from(value)] += 1;
+        let row = raw.row(y);
+        for (wi, &word) in binary.row_words(y).iter().enumerate() {
+            let mut bits = word;
+            if bits == 0 {
+                continue;
+            }
+            let base = wi * 32;
+            while bits != 0 {
+                let bit = bits.leading_zeros() as usize;
+                bits &= !(1u32 << (31 - bit));
+                let x = base + bit;
+                if x < width {
+                    ink[usize::from(row[x])] += 1;
+                }
             }
         }
     }

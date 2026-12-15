@@ -89,12 +89,20 @@ pub(crate) fn side_edge_rails(
     binary: &BinaryImage,
     page: Option<Rect>,
 ) -> (BinaryImage, [Option<usize>; 2]) {
-    let (width, height) = (binary.width(), binary.height());
-    let page = page.unwrap_or_else(|| Rect::new(0.0, 0.0, width as f64, height as f64));
     let components = ComponentMap::from_binary(binary);
+    side_edge_rails_with_map(binary.width(), binary.height(), &components, page)
+}
+
+pub(crate) fn side_edge_rails_with_map(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+    page: Option<Rect>,
+) -> (BinaryImage, [Option<usize>; 2]) {
+    let page = page.unwrap_or_else(|| Rect::new(0.0, 0.0, width as f64, height as f64));
     let mut rail = vec![false; components.components().len() + 1];
     for component in components.components() {
-        rail[component.label as usize] = is_side_edge_rail(&components, component, page);
+        rail[component.label as usize] = is_side_edge_rail(components, component, page);
     }
     let clearance = (width / 50).max(4);
     let owner_area = (width / 50).max(4);
@@ -181,6 +189,17 @@ pub(crate) fn horizontal_edge_rails(binary: &BinaryImage) -> (BinaryImage, [Opti
         return (BinaryImage::new(width, height), [None, None]);
     }
     let components = ComponentMap::from_binary(binary);
+    horizontal_edge_rails_with_map(width, height, &components)
+}
+
+pub(crate) fn horizontal_edge_rails_with_map(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+) -> (BinaryImage, [Option<usize>; 2]) {
+    if width == 0 || height == 0 {
+        return (BinaryImage::new(width, height), [None, None]);
+    }
     let mut rail = vec![false; components.components().len() + 1];
     let band = height.div_ceil(40).max(1);
     let clearance = (height / 50).max(4);
@@ -326,20 +345,34 @@ pub(crate) fn border_artifact_mask(working: &GrayImage) -> BinaryImage {
     border_artifact_mask_from_binary(working, &binary)
 }
 
-pub(crate) fn border_artifact_mask_from_binary(
+pub(crate) fn border_artifact_mask_from_binary_without_horizontal_rails(
     working: &GrayImage,
     binary: &BinaryImage,
 ) -> BinaryImage {
+    let (width, height) = (working.width(), working.height());
     let horizontal_seed = open(binary, 40, 2);
     let vertical_seed = open(binary, 2, 40);
-    let border_candidates = reconstruct_binary(&horizontal_seed, binary)
-        .or(&reconstruct_binary(&vertical_seed, binary));
+    let has_horizontal = horizontal_seed.count_black() > 0;
+    let has_vertical = vertical_seed.count_black() > 0;
+    if !has_horizontal && !has_vertical {
+        return BinaryImage::new(width, height);
+    }
+    let border_candidates = match (has_horizontal, has_vertical) {
+        (true, true) => reconstruct_binary(&horizontal_seed, binary)
+            .or(&reconstruct_binary(&vertical_seed, binary)),
+        (true, false) => reconstruct_binary(&horizontal_seed, binary),
+        (false, true) => reconstruct_binary(&vertical_seed, binary),
+        (false, false) => unreachable!(),
+    };
     let retained = ComponentMap::from_binary(&border_candidates).retain(|component| {
-        let width = component.right - component.left + 1;
-        let height = component.bottom - component.top + 1;
-        touches_raster_edge(component, working.width(), working.height())
-            && (width * 2 >= working.width() || height * 2 >= working.height())
+        let comp_width = component.right - component.left + 1;
+        let comp_height = component.bottom - component.top + 1;
+        touches_raster_edge(component, width, height)
+            && (comp_width * 2 >= width || comp_height * 2 >= height)
     });
+    if retained.count_black() == 0 {
+        return retained;
+    }
     // A scanner border is usually a thin band hugging the page edge. Threshold
     // bloom on a normalized raster can bridge such a band to the nearest
     // authored structure (observed: a top bar swallowing the running head and
@@ -348,10 +381,12 @@ pub(crate) fn border_artifact_mask_from_binary(
     // shapes. A solid scanner bed is the exception: rows or columns it covers
     // edge to edge are no authored structure, so the mask follows the bed and
     // its stippled fringe instead of leaving the bed's inner part as content.
-    let (width, height) = (working.width(), working.height());
     let row_coverage = |y: usize, span: Range<usize>| {
-        let length = span.len().max(1);
-        span.filter(|&x| retained.get(x, y)).count() as f64 / length as f64
+        if span.is_empty() {
+            return 0.0;
+        }
+        let length = span.len();
+        retained.count_black_in_row_range(y, span.start, span.end - 1) as f64 / length as f64
     };
     let column_coverage = |x: usize, span: Range<usize>| {
         let length = span.len().max(1);
@@ -386,10 +421,15 @@ pub(crate) fn border_artifact_mask_from_binary(
         |depth, band| row_coverage(depth, from_end(width, band)),
         |depth, band| row_coverage(height - 1 - depth, from_end(width, band)),
     );
-    BinaryImage::from_fn_parallel(width, height, |x, y| {
-        retained.get(x, y) && (x < left || x + right >= width || y < top || y + bottom >= height)
-    })
-    .or(&horizontal_edge_rails(binary).0)
+    retained.clip_to_border_bands(left, right, top, bottom)
+}
+
+pub(crate) fn border_artifact_mask_from_binary(
+    working: &GrayImage,
+    binary: &BinaryImage,
+) -> BinaryImage {
+    border_artifact_mask_from_binary_without_horizontal_rails(working, binary)
+        .or(&horizontal_edge_rails(binary).0)
 }
 
 /// The end of a solid scanner bed along one edge: lines at least 90% covered
@@ -1362,17 +1402,27 @@ pub(crate) fn drop_acquisition_owned_components(
     let threshold = otsu_threshold(raw);
     let mut dark_total = vec![0usize; components.components().len() + 1];
     let mut dark_in_acq = vec![0usize; components.components().len() + 1];
-    for y in 0..mask.height() {
-        for x in 0..mask.width() {
-            let label = components.label_at(x, y) as usize;
-            if label != 0 && acq_counts[label] > 0 && raw.get(x, y) < threshold {
-                dark_total[label] += 1;
-                if acq_dilated.get(x, y) {
-                    dark_in_acq[label] += 1;
+    components.for_each_run(|y, start, end, label| {
+        let lab = label as usize;
+        if acq_counts[lab] == 0 {
+            return;
+        }
+        let raw_row = raw.row(y);
+        let acq_words = acq_dilated.row_words(y);
+        let mut total = 0usize;
+        let mut in_acq = 0usize;
+        for (off, &px) in raw_row[start..end].iter().enumerate() {
+            if px < threshold {
+                total += 1;
+                let x = start + off;
+                if (acq_words[x >> 5] & (1u32 << (31 - (x & 31)))) != 0 {
+                    in_acq += 1;
                 }
             }
         }
-    }
+        dark_total[lab] += total;
+        dark_in_acq[lab] += in_acq;
+    });
     components.retain(|component| {
         let label = component.label as usize;
         if acq_counts[label] == 0 {

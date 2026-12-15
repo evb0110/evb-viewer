@@ -3,7 +3,6 @@ use crate::{
 };
 use scan_primitives::parallel::prelude::*;
 use scan_primitives::{
-    distance::squared_euclidean_distance,
     morphology::{
         close, dilate, dilate_gray, erode_gray, fill_gray_holes, reconstruct_gray_by_erosion,
     },
@@ -55,64 +54,87 @@ pub(crate) fn detect_picture_mask(
 
 /// Detects continuous-tone picture regions while reusing tone evidence that
 /// the render pipeline also needs for semantic preservation.
+#[cfg(test)]
 pub(crate) fn detect_picture_mask_with_continuous_tone(
     source: &GrayImage,
     raster_dpi: f64,
     calibration: PageCalibration,
     continuous_tone: &BinaryImage,
 ) -> BinaryImage {
+    detect_picture_mask_with_continuous_tone_with_wolf(
+        source,
+        raster_dpi,
+        calibration,
+        continuous_tone,
+        None,
+    )
+}
+
+pub(crate) fn detect_picture_mask_with_continuous_tone_with_wolf(
+    source: &GrayImage,
+    raster_dpi: f64,
+    calibration: PageCalibration,
+    continuous_tone: &BinaryImage,
+    precomputed_wolf: Option<&BinaryImage>,
+) -> BinaryImage {
     if source.width() == 0 || source.height() == 0 {
         return BinaryImage::new(source.width(), source.height());
     }
     debug_assert_eq!(continuous_tone.width(), source.width());
     debug_assert_eq!(continuous_tone.height(), source.height());
-    let scale = (raster_dpi / DETECTOR_DPI).clamp(0.25, 8.0);
-    let small_radius = (1.0 * scale).round().max(1.0) as usize;
-    let marker_radius = (17.0 * scale).round().max(1.0) as usize;
-    let edge_width = (DEFAULT_MOKJI_MAX_EDGE_WIDTH as f64 * scale)
-        .round()
-        .max(1.0) as usize;
+    // `corroborate_picture_components` immediately returns an empty mask when
+    // `continuous_tone` has no black pixels, so skip the morphological candidate
+    // pipeline entirely in that case.
+    let corroborated = if continuous_tone.count_black() == 0 {
+        BinaryImage::new(source.width(), source.height())
+    } else {
+        let scale = (raster_dpi / DETECTOR_DPI).clamp(0.25, 8.0);
+        let small_radius = (1.0 * scale).round().max(1.0) as usize;
+        let marker_radius = (17.0 * scale).round().max(1.0) as usize;
+        let edge_width = (DEFAULT_MOKJI_MAX_EDGE_WIDTH as f64 * scale)
+            .round()
+            .max(1.0) as usize;
 
-    let stretched = stretch_contrast(source, CONTRAST_TAIL_FRACTION);
-    let eroded = erode_gray(&stretched, small_radius, small_radius);
-    let dilated = dilate_gray(&stretched, small_radius, small_radius);
-    let mut contrast = GrayImage::new(source.width(), source.height(), 255);
-    contrast
-        .data_mut()
-        .par_iter_mut()
-        .zip(eroded.data().par_iter())
-        .zip(dilated.data().par_iter())
-        .for_each(|((target, &erosion), &dilation)| {
-            let erosion = u16::from(erosion);
-            let dilation = u16::from(dilation);
-            let value = 255 - (255 - dilation) * erosion / 255;
-            *target = value as u8;
-        });
-    let marker = erode_gray(&contrast, marker_radius, marker_radius);
-    let reconstructed = reconstruct_gray_by_erosion(&marker, &contrast);
-    let mut inverted = reconstructed;
-    inverted
-        .data_mut()
-        .par_iter_mut()
-        .for_each(|value| *value = 255 - *value);
-    let filled = fill_gray_holes(&inverted);
-    let threshold = mokji_threshold(&filled, edge_width, DEFAULT_MOKJI_MIN_EDGE_MAGNITUDE);
-    let candidate = threshold_global(&filled, threshold).invert();
-    let candidate = complete_dense_picture_rectangles(candidate);
-    let candidate = veto_text_like_regions(source, candidate, raster_dpi, calibration);
-    // Morphological picture evidence alone is deliberately generous and can
-    // turn repeated antialiased words on dark or shaded paper into a chain of
-    // word-sized "photos". Raw-source restoration is only appropriate when a
-    // candidate component is also backed by a distributed local tone
-    // histogram. Maps and line art that lack such evidence are handled by the
-    // separate semantic-tone field and therefore remain illumination
-    // corrected instead of reintroducing the scan's paper shade.
-    // Grow from a detector candidate into the continuous-tone field, then
-    // apply the artifact/size gate to that union. Qualifying the raw tone
-    // field by itself would promote fold shade and show-through; retaining
-    // only the candidate would split a photograph at the detector boundary.
-    let corroborated =
-        corroborate_picture_components(candidate, continuous_tone, source, raster_dpi, calibration);
+        let stretched = stretch_contrast(source, CONTRAST_TAIL_FRACTION);
+        let eroded = erode_gray(&stretched, small_radius, small_radius);
+        let dilated = dilate_gray(&stretched, small_radius, small_radius);
+        let mut contrast = GrayImage::new(source.width(), source.height(), 255);
+        contrast
+            .data_mut()
+            .par_iter_mut()
+            .zip(eroded.data().par_iter())
+            .zip(dilated.data().par_iter())
+            .for_each(|((target, &erosion), &dilation)| {
+                let erosion = u16::from(erosion);
+                let dilation = u16::from(dilation);
+                let value = 255 - (255 - dilation) * erosion / 255;
+                *target = value as u8;
+            });
+        let marker = erode_gray(&contrast, marker_radius, marker_radius);
+        let reconstructed = reconstruct_gray_by_erosion(&marker, &contrast);
+        let mut inverted = reconstructed;
+        inverted
+            .data_mut()
+            .par_iter_mut()
+            .for_each(|value| *value = 255 - *value);
+        let filled = fill_gray_holes(&inverted);
+        let threshold = mokji_threshold(&filled, edge_width, DEFAULT_MOKJI_MIN_EDGE_MAGNITUDE);
+        let candidate = threshold_global(&filled, threshold).invert();
+        let candidate = complete_dense_picture_rectangles(candidate);
+        let candidate = veto_text_like_regions(source, candidate, raster_dpi, calibration);
+        // Morphological picture evidence alone is deliberately generous and can
+        // turn repeated antialiased words on dark or shaded paper into a chain of
+        // word-sized "photos". Raw-source restoration is only appropriate when a
+        // candidate component is also backed by a distributed local tone
+        // histogram. Maps and line art that lack such evidence are handled by the
+        // separate semantic-tone field and therefore remain illumination
+        // corrected instead of reintroducing the scan's paper shade.
+        // Grow from a detector candidate into the continuous-tone field, then
+        // apply the artifact/size gate to that union. Qualifying the raw tone
+        // field by itself would promote fold shade and show-through; retaining
+        // only the candidate would split a photograph at the detector boundary.
+        corroborate_picture_components(candidate, continuous_tone, source, raster_dpi, calibration)
+    };
     // Bounded sub-paper plates (such as light-parchment manuscript facsimiles
     // whose background sits only 10–30 levels below the white page paper) and
     // tightly cropped full-bleed tonal plates can fall below the halftone depth
@@ -124,13 +146,14 @@ pub(crate) fn detect_picture_mask_with_continuous_tone(
     } else {
         corroborated
     };
-    let qualified = qualify_picture_owner(source, &owned_candidates, None);
+    let qualified =
+        qualify_picture_owner_with_wolf(source, &owned_candidates, None, precomputed_wolf);
     if qualified.count_black() > 0 {
         qualified
     } else {
         let full_bleed = crate::tonal_evidence::detect_full_bleed_tonal_plate_mask(source);
         if full_bleed.count_black() > 0 {
-            qualify_picture_owner(source, &full_bleed, None)
+            qualify_picture_owner_with_wolf(source, &full_bleed, None, precomputed_wolf)
         } else {
             qualified
         }
@@ -158,71 +181,125 @@ pub(crate) fn detect_continuous_tone_mask(source: &GrayImage, raster_dpi: f64) -
         .max((noise_sigma * 6.0).ceil() as usize) as u8;
     let mut continuous_candidates = BinaryImage::new(columns, rows);
     let mut screened_candidates = BinaryImage::new(columns, rows);
+    let screened_separation = (noise_sigma * 5.0).ceil().clamp(12.0, 48.0) as u8;
+    let mut histogram = [0usize; 256];
     for tile_y in 0..rows {
+        let top = tile_y * tile_edge;
+        let bottom = (top + tile_edge).min(source.height());
         for tile_x in 0..columns {
             let left = tile_x * tile_edge;
-            let top = tile_y * tile_edge;
             let right = (left + tile_edge).min(source.width());
-            let bottom = (top + tile_edge).min(source.height());
-            let mut histogram = [0usize; 256];
+            let mut min_v = 255u8;
+            let mut max_v = 0u8;
             for y in top..bottom {
-                for x in left..right {
-                    histogram[source.get(x, y) as usize] += 1;
+                for &sample in &source.row(y)[left..right] {
+                    histogram[sample as usize] += 1;
+                    if sample < min_v {
+                        min_v = sample;
+                    }
+                    if sample > max_v {
+                        max_v = sample;
+                    }
                 }
             }
             let pixel_count = (right - left).saturating_mul(bottom - top).max(1);
-            let p10 = percentile_from_histogram(&histogram, pixel_count / 10);
-            let p90 = percentile_from_histogram(
-                &histogram,
-                pixel_count.saturating_mul(9).saturating_sub(1) / 10,
-            );
-            let robust_range = p90.saturating_sub(p10);
-            let mode = histogram
+            let p10_rank = pixel_count / 10;
+            let p90_rank = pixel_count.saturating_mul(9).saturating_sub(1) / 10;
+            let mut cumulative = 0usize;
+            let mut p10 = 255u8;
+            let mut p90 = 255u8;
+            let mut got_p10 = false;
+            let mut got_p90 = false;
+            let mut mode = 255usize;
+            let mut mode_count = 0usize;
+            // Matches `histogram.iter().enumerate().max_by_key(|&(_, count)| count)` which
+            // returns the LAST (highest) index on ties.
+            for (level, &count) in histogram
                 .iter()
                 .enumerate()
-                .max_by_key(|&(_level, count)| count)
-                .map_or(255, |(level, _count)| level);
-            if tile_has_screened_tone(source, left, top, right, bottom, mode as u8, noise_sigma) {
-                screened_candidates.set(tile_x, tile_y, true);
-            }
-            if robust_range < minimum_robust_range || p10 >= 245 {
-                continue;
-            }
-            let middle_start = p10.saturating_add(robust_range / 3) as usize;
-            let middle_end = p90.saturating_sub(robust_range / 3) as usize;
-            let middle_pixels = histogram[middle_start..=middle_end].iter().sum::<usize>();
-            let mode_start = mode.saturating_sub(noise_mode_radius);
-            let mode_end = (mode + noise_mode_radius).min(255);
-            let noise_mode_fraction =
-                histogram[mode_start..=mode_end].iter().sum::<usize>() as f64 / pixel_count as f64;
-            let bilevel_variance_fraction =
-                otsu_explained_variance_fraction(&histogram, pixel_count);
-            if (middle_pixels as f64 / pixel_count as f64)
-                >= CONTINUOUS_TONE_MINIMUM_MIDDLE_FRACTION
-                && noise_mode_fraction < CONTINUOUS_TONE_MAXIMUM_NOISE_MODE_FRACTION
-                && bilevel_variance_fraction < CONTINUOUS_TONE_MAXIMUM_BILEVEL_VARIANCE_FRACTION
+                .take(usize::from(max_v) + 1)
+                .skip(usize::from(min_v))
             {
-                continuous_candidates.set(tile_x, tile_y, true);
+                if count >= mode_count {
+                    mode_count = count;
+                    mode = level;
+                }
+                cumulative += count;
+                if !got_p10 && cumulative > p10_rank {
+                    p10 = level as u8;
+                    got_p10 = true;
+                }
+                if !got_p90 && cumulative > p90_rank {
+                    p90 = level as u8;
+                    got_p90 = true;
+                }
             }
+            let ink_limit = (mode as u8).saturating_sub(screened_separation);
+            if min_v <= ink_limit {
+                let ink_pixels: usize = histogram[usize::from(min_v)..=usize::from(ink_limit)]
+                    .iter()
+                    .sum();
+                let ink_fraction = ink_pixels as f64 / pixel_count as f64;
+                if (0.02..=0.48).contains(&ink_fraction)
+                    && tile_has_screened_tone(
+                        source,
+                        left,
+                        top,
+                        right,
+                        bottom,
+                        mode as u8,
+                        noise_sigma,
+                    )
+                {
+                    screened_candidates.set(tile_x, tile_y, true);
+                }
+            }
+            let robust_range = p90.saturating_sub(p10);
+            if robust_range >= minimum_robust_range && p10 < 245 {
+                let middle_start = p10.saturating_add(robust_range / 3) as usize;
+                let middle_end = p90.saturating_sub(robust_range / 3) as usize;
+                let middle_pixels = histogram[middle_start..=middle_end].iter().sum::<usize>();
+                let mode_start = mode.saturating_sub(noise_mode_radius);
+                let mode_end = (mode + noise_mode_radius).min(255);
+                let noise_mode_fraction = histogram[mode_start..=mode_end].iter().sum::<usize>()
+                    as f64
+                    / pixel_count as f64;
+                if (middle_pixels as f64 / pixel_count as f64)
+                    >= CONTINUOUS_TONE_MINIMUM_MIDDLE_FRACTION
+                    && noise_mode_fraction < CONTINUOUS_TONE_MAXIMUM_NOISE_MODE_FRACTION
+                {
+                    let bilevel_variance_fraction =
+                        otsu_explained_variance_fraction(&histogram, pixel_count);
+                    if bilevel_variance_fraction < CONTINUOUS_TONE_MAXIMUM_BILEVEL_VARIANCE_FRACTION
+                    {
+                        continuous_candidates.set(tile_x, tile_y, true);
+                    }
+                }
+            }
+            histogram[usize::from(min_v)..=usize::from(max_v)].fill(0);
         }
     }
 
     let page_pixels = source.width().saturating_mul(source.height()).max(1);
     let mut protected = BinaryImage::new(source.width(), source.height());
-    protect_tone_candidate_components(
-        &continuous_candidates,
-        &mut protected,
-        tile_edge,
-        page_pixels,
-        false,
-    );
-    protect_tone_candidate_components(
-        &screened_candidates,
-        &mut protected,
-        tile_edge,
-        page_pixels,
-        true,
-    );
+    if continuous_candidates.count_black() > 0 {
+        protect_tone_candidate_components(
+            &continuous_candidates,
+            &mut protected,
+            tile_edge,
+            page_pixels,
+            false,
+        );
+    }
+    if screened_candidates.count_black() > 0 {
+        protect_tone_candidate_components(
+            &screened_candidates,
+            &mut protected,
+            tile_edge,
+            page_pixels,
+            true,
+        );
+    }
     protected
 }
 
@@ -403,6 +480,15 @@ fn refine_tone_preservation_alpha_with_texture(
     let coarse_geometry = coarse_tone_evidence.map(|mask| {
         resample_binary_mask_nearest(mask, layout_normalized.width(), layout_normalized.height())
     });
+    let picture_owns_pixels = picture_geometry
+        .as_ref()
+        .is_some_and(|mask| mask.count_black() > 0);
+    let coarse_owns_pixels = coarse_geometry
+        .as_ref()
+        .is_some_and(|mask| mask.count_black() > 0);
+    if !picture_owns_pixels && !coarse_owns_pixels {
+        return None;
+    }
     let page_pixels = layout_normalized
         .width()
         .saturating_mul(layout_normalized.height())
@@ -438,20 +524,22 @@ fn refine_tone_preservation_alpha_with_texture(
     let high = paper_center - 2.0 * noise_sigma;
     let low = paper_center - (6.0 * noise_sigma).max(24.0);
     let span = (high - low).max(1.0);
+    let raw_alpha_lut: [u8; 256] = std::array::from_fn(|v| {
+        let linear = ((high - v as f64) / span).clamp(0.0, 1.0);
+        let smooth = linear * linear * (3.0 - 2.0 * linear);
+        (smooth * 255.0).round() as u8
+    });
     let mut raw_alpha = GrayImage::new(layout_normalized.width(), layout_normalized.height(), 0);
     for y in 0..layout_normalized.height() {
-        for x in 0..layout_normalized.width() {
-            let linear = ((high - f64::from(layout_normalized.get(x, y))) / span).clamp(0.0, 1.0);
-            let smooth = linear * linear * (3.0 - 2.0 * linear);
-            raw_alpha.set(x, y, (smooth * 255.0).round() as u8);
+        let src_row = layout_normalized.row(y);
+        let dst_row = raw_alpha.row_mut(y);
+        for (dst, &src) in dst_row.iter_mut().zip(src_row.iter()) {
+            *dst = raw_alpha_lut[usize::from(src)];
         }
     }
     // Texture only ever raises the alpha inside picture ownership, and only
     // when the caller preserves picture texture: a picture mask that owns no
     // pixel feathers to a zero weight everywhere.
-    let picture_owns_pixels = picture_geometry
-        .as_ref()
-        .is_some_and(|mask| mask.count_black() > 0);
     let texture_alpha = (preserve_picture_texture && picture_owns_pixels).then(|| {
         let texture_source = if texture_source.width() == layout_normalized.width()
             && texture_source.height() == layout_normalized.height()
@@ -466,14 +554,19 @@ fn refine_tone_preservation_alpha_with_texture(
         let texture_low = (3.0 * noise_sigma).max(8.0);
         let texture_high = (8.0 * noise_sigma).max(24.0);
         let texture_span = (texture_high - texture_low).max(1.0);
+        let texture_lut: [u8; 256] = std::array::from_fn(|r| {
+            let linear = ((r as f64 - texture_low) / texture_span).clamp(0.0, 1.0);
+            let smooth = linear * linear * (3.0 - 2.0 * linear);
+            (smooth * 255.0).round() as u8
+        });
         let mut texture_alpha =
             GrayImage::new(layout_normalized.width(), layout_normalized.height(), 0);
         for y in 0..layout_normalized.height() {
-            for x in 0..layout_normalized.width() {
-                let local_range = f64::from(eroded.get(x, y).saturating_sub(dilated.get(x, y)));
-                let linear = ((local_range - texture_low) / texture_span).clamp(0.0, 1.0);
-                let smooth = linear * linear * (3.0 - 2.0 * linear);
-                texture_alpha.set(x, y, (smooth * 255.0).round() as u8);
+            let e_row = eroded.row(y);
+            let d_row = dilated.row(y);
+            let dst_row = texture_alpha.row_mut(y);
+            for ((dst, &e), &d) in dst_row.iter_mut().zip(e_row).zip(d_row) {
+                *dst = texture_lut[usize::from(e.saturating_sub(d))];
             }
         }
         texture_alpha
@@ -513,6 +606,9 @@ fn refine_tone_preservation_alpha_with_texture(
                 && evidence_overlap[component.label as usize] >= component.area.div_ceil(100).max(4)
         });
         approved = approved.or(&retained_clusters);
+    }
+    if approved.count_black() == 0 && !picture_owns_pixels {
+        return None;
     }
     let approved_weight = feather_binary_mask(&approved, TONE_PRESERVATION_FEATHER_RADIUS);
     let picture_weight = picture_geometry
@@ -583,12 +679,29 @@ pub(crate) fn flat_graphic_tone_preservation_alpha(
     if upper <= lower {
         return None;
     }
-    let raw_candidate = BinaryImage::from_fn_parallel(
+    let lower_u8 = lower as u8;
+    let upper_u8 = upper as u8;
+    let raw_candidate = BinaryImage::from_row_words(
         layout_normalized.width(),
         layout_normalized.height(),
-        |x, y| {
-            let value = i16::from(layout_normalized.get(x, y));
-            value >= lower && value <= upper
+        |y, out_row| {
+            let src_row = layout_normalized.row(y);
+            let mut chunks = src_row.chunks_exact(32);
+            for (target, chunk) in out_row.iter_mut().zip(&mut chunks) {
+                let mut word = 0u32;
+                for (bit, &v) in chunk.iter().enumerate() {
+                    word |= u32::from(v >= lower_u8 && v <= upper_u8) << (31 - bit);
+                }
+                *target = word;
+            }
+            let rem = chunks.remainder();
+            if !rem.is_empty() {
+                let mut word = 0u32;
+                for (bit, &v) in rem.iter().enumerate() {
+                    word |= u32::from(v >= lower_u8 && v <= upper_u8) << (31 - bit);
+                }
+                out_row[out_row.len() - 1] = word;
+            }
         },
     );
     let page_pixels = layout_normalized
@@ -598,6 +711,12 @@ pub(crate) fn flat_graphic_tone_preservation_alpha(
     let minimum_area = page_pixels.div_ceil(400); // 0.25% of the page.
     let minimum_width = layout_normalized.width().div_ceil(25).max(8);
     let minimum_height = layout_normalized.height().div_ceil(25).max(8);
+    // Every retained component needs at least `minimum_area` closed pixels and
+    // at least 3/5 of them in `raw_candidate`. If the entire page has fewer
+    // raw-band pixels than that lower bound, no component can pass.
+    if raw_candidate.count_black().saturating_mul(5) < minimum_area.saturating_mul(3) {
+        return None;
+    }
     // Printed contour lines commonly cross a flat fill. Close those narrow
     // gaps before component analysis so the lines do not cut one semantic
     // region into a few large retained slices plus small slices that become
@@ -728,16 +847,93 @@ fn dominant_paper_center(
             .unwrap_or((255, 0))
     }
 
-    let mut histogram = [0usize; 256];
+    let mut h0 = [0u32; 256];
+    let mut h1 = [0u32; 256];
+    let mut h2 = [0u32; 256];
+    let mut h3 = [0u32; 256];
     let mut count = 0usize;
-    for y in 0..normalized.height() {
-        for x in 0..normalized.width() {
-            if coarse_tone_evidence.is_some_and(|mask| mask.get(x, y)) {
-                continue;
+    let width = normalized.width();
+    let height = normalized.height();
+    if let Some(mask) = coarse_tone_evidence {
+        for y in 0..height {
+            let row = normalized.row(y);
+            let mask_words = mask.row_words(y);
+            for (wi, &word) in mask_words.iter().enumerate() {
+                if word == u32::MAX {
+                    continue;
+                }
+                let x0 = wi * 32;
+                let x1 = (x0 + 32).min(width);
+                if word == 0 {
+                    let slice = &row[x0..x1];
+                    count = count.wrapping_add(slice.len());
+                    let chunks = slice.chunks_exact(4);
+                    let rem = chunks.remainder();
+                    for chunk in chunks {
+                        let i0 = chunk[0] as usize;
+                        let i1 = chunk[1] as usize;
+                        let i2 = chunk[2] as usize;
+                        let i3 = chunk[3] as usize;
+                        h0[i0] = h0[i0].wrapping_add(1);
+                        h1[i1] = h1[i1].wrapping_add(1);
+                        h2[i2] = h2[i2].wrapping_add(1);
+                        h3[i3] = h3[i3].wrapping_add(1);
+                    }
+                    for &px in rem {
+                        let idx = px as usize;
+                        h0[idx] = h0[idx].wrapping_add(1);
+                    }
+                } else {
+                    let valid_bits = x1 - x0;
+                    let valid_mask = if valid_bits == 32 {
+                        u32::MAX
+                    } else {
+                        !0u32 << (32 - valid_bits)
+                    };
+                    let mut included = (!word) & valid_mask;
+                    while included != 0 {
+                        let bit = included.leading_zeros() as usize;
+                        included &= !(1u32 << (31 - bit));
+                        let idx = row[x0 + bit] as usize;
+                        h0[idx] = h0[idx].wrapping_add(1);
+                        count = count.wrapping_add(1);
+                    }
+                }
             }
-            histogram[usize::from(normalized.get(x, y))] += 1;
-            count += 1;
         }
+    } else {
+        for y in 0..height {
+            let row = normalized.row(y);
+            count = count.wrapping_add(row.len());
+            let chunks = row.chunks_exact(8);
+            let rem = chunks.remainder();
+            for chunk in chunks {
+                let i0 = chunk[0] as usize;
+                let i1 = chunk[1] as usize;
+                let i2 = chunk[2] as usize;
+                let i3 = chunk[3] as usize;
+                h0[i0] = h0[i0].wrapping_add(1);
+                h1[i1] = h1[i1].wrapping_add(1);
+                h2[i2] = h2[i2].wrapping_add(1);
+                h3[i3] = h3[i3].wrapping_add(1);
+                let i4 = chunk[4] as usize;
+                let i5 = chunk[5] as usize;
+                let i6 = chunk[6] as usize;
+                let i7 = chunk[7] as usize;
+                h0[i4] = h0[i4].wrapping_add(1);
+                h1[i5] = h1[i5].wrapping_add(1);
+                h2[i6] = h2[i6].wrapping_add(1);
+                h3[i7] = h3[i7].wrapping_add(1);
+            }
+            for &px in rem {
+                let idx = px as usize;
+                h0[idx] = h0[idx].wrapping_add(1);
+            }
+        }
+    }
+    let mut histogram = [0usize; 256];
+    for i in 0..256 {
+        histogram[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
     }
     let (_outside_center, outside_cluster_count) = strongest_cluster(&histogram);
     // A broad semantic mask can leave thousands of border pixels outside it.
@@ -747,11 +943,39 @@ fn dominant_paper_center(
     // the whole page when the outside samples contain no coherent light
     // cluster.
     if count < 128 || outside_cluster_count < count.div_ceil(20).max(16) {
-        histogram = [0usize; 256];
-        for &value in normalized.data() {
-            histogram[usize::from(value)] += 1;
+        h0 = [0u32; 256];
+        h1 = [0u32; 256];
+        h2 = [0u32; 256];
+        h3 = [0u32; 256];
+        let data = normalized.data();
+        let chunks = data.chunks_exact(8);
+        let rem = chunks.remainder();
+        for chunk in chunks {
+            let i0 = chunk[0] as usize;
+            let i1 = chunk[1] as usize;
+            let i2 = chunk[2] as usize;
+            let i3 = chunk[3] as usize;
+            h0[i0] = h0[i0].wrapping_add(1);
+            h1[i1] = h1[i1].wrapping_add(1);
+            h2[i2] = h2[i2].wrapping_add(1);
+            h3[i3] = h3[i3].wrapping_add(1);
+            let i4 = chunk[4] as usize;
+            let i5 = chunk[5] as usize;
+            let i6 = chunk[6] as usize;
+            let i7 = chunk[7] as usize;
+            h0[i4] = h0[i4].wrapping_add(1);
+            h1[i5] = h1[i5].wrapping_add(1);
+            h2[i6] = h2[i6].wrapping_add(1);
+            h3[i7] = h3[i7].wrapping_add(1);
         }
-        count = normalized.data().len();
+        for &px in rem {
+            let idx = px as usize;
+            h0[idx] = h0[idx].wrapping_add(1);
+        }
+        for i in 0..256 {
+            histogram[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
+        }
+        count = data.len();
     }
     (count > 0).then(|| strongest_cluster(&histogram).0)
 }
@@ -858,29 +1082,78 @@ fn estimate_page_noise_sigma_excluding(
     tile_edge: usize,
     exclusion: Option<&BinaryImage>,
 ) -> f64 {
+    let exclusion = exclusion.filter(|mask| mask.count_black() > 0);
     let mut estimates = Vec::new();
+    let mut histogram = [0usize; 256];
     for top in (0..source.height()).step_by(tile_edge) {
+        let bottom = (top + tile_edge).min(source.height());
         for left in (0..source.width()).step_by(tile_edge) {
-            let bottom = (top + tile_edge).min(source.height());
             let right = (left + tile_edge).min(source.width());
-            let mut histogram = [0usize; 256];
+            let mut min_v = 255usize;
+            let mut max_v = 0usize;
             let mut count = 0usize;
-            for y in top..bottom {
-                for x in left..right {
-                    if exclusion.is_some_and(|mask| mask.get(x, y)) {
-                        continue;
+            if let Some(mask) = exclusion {
+                for y in top..bottom {
+                    let row = source.row(y);
+                    let mask_words = mask.row_words(y);
+                    for x in left..right {
+                        if (mask_words[x >> 5] & (1u32 << (31 - (x & 31)))) != 0 {
+                            continue;
+                        }
+                        let v = row[x] as usize;
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
+                        histogram[v] = histogram[v].wrapping_add(1);
+                        count = count.wrapping_add(1);
                     }
-                    histogram[source.get(x, y) as usize] += 1;
-                    count += 1;
+                }
+            } else {
+                for y in top..bottom {
+                    let slice = &source.row(y)[left..right];
+                    count = count.wrapping_add(slice.len());
+                    for &px in slice {
+                        let v = px as usize;
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
+                        histogram[v] = histogram[v].wrapping_add(1);
+                    }
                 }
             }
             let tile_pixels = (right - left).saturating_mul(bottom - top).max(1);
-            if count < tile_pixels / 2 || count < 16 {
-                continue;
+            if count >= tile_pixels / 2 && count >= 16 {
+                let target25 = count / 4;
+                let target75 = count.saturating_mul(3) / 4;
+                let mut acc = 0usize;
+                let mut p25 = max_v as u8;
+                let mut p75 = max_v as u8;
+                let mut got25 = false;
+                for (level, &c) in histogram[min_v..=max_v].iter().enumerate() {
+                    if c == 0 {
+                        continue;
+                    }
+                    acc = acc.wrapping_add(c);
+                    if !got25 && acc > target25 {
+                        p25 = (min_v + level) as u8;
+                        got25 = true;
+                    }
+                    if acc > target75 {
+                        p75 = (min_v + level) as u8;
+                        break;
+                    }
+                }
+                estimates.push(f64::from(p75.saturating_sub(p25)) / 1.349);
             }
-            let p25 = percentile_from_histogram(&histogram, count / 4);
-            let p75 = percentile_from_histogram(&histogram, count.saturating_mul(3) / 4);
-            estimates.push(f64::from(p75.saturating_sub(p25)) / 1.349);
+            if count > 0 {
+                histogram[min_v..=max_v].fill(0);
+            }
         }
     }
     if estimates.is_empty() {
@@ -1017,10 +1290,20 @@ fn corroborate_picture_components(
 }
 
 /// Rejects artifacts and text-dominated automatic owners without tone interiors.
+#[cfg(test)]
 pub(crate) fn qualify_picture_owner(
     source: &GrayImage,
     candidate: &BinaryImage,
     text_evidence: Option<(&BinaryImage, &BinaryImage, &BinaryImage)>,
+) -> BinaryImage {
+    qualify_picture_owner_with_wolf(source, candidate, text_evidence, None)
+}
+
+pub(crate) fn qualify_picture_owner_with_wolf(
+    source: &GrayImage,
+    candidate: &BinaryImage,
+    text_evidence: Option<(&BinaryImage, &BinaryImage, &BinaryImage)>,
+    precomputed_wolf: Option<&BinaryImage>,
 ) -> BinaryImage {
     debug_assert_eq!(
         (source.width(), source.height()),
@@ -1030,7 +1313,10 @@ pub(crate) fn qualify_picture_owner(
         return BinaryImage::new(candidate.width(), candidate.height());
     }
 
-    let border_artifacts = crate::edge_artifacts::border_artifact_mask(source);
+    let border_artifacts = match precomputed_wolf {
+        Some(wolf) => crate::edge_artifacts::border_artifact_mask_from_binary(source, wolf),
+        None => crate::edge_artifacts::border_artifact_mask(source),
+    };
     let measured_gutter = gutter_shadow(source);
     let picture_map = ComponentMap::from_binary(candidate);
     let text_evidence = text_evidence.map(|(text, vicinity, tone)| {
@@ -1497,14 +1783,19 @@ pub(crate) fn extend_picture_mask_for_content(
     // page. Normalization can hollow it to a rim, so the bed is judged on the
     // raw scan and an anchor lying in it is dropped on either plane.
     let solid_radius = ((nominal_height - 1.0) / 2.0).ceil().max(1.0) as usize;
-    let bed_pixels =
-        component_map.mask_counts_by_component(&dilate(bed, solid_radius, solid_radius));
+    let bed_pixels = (bed.count_black() > 0)
+        .then(|| component_map.mask_counts_by_component(&dilate(bed, solid_radius, solid_radius)));
     let anchors = component_map.retain(|component| {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
         (width >= long_span || height >= long_span)
-            && bed_pixels[component.label as usize] * 2 < component.area
+            && bed_pixels
+                .as_ref()
+                .is_none_or(|counts| counts[component.label as usize] * 2 < component.area)
     });
+    if anchors.count_black() == 0 {
+        return seed_mask.clone();
+    }
     let cluster_radius = (3.0 * nominal_height).round().max(8.0) as usize;
     let cluster_map = ComponentMap::from_binary(&dilate(&anchors, cluster_radius, cluster_radius));
     let minimum_width = (12.0 * nominal_height).round().max(48.0) as usize;
@@ -1713,8 +2004,7 @@ pub(crate) fn veto_text_like_regions(
     let lgm_counts = candidate_components.mask_counts_by_component(&lgm_mask);
     let text = threshold_global(source, otsu_threshold(source));
     let text_components = ComponentMap::from_binary(&text);
-    let distance_to_white = squared_euclidean_distance(&text.invert());
-    let maxima = text_components.maximum_values_by_component(&distance_to_white);
+    let maxima = text_components.maximum_inscribed_radius_squared(&text);
     let scale = raster_dpi.max(1.0) / calibration.effective_dpi.max(1.0);
     let body_stroke = calibration.stroke_width_px * scale;
     let body_height = calibration.x_height_px * scale;

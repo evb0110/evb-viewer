@@ -1,5 +1,4 @@
 use scan_primitives::{
-    distance::squared_euclidean_distance,
     threshold::{otsu_threshold, threshold_global},
     BinaryImage, Component, ComponentMap, GrayImage,
 };
@@ -105,10 +104,9 @@ impl PageCalibration {
         let pixel_count = binary.width().saturating_mul(binary.height()).max(1);
         let ink_fraction = binary.count_black() as f64 / pixel_count as f64;
         let map = ComponentMap::from_binary(binary);
-        let distance_to_white = squared_euclidean_distance(&binary.invert());
         Self::estimate_from_components(
             map.components(),
-            &map.maximum_values_by_component(&distance_to_white),
+            &map.maximum_inscribed_radius_squared(binary),
             ink_fraction,
             effective_dpi,
             config,

@@ -720,6 +720,7 @@ pub(crate) fn render_page(
             geometry.leaf_boundaries = None;
             geometry
         });
+    let routing_paper_reference = std::sync::OnceLock::new();
     let render_half = |region: Rect,
                        half: PageHalf,
                        canonical_routing_input,
@@ -755,6 +756,7 @@ pub(crate) fn render_page(
         run(region_rendering::Input {
             source,
             routing_source: rotated_source.as_deref().unwrap_or(&normalized),
+            routing_paper_reference: &routing_paper_reference,
             normalized: &normalized,
             analysis_normalized: &analysis_normalized,
             analysis_scale_x,
@@ -2096,6 +2098,7 @@ fn detect_region_content(
 pub(crate) struct Input<'a, 'p> {
     pub source: &'a GrayImage,
     pub routing_source: &'a GrayImage,
+    pub routing_paper_reference: &'a std::sync::OnceLock<u8>,
     pub normalized: &'a GrayImage,
     pub analysis_normalized: &'a GrayImage,
     pub analysis_scale_x: f64,
@@ -2313,6 +2316,7 @@ fn plan_render_geometry(
 struct RasterPlaneInput<'a> {
     normalized: &'a GrayImage,
     routing_source: &'a GrayImage,
+    routing_paper_reference: &'a std::sync::OnceLock<u8>,
     color_source: Option<&'a RgbImage>,
     tone_preservation_alpha: Option<&'a GrayImage>,
     text_tone_diagnostics: Option<TextToneDiagnostics>,
@@ -2355,6 +2359,7 @@ fn prepare_render_planes(
     let RasterPlaneInput {
         normalized,
         routing_source,
+        routing_paper_reference,
         color_source,
         tone_preservation_alpha,
         text_tone_diagnostics,
@@ -2385,125 +2390,160 @@ fn prepare_render_planes(
     let skips_gray_twin = !render_plan.has_dewarp()
         && ((options.output_mode == OutputMode::Color && color_source.is_some())
             || skips_gray_twin_for_ocr_polarity);
-    let (mut rendered_gray, rendered_color, forward_transform, inverse_transform, dewarp_mapping) =
-        if render_plan.has_dewarp() {
-            let (gray, color) =
-                if let Some(model) = dewarp_model.as_ref().filter(|_| !render_plan.is_enlarged()) {
-                    let render_rect = render_plan.output_rect();
-                    let canvas_w = working_width as f64;
-                    let canvas_h = working_height as f64;
-                    let canvas_w_denom = working_width.max(1) as f64;
-                    let canvas_h_denom = working_height.max(1) as f64;
-                    let table = model.precompute_table(
-                        rendered_width,
-                        rendered_height,
-                        |x| {
-                            let cx = x as f64 + render_rect.x;
-                            (!(cx < 0.0 || cx > canvas_w)).then(|| cx / canvas_w_denom)
-                        },
-                        |y| {
-                            let cy = y as f64 + render_rect.y;
-                            (!(cy < 0.0 || cy > canvas_h)).then(|| cy / canvas_h_denom)
-                        },
-                    );
-                    let map_corner = |x: usize, y: usize| {
-                        let deskewed = table.map_corner(x, y)?;
-                        let local = local_deskew_inverse.apply(deskewed);
-                        Some(Point::new(local.x + region.x, local.y + region.y))
-                    };
-                    let gray = crate::dewarp::rasterize_inverse_area_grid_with(
-                        tonal_render_source,
-                        rendered_width,
-                        rendered_height,
-                        map_corner,
-                    );
-                    let color = color_source.map(|source| {
-                        crate::dewarp::rasterize_inverse_area_grid_rgb_with(
-                            source,
-                            rendered_width,
-                            rendered_height,
-                            map_corner,
-                        )
-                    });
-                    (gray, color)
-                } else {
-                    let gray = rasterize_inverse_area_with(
-                        tonal_render_source,
-                        rendered_width,
-                        rendered_height,
-                        |point| render_plan.output_to_source(point),
-                    );
-                    let color = color_source.map(|source| {
-                        rasterize_inverse_area_rgb_with(
-                            source,
-                            rendered_width,
-                            rendered_height,
-                            |point| render_plan.output_to_source(point),
-                        )
-                    });
-                    (gray, color)
-                };
-            let metadata_plan = render_region.map_or_else(
-                || render_plan.clone(),
-                |crop| {
-                    ComposedRenderPlan::new(
-                        region,
-                        local_deskew_forward,
-                        local_deskew_inverse,
-                        dewarp_model,
-                        working_width,
-                        working_height,
-                        Rect::new(
-                            output_rect.x + crop.x,
-                            output_rect.y + crop.y,
-                            crop.width,
-                            crop.height,
-                        ),
-                    )
+    let uses_source_gray = output_mode_uses_source_gray(options.output_mode);
+    let (
+        mut rendered_gray,
+        rendered_source_gray,
+        rendered_color,
+        forward_transform,
+        inverse_transform,
+        dewarp_mapping,
+    ) = if render_plan.has_dewarp() {
+        let (gray, color) = if let Some(model) =
+            dewarp_model.as_ref().filter(|_| !render_plan.is_enlarged())
+        {
+            let render_rect = render_plan.output_rect();
+            let canvas_w = working_width as f64;
+            let canvas_h = working_height as f64;
+            let canvas_w_denom = working_width.max(1) as f64;
+            let canvas_h_denom = working_height.max(1) as f64;
+            let table = model.precompute_table(
+                rendered_width,
+                rendered_height,
+                |x| {
+                    let cx = x as f64 + render_rect.x;
+                    (!(cx < 0.0 || cx > canvas_w)).then(|| cx / canvas_w_denom)
+                },
+                |y| {
+                    let cy = y as f64 + render_rect.y;
+                    (!(cy < 0.0 || cy > canvas_h)).then(|| cy / canvas_h_denom)
                 },
             );
-            let grid = sampled_dewarp_grid(&metadata_plan, region);
-            (gray, color, None, None, Some(grid))
+            let map_corner = |x: usize, y: usize| {
+                let deskewed = table.map_corner(x, y)?;
+                let local = local_deskew_inverse.apply(deskewed);
+                Some(Point::new(local.x + region.x, local.y + region.y))
+            };
+            let gray = crate::dewarp::rasterize_inverse_area_grid_with(
+                tonal_render_source,
+                rendered_width,
+                rendered_height,
+                map_corner,
+            );
+            let color = color_source.map(|source| {
+                crate::dewarp::rasterize_inverse_area_grid_rgb_with(
+                    source,
+                    rendered_width,
+                    rendered_height,
+                    map_corner,
+                )
+            });
+            (gray, color)
         } else {
-            let inverse = render_plan
-                .affine_inverse()
-                .ok_or("Cleanup affine render plan is unavailable")?;
-            let forward = inverse
-                .inverse()
-                .ok_or("Cleanup transform is not invertible")?;
+            let gray = rasterize_inverse_area_with(
+                tonal_render_source,
+                rendered_width,
+                rendered_height,
+                |point| render_plan.output_to_source(point),
+            );
+            let color = color_source.map(|source| {
+                rasterize_inverse_area_rgb_with(source, rendered_width, rendered_height, |point| {
+                    render_plan.output_to_source(point)
+                })
+            });
+            (gray, color)
+        };
+        let metadata_plan = render_region.map_or_else(
+            || render_plan.clone(),
+            |crop| {
+                ComposedRenderPlan::new(
+                    region,
+                    local_deskew_forward,
+                    local_deskew_inverse,
+                    dewarp_model,
+                    working_width,
+                    working_height,
+                    Rect::new(
+                        output_rect.x + crop.x,
+                        output_rect.y + crop.y,
+                        crop.width,
+                        crop.height,
+                    ),
+                )
+            },
+        );
+        let grid = sampled_dewarp_grid(&metadata_plan, region);
+        let source_gray = uses_source_gray.then(|| {
+            render_source_gray(routing_source, render_plan, rendered_width, rendered_height)
+        });
+        (gray, source_gray, color, None, None, Some(grid))
+    } else {
+        let inverse = render_plan
+            .affine_inverse()
+            .ok_or("Cleanup affine render plan is unavailable")?;
+        let forward = inverse
+            .inverse()
+            .ok_or("Cleanup transform is not invertible")?;
+        let (gray, source_gray) = if skips_gray_twin_for_ocr_polarity {
             (
-                if skips_gray_twin_for_ocr_polarity {
-                    GrayImage::new(0, 0, 255)
-                } else if skips_gray_twin {
-                    GrayImage::new(rendered_width, rendered_height, 255)
-                } else {
-                    source_gray::render_affine_plane(
-                        tonal_render_source,
-                        render_plan,
-                        rendered_width,
-                        rendered_height,
-                    )
-                },
-                source_gray::render_rgb(color_source, render_plan, rendered_width, rendered_height),
-                Some(forward),
-                Some(inverse),
-                None,
+                GrayImage::new(0, 0, 255),
+                uses_source_gray.then(|| {
+                    render_source_gray(routing_source, render_plan, rendered_width, rendered_height)
+                }),
+            )
+        } else if skips_gray_twin {
+            (
+                GrayImage::new(rendered_width, rendered_height, 255),
+                uses_source_gray.then(|| {
+                    render_source_gray(routing_source, render_plan, rendered_width, rendered_height)
+                }),
+            )
+        } else if uses_source_gray && !render_plan.is_enlarged() {
+            let cached_paper =
+                *routing_paper_reference.get_or_init(|| paper_reference(routing_source));
+            let (gray, source_gray) = source_gray::render_affine_gray_pair(
+                tonal_render_source,
+                routing_source,
+                render_plan,
+                rendered_width,
+                rendered_height,
+                Some(cached_paper),
+            );
+            (gray, Some(source_gray))
+        } else {
+            (
+                source_gray::render_affine_plane(
+                    tonal_render_source,
+                    render_plan,
+                    rendered_width,
+                    rendered_height,
+                ),
+                uses_source_gray.then(|| {
+                    render_source_gray(routing_source, render_plan, rendered_width, rendered_height)
+                }),
             )
         };
-    // Only B&W and Mixed threshold the routing source in output space;
-    // Grayscale and Color publish the cleaned tonal planes alone.
-    let rendered_source_gray = output_mode_uses_source_gray(options.output_mode)
-        .then(|| render_source_gray(routing_source, render_plan, rendered_width, rendered_height));
+        (
+            gray,
+            source_gray,
+            source_gray::render_rgb(color_source, render_plan, rendered_width, rendered_height),
+            Some(forward),
+            Some(inverse),
+            None,
+        )
+    };
     timings.rasterization_ms += rasterization_started.elapsed().as_secs_f64() * 1_000.0;
     // Coarse tonal evidence is valid for deriving the global tone curve, but
     // only pixel-resolution picture geometry may form a boundary in the
     // rendered raster.
     let rendered_tone_alpha = tone_preservation_alpha.map(|alpha| {
-        let (mask_scale_x, mask_scale_y) =
-            auxiliary_mask_scales(alpha.width(), alpha.height(), normalized);
-        render_gray_field(alpha, rendered_width, rendered_height, |point| {
-            map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point)
-        })
+        render_auxiliary_gray_field(
+            alpha,
+            normalized,
+            render_plan,
+            rendered_width,
+            rendered_height,
+        )
     });
     if !skips_gray_twin {
         if let Some(diagnostics) = text_tone_diagnostics {
@@ -2564,44 +2604,193 @@ struct MaskPreparationOutput {
     rendered_manual_protected_mask: Option<BinaryImage>,
 }
 
-fn binary_black_bounds(mask: &BinaryImage) -> Option<(usize, usize, usize, usize)> {
-    let width = mask.width();
-    let height = mask.height();
+fn gray_nonzero_bounds(field: &GrayImage) -> Option<(usize, usize, usize, usize)> {
+    let width = field.width();
+    let height = field.height();
     if width == 0 || height == 0 {
         return None;
     }
-    let wpl = mask.words_per_line();
-    let words = mask.words();
     let mut min_x = width;
-    let mut min_y = height;
     let mut max_x = 0usize;
+    let mut min_y = height;
     let mut max_y = 0usize;
     let mut any = false;
     for y in 0..height {
-        let row = &words[y * wpl..(y + 1) * wpl];
-        let mut row_first = None;
-        let mut row_last = 0usize;
-        for (word_x, &word) in row.iter().enumerate() {
-            if word != 0 {
-                let first = word_x * 32 + word.leading_zeros() as usize;
-                let last = word_x * 32 + 31 - word.trailing_zeros() as usize;
-                if row_first.is_none() {
-                    row_first = Some(first);
-                }
-                row_last = last;
-            }
+        let row = field.row(y);
+        let Some(first) = row.iter().position(|&v| v != 0) else {
+            continue;
+        };
+        let last = row.iter().rposition(|&v| v != 0).unwrap_or(first);
+        if !any {
+            min_y = y;
+            any = true;
         }
-        if let Some(first) = row_first {
-            if !any {
-                min_y = y;
-                any = true;
-            }
-            max_y = y;
-            min_x = min_x.min(first);
-            max_x = max_x.max(row_last);
-        }
+        max_y = y;
+        min_x = min_x.min(first);
+        max_x = max_x.max(last);
     }
-    any.then_some((min_x, min_y, max_x.min(width - 1), max_y))
+    any.then_some((min_x, min_y, max_x, max_y))
+}
+
+fn render_auxiliary_gray_field(
+    field: &GrayImage,
+    normalized: &GrayImage,
+    render_plan: &ComposedRenderPlan,
+    rendered_width: usize,
+    rendered_height: usize,
+) -> GrayImage {
+    let mut output = GrayImage::new(rendered_width, rendered_height, 0);
+    if rendered_width == 0 || rendered_height == 0 || field.width() == 0 || field.height() == 0 {
+        return output;
+    }
+    let Some((min_fx, min_fy, max_fx, max_fy)) = gray_nonzero_bounds(field) else {
+        return output;
+    };
+    let (mask_scale_x, mask_scale_y) =
+        auxiliary_mask_scales(field.width(), field.height(), normalized);
+    let Some((deskew_inverse, output_rect, region, lattice)) =
+        render_plan.affine_output_to_source_parts()
+    else {
+        return render_gray_field(field, rendered_width, rendered_height, |point| {
+            map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point)
+        });
+    };
+    let leaf = render_plan.region();
+    let leaf_x = leaf.x;
+    let leaf_y = leaf.y;
+    let leaf_right = leaf.right();
+    let leaf_bottom = leaf.bottom();
+    if leaf_right <= leaf_x || leaf_bottom <= leaf_y {
+        return output;
+    }
+    let max_clamped_x = (leaf_right - 1.0).max(leaf_x);
+    let max_clamped_y = (leaf_bottom - 1.0).max(leaf_y);
+    let (edge_x0, edge_x1) = if mask_scale_x == 0.0 {
+        if min_fx > 1 {
+            return output;
+        }
+        (leaf_x, leaf_right)
+    } else {
+        let raw_x0 = (min_fx as f64 - 1.5 - 1e-6) / mask_scale_x;
+        let raw_x1 = (max_fx as f64 + 1.5 + 1e-6) / mask_scale_x;
+        if raw_x1 < leaf_x || raw_x0 > max_clamped_x {
+            return output;
+        }
+        let src_x0 = raw_x0.max(leaf_x);
+        let src_x1 = raw_x1.min(max_clamped_x);
+        ((src_x0 - 1.0).max(leaf_x), (src_x1 + 2.0).min(leaf_right))
+    };
+    let (edge_y0, edge_y1) = if mask_scale_y == 0.0 {
+        if min_fy > 1 {
+            return output;
+        }
+        (leaf_y, leaf_bottom)
+    } else {
+        let raw_y0 = (min_fy as f64 - 1.5 - 1e-6) / mask_scale_y;
+        let raw_y1 = (max_fy as f64 + 1.5 + 1e-6) / mask_scale_y;
+        if raw_y1 < leaf_y || raw_y0 > max_clamped_y {
+            return output;
+        }
+        let src_y0 = raw_y0.max(leaf_y);
+        let src_y1 = raw_y1.min(max_clamped_y);
+        ((src_y0 - 1.0).max(leaf_y), (src_y1 + 2.0).min(leaf_bottom))
+    };
+    let center_shift = if lattice.is_some() { 0.5 } else { 0.0 };
+    let corners = [
+        Point::new(edge_x0, edge_y0),
+        Point::new(edge_x1, edge_y0),
+        Point::new(edge_x0, edge_y1),
+        Point::new(edge_x1, edge_y1),
+    ];
+    let (out_x0, out_y0, out_x1, out_y1) = {
+        let mut min_ox = f64::INFINITY;
+        let mut min_oy = f64::INFINITY;
+        let mut max_ox = f64::NEG_INFINITY;
+        let mut max_oy = f64::NEG_INFINITY;
+        let mut all_valid = true;
+        for corner in corners {
+            if let Some(mapped) = render_plan.source_to_output(corner) {
+                if mapped.x.is_finite() && mapped.y.is_finite() {
+                    let ox = mapped.x - center_shift;
+                    let oy = mapped.y - center_shift;
+                    min_ox = min_ox.min(ox);
+                    min_oy = min_oy.min(oy);
+                    max_ox = max_ox.max(ox);
+                    max_oy = max_oy.max(oy);
+                } else {
+                    all_valid = false;
+                    break;
+                }
+            } else {
+                all_valid = false;
+                break;
+            }
+        }
+        if all_valid {
+            let x0 = ((min_ox.floor() - 2.0).max(0.0) as usize).min(rendered_width);
+            let y0 = ((min_oy.floor() - 2.0).max(0.0) as usize).min(rendered_height);
+            let x1 = ((max_ox.ceil() + 2.0).max(0.0) as usize).min(rendered_width);
+            let y1 = ((max_oy.ceil() + 2.0).max(0.0) as usize).min(rendered_height);
+            (x0, y0, x1, y1)
+        } else {
+            (0, 0, rendered_width, rendered_height)
+        }
+    };
+    if out_x0 >= out_x1 || out_y0 >= out_y1 {
+        return output;
+    }
+
+    let m00 = deskew_inverse.matrix[0][0];
+    let m01 = deskew_inverse.matrix[0][1];
+    let m02 = deskew_inverse.matrix[0][2];
+    let m10 = deskew_inverse.matrix[1][0];
+    let m11 = deskew_inverse.matrix[1][1];
+    let m12 = deskew_inverse.matrix[1][2];
+    let out_rx = output_rect.x;
+    let out_ry = output_rect.y;
+    let reg_x = region.x;
+    let reg_y = region.y;
+    let field_max_x = field.width().saturating_sub(1) as f64;
+    let field_max_y = field.height().saturating_sub(1) as f64;
+
+    let active_data = &mut output.data_mut()[out_y0 * rendered_width..out_y1 * rendered_width];
+    active_data
+        .par_chunks_mut(rendered_width)
+        .enumerate()
+        .for_each(|(row_offset, row)| {
+            let py = (out_y0 + row_offset) as f64;
+            let canvas_y = match lattice {
+                None => py + out_ry,
+                Some((_, wy, _, sy)) => (py + 0.5 + wy) / sy + out_ry,
+            };
+            let row_y_x = m01 * canvas_y;
+            let row_y_y = m11 * canvas_y;
+            for (x_off, target) in row[out_x0..out_x1].iter_mut().enumerate() {
+                let px = (out_x0 + x_off) as f64;
+                let canvas_x = match lattice {
+                    None => px + out_rx,
+                    Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                };
+                let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                if edge_x < leaf_x
+                    || edge_x >= leaf_right
+                    || edge_y < leaf_y
+                    || edge_y >= leaf_bottom
+                {
+                    continue;
+                }
+                let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
+                let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
+                let mx = src_x * mask_scale_x;
+                let my = src_y * mask_scale_y;
+                if mx < 0.0 || my < 0.0 || mx > field_max_x || my > field_max_y {
+                    continue;
+                }
+                *target = sample_bilinear_index(field, mx, my);
+            }
+        });
+    output
 }
 
 fn render_auxiliary_mask(
@@ -2614,16 +2803,18 @@ fn render_auxiliary_mask(
     if rendered_width == 0 || rendered_height == 0 {
         return BinaryImage::new(rendered_width, rendered_height);
     }
-    let Some((min_mx, min_my, max_mx, max_my)) = binary_black_bounds(mask) else {
+    let Some((min_mx, min_my, max_mx, max_my)) = mask.black_bounds() else {
         return BinaryImage::new(rendered_width, rendered_height);
     };
     let (mask_scale_x, mask_scale_y) =
         auxiliary_mask_scales(mask.width(), mask.height(), normalized);
-    if render_plan.affine_inverse().is_none() {
+    let Some((deskew_inverse, output_rect, region, lattice)) =
+        render_plan.affine_output_to_source_parts()
+    else {
         return render_binary_mask(mask, rendered_width, rendered_height, |point| {
             map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point)
         });
-    }
+    };
     let leaf = render_plan.region();
     let leaf_x = leaf.x;
     let leaf_y = leaf.y;
@@ -2664,7 +2855,7 @@ fn render_auxiliary_mask(
         let src_y1 = raw_y1.min(max_clamped_y);
         ((src_y0 - 1.0).max(leaf_y), (src_y1 + 2.0).min(leaf_bottom))
     };
-    let center_shift = if render_plan.is_enlarged() { 0.5 } else { 0.0 };
+    let center_shift = if lattice.is_some() { 0.5 } else { 0.0 };
     let corners = [
         Point::new(edge_x0, edge_y0),
         Point::new(edge_x1, edge_y0),
@@ -2718,31 +2909,243 @@ fn render_auxiliary_mask(
     let active_words = last_word - first_word;
     let active_rows = out_y1 - out_y0;
 
+    let mask_words = mask.words();
+    let mask_wpl = mask.words_per_line();
+    let m00 = deskew_inverse.matrix[0][0];
+    let m01 = deskew_inverse.matrix[0][1];
+    let m02 = deskew_inverse.matrix[0][2];
+    let m10 = deskew_inverse.matrix[1][0];
+    let m11 = deskew_inverse.matrix[1][1];
+    let m12 = deskew_inverse.matrix[1][2];
+    let out_rx = output_rect.x;
+    let out_ry = output_rect.y;
+    let reg_x = region.x;
+    let reg_y = region.y;
+
+    #[inline(always)]
+    fn round_mask_coord(value: f64) -> isize {
+        if value >= 0.0 {
+            let fl = value.floor();
+            (if value - fl >= 0.5 { fl + 1.0 } else { fl }) as isize
+        } else {
+            value.round() as isize
+        }
+    }
+
+    let row_has_black: Option<Vec<bool>> = (m10 == 0.0).then(|| {
+        (0..mask.height())
+            .map(|y| {
+                let row_start = y * mask_wpl;
+                mask_words[row_start..row_start + mask_wpl]
+                    .iter()
+                    .any(|&word| word != 0)
+            })
+            .collect()
+    });
+
     let fill_row = |y: usize, row_words: &mut [u32]| {
         let py = y as f64;
+        let canvas_y = match lattice {
+            None => py + out_ry,
+            Some((_, wy, _, sy)) => (py + 0.5 + wy) / sy + out_ry,
+        };
+        let row_y_x = m01 * canvas_y;
+        let row_y_y = m11 * canvas_y;
+
+        if let Some(ref has_black) = row_has_black {
+            let edge_y = (row_y_y + m12) + reg_y;
+            if edge_y < leaf_y || edge_y >= leaf_bottom {
+                return;
+            }
+            let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
+            let my = round_mask_coord(src_y * mask_scale_y);
+            if my < min_my_i || my > max_my_i || !has_black[my as usize] {
+                return;
+            }
+            let src_row = &mask_words[my as usize * mask_wpl..(my as usize + 1) * mask_wpl];
+            let map_x_end = |px: f64| -> f64 {
+                let canvas_x = match lattice {
+                    None => px + out_rx,
+                    Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                };
+                ((m00 * canvas_x + row_y_x) + m02) + reg_x
+            };
+            for (local_word, target) in row_words.iter_mut().enumerate() {
+                let first_x = (first_word + local_word) * 32;
+                let bit_start = out_x0.saturating_sub(first_x);
+                let bit_end = out_x1.saturating_sub(first_x).min(32);
+                if bit_start >= bit_end {
+                    continue;
+                }
+                let ex0 = map_x_end((first_x + bit_start) as f64);
+                let ex1 = map_x_end((first_x + bit_end - 1) as f64);
+                let (ex_min, ex_max) = if ex0 <= ex1 { (ex0, ex1) } else { (ex1, ex0) };
+                if ex_max < leaf_x || ex_min >= leaf_right {
+                    continue;
+                }
+                let sx_lo = (ex_min - center_shift).clamp(leaf_x, max_clamped_x);
+                let sx_hi = (ex_max - center_shift).clamp(leaf_x, max_clamped_x);
+                let mx_lo_raw = round_mask_coord(sx_lo * mask_scale_x) - 1;
+                let mx_hi_raw = round_mask_coord(sx_hi * mask_scale_x) + 1;
+                let mx_lo = mx_lo_raw.max(min_mx_i);
+                let mx_hi = mx_hi_raw.min(max_mx_i);
+                if mx_lo > mx_hi {
+                    continue;
+                }
+                let wx_lo = (mx_lo as usize) >> 5;
+                let wx_hi = (mx_hi as usize) >> 5;
+                let mut any_black = false;
+                let mut all_black = ex_min >= leaf_x
+                    && ex_max < leaf_right
+                    && mx_lo_raw >= min_mx_i
+                    && mx_hi_raw <= max_mx_i;
+                for &w in &src_row[wx_lo..=wx_hi] {
+                    any_black |= w != 0;
+                    all_black &= w == u32::MAX;
+                }
+                if !any_black {
+                    continue;
+                }
+                if all_black {
+                    let count = bit_end - bit_start;
+                    *target = if count == 32 {
+                        u32::MAX
+                    } else {
+                        ((1u32 << count) - 1) << (32 - bit_end)
+                    };
+                    continue;
+                }
+                let mut word = 0u32;
+                for bit in bit_start..bit_end {
+                    let px = (first_x + bit) as f64;
+                    let canvas_x = match lattice {
+                        None => px + out_rx,
+                        Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                    };
+                    let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                    if edge_x < leaf_x || edge_x >= leaf_right {
+                        continue;
+                    }
+                    let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
+                    let mx = round_mask_coord(src_x * mask_scale_x);
+                    if mx >= min_mx_i && mx <= max_mx_i {
+                        let mxu = mx as usize;
+                        if (src_row[mxu >> 5] & (1u32 << (31 - (mxu & 31)))) != 0 {
+                            word |= 1u32 << (31 - bit);
+                        }
+                    }
+                }
+                *target = word;
+            }
+            return;
+        }
+
+        let map_word_end = |px: f64| -> (f64, f64) {
+            let canvas_x = match lattice {
+                None => px + out_rx,
+                Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+            };
+            (
+                ((m00 * canvas_x + row_y_x) + m02) + reg_x,
+                ((m10 * canvas_x + row_y_y) + m12) + reg_y,
+            )
+        };
+
         for (local_word, target) in row_words.iter_mut().enumerate() {
             let first_x = (first_word + local_word) * 32;
             let bit_start = out_x0.saturating_sub(first_x);
             let bit_end = out_x1.saturating_sub(first_x).min(32);
+            if bit_start >= bit_end {
+                continue;
+            }
+            // Fast word-level skip/fill: because edge_x and edge_y are affine in px,
+            // their extrema over [bit_start, bit_end - 1] occur at the two endpoints.
+            // If all source mask words in the padded span are 0 (or out of bounds),
+            // every bit is 0; if all are u32::MAX and strictly in-bounds, every bit is 1.
+            let (ex0, ey0) = map_word_end((first_x + bit_start) as f64);
+            let (ex1, ey1) = map_word_end((first_x + bit_end - 1) as f64);
+            let (ex_min, ex_max) = if ex0 <= ex1 { (ex0, ex1) } else { (ex1, ex0) };
+            let (ey_min, ey_max) = if ey0 <= ey1 { (ey0, ey1) } else { (ey1, ey0) };
+            if ex_max < leaf_x || ex_min >= leaf_right || ey_max < leaf_y || ey_min >= leaf_bottom {
+                continue;
+            }
+            let sx_lo = (ex_min - center_shift).clamp(leaf_x, max_clamped_x);
+            let sx_hi = (ex_max - center_shift).clamp(leaf_x, max_clamped_x);
+            let sy_lo = (ey_min - center_shift).clamp(leaf_y, max_clamped_y);
+            let sy_hi = (ey_max - center_shift).clamp(leaf_y, max_clamped_y);
+            let mx_lo_raw = round_mask_coord(sx_lo * mask_scale_x) - 1;
+            let mx_hi_raw = round_mask_coord(sx_hi * mask_scale_x) + 1;
+            let my_lo_raw = round_mask_coord(sy_lo * mask_scale_y) - 1;
+            let my_hi_raw = round_mask_coord(sy_hi * mask_scale_y) + 1;
+            let mx_lo = mx_lo_raw.max(min_mx_i);
+            let mx_hi = mx_hi_raw.min(max_mx_i);
+            let my_lo = my_lo_raw.max(min_my_i);
+            let my_hi = my_hi_raw.min(max_my_i);
+            if mx_lo > mx_hi || my_lo > my_hi {
+                continue;
+            }
+            let wx_lo = (mx_lo as usize) >> 5;
+            let wx_hi = (mx_hi as usize) >> 5;
+            let mut any_source_black = false;
+            let mut all_source_black = ex_min >= leaf_x
+                && ex_max < leaf_right
+                && ey_min >= leaf_y
+                && ey_max < leaf_bottom
+                && mx_lo_raw >= min_mx_i
+                && mx_hi_raw <= max_mx_i
+                && my_lo_raw >= min_my_i
+                && my_hi_raw <= max_my_i;
+            'probe: for myu in my_lo as usize..=my_hi as usize {
+                let row_off = myu * mask_wpl;
+                for wx in wx_lo..=wx_hi {
+                    let w = mask_words[row_off + wx];
+                    any_source_black |= w != 0;
+                    all_source_black &= w == u32::MAX;
+                    if any_source_black && !all_source_black {
+                        break 'probe;
+                    }
+                }
+            }
+            if !any_source_black {
+                continue;
+            }
+            if all_source_black {
+                let count = bit_end - bit_start;
+                *target = if count == 32 {
+                    u32::MAX
+                } else {
+                    ((1u32 << count) - 1) << (32 - bit_end)
+                };
+                continue;
+            }
+
             let mut word = 0u32;
             for bit in bit_start..bit_end {
-                let Some(mapped) = map_auxiliary_mask_point(
-                    render_plan,
-                    mask_scale_x,
-                    mask_scale_y,
-                    Point::new((first_x + bit) as f64, py),
-                ) else {
-                    continue;
+                let px = (first_x + bit) as f64;
+                let canvas_x = match lattice {
+                    None => px + out_rx,
+                    Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
                 };
-                let mx = mapped.x.round() as isize;
-                let my = mapped.y.round() as isize;
-                if mx >= min_mx_i
-                    && mx <= max_mx_i
-                    && my >= min_my_i
-                    && my <= max_my_i
-                    && mask.get(mx as usize, my as usize)
+                let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                if edge_x < leaf_x
+                    || edge_x >= leaf_right
+                    || edge_y < leaf_y
+                    || edge_y >= leaf_bottom
                 {
-                    word |= 1 << (31 - bit);
+                    continue;
+                }
+                let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
+                let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
+                let mx = round_mask_coord(src_x * mask_scale_x);
+                let my = round_mask_coord(src_y * mask_scale_y);
+                if mx >= min_mx_i && mx <= max_mx_i && my >= min_my_i && my <= max_my_i {
+                    let mxu = mx as usize;
+                    let myu = my as usize;
+                    if (mask_words[myu * mask_wpl + (mxu >> 5)] & (1u32 << (31 - (mxu & 31)))) != 0
+                    {
+                        word |= 1u32 << (31 - bit);
+                    }
                 }
             }
             *target = word;
@@ -4151,6 +4554,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
     let Input {
         source,
         routing_source,
+        routing_paper_reference,
         normalized,
         analysis_normalized,
         analysis_scale_x,
@@ -4304,6 +4708,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
             detected: detected.clone(),
             source,
             routing_source,
+            routing_paper_reference,
             normalized,
             canonical_routing_sample,
             canonical_leaf_source,
@@ -4362,6 +4767,7 @@ struct LeafRenderInput<'a, 'p> {
     detected: CachedContentDetection,
     source: &'a GrayImage,
     routing_source: &'a GrayImage,
+    routing_paper_reference: &'a std::sync::OnceLock<u8>,
     normalized: &'a GrayImage,
     canonical_routing_sample: &'a GrayImage,
     canonical_leaf_source: &'a GrayImage,
@@ -4416,6 +4822,7 @@ fn render_leaf_output(
         detected,
         source,
         routing_source,
+        routing_paper_reference,
         normalized,
         canonical_routing_sample,
         canonical_leaf_source,
@@ -4526,6 +4933,7 @@ fn render_leaf_output(
     } = prepare_render_planes(RasterPlaneInput {
         normalized,
         routing_source,
+        routing_paper_reference,
         color_source,
         tone_preservation_alpha: tone_preservation_alpha.filter(|_| {
             resolved_output_mode != ResolvedOutputMode::Bw || render_policy.render_bw_tone_alpha

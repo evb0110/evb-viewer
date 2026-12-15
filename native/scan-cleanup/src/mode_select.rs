@@ -1521,15 +1521,70 @@ pub(crate) fn luminance_evidence(image: &GrayImage) -> LuminanceEvidence {
     luminance_evidence_region(image, (0, 0, image.width(), image.height()))
 }
 
+#[inline]
+fn count_strong_diffs(a: &[u8], b: &[u8]) -> usize {
+    debug_assert_eq!(a.len(), b.len());
+    let len = a.len();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::*;
+        let threshold = u8x16_splat(BLANK_EDGE_DIFFERENCE);
+        while i + 16 <= len {
+            let va = unsafe { v128_load(a.as_ptr().add(i) as *const v128) };
+            let vb = unsafe { v128_load(b.as_ptr().add(i) as *const v128) };
+            let diff = u8x16_sub(u8x16_max(va, vb), u8x16_min(va, vb));
+            let hit = u8x16_ge(diff, threshold);
+            count += (u8x16_bitmask(hit) as u32).count_ones() as usize;
+            i += 16;
+        }
+    }
+    while i < len {
+        count += usize::from(a[i].abs_diff(b[i]) >= BLANK_EDGE_DIFFERENCE);
+        i += 1;
+    }
+    count
+}
+
 fn luminance_evidence_region(
     image: &GrayImage,
     (left, top, right, bottom): (usize, usize, usize, usize),
 ) -> LuminanceEvidence {
-    let mut histogram = [0u64; 256];
+    let mut h0 = [0u32; 256];
+    let mut h1 = [0u32; 256];
+    let mut h2 = [0u32; 256];
+    let mut h3 = [0u32; 256];
     for y in top..bottom {
-        for x in left..right {
-            histogram[image.get(x, y) as usize] += 1;
+        let slice = &image.row(y)[left..right];
+        let chunks = slice.chunks_exact(8);
+        let remainder = chunks.remainder();
+        for chunk in chunks {
+            let i0 = chunk[0] as usize;
+            let i1 = chunk[1] as usize;
+            let i2 = chunk[2] as usize;
+            let i3 = chunk[3] as usize;
+            h0[i0] = h0[i0].wrapping_add(1);
+            h1[i1] = h1[i1].wrapping_add(1);
+            h2[i2] = h2[i2].wrapping_add(1);
+            h3[i3] = h3[i3].wrapping_add(1);
+            let i4 = chunk[4] as usize;
+            let i5 = chunk[5] as usize;
+            let i6 = chunk[6] as usize;
+            let i7 = chunk[7] as usize;
+            h0[i4] = h0[i4].wrapping_add(1);
+            h1[i5] = h1[i5].wrapping_add(1);
+            h2[i6] = h2[i6].wrapping_add(1);
+            h3[i7] = h3[i7].wrapping_add(1);
         }
+        for &value in remainder {
+            let idx = value as usize;
+            h0[idx] = h0[idx].wrapping_add(1);
+        }
+    }
+    let mut histogram = [0u64; 256];
+    for i in 0..256 {
+        histogram[i] = u64::from(h0[i]) + u64::from(h1[i]) + u64::from(h2[i]) + u64::from(h3[i]);
     }
     let total = histogram.iter().sum::<u64>().max(1);
     let mean = histogram
@@ -1593,19 +1648,24 @@ fn luminance_evidence_region(
         0
     };
     let mut strong_edges = 0usize;
-    let mut edge_comparisons = 0usize;
-    for y in top..bottom {
-        for x in left..right {
-            let value = image.get(x, y);
-            if x > left {
-                strong_edges +=
-                    usize::from(value.abs_diff(image.get(x - 1, y)) >= BLANK_EDGE_DIFFERENCE);
-                edge_comparisons += 1;
+    let region_width = right.saturating_sub(left);
+    let region_height = bottom.saturating_sub(top);
+    let edge_comparisons = if region_width == 0 || region_height == 0 {
+        0
+    } else {
+        region_height
+            .saturating_mul(region_width.saturating_sub(1))
+            .saturating_add(region_height.saturating_sub(1).saturating_mul(region_width))
+    };
+    if region_width > 0 && region_height > 0 {
+        for y in top..bottom {
+            let row = &image.row(y)[left..right];
+            if region_width > 1 {
+                strong_edges += count_strong_diffs(&row[1..], &row[..region_width - 1]);
             }
             if y > top {
-                strong_edges +=
-                    usize::from(value.abs_diff(image.get(x, y - 1)) >= BLANK_EDGE_DIFFERENCE);
-                edge_comparisons += 1;
+                let prev = &image.row(y - 1)[left..right];
+                strong_edges += count_strong_diffs(row, prev);
             }
         }
     }

@@ -10,19 +10,35 @@ fn histogram_strip(strip: &[u8], width: usize, stride: usize) -> [u64; 256] {
     let mut h3 = [0u64; 256];
     for row_with_pad in strip.chunks_exact(stride) {
         let row = &row_with_pad[..width];
-        let mut chunks = row.chunks_exact(4);
+        let mut chunks = row.chunks_exact(8);
         for chunk in &mut chunks {
-            h0[usize::from(chunk[0])] += 1;
-            h1[usize::from(chunk[1])] += 1;
-            h2[usize::from(chunk[2])] += 1;
-            h3[usize::from(chunk[3])] += 1;
+            let i0 = usize::from(chunk[0]);
+            let i1 = usize::from(chunk[1]);
+            let i2 = usize::from(chunk[2]);
+            let i3 = usize::from(chunk[3]);
+            h0[i0] = h0[i0].wrapping_add(1);
+            h1[i1] = h1[i1].wrapping_add(1);
+            h2[i2] = h2[i2].wrapping_add(1);
+            h3[i3] = h3[i3].wrapping_add(1);
+            let i4 = usize::from(chunk[4]);
+            let i5 = usize::from(chunk[5]);
+            let i6 = usize::from(chunk[6]);
+            let i7 = usize::from(chunk[7]);
+            h0[i4] = h0[i4].wrapping_add(1);
+            h1[i5] = h1[i5].wrapping_add(1);
+            h2[i6] = h2[i6].wrapping_add(1);
+            h3[i7] = h3[i7].wrapping_add(1);
         }
         for &value in chunks.remainder() {
-            h0[usize::from(value)] += 1;
+            let idx = usize::from(value);
+            h0[idx] = h0[idx].wrapping_add(1);
         }
     }
     for i in 0..256 {
-        h0[i] += h1[i] + h2[i] + h3[i];
+        h0[i] = h0[i]
+            .wrapping_add(h1[i])
+            .wrapping_add(h2[i])
+            .wrapping_add(h3[i]);
     }
     h0
 }

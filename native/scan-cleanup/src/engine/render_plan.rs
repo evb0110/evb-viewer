@@ -150,6 +150,30 @@ impl ComposedRenderPlan {
         })
     }
 
+    /// Raw affine coefficients matching [`Self::output_to_source`] bit-for-bit
+    /// when no cylindrical dewarp is active, so row-hoisted mask rasterization
+    /// avoids redundant per-pixel option checks and repeated transforms.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn affine_output_to_source_parts(
+        &self,
+    ) -> Option<(Affine, Rect, Rect, Option<(f64, f64, f64, f64)>)> {
+        self.dewarp.is_none().then(|| {
+            (
+                self.deskew_inverse,
+                self.output_rect,
+                self.region,
+                self.lattice.map(|lattice| {
+                    (
+                        lattice.window_x,
+                        lattice.window_y,
+                        lattice.scale_x,
+                        lattice.scale_y,
+                    )
+                }),
+            )
+        })
+    }
+
     /// The source array position under an output pixel. The unenlarged plan
     /// keeps its established corner convention; an enlarged lattice maps the
     /// pixel centre, so a coarse mask lands where the enlarged gray samples it.

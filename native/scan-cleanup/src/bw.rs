@@ -7,7 +7,6 @@ use crate::{
 };
 use scan_primitives::parallel::{self, prelude::*};
 use scan_primitives::{
-    distance::squared_euclidean_distance,
     morphology::{dilate, dilate_gray, erode_gray},
     threshold::{
         otsu_from_histogram, otsu_threshold, threshold_global, threshold_global_biased,
@@ -201,22 +200,39 @@ enum StrokeBudgetAdditionStage {
     Rescue,
 }
 
+struct StrokeBudgetAnalysis {
+    budget: Option<LineStrokeBudget>,
+    offenders: Vec<InitialStrokeBudgetOffender>,
+    map: ComponentMap,
+    runs: scan_primitives::ComponentRuns,
+    sums_x: Vec<u64>,
+    sums_y: Vec<u64>,
+    ridge_widths: Vec<f64>,
+}
+
 impl LineStrokeBudget {
     fn from_binary(
         source: &BinaryImage,
         dpi: f64,
     ) -> Option<(Self, Vec<InitialStrokeBudgetOffender>, ComponentMap)> {
+        let analysis = Self::analyze_binary(source, dpi)?;
+        Some((analysis.budget?, analysis.offenders, analysis.map))
+    }
+
+    fn analyze_binary(source: &BinaryImage, dpi: f64) -> Option<StrokeBudgetAnalysis> {
         if source.width() == 0 || source.height() == 0 {
             return None;
         }
         let map = ComponentMap::from_binary(source);
+        let runs = map.runs_by_component();
         let eligibility = stroke_budget_eligibility(dpi);
         let (sums_x, sums_y) = map.coordinate_sums_by_component();
+        let mut ridge_widths = vec![f64::NAN; map.components().len() + 1];
         let mut measured = map
             .components()
             .par_iter()
             .map_init(
-                || (Vec::<u32>::new(), Vec::<f64>::new()),
+                || (Vec::<u32>::new(), Vec::<u32>::new()),
                 |(distances, ridge), component| {
                     let width = component.right - component.left + 1;
                     let height = component.bottom - component.top + 1;
@@ -227,8 +243,11 @@ impl LineStrokeBudget {
                     {
                         return None;
                     }
-                    let ridge_width_px = component_ridge_width_with_scratch(
-                        source, &map, component, distances, ridge,
+                    let ridge_width_px = component_ridge_width_from_runs(
+                        runs.runs_for(component.label),
+                        component,
+                        distances,
+                        ridge,
                     );
                     if ridge_width_px <= 0.0 {
                         return None;
@@ -248,14 +267,35 @@ impl LineStrokeBudget {
             )
             .flatten()
             .collect::<Vec<_>>();
+        for &(label, _, ref component) in &measured {
+            ridge_widths[label as usize] = component.ridge_width_px;
+        }
         if measured.len() < STROKE_BUDGET_MINIMUM_LINE_COMPONENTS {
-            return None;
+            return Some(StrokeBudgetAnalysis {
+                budget: None,
+                offenders: Vec::new(),
+                map,
+                runs,
+                sums_x,
+                sums_y,
+                ridge_widths,
+            });
         }
         let mut heights = measured
             .iter()
             .map(|(_, height, _)| *height as f64)
             .collect::<Vec<_>>();
-        let median_height = median_f64(&mut heights)?;
+        let Some(median_height) = median_f64(&mut heights) else {
+            return Some(StrokeBudgetAnalysis {
+                budget: None,
+                offenders: Vec::new(),
+                map,
+                runs,
+                sums_x,
+                sums_y,
+                ridge_widths,
+            });
+        };
         let maximum_center_gap =
             (STROKE_BUDGET_LINE_CLUSTER_GAP_HEIGHT_FRACTION * median_height).max(2.0);
         measured.sort_by(|left, right| {
@@ -329,16 +369,21 @@ impl LineStrokeBudget {
             }
             lines.push(line);
         }
-        (!lines.is_empty()).then_some((
-            Self {
-                dpi,
-                minimum_component_area: eligibility.minimum_area,
-                maximum_center_gap,
-                lines,
-            },
+        let budget = (!lines.is_empty()).then_some(Self {
+            dpi,
+            minimum_component_area: eligibility.minimum_area,
+            maximum_center_gap,
+            lines,
+        });
+        Some(StrokeBudgetAnalysis {
+            budget,
             offenders,
             map,
-        ))
+            runs,
+            sums_x,
+            sums_y,
+            ridge_widths,
+        })
     }
 
     fn local_budget_at(&self, center_x: f64, center_y: f64) -> Option<LocalStrokeBudget> {
@@ -456,12 +501,132 @@ fn component_ridge_width(source: &BinaryImage, map: &ComponentMap, label: u32) -
     component_ridge_width_with_scratch(source, map, component, &mut distances, &mut ridge)
 }
 
+fn component_ridge_width_from_runs(
+    component_runs: &[(u32, u32, u32)],
+    component: &scan_primitives::Component,
+    distances: &mut Vec<u32>,
+    ridge: &mut Vec<u32>,
+) -> f64 {
+    if component_runs.is_empty() {
+        return 0.0;
+    }
+    let width = component.right - component.left + 1;
+    let height = component.bottom - component.top + 1;
+    let padded_width = width + RIDGE_PADDING * 2;
+    let padded_height = height + RIDGE_PADDING * 2;
+    let len = padded_width * padded_height;
+    // `distances` is kept all-zero across calls by clearing only the written
+    // runs below, avoiding a full bounding-box `memset` on sparse glyphs.
+    if distances.len() < len {
+        distances.resize(len, 0);
+    }
+    let grid = &mut distances[..len];
+    let left = component.left;
+    let top = component.top;
+
+    // Forward chamfer pass directly over sorted runs: every read is strictly
+    // prior in raster order (either already computed or 0 for background).
+    for &(ry, rx0, rx1) in component_runs {
+        let y = ry as usize - top + RIDGE_PADDING;
+        let x0 = rx0 as usize - left + RIDGE_PADDING;
+        let x1 = rx1 as usize - left + RIDGE_PADDING;
+        let (head, cur_tail) = grid.split_at_mut(y * padded_width);
+        let cur = &mut cur_tail[..padded_width];
+        let row_m1 = &head[(y - 1) * padded_width..y * padded_width];
+        let row_m2 = &head[(y - 2) * padded_width..(y - 1) * padded_width];
+        for x in x0..x1 {
+            let d = cur[x - 1]
+                .min(row_m1[x])
+                .saturating_add(DISTANCE_L2_5_CARDINAL)
+                .min(
+                    row_m1[x - 1]
+                        .min(row_m1[x + 1])
+                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
+                )
+                .min(
+                    row_m1[x - 2]
+                        .min(row_m2[x - 1])
+                        .min(row_m2[x + 1])
+                        .min(row_m1[x + 2])
+                        .saturating_add(DISTANCE_L2_5_KNIGHT),
+                );
+            cur[x] = d;
+        }
+    }
+
+    // Backward chamfer pass in exact reverse raster order over the runs.
+    for &(ry, rx0, rx1) in component_runs.iter().rev() {
+        let y = ry as usize - top + RIDGE_PADDING;
+        let x0 = rx0 as usize - left + RIDGE_PADDING;
+        let x1 = rx1 as usize - left + RIDGE_PADDING;
+        let (cur_head, tail) = grid.split_at_mut((y + 1) * padded_width);
+        let cur = &mut cur_head[y * padded_width..(y + 1) * padded_width];
+        let row_p1 = &tail[..padded_width];
+        let row_p2 = &tail[padded_width..2 * padded_width];
+        for x in (x0..x1).rev() {
+            let existing = cur[x];
+            let d = cur[x + 1]
+                .min(row_p1[x])
+                .saturating_add(DISTANCE_L2_5_CARDINAL)
+                .min(
+                    row_p1[x - 1]
+                        .min(row_p1[x + 1])
+                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
+                )
+                .min(
+                    row_p1[x - 2]
+                        .min(row_p2[x - 1])
+                        .min(row_p2[x + 1])
+                        .min(row_p1[x + 2])
+                        .saturating_add(DISTANCE_L2_5_KNIGHT),
+                );
+            cur[x] = existing.min(d);
+        }
+    }
+
+    // Extract 3x3 ridge maxima directly over the runs.
+    ridge.clear();
+    for &(ry, rx0, rx1) in component_runs {
+        let y = ry as usize - top + RIDGE_PADDING;
+        let x0 = rx0 as usize - left + RIDGE_PADDING;
+        let x1 = rx1 as usize - left + RIDGE_PADDING;
+        let prev = &grid[(y - 1) * padded_width..y * padded_width];
+        let curr = &grid[y * padded_width..(y + 1) * padded_width];
+        let next = &grid[(y + 1) * padded_width..(y + 2) * padded_width];
+        for x in x0..x1 {
+            let value = curr[x];
+            if value >= curr[x - 1]
+                && value >= curr[x + 1]
+                && value >= prev[x - 1]
+                && value >= prev[x]
+                && value >= prev[x + 1]
+                && value >= next[x - 1]
+                && value >= next[x]
+                && value >= next[x + 1]
+            {
+                ridge.push(value);
+            }
+        }
+    }
+
+    // Restore scratch buffer to all-zero for the next component.
+    for &(ry, rx0, rx1) in component_runs {
+        let y = ry as usize - top + RIDGE_PADDING;
+        let x0 = rx0 as usize - left + RIDGE_PADDING;
+        let x1 = rx1 as usize - left + RIDGE_PADDING;
+        let row_offset = y * padded_width;
+        grid[row_offset + x0..row_offset + x1].fill(0);
+    }
+
+    median_ridge_width_u32(ridge)
+}
+
 fn component_ridge_width_with_scratch(
     source: &BinaryImage,
     map: &ComponentMap,
     component: &scan_primitives::Component,
     distances: &mut Vec<u32>,
-    ridge: &mut Vec<f64>,
+    ridge: &mut Vec<u32>,
 ) -> f64 {
     let width = component.right - component.left + 1;
     let height = component.bottom - component.top + 1;
@@ -485,6 +650,15 @@ fn component_ridge_width_with_scratch(
     if !has_black {
         return 0.0;
     }
+    finish_component_ridge_width(distances, padded_width, padded_height, ridge)
+}
+
+fn finish_component_ridge_width(
+    distances: &mut [u32],
+    padded_width: usize,
+    padded_height: usize,
+    ridge: &mut Vec<u32>,
+) -> f64 {
     relax_chamfer_distances(
         distances,
         padded_width,
@@ -492,15 +666,46 @@ fn component_ridge_width_with_scratch(
         RIDGE_PADDING..padded_height - RIDGE_PADDING,
     );
     ridge.clear();
+    let col_start = RIDGE_PADDING;
+    let col_end = padded_width - RIDGE_PADDING;
     for y in RIDGE_PADDING..padded_height - RIDGE_PADDING {
-        for x in RIDGE_PADDING..padded_width - RIDGE_PADDING {
-            let value = ridge_value(distances, padded_width, x, y);
-            if value != 0 {
-                ridge.push(ridge_width_px(value));
+        let prev = &distances[(y - 1) * padded_width..y * padded_width];
+        let curr = &distances[y * padded_width..(y + 1) * padded_width];
+        let next = &distances[(y + 1) * padded_width..(y + 2) * padded_width];
+        for x in col_start..col_end {
+            let value = curr[x];
+            if value == 0 {
+                continue;
+            }
+            if value >= curr[x - 1]
+                && value >= curr[x + 1]
+                && value >= prev[x - 1]
+                && value >= prev[x]
+                && value >= prev[x + 1]
+                && value >= next[x - 1]
+                && value >= next[x]
+                && value >= next[x + 1]
+            {
+                ridge.push(value);
             }
         }
     }
-    median_f64(ridge).unwrap_or_default()
+    median_ridge_width_u32(ridge)
+}
+
+fn median_ridge_width_u32(values: &mut [u32]) -> f64 {
+    let len = values.len();
+    if len == 0 {
+        return 0.0;
+    }
+    let mid = len / 2;
+    let (_, &mut upper, _) = values.select_nth_unstable(mid);
+    if len.is_multiple_of(2) {
+        let lower = values[..mid].iter().copied().max().unwrap_or(upper);
+        (ridge_width_px(lower) + ridge_width_px(upper)) * 0.5
+    } else {
+        ridge_width_px(upper)
+    }
 }
 
 const RIDGE_PADDING: usize = 2;
@@ -537,40 +742,88 @@ fn relax_chamfer_distances(
     columns: std::ops::Range<usize>,
     rows: std::ops::Range<usize>,
 ) {
+    let col_start = columns.start;
+    let col_end = columns.end;
+    if col_start >= col_end || rows.start >= rows.end {
+        return;
+    }
     for y in rows.clone() {
-        for x in columns.clone() {
-            let index = y * width + x;
-            if distances[index] != DISTANCE_L2_5_INFINITY {
+        let (head, cur_tail) = distances.split_at_mut(y * width);
+        let cur = &mut cur_tail[..width];
+        let row_m1 = &head[(y - 1) * width..y * width];
+        let row_m2 = &head[(y - 2) * width..(y - 1) * width];
+        for x in col_start..col_end {
+            if cur[x] != DISTANCE_L2_5_INFINITY {
                 continue;
             }
-            distances[index] = distance_l2_5_forward(distances, width, x, y);
+            let d = cur[x - 1]
+                .min(row_m1[x])
+                .saturating_add(DISTANCE_L2_5_CARDINAL)
+                .min(
+                    row_m1[x - 1]
+                        .min(row_m1[x + 1])
+                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
+                )
+                .min(
+                    row_m1[x - 2]
+                        .min(row_m2[x - 1])
+                        .min(row_m2[x + 1])
+                        .min(row_m1[x + 2])
+                        .saturating_add(DISTANCE_L2_5_KNIGHT),
+                );
+            cur[x] = d;
         }
     }
     for y in rows.rev() {
-        for x in columns.clone().rev() {
-            let index = y * width + x;
-            if distances[index] == 0 {
+        let (cur_head, tail) = distances.split_at_mut((y + 1) * width);
+        let cur = &mut cur_head[y * width..(y + 1) * width];
+        let row_p1 = &tail[..width];
+        let row_p2 = &tail[width..2 * width];
+        for x in (col_start..col_end).rev() {
+            let existing = cur[x];
+            if existing == 0 {
                 continue;
             }
-            distances[index] = distances[index].min(distance_l2_5_backward(distances, width, x, y));
+            let d = cur[x + 1]
+                .min(row_p1[x])
+                .saturating_add(DISTANCE_L2_5_CARDINAL)
+                .min(
+                    row_p1[x - 1]
+                        .min(row_p1[x + 1])
+                        .saturating_add(DISTANCE_L2_5_DIAGONAL),
+                )
+                .min(
+                    row_p1[x - 2]
+                        .min(row_p2[x - 1])
+                        .min(row_p2[x + 1])
+                        .min(row_p1[x + 2])
+                        .saturating_add(DISTANCE_L2_5_KNIGHT),
+                );
+            cur[x] = existing.min(d);
         }
     }
 }
 
 /// The distance at a padded pixel when it is a ridge maximum of its 3x3
 /// neighbourhood, otherwise zero.
+#[inline]
 fn ridge_value(distances: &[u32], width: usize, x: usize, y: usize) -> u32 {
-    let value = distances[y * width + x];
+    let row_m1 = &distances[(y - 1) * width..y * width];
+    let row = &distances[y * width..(y + 1) * width];
+    let value = row[x];
     if value == 0 {
         return 0;
     }
-    let mut local_maximum = 0u32;
-    for neighbor_y in y - 1..=y + 1 {
-        for neighbor_x in x - 1..=x + 1 {
-            local_maximum = local_maximum.max(distances[neighbor_y * width + neighbor_x]);
-        }
-    }
-    if value == local_maximum {
+    let row_p1 = &distances[(y + 1) * width..(y + 2) * width];
+    if value >= row[x - 1]
+        && value >= row[x + 1]
+        && value >= row_m1[x - 1]
+        && value >= row_m1[x]
+        && value >= row_m1[x + 1]
+        && value >= row_p1[x - 1]
+        && value >= row_p1[x]
+        && value >= row_p1[x + 1]
+    {
         value
     } else {
         0
@@ -717,38 +970,6 @@ impl RidgeField {
     }
 }
 
-fn distance_l2_5_forward(distances: &[u32], width: usize, x: usize, y: usize) -> u32 {
-    [
-        distances[y * width + x - 1].saturating_add(DISTANCE_L2_5_CARDINAL),
-        distances[(y - 1) * width + x].saturating_add(DISTANCE_L2_5_CARDINAL),
-        distances[(y - 1) * width + x - 1].saturating_add(DISTANCE_L2_5_DIAGONAL),
-        distances[(y - 1) * width + x + 1].saturating_add(DISTANCE_L2_5_DIAGONAL),
-        distances[(y - 1) * width + x - 2].saturating_add(DISTANCE_L2_5_KNIGHT),
-        distances[(y - 2) * width + x - 1].saturating_add(DISTANCE_L2_5_KNIGHT),
-        distances[(y - 2) * width + x + 1].saturating_add(DISTANCE_L2_5_KNIGHT),
-        distances[(y - 1) * width + x + 2].saturating_add(DISTANCE_L2_5_KNIGHT),
-    ]
-    .into_iter()
-    .min()
-    .unwrap_or(DISTANCE_L2_5_INFINITY)
-}
-
-fn distance_l2_5_backward(distances: &[u32], width: usize, x: usize, y: usize) -> u32 {
-    [
-        distances[y * width + x + 1].saturating_add(DISTANCE_L2_5_CARDINAL),
-        distances[(y + 1) * width + x].saturating_add(DISTANCE_L2_5_CARDINAL),
-        distances[(y + 1) * width + x - 1].saturating_add(DISTANCE_L2_5_DIAGONAL),
-        distances[(y + 1) * width + x + 1].saturating_add(DISTANCE_L2_5_DIAGONAL),
-        distances[(y + 1) * width + x - 2].saturating_add(DISTANCE_L2_5_KNIGHT),
-        distances[(y + 2) * width + x - 1].saturating_add(DISTANCE_L2_5_KNIGHT),
-        distances[(y + 2) * width + x + 1].saturating_add(DISTANCE_L2_5_KNIGHT),
-        distances[(y + 1) * width + x + 2].saturating_add(DISTANCE_L2_5_KNIGHT),
-    ]
-    .into_iter()
-    .min()
-    .unwrap_or(DISTANCE_L2_5_INFINITY)
-}
-
 fn establish_line_stroke_budget(
     source: &BinaryImage,
     dpi: f64,
@@ -757,7 +978,7 @@ fn establish_line_stroke_budget(
     Option<LineStrokeBudget>,
     LineStrokeBudgetInterventions,
 ) {
-    let Some((budget, offenders, initial_map)) = LineStrokeBudget::from_binary(source, dpi) else {
+    let Some(analysis) = LineStrokeBudget::analyze_binary(source, dpi) else {
         let interventions = LineStrokeBudgetInterventions {
             raster_width: source.width(),
             raster_height: source.height(),
@@ -765,7 +986,21 @@ fn establish_line_stroke_budget(
         };
         return (source.clone(), None, interventions);
     };
-    establish_line_stroke_budget_from_parts(source, budget, &offenders, &initial_map)
+    let Some(budget) = analysis.budget else {
+        let interventions = LineStrokeBudgetInterventions {
+            raster_width: source.width(),
+            raster_height: source.height(),
+            ..LineStrokeBudgetInterventions::default()
+        };
+        return (source.clone(), None, interventions);
+    };
+    establish_line_stroke_budget_from_parts(
+        source,
+        budget,
+        &analysis.offenders,
+        &analysis.map,
+        &analysis.runs,
+    )
 }
 
 fn establish_line_stroke_budget_from_parts(
@@ -773,6 +1008,7 @@ fn establish_line_stroke_budget_from_parts(
     budget: LineStrokeBudget,
     offenders: &[InitialStrokeBudgetOffender],
     initial_map: &ComponentMap,
+    runs: &scan_primitives::ComponentRuns,
 ) -> (
     BinaryImage,
     Option<LineStrokeBudget>,
@@ -790,12 +1026,13 @@ fn establish_line_stroke_budget_from_parts(
             let component = initial_map.components().get(offender.label as usize - 1)?;
             let width = component.right - component.left + 1;
             let height = component.bottom - component.top + 1;
-            let isolated = binary_image_from_fn(width, height, |x, y| {
-                let source_x = component.left + x;
-                let source_y = component.top + y;
-                source.get(source_x, source_y)
-                    && initial_map.label_at(source_x, source_y) == offender.label
-            });
+            let mut isolated = BinaryImage::new(width, height);
+            for &(ry, rx0, rx1) in runs.runs_for(offender.label) {
+                let y = ry as usize - component.top;
+                for x in rx0 as usize..rx1 as usize {
+                    isolated.set(x - component.left, y, true);
+                }
+            }
             let result = normalize_offender_component(
                 &isolated,
                 offender.before_width_px,
@@ -819,16 +1056,11 @@ fn establish_line_stroke_budget_from_parts(
         if current_width > offender.maximum_width_px {
             interventions.source_components_unreachable += 1;
         }
-        let width = component.right - component.left + 1;
-        let height = component.bottom - component.top + 1;
-        for y in 0..height {
-            for x in 0..width {
-                let source_x = component.left + x;
-                let source_y = component.top + y;
-                if source.get(source_x, source_y)
-                    && initial_map.label_at(source_x, source_y) == offender.label
-                    && !isolated.get(x, y)
-                {
+        for &(ry, rx0, rx1) in runs.runs_for(offender.label) {
+            let source_y = ry as usize;
+            let local_y = source_y - component.top;
+            for source_x in rx0 as usize..rx1 as usize {
+                if !isolated.get(source_x - component.left, local_y) {
                     normalized.set(source_x, source_y, false);
                 }
             }
@@ -856,6 +1088,9 @@ fn inactive_line_stroke_budget_interventions(
 struct FaintRescueCache {
     local_paper: Option<GrayImage>,
     raw_text_row_profile: Option<Vec<usize>>,
+    candidates_empty: Option<bool>,
+    components: Option<(ComponentMap, scan_primitives::ComponentRuns)>,
+    row_signal: Option<Option<BinaryImage>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -915,6 +1150,7 @@ fn finish_thresholded_with_line_budget(
         options.dpi,
         spread_fallback,
         None,
+        false,
         &mut preview_interventions,
         Some(gradient_slot),
         Some(paper_slot),
@@ -953,6 +1189,7 @@ fn finish_thresholded_with_line_budget(
         options.dpi,
         spread_fallback,
         budget.as_ref(),
+        false,
         &mut interventions,
         Some(gradient_slot),
         Some(paper_slot),
@@ -961,22 +1198,23 @@ fn finish_thresholded_with_line_budget(
     drop(postprocessed);
     drop(rescue_cache);
     let mut output = without_exclusion(rescued, output_exclusion);
-    if let Some((final_budget, offenders, initial_map)) =
-        LineStrokeBudget::from_binary(&output, options.dpi)
-    {
-        if !offenders.is_empty() {
-            let (normalized, _, final_interventions) = establish_line_stroke_budget_from_parts(
-                &output,
-                final_budget,
-                &offenders,
-                &initial_map,
-            );
-            interventions.source_components_normalized +=
-                final_interventions.source_components_normalized;
-            interventions.source_pixels_removed += final_interventions.source_pixels_removed;
-            interventions.source_components_unreachable +=
-                final_interventions.source_components_unreachable;
-            output = normalized;
+    if let Some(final_analysis) = LineStrokeBudget::analyze_binary(&output, options.dpi) {
+        if let Some(final_budget) = final_analysis.budget {
+            if !final_analysis.offenders.is_empty() {
+                let (normalized, _, final_interventions) = establish_line_stroke_budget_from_parts(
+                    &output,
+                    final_budget,
+                    &final_analysis.offenders,
+                    &final_analysis.map,
+                    &final_analysis.runs,
+                );
+                interventions.source_components_normalized +=
+                    final_interventions.source_components_normalized;
+                interventions.source_pixels_removed += final_interventions.source_pixels_removed;
+                interventions.source_components_unreachable +=
+                    final_interventions.source_components_unreachable;
+                output = normalized;
+            }
         }
     }
     (output, fallback, interventions)
@@ -1139,166 +1377,184 @@ fn cap_added_ink_to_stroke_budget(
     assert!(source_supported_additions.is_none_or(|mask| {
         mask.width() == candidate.width() && mask.height() == candidate.height()
     }));
-    let adds_ink = (0..candidate.height())
-        .any(|y| (0..candidate.width()).any(|x| candidate.get(x, y) && !base.get(x, y)));
+    let adds_ink = candidate
+        .words()
+        .iter()
+        .zip(base.words())
+        .any(|(&c, &b)| (c & !b) != 0);
     if !adds_ink {
         return candidate;
     }
-    let (stage_budget, map) = match LineStrokeBudget::from_binary(&candidate, budget.dpi) {
-        Some((stage_budget, _, map)) => (Some(stage_budget), map),
-        None => (None, ComponentMap::from_binary(&candidate)),
+    let Some(analysis) = LineStrokeBudget::analyze_binary(&candidate, budget.dpi) else {
+        return candidate;
     };
-    let comparison_budget = stage_budget.as_ref().unwrap_or(budget);
+    let map = analysis.map;
+    let runs = analysis.runs;
+    let sums_x = analysis.sums_x;
+    let sums_y = analysis.sums_y;
+    let ridge_widths = analysis.ridge_widths;
+    let comparison_budget = analysis.budget.as_ref().unwrap_or(budget);
     let mut capped_components = 0usize;
     let mut capped_pixels = 0usize;
     let component_caps = map
         .components()
         .par_iter()
-        .filter_map(|component| {
-            let width = component.right - component.left + 1;
-            let height = component.bottom - component.top + 1;
-            let mut has_added = false;
-            let mut has_base = false;
-            'scan: for y in component.top..=component.bottom {
-                for x in component.left..=component.right {
-                    if !candidate.get(x, y) || map.label_at(x, y) != component.label {
-                        continue;
-                    }
-                    if base.get(x, y) {
-                        has_base = true;
-                    } else {
-                        has_added = true;
-                    }
-                    if has_added && has_base {
-                        break 'scan;
-                    }
-                }
-            }
-            if !has_added || !has_base {
-                return None;
-            }
-            let mut sum_x = 0u64;
-            let mut sum_y = 0u64;
-            let mut added = 0usize;
-            let mut isolated_candidate = BinaryImage::new(width, height);
-            let mut base_overlap = BinaryImage::new(width, height);
-            let mut protected_overlap = BinaryImage::new(width, height);
-            for y in component.top..=component.bottom {
-                for x in component.left..=component.right {
-                    if !candidate.get(x, y) || map.label_at(x, y) != component.label {
-                        continue;
-                    }
-                    isolated_candidate.set(x - component.left, y - component.top, true);
-                    sum_x += x as u64;
-                    sum_y += y as u64;
-                    if base.get(x, y) {
-                        base_overlap.set(x - component.left, y - component.top, true);
-                    } else {
-                        added += 1;
-                        if source_supported_additions.is_some_and(|mask| mask.get(x, y)) {
-                            protected_overlap.set(x - component.left, y - component.top, true);
-                        }
-                    }
-                }
-            }
-            let center_x = sum_x as f64 / component.area as f64;
-            let center_y = sum_y as f64 / component.area as f64;
-            let local_budget = comparison_budget.local_budget_at(center_x, center_y)?;
-            let candidate_width = component_ridge_width(&candidate, &map, component.label);
-            // The cap is an offender guard, not a normalizer. A line/component
-            // already within the oracle's >1.6x tolerance is bit-for-bit untouched.
-            if candidate_width <= local_budget.maximum_width_px {
-                return None;
-            }
-            let base_map = ComponentMap::from_binary(&base_overlap);
-            let base_width = base_map
-                .components()
-                .iter()
-                .map(|base_component| {
-                    component_ridge_width(&base_overlap, &base_map, base_component.label)
-                })
-                .fold(0.0f64, f64::max);
-            // A merge can evade the ridge cap when two already complete glyphs have
-            // the same maximum ridge as the merged silhouette. Above tolerance,
-            // reject that bridge rather than directionally shaving both glyphs.
-            let rescue_crosses_full_weight = stage == StrokeBudgetAdditionStage::Rescue
-                && base_map.components().len() > 1
-                && base_width >= local_budget.median_width_px
-                && candidate_width >= base_width;
-            let protect_source_support = stage == StrokeBudgetAdditionStage::Rescue
-                && base_width < local_budget.median_width_px;
-            let mut capped = isolated_candidate.clone();
-            let mut removed = 0usize;
-            if base_width >= local_budget.maximum_width_px || rescue_crosses_full_weight {
-                for y in 0..height {
-                    for x in 0..width {
-                        if capped.get(x, y)
-                            && !base_overlap.get(x, y)
-                            && !(protect_source_support && protected_overlap.get(x, y))
-                        {
-                            capped.set(x, y, false);
-                            removed += 1;
-                        }
-                    }
-                }
-            } else {
-                let (trimmed, reached_budget) = trim_added_ink_to_budget(
-                    &mut capped,
-                    &base_overlap,
-                    protect_source_support.then_some(&protected_overlap),
-                    local_budget.maximum_width_px,
-                );
-                removed = trimmed;
-                // When ordinary additions cannot be brought within tolerance by
-                // simple-point trimming, fall back to the base delta. The fragment
-                // floor below rejects that fallback if it would detach debris.
-                // Source-supported faint rescue is different: keep every protected
-                // pixel and publish only safe pale-shell trimming.
-                if !reached_budget && !protect_source_support {
-                    if base_width < local_budget.maximum_width_px {
-                        capped = base_overlap.clone();
-                        removed = added;
-                    } else {
-                        return None;
-                    }
-                }
-            }
-            if removed == 0 {
-                return None;
-            }
-            let before_sub_floor = component_count_below_area(
-                &isolated_candidate,
-                comparison_budget.minimum_component_area,
-            );
-            if component_count_below_area(&capped, comparison_budget.minimum_component_area)
-                > before_sub_floor
-            {
-                if !rescue_crosses_full_weight || base_width >= local_budget.maximum_width_px {
-                    return None;
-                }
-                capped = isolated_candidate.clone();
-                let (trimmed, reached_budget) = trim_added_ink_to_budget(
-                    &mut capped,
-                    &base_overlap,
-                    None,
-                    local_budget.maximum_width_px,
-                );
-                if !reached_budget
-                    || component_count_below_area(&capped, comparison_budget.minimum_component_area)
-                        > before_sub_floor
+        .map_init(
+            || (Vec::<u32>::new(), Vec::<u32>::new()),
+            |(distances, ridge), component| {
+                let label_idx = component.label as usize;
+                let center_x = sums_x[label_idx] as f64 / component.area as f64;
+                let center_y = sums_y[label_idx] as f64 / component.area as f64;
+                let local_budget = comparison_budget.local_budget_at(center_x, center_y)?;
+                let precomputed_width = ridge_widths[label_idx];
+                if !precomputed_width.is_nan() && precomputed_width <= local_budget.maximum_width_px
                 {
                     return None;
                 }
-                removed = trimmed;
-            }
-            Some((
-                component,
-                isolated_candidate,
-                capped,
-                removed,
-                rescue_crosses_full_weight,
-            ))
-        })
+                let comp_runs = runs.runs_for(component.label);
+                let mut has_added = false;
+                let mut has_base = false;
+                'scan: for &(ry, rx0, rx1) in comp_runs {
+                    let y = ry as usize;
+                    for x in rx0 as usize..rx1 as usize {
+                        if base.get(x, y) {
+                            has_base = true;
+                        } else {
+                            has_added = true;
+                        }
+                        if has_added && has_base {
+                            break 'scan;
+                        }
+                    }
+                }
+                if !has_added || !has_base {
+                    return None;
+                }
+                let candidate_width = if !precomputed_width.is_nan() {
+                    precomputed_width
+                } else {
+                    component_ridge_width_from_runs(comp_runs, component, distances, ridge)
+                };
+                // The cap is an offender guard, not a normalizer. A line/component
+                // already within the oracle's >1.6x tolerance is bit-for-bit untouched.
+                if candidate_width <= local_budget.maximum_width_px {
+                    return None;
+                }
+                let width = component.right - component.left + 1;
+                let height = component.bottom - component.top + 1;
+                let mut added = 0usize;
+                let mut isolated_candidate = BinaryImage::new(width, height);
+                let mut base_overlap = BinaryImage::new(width, height);
+                let mut protected_overlap = BinaryImage::new(width, height);
+                for &(ry, rx0, rx1) in comp_runs {
+                    let y = ry as usize;
+                    let local_y = y - component.top;
+                    for x in rx0 as usize..rx1 as usize {
+                        let local_x = x - component.left;
+                        isolated_candidate.set(local_x, local_y, true);
+                        if base.get(x, y) {
+                            base_overlap.set(local_x, local_y, true);
+                        } else {
+                            added += 1;
+                            if source_supported_additions.is_some_and(|mask| mask.get(x, y)) {
+                                protected_overlap.set(local_x, local_y, true);
+                            }
+                        }
+                    }
+                }
+                let base_map = ComponentMap::from_binary(&base_overlap);
+                let base_width = base_map
+                    .components()
+                    .iter()
+                    .map(|base_component| {
+                        component_ridge_width(&base_overlap, &base_map, base_component.label)
+                    })
+                    .fold(0.0f64, f64::max);
+                // A merge can evade the ridge cap when two already complete glyphs have
+                // the same maximum ridge as the merged silhouette. Above tolerance,
+                // reject that bridge rather than directionally shaving both glyphs.
+                let rescue_crosses_full_weight = stage == StrokeBudgetAdditionStage::Rescue
+                    && base_map.components().len() > 1
+                    && base_width >= local_budget.median_width_px
+                    && candidate_width >= base_width;
+                let protect_source_support = stage == StrokeBudgetAdditionStage::Rescue
+                    && base_width < local_budget.median_width_px;
+                let mut capped = isolated_candidate.clone();
+                let mut removed = 0usize;
+                if base_width >= local_budget.maximum_width_px || rescue_crosses_full_weight {
+                    for y in 0..height {
+                        for x in 0..width {
+                            if capped.get(x, y)
+                                && !base_overlap.get(x, y)
+                                && !(protect_source_support && protected_overlap.get(x, y))
+                            {
+                                capped.set(x, y, false);
+                                removed += 1;
+                            }
+                        }
+                    }
+                } else {
+                    let (trimmed, reached_budget) = trim_added_ink_to_budget(
+                        &mut capped,
+                        &base_overlap,
+                        protect_source_support.then_some(&protected_overlap),
+                        local_budget.maximum_width_px,
+                    );
+                    removed = trimmed;
+                    // When ordinary additions cannot be brought within tolerance by
+                    // simple-point trimming, fall back to the base delta. The fragment
+                    // floor below rejects that fallback if it would detach debris.
+                    // Source-supported faint rescue is different: keep every protected
+                    // pixel and publish only safe pale-shell trimming.
+                    if !reached_budget && !protect_source_support {
+                        if base_width < local_budget.maximum_width_px {
+                            capped = base_overlap.clone();
+                            removed = added;
+                        } else {
+                            return None;
+                        }
+                    }
+                }
+                if removed == 0 {
+                    return None;
+                }
+                let before_sub_floor = component_count_below_area(
+                    &isolated_candidate,
+                    comparison_budget.minimum_component_area,
+                );
+                if component_count_below_area(&capped, comparison_budget.minimum_component_area)
+                    > before_sub_floor
+                {
+                    if !rescue_crosses_full_weight || base_width >= local_budget.maximum_width_px {
+                        return None;
+                    }
+                    capped = isolated_candidate.clone();
+                    let (trimmed, reached_budget) = trim_added_ink_to_budget(
+                        &mut capped,
+                        &base_overlap,
+                        None,
+                        local_budget.maximum_width_px,
+                    );
+                    if !reached_budget
+                        || component_count_below_area(
+                            &capped,
+                            comparison_budget.minimum_component_area,
+                        ) > before_sub_floor
+                    {
+                        return None;
+                    }
+                    removed = trimmed;
+                }
+                Some((
+                    component,
+                    isolated_candidate,
+                    capped,
+                    removed,
+                    rescue_crosses_full_weight,
+                ))
+            },
+        )
+        .flatten()
         .collect::<Vec<_>>();
     let mut output = candidate;
     for (component, isolated_candidate, capped, removed, rescue_crosses_full_weight) in
@@ -2077,30 +2333,16 @@ fn paper_ink_midpoint_threshold(
     image: &GrayImage,
     exclusion: Option<&BinaryImage>,
 ) -> GlobalThresholdDecision {
-    let mut histogram = [0usize; 256];
-    match exclusion {
-        None => {
-            for y in 0..image.height() {
-                for &value in image.row(y) {
-                    histogram[value as usize] += 1;
-                }
-            }
-        }
+    let histogram = match exclusion {
+        None => histogram_gray(image),
         Some(mask) => {
             assert_eq!(
                 (image.width(), image.height()),
                 (mask.width(), mask.height())
             );
-            for y in 0..image.height() {
-                let row = image.row(y);
-                for (x, &value) in row.iter().enumerate() {
-                    if !mask.get(x, y) {
-                        histogram[value as usize] += 1;
-                    }
-                }
-            }
+            histogram_gray_excluding(image, mask)
         }
-    }
+    };
     let total = histogram.iter().sum::<usize>();
     if total == 0 {
         return GlobalThresholdDecision {
@@ -2257,36 +2499,70 @@ fn threshold_local_midpoint(
     } else {
         0
     };
-    let max_local_paper = i16::from(page.paper).saturating_add(6).min(255);
-    let output = BinaryImage::from_fn_parallel(source.width(), source.height(), |x, y| {
-        if illuminated_paper.is_some_and(|(plane, floor)| i16::from(plane.get(x, y)) >= floor) {
-            return false;
-        }
-        let local_paper = i16::from(paper.get(x, y)).min(max_local_paper);
-        let src_val = i16::from(source.get(x, y));
-        // Shallow show-through and flat paper texture near a white margin must
-        // never turn black just because local_depth barely crossed minimum_depth.
-        if pixel_depth_floor > 0 && (local_paper - src_val) < (pixel_depth_floor - bias).max(12) {
-            return false;
-        }
-        let depth = |core: &GrayImage| f32::from(local_paper - i16::from(core.get(x, y)));
-        let local_depth = depth(&ink);
-        let threshold = if local_depth >= f32::from(minimum_depth) {
-            let cut = local_depth * LOCAL_CUT_DEPTH_FRACTION;
-            let own = depth(&own_ink);
-            let cut = if own >= f32::from(minimum_depth) {
-                cut.min(own * OWN_CUT_DEPTH_FRACTION)
+    let max_local_paper = i16::from(page.paper).saturating_add(6).min(255) as u8;
+    let min_pixel_drop = if pixel_depth_floor > 0 {
+        (pixel_depth_floor - bias).max(12)
+    } else {
+        i16::MIN
+    };
+    let mut local_cut_lut = [0.0f32; 256];
+    let mut own_cut_lut = [0.0f32; 256];
+    for d in 0..256 {
+        local_cut_lut[d] = f32::from(d as u8) * LOCAL_CUT_DEPTH_FRACTION;
+        own_cut_lut[d] = f32::from(d as u8) * OWN_CUT_DEPTH_FRACTION;
+    }
+    let page_threshold_clamped = (i16::from(page_threshold) + bias).clamp(0, 255);
+    let output = BinaryImage::from_row_words(source.width(), source.height(), |y, out_row| {
+        let src_row = source.row(y);
+        let paper_row = paper.row(y);
+        let ink_row = ink.row(y);
+        let own_row = own_ink.row(y);
+        let illum_row = illuminated_paper.map(|(plane, floor)| (plane.row(y), floor));
+        let width = src_row.len();
+        let eval = |x: usize| -> bool {
+            if let Some((irow, floor)) = illum_row {
+                if i16::from(irow[x]) >= floor {
+                    return false;
+                }
+            }
+            let local_paper = i16::from(paper_row[x].min(max_local_paper));
+            let src_val = i16::from(src_row[x]);
+            if pixel_depth_floor > 0 && (local_paper - src_val) < min_pixel_drop {
+                return false;
+            }
+            let local_depth_i = local_paper - i16::from(ink_row[x]);
+            let threshold_clamped = if local_depth_i >= minimum_depth {
+                let mut cut = local_cut_lut[local_depth_i as usize];
+                let own_i = local_paper - i16::from(own_row[x]);
+                if own_i >= minimum_depth {
+                    cut = cut.min(own_cut_lut[own_i as usize]);
+                }
+                (local_paper - cut.round() as i16 + bias).clamp(0, 255)
             } else {
-                cut
+                page_threshold_clamped
             };
-            local_paper - cut.round() as i16
-        } else {
-            i16::from(page_threshold)
+            src_val < threshold_clamped
         };
-        src_val < (threshold + bias).clamp(0, 255)
+        let full_words = width / 32;
+        for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+            let base = wi * 32;
+            let mut word = 0u32;
+            for bit in 0..32 {
+                word |= u32::from(eval(base + bit)) << (31 - bit);
+            }
+            *target = word;
+        }
+        let rem_base = full_words * 32;
+        if rem_base < width {
+            let mut word = 0u32;
+            for bit in 0..(width - rem_base) {
+                word |= u32::from(eval(rem_base + bit)) << (31 - bit);
+            }
+            out_row[full_words] = word;
+        }
     });
     match exclusion {
-        Some(mask) => output.subtract(mask),
+        Some(mask) => output.into_subtract(mask),
         None => output,
     }
 }
@@ -3014,13 +3290,116 @@ fn tile_paper_deviation(image: &GrayImage) -> f64 {
     paper_spread(&tile_paper_values(image, None))
 }
 
-pub(crate) fn paper_reference(image: &GrayImage) -> u8 {
-    let mut histogram = [0usize; 256];
-    for y in 0..image.height() {
-        for &value in image.row(y) {
-            histogram[value as usize] += 1;
+fn histogram_gray(image: &GrayImage) -> [usize; 256] {
+    let mut h0 = [0u32; 256];
+    let mut h1 = [0u32; 256];
+    let mut h2 = [0u32; 256];
+    let mut h3 = [0u32; 256];
+    if image.stride() == image.width() {
+        let data = &image.data()[..image.width() * image.height()];
+        let chunks = data.chunks_exact(8);
+        let remainder = chunks.remainder();
+        for chunk in chunks {
+            let i0 = chunk[0] as usize;
+            let i1 = chunk[1] as usize;
+            let i2 = chunk[2] as usize;
+            let i3 = chunk[3] as usize;
+            h0[i0] = h0[i0].wrapping_add(1);
+            h1[i1] = h1[i1].wrapping_add(1);
+            h2[i2] = h2[i2].wrapping_add(1);
+            h3[i3] = h3[i3].wrapping_add(1);
+            let i4 = chunk[4] as usize;
+            let i5 = chunk[5] as usize;
+            let i6 = chunk[6] as usize;
+            let i7 = chunk[7] as usize;
+            h0[i4] = h0[i4].wrapping_add(1);
+            h1[i5] = h1[i5].wrapping_add(1);
+            h2[i6] = h2[i6].wrapping_add(1);
+            h3[i7] = h3[i7].wrapping_add(1);
+        }
+        for &value in remainder {
+            let idx = value as usize;
+            h0[idx] = h0[idx].wrapping_add(1);
+        }
+    } else {
+        for y in 0..image.height() {
+            let chunks = image.row(y).chunks_exact(4);
+            let remainder = chunks.remainder();
+            for chunk in chunks {
+                h0[chunk[0] as usize] += 1;
+                h1[chunk[1] as usize] += 1;
+                h2[chunk[2] as usize] += 1;
+                h3[chunk[3] as usize] += 1;
+            }
+            for &value in remainder {
+                h0[value as usize] += 1;
+            }
         }
     }
+    let mut out = [0usize; 256];
+    for i in 0..256 {
+        out[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
+    }
+    out
+}
+
+fn histogram_gray_excluding(image: &GrayImage, mask: &BinaryImage) -> [usize; 256] {
+    let mut h0 = [0usize; 256];
+    let mut h1 = [0usize; 256];
+    let mut h2 = [0usize; 256];
+    let mut h3 = [0usize; 256];
+    let width = image.width();
+    let words_per_line = mask.words_per_line();
+    let mask_words = mask.words();
+    for y in 0..image.height() {
+        let row = image.row(y);
+        let word_row = &mask_words[y * words_per_line..(y + 1) * words_per_line];
+        for (word_idx, &word) in word_row.iter().enumerate() {
+            if word == u32::MAX {
+                continue;
+            }
+            let x0 = word_idx * 32;
+            let x1 = (x0 + 32).min(width);
+            if word == 0 {
+                let chunks = row[x0..x1].chunks_exact(4);
+                let remainder = chunks.remainder();
+                for chunk in chunks {
+                    let i0 = chunk[0] as usize;
+                    let i1 = chunk[1] as usize;
+                    let i2 = chunk[2] as usize;
+                    let i3 = chunk[3] as usize;
+                    h0[i0] = h0[i0].wrapping_add(1);
+                    h1[i1] = h1[i1].wrapping_add(1);
+                    h2[i2] = h2[i2].wrapping_add(1);
+                    h3[i3] = h3[i3].wrapping_add(1);
+                }
+                for &value in remainder {
+                    h0[value as usize] += 1;
+                }
+            } else {
+                let valid_bits = x1 - x0;
+                let valid_mask = if valid_bits == 32 {
+                    u32::MAX
+                } else {
+                    !0u32 << (32 - valid_bits)
+                };
+                let mut included = (!word) & valid_mask;
+                while included != 0 {
+                    let bit = included.leading_zeros() as usize;
+                    h0[row[x0 + bit] as usize] += 1;
+                    included &= !(1u32 << (31 - bit));
+                }
+            }
+        }
+    }
+    for i in 0..256 {
+        h0[i] += h1[i] + h2[i] + h3[i];
+    }
+    h0
+}
+
+pub(crate) fn paper_reference(image: &GrayImage) -> u8 {
+    let histogram = histogram_gray(image);
     let target = image
         .width()
         .saturating_mul(image.height())
@@ -3053,7 +3432,6 @@ pub(crate) fn rescue_component_scoped_faint_strokes(
     spread_fallback: bool,
 ) -> BinaryImage {
     let mut interventions = LineStrokeBudgetInterventions::default();
-    let budget = LineStrokeBudget::from_binary(damaged, dpi).map(|(budget, _, _)| budget);
     rescue_component_scoped_faint_strokes_budgeted(
         damaged,
         raw,
@@ -3066,7 +3444,8 @@ pub(crate) fn rescue_component_scoped_faint_strokes(
         selected_mode,
         dpi,
         spread_fallback,
-        budget.as_ref(),
+        None,
+        true,
         &mut interventions,
         None,
         None,
@@ -3088,6 +3467,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     dpi: f64,
     spread_fallback: bool,
     budget: Option<&LineStrokeBudget>,
+    compute_lazy_budget: bool,
     interventions: &mut LineStrokeBudgetInterventions,
     raw_gradient_bounds: Option<&mut Option<RawGradientBounds>>,
     raw_paper_reference: Option<&mut Option<u8>>,
@@ -3143,15 +3523,24 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     } else {
         None
     };
-    let candidates = BinaryImage::from_fn_parallel(raw.width(), raw.height(), |x, y| {
-        raw.get(x, y) <= paper.saturating_sub(RESCUE_CANDIDATE_DEPTH)
-            && !picture_owner.is_some_and(|owner| owner.get(x, y))
-    });
-    if candidates.count_black() == 0 {
-        return damaged.clone();
-    }
-
-    let components = ComponentMap::from_binary(&candidates);
+    let candidate_threshold = paper.saturating_sub(RESCUE_CANDIDATE_DEPTH);
+    let build_candidates_and_components =
+        || -> Option<(ComponentMap, scan_primitives::ComponentRuns)> {
+            let mut candidates = if candidate_threshold == u8::MAX {
+                BinaryImage::from_row_words(raw.width(), raw.height(), |_y, out| out.fill(u32::MAX))
+            } else {
+                scan_primitives::threshold::threshold_global(raw, candidate_threshold + 1)
+            };
+            if let Some(owner) = picture_owner {
+                candidates = candidates.into_subtract(owner);
+            }
+            if candidates.count_black() == 0 {
+                return None;
+            }
+            let map = ComponentMap::from_binary(&candidates);
+            let runs = map.runs_by_component();
+            Some((map, runs))
+        };
     let gradient_radius = raw_gradient_radius(dpi);
     let local_gradient_bounds;
     let gradient_bounds = match raw_gradient_bounds {
@@ -3168,40 +3557,47 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     // does that for text while leaving a broad shadow's interior shallow.
     let paper_radius = (dpi * 0.80 / 25.4).round().clamp(3.0, 12.0) as usize;
     let row_tolerance = (dpi * 0.65 / 25.4).round().clamp(1.0, 8.0) as usize;
-    let row_signal = text_vicinity.map(|mask| {
-        let horizontal = (dpi * 3.0 / 25.4).round().max(2.0) as usize;
-        dilate(mask, horizontal, row_tolerance)
-    });
     let need_independent_row_profile =
-        row_signal.is_none() || selected_mode == BinarizationMode::Wolf;
+        text_vicinity.is_none() || selected_mode == BinarizationMode::Wolf;
+
+    let owned_components;
+    let owned_row_signal;
     let local_paper_owned;
     let independent_row_profile_owned;
-    let (local_paper, independent_row_profile): (&GrayImage, Option<&[usize]>) =
-        if let Some(cache) = rescue_cache {
-            let local_paper = cache
-                .local_paper
-                .get_or_insert_with(|| erode_gray(raw, paper_radius, paper_radius));
-            let profile = need_independent_row_profile.then(|| {
-                cache
-                    .raw_text_row_profile
-                    .get_or_insert_with(|| {
-                        raw_text_row_profile(
-                            raw,
-                            picture_owner,
-                            row_evidence_exclusion,
-                            raw_max,
-                            raw_min,
-                            paper,
-                            dpi,
-                        )
-                    })
-                    .as_slice()
-            });
-            (&*local_paper, profile)
-        } else {
-            local_paper_owned = erode_gray(raw, paper_radius, paper_radius);
-            let profile = if need_independent_row_profile {
-                independent_row_profile_owned = raw_text_row_profile(
+    let (components, component_runs, row_signal, local_paper, independent_row_profile): (
+        &ComponentMap,
+        &scan_primitives::ComponentRuns,
+        Option<&BinaryImage>,
+        &GrayImage,
+        Option<&[usize]>,
+    ) = if let Some(cache) = rescue_cache {
+        if cache.candidates_empty == Some(true) {
+            return damaged.clone();
+        }
+        if cache.components.is_none() {
+            match build_candidates_and_components() {
+                Some(pair) => {
+                    cache.candidates_empty = Some(false);
+                    cache.components = Some(pair);
+                }
+                None => {
+                    cache.candidates_empty = Some(true);
+                    return damaged.clone();
+                }
+            }
+        }
+        cache.row_signal.get_or_insert_with(|| {
+            text_vicinity.map(|mask| {
+                let horizontal = (dpi * 3.0 / 25.4).round().max(2.0) as usize;
+                dilate(mask, horizontal, row_tolerance)
+            })
+        });
+        cache
+            .local_paper
+            .get_or_insert_with(|| erode_gray(raw, paper_radius, paper_radius));
+        if need_independent_row_profile {
+            cache.raw_text_row_profile.get_or_insert_with(|| {
+                raw_text_row_profile(
                     raw,
                     picture_owner,
                     row_evidence_exclusion,
@@ -3209,47 +3605,105 @@ fn rescue_component_scoped_faint_strokes_budgeted(
                     raw_min,
                     paper,
                     dpi,
-                );
-                Some(independent_row_profile_owned.as_slice())
-            } else {
-                None
-            };
-            (&local_paper_owned, profile)
+                )
+            });
+        }
+        let (ref map, ref runs) = cache.components.as_ref().unwrap();
+        let signal = cache.row_signal.as_ref().and_then(Option::as_ref);
+        let lp = cache.local_paper.as_ref().unwrap();
+        let profile = need_independent_row_profile
+            .then_some(cache.raw_text_row_profile.as_deref())
+            .flatten();
+        (map, runs, signal, lp, profile)
+    } else {
+        match build_candidates_and_components() {
+            Some(pair) => {
+                owned_components = pair;
+            }
+            None => return damaged.clone(),
+        }
+        owned_row_signal = text_vicinity.map(|mask| {
+            let horizontal = (dpi * 3.0 / 25.4).round().max(2.0) as usize;
+            dilate(mask, horizontal, row_tolerance)
+        });
+        local_paper_owned = erode_gray(raw, paper_radius, paper_radius);
+        let profile = if need_independent_row_profile {
+            independent_row_profile_owned = raw_text_row_profile(
+                raw,
+                picture_owner,
+                row_evidence_exclusion,
+                raw_max,
+                raw_min,
+                paper,
+                dpi,
+            );
+            Some(independent_row_profile_owned.as_slice())
+        } else {
+            None
         };
+        (
+            &owned_components.0,
+            &owned_components.1,
+            owned_row_signal.as_ref(),
+            &local_paper_owned,
+            profile,
+        )
+    };
     let minimum_independent_row_support = (dpi * 0.30 / 25.4).round().max(4.0) as usize;
     let mut rescued = BinaryImage::new(damaged.width(), damaged.height());
     let mut source_supported_rescued = BinaryImage::new(damaged.width(), damaged.height());
     let mut retained = damaged.clone();
+    let mut captured_raw = Vec::<u8>::new();
+    let mut component_rows = Vec::<usize>::new();
 
     if selected_mode == BinarizationMode::Wolf {
         let damaged_components = ComponentMap::from_binary(damaged);
+        let damaged_runs = damaged_components.runs_by_component();
+        let candidate_cutoff = paper.saturating_sub(RESCUE_CANDIDATE_DEPTH);
         for component in damaged_components.components() {
             if !is_text_like_rescue_component(component, dpi, RescueAdmission::HaloStrip) {
                 continue;
             }
-            let mut captured_raw = Vec::with_capacity(component.area);
-            let mut component_rows = vec![0usize; component.bottom - component.top + 1];
+            let comp_runs = damaged_runs.runs_for(component.label);
+            captured_raw.clear();
+            let comp_h = component.bottom - component.top + 1;
+            component_rows.clear();
+            component_rows.resize(comp_h, 0);
             let mut row_aligned = false;
             let mut touches_picture_owner = false;
-            for y in component.top..=component.bottom {
-                for x in component.left..=component.right {
-                    if damaged_components.label_at(x, y) != component.label {
-                        continue;
+            for &(ry, rx0, rx1) in comp_runs {
+                let y = ry as usize;
+                let x0 = rx0 as usize;
+                let x1 = rx1 as usize;
+                let raw_row = raw.row(y);
+                captured_raw.extend_from_slice(&raw_row[x0..x1]);
+                component_rows[y - component.top] += x1 - x0;
+                if let Some(owner) = picture_owner {
+                    if !touches_picture_owner && (x0..x1).any(|x| owner.get(x, y)) {
+                        touches_picture_owner = true;
                     }
-                    captured_raw.push(raw.get(x, y));
-                    component_rows[y - component.top] += 1;
-                    touches_picture_owner |=
-                        picture_owner.as_ref().is_some_and(|owner| owner.get(x, y));
-                    row_aligned |= row_signal.as_ref().is_some_and(|signal| signal.get(x, y));
+                }
+                if let Some(signal) = row_signal.as_ref() {
+                    if !row_aligned && (x0..x1).any(|x| signal.get(x, y)) {
+                        row_aligned = true;
+                    }
                 }
             }
-            captured_raw.sort_unstable();
-            let captured_median_raw = median_u8(&captured_raw);
+            if touches_picture_owner {
+                continue;
+            }
             if let Some(profile) = independent_row_profile.as_ref() {
                 row_aligned |= (component.top..=component.bottom).any(|y| {
                     profile[y]
                         >= minimum_independent_row_support + component_rows[y - component.top]
                 });
+            }
+            if !row_aligned {
+                continue;
+            }
+            let captured_median_raw = median_u8_in_place(&mut captured_raw);
+            if captured_median_raw.is_none_or(|median| median > RESCUE_SOLID_CAPTURED_MEDIAN) {
+                continue;
             }
             let left = component.left.saturating_sub(gradient_radius);
             let right = component
@@ -3264,45 +3718,46 @@ fn rescue_component_scoped_faint_strokes_budgeted(
             let mut missing = 0usize;
             let mut deep_missing = 0usize;
             for y in top..=bottom {
+                let raw_row = raw.row(y);
+                let lp_row = local_paper.row(y);
+                let dmg_words = damaged.row_words(y);
+                let pic_words = picture_owner.map(|owner| owner.row_words(y));
                 for x in left..=right {
-                    if damaged.get(x, y)
-                        || raw.get(x, y) > paper.saturating_sub(RESCUE_CANDIDATE_DEPTH)
-                        || picture_owner.as_ref().is_some_and(|owner| owner.get(x, y))
+                    let sample = raw_row[x];
+                    if sample > candidate_cutoff
+                        || ((dmg_words[x >> 5] >> (31 - (x & 31))) & 1 != 0)
+                        || pic_words.is_some_and(|pw| (pw[x >> 5] >> (31 - (x & 31))) & 1 != 0)
                     {
                         continue;
                     }
                     missing += 1;
-                    if raw.get(x, y) <= local_paper.get(x, y).saturating_sub(RESCUE_SOLID_DEPTH) {
+                    if sample <= lp_row[x].saturating_sub(RESCUE_SOLID_DEPTH) {
                         deep_missing += 1;
                     }
                 }
             }
-            let solid_core_already_captured = captured_median_raw
-                .is_some_and(|median| median <= RESCUE_SOLID_CAPTURED_MEDIAN)
-                && (missing == 0
-                    || deep_missing.saturating_mul(WOLF_SOLID_MAXIMUM_DEEP_MISSING_DENOMINATOR)
-                        < missing);
-            if touches_picture_owner || !row_aligned || !solid_core_already_captured {
+            if missing > 0
+                && deep_missing.saturating_mul(WOLF_SOLID_MAXIMUM_DEEP_MISSING_DENOMINATOR)
+                    >= missing
+            {
                 continue;
             }
-            for y in component.top..=component.bottom {
-                for x in component.left..=component.right {
-                    if damaged_components.label_at(x, y) == component.label
-                        && raw.get(x, y) >= WOLF_SOLID_STROKE_CEILING
-                        && has_adjacent_component_core(
-                            &damaged_components,
-                            component.label,
-                            raw,
-                            x,
-                            y,
-                        )
-                        && !has_coherent_noncore_run(
-                            &damaged_components,
-                            component.label,
-                            raw,
-                            x,
-                            y,
-                        )
+            // In an 8-connected component map built from `damaged`, any 8-neighbor
+            // (or contiguous 8-connected chain) of a component pixel that is set in
+            // `damaged` necessarily belongs to the same component label, avoiding
+            // binary searches in `label_at`.
+            for &(ry, rx0, rx1) in comp_runs {
+                let y = ry as usize;
+                let raw_row = raw.row(y);
+                for (x, &raw_px) in raw_row
+                    .iter()
+                    .enumerate()
+                    .take(rx1 as usize)
+                    .skip(rx0 as usize)
+                {
+                    if raw_px >= WOLF_SOLID_STROKE_CEILING
+                        && has_adjacent_damaged_core(damaged, raw, x, y)
+                        && !has_coherent_damaged_noncore_run(damaged, raw, x, y)
                     {
                         retained.set(x, y, false);
                     }
@@ -3315,43 +3770,57 @@ fn rescue_component_scoped_faint_strokes_budgeted(
         return retained;
     }
 
+    let mut missing_samples = Vec::<(usize, usize, u8, u8)>::new();
     for component in components.components() {
         if !is_text_like_rescue_component(component, dpi, RescueAdmission::Additive) {
             continue;
         }
+        let comp_runs = component_runs.runs_for(component.label);
         let mut missing = 0usize;
         let mut qualifying_missing = 0usize;
-        let mut captured_raw = Vec::new();
-        let mut missing_samples = Vec::new();
-        let mut component_rows = vec![0usize; component.bottom - component.top + 1];
+        captured_raw.clear();
+        missing_samples.clear();
+        let comp_h = component.bottom - component.top + 1;
+        component_rows.clear();
+        component_rows.resize(comp_h, 0);
         let mut row_aligned = false;
-        let mut touches_picture_owner = false;
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if components.label_at(x, y) != component.label {
-                    continue;
+        for &(ry, rx0, rx1) in comp_runs {
+            let y = ry as usize;
+            let x0 = rx0 as usize;
+            let x1 = rx1 as usize;
+            let raw_row = raw.row(y);
+            let lp_row = local_paper.row(y);
+            let max_row = raw_max.row(y);
+            let min_row = raw_min.row(y);
+            let damaged_words = damaged.row_words(y);
+            let signal_words = row_signal.map(|s| s.row_words(y));
+            component_rows[y - component.top] += x1 - x0;
+            for x in x0..x1 {
+                if !row_aligned {
+                    if let Some(sw) = signal_words {
+                        if (sw[x >> 5] >> (31 - (x & 31))) & 1 != 0 {
+                            row_aligned = true;
+                        }
+                    }
                 }
-                component_rows[y - component.top] += 1;
-                if picture_owner.as_ref().is_some_and(|owner| owner.get(x, y)) {
-                    touches_picture_owner = true;
-                }
-                if row_signal.as_ref().is_some_and(|signal| signal.get(x, y)) {
-                    row_aligned = true;
-                }
-                if damaged.get(x, y) {
-                    captured_raw.push(raw.get(x, y));
+                let sample = raw_row[x];
+                if (damaged_words[x >> 5] >> (31 - (x & 31))) & 1 != 0 {
+                    captured_raw.push(sample);
                     continue;
                 }
                 missing += 1;
-                missing_samples.push((x, y, raw.get(x, y), local_paper.get(x, y)));
-                let gradient = raw_max.get(x, y).saturating_sub(raw_min.get(x, y));
-                if is_crisp_or_deep_sample(raw.get(x, y), local_paper.get(x, y), gradient) {
+                let lp = lp_row[x];
+                missing_samples.push((x, y, sample, lp));
+                let gradient = max_row[x].saturating_sub(min_row[x]);
+                if is_crisp_or_deep_sample(sample, lp, gradient) {
                     qualifying_missing += 1;
                 }
             }
         }
-        captured_raw.sort_unstable();
-        let captured_median_raw = median_u8(&captured_raw);
+        if missing == 0 || qualifying_missing < 2 || qualifying_missing.saturating_mul(4) < missing
+        {
+            continue;
+        }
         if row_signal.is_none() {
             if let Some(profile) = independent_row_profile.as_ref() {
                 row_aligned = (component.top..=component.bottom).any(|y| {
@@ -3360,6 +3829,11 @@ fn rescue_component_scoped_faint_strokes_budgeted(
                 });
             }
         }
+        if !row_aligned {
+            continue;
+        }
+        captured_raw.sort_unstable();
+        let captured_median_raw = median_u8(&captured_raw);
         let solid_core_already_captured = captured_median_raw.is_some_and(|median| {
             median <= RESCUE_SOLID_CAPTURED_MEDIAN
                 && if selected_mode == BinarizationMode::Wolf {
@@ -3375,7 +3849,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
                     !missing_samples.iter().any(|&(x, y, sample, sample_paper)| {
                         is_component_relative_deep_missing(sample, sample_paper, median)
                             || is_structural_deep_missing(
-                                &components,
+                                components,
                                 component.label,
                                 damaged,
                                 x,
@@ -3386,41 +3860,40 @@ fn rescue_component_scoped_faint_strokes_budgeted(
                     })
                 }
         });
-        if touches_picture_owner
-            || !row_aligned
-            || missing == 0
-            || solid_core_already_captured
-            || qualifying_missing < 2
-            || qualifying_missing.saturating_mul(4) < missing
-        {
+        if solid_core_already_captured {
             continue;
         }
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if components.label_at(x, y) != component.label
-                    || damaged.get(x, y)
-                    || picture_owner.as_ref().is_some_and(|owner| owner.get(x, y))
-                {
-                    continue;
-                }
-                let gradient = raw_max.get(x, y).saturating_sub(raw_min.get(x, y));
-                if is_crisp_or_deep_sample(raw.get(x, y), local_paper.get(x, y), gradient) {
-                    rescued.set(x, y, true);
-                    if raw.get(x, y) < local_paper.get(x, y).saturating_sub(BLEED_SHALLOW_DEPTH) {
-                        source_supported_rescued.set(x, y, true);
-                    }
+        for &(x, y, sample, lp) in &missing_samples {
+            if picture_owner.is_some_and(|owner| owner.get(x, y)) {
+                continue;
+            }
+            let gradient = raw_max.get(x, y).saturating_sub(raw_min.get(x, y));
+            if is_crisp_or_deep_sample(sample, lp, gradient) {
+                rescued.set(x, y, true);
+                if sample < lp.saturating_sub(BLEED_SHALLOW_DEPTH) {
+                    source_supported_rescued.set(x, y, true);
                 }
             }
         }
     }
+    if rescued.count_black() == 0 {
+        return retained;
+    }
     let rescued = drop_boundary_accretion_clusters(&rescued, &retained, dpi);
+    if rescued.count_black() == 0 {
+        return retained;
+    }
     let source_supported_rescued = source_supported_rescued.and(&rescued);
     let candidate = retained.or(&rescued);
+    let lazy_budget = (budget.is_none() && compute_lazy_budget)
+        .then(|| LineStrokeBudget::from_binary(damaged, dpi).map(|(b, _, _)| b))
+        .flatten();
+    let effective_budget = budget.or(lazy_budget.as_ref());
     cap_added_ink_to_stroke_budget(
         &retained,
         candidate,
         Some(&source_supported_rescued),
-        budget,
+        effective_budget,
         StrokeBudgetAdditionStage::Rescue,
         interventions,
     )
@@ -3443,19 +3916,21 @@ fn drop_boundary_accretion_clusters(
     }
     let standalone_minimum = RESCUE_STANDALONE_MINIMUM_MM2 * (dpi / 25.4).powi(2);
     let map = ComponentMap::from_binary(proposed);
+    let runs = map.runs_by_component();
     let mut kept = proposed.clone();
     for component in map.components() {
+        let comp_runs = runs.runs_for(component.label);
         let mut hugging = 0usize;
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if map.label_at(x, y) != component.label {
-                    continue;
-                }
-                let adjacent =
-                    (y.saturating_sub(1)..=(y + 1).min(captured.height() - 1)).any(|neighbor_y| {
-                        (x.saturating_sub(1)..=(x + 1).min(captured.width() - 1))
-                            .any(|neighbor_x| captured.get(neighbor_x, neighbor_y))
-                    });
+        for &(ry, rx0, rx1) in comp_runs {
+            let y = ry as usize;
+            let y_lo = y.saturating_sub(1);
+            let y_hi = (y + 1).min(captured.height() - 1);
+            for x in rx0 as usize..rx1 as usize {
+                let x_lo = x.saturating_sub(1);
+                let x_hi = (x + 1).min(captured.width() - 1);
+                let adjacent = (y_lo..=y_hi).any(|neighbor_y| {
+                    (x_lo..=x_hi).any(|neighbor_x| captured.get(neighbor_x, neighbor_y))
+                });
                 if adjacent {
                     hugging += 1;
                 }
@@ -3466,26 +3941,26 @@ fn drop_boundary_accretion_clusters(
         {
             continue;
         }
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if map.label_at(x, y) == component.label {
-                    kept.set(x, y, false);
-                }
+        for &(ry, rx0, rx1) in comp_runs {
+            let y = ry as usize;
+            for x in rx0 as usize..rx1 as usize {
+                kept.set(x, y, false);
             }
         }
     }
     kept
 }
 
-fn has_coherent_noncore_run(
-    components: &ComponentMap,
-    label: u32,
+fn has_coherent_damaged_noncore_run(
+    damaged: &BinaryImage,
     raw: &GrayImage,
     x: usize,
     y: usize,
 ) -> bool {
     const MINIMUM_RUN: usize = 5;
     let anchor = raw.get(x, y);
+    let width = raw.width() as isize;
+    let height = raw.height() as isize;
     [(1isize, 0isize), (0, 1), (1, 1), (1, -1)]
         .into_iter()
         .any(|(dx, dy)| {
@@ -3495,48 +3970,41 @@ fn has_coherent_noncore_run(
                 for step in 1..MINIMUM_RUN {
                     let sample_x = x as isize + dx * step as isize * sign;
                     let sample_y = y as isize + dy * step as isize * sign;
-                    if sample_x < 0
-                        || sample_y < 0
-                        || sample_x >= raw.width() as isize
-                        || sample_y >= raw.height() as isize
-                        || components.label_at(sample_x as usize, sample_y as usize) != label
-                        || raw.get(sample_x as usize, sample_y as usize) < RESCUE_SOLID_DEPTH
-                        || raw.get(sample_x as usize, sample_y as usize) != anchor
-                    {
+                    if sample_x < 0 || sample_y < 0 || sample_x >= width || sample_y >= height {
+                        break;
+                    }
+                    let sx = sample_x as usize;
+                    let sy = sample_y as usize;
+                    let sample = raw.get(sx, sy);
+                    if sample < RESCUE_SOLID_DEPTH || sample != anchor || !damaged.get(sx, sy) {
                         break;
                     }
                     length += 1;
-                    reaches_beyond_core_ring |= !has_adjacent_component_core(
-                        components,
-                        label,
-                        raw,
-                        sample_x as usize,
-                        sample_y as usize,
-                    );
+                    reaches_beyond_core_ring |= !has_adjacent_damaged_core(damaged, raw, sx, sy);
                 }
             }
             length >= MINIMUM_RUN && reaches_beyond_core_ring
         })
 }
 
-fn has_adjacent_component_core(
-    components: &ComponentMap,
-    label: u32,
-    raw: &GrayImage,
-    x: usize,
-    y: usize,
-) -> bool {
+fn has_adjacent_damaged_core(damaged: &BinaryImage, raw: &GrayImage, x: usize, y: usize) -> bool {
     let left = x.saturating_sub(1);
     let right = x.saturating_add(1).min(raw.width() - 1);
     let top = y.saturating_sub(1);
     let bottom = y.saturating_add(1).min(raw.height() - 1);
-    (top..=bottom).any(|sample_y| {
-        (left..=right).any(|sample_x| {
-            (sample_x != x || sample_y != y)
-                && components.label_at(sample_x, sample_y) == label
-                && raw.get(sample_x, sample_y) < RESCUE_SOLID_DEPTH
-        })
-    })
+    for sample_y in top..=bottom {
+        let raw_row = raw.row(sample_y);
+        let dmg_words = damaged.row_words(sample_y);
+        for sample_x in left..=right {
+            if (sample_x != x || sample_y != y)
+                && raw_row[sample_x] < RESCUE_SOLID_DEPTH
+                && ((dmg_words[sample_x >> 5] >> (31 - (sample_x & 31))) & 1 != 0)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_component_relative_deep_missing(raw: u8, local_paper: u8, captured_median: u8) -> bool {
@@ -3565,9 +4033,24 @@ fn is_structural_deep_missing(
     !(top..=bottom).any(|sample_y| {
         (left..=right).any(|sample_x| {
             (sample_x != x || sample_y != y)
-                && components.label_at(sample_x, sample_y) == label
                 && damaged.get(sample_x, sample_y)
+                && components.label_at(sample_x, sample_y) == label
         })
+    })
+}
+
+fn median_u8_in_place(values: &mut [u8]) -> Option<u8> {
+    let len = values.len();
+    if len == 0 {
+        return None;
+    }
+    let middle = len / 2;
+    let (_, &mut upper, _) = values.select_nth_unstable(middle);
+    Some(if len.is_multiple_of(2) {
+        let lower = values[..middle].iter().copied().max().unwrap_or(upper);
+        ((u16::from(lower) + u16::from(upper)) / 2) as u8
+    } else {
+        upper
     })
 }
 
@@ -3583,6 +4066,43 @@ fn median_u8(values: &[u8]) -> Option<u8> {
     })
 }
 
+#[inline]
+fn count_raw_text_signals_slice(
+    raw: &[u8],
+    raw_max: &[u8],
+    raw_min: &[u8],
+    depth_threshold: u8,
+    crisp_threshold: u8,
+) -> usize {
+    let len = raw.len();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::*;
+        let v_depth = u8x16_splat(depth_threshold);
+        let v_crisp = u8x16_splat(crisp_threshold);
+        while i + 16 <= len {
+            let r = unsafe { v128_load(raw.as_ptr().add(i) as *const v128) };
+            let mx = unsafe { v128_load(raw_max.as_ptr().add(i) as *const v128) };
+            let mn = unsafe { v128_load(raw_min.as_ptr().add(i) as *const v128) };
+            let dark = u8x16_le(r, v_depth);
+            let crisp = u8x16_ge(u8x16_sub_sat(mx, mn), v_crisp);
+            let hit = v128_or(dark, crisp);
+            count += (u8x16_bitmask(hit) as u32).count_ones() as usize;
+            i += 16;
+        }
+    }
+    while i < len {
+        let gradient = raw_max[i].saturating_sub(raw_min[i]);
+        if raw[i] <= depth_threshold || gradient >= crisp_threshold {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
 fn raw_text_row_profile(
     raw: &GrayImage,
     picture_owner: Option<&BinaryImage>,
@@ -3592,19 +4112,70 @@ fn raw_text_row_profile(
     paper: u8,
     dpi: f64,
 ) -> Vec<usize> {
+    let width = raw.width();
+    let depth_threshold = paper.saturating_sub(RESCUE_ROW_SIGNAL_DEPTH);
+    let crisp_threshold = RESCUE_ROW_SIGNAL_CRISPNESS as u8;
     let mut profile = vec![0usize; raw.height()];
-    for (y, row_count) in profile.iter_mut().enumerate() {
-        for x in 0..raw.width() {
-            if picture_owner.is_some_and(|owner| owner.get(x, y))
-                || row_evidence_exclusion.is_some_and(|excluded| excluded.get(x, y))
-            {
-                continue;
+    match (picture_owner, row_evidence_exclusion) {
+        (None, None) => {
+            for (y, row_count) in profile.iter_mut().enumerate() {
+                *row_count = count_raw_text_signals_slice(
+                    raw.row(y),
+                    raw_max.row(y),
+                    raw_min.row(y),
+                    depth_threshold,
+                    crisp_threshold,
+                );
             }
-            let gradient = raw_max.get(x, y).saturating_sub(raw_min.get(x, y));
-            if raw.get(x, y) <= paper.saturating_sub(RESCUE_ROW_SIGNAL_DEPTH)
-                || u16::from(gradient) >= RESCUE_ROW_SIGNAL_CRISPNESS
-            {
-                *row_count += 1;
+        }
+        _ => {
+            let wpl = picture_owner
+                .or(row_evidence_exclusion)
+                .map_or(0, BinaryImage::words_per_line);
+            let pic_words = picture_owner.map(BinaryImage::words);
+            let excl_words = row_evidence_exclusion.map(BinaryImage::words);
+            for (y, row_count) in profile.iter_mut().enumerate() {
+                let raw_row = raw.row(y);
+                let max_row = raw_max.row(y);
+                let min_row = raw_min.row(y);
+                let row_word_offset = y * wpl;
+                let mut count = 0usize;
+                for word_idx in 0..wpl {
+                    let excluded_word = pic_words.map_or(0, |w| w[row_word_offset + word_idx])
+                        | excl_words.map_or(0, |w| w[row_word_offset + word_idx]);
+                    if excluded_word == u32::MAX {
+                        continue;
+                    }
+                    let x0 = word_idx * 32;
+                    let x1 = (x0 + 32).min(width);
+                    if excluded_word == 0 {
+                        count += count_raw_text_signals_slice(
+                            &raw_row[x0..x1],
+                            &max_row[x0..x1],
+                            &min_row[x0..x1],
+                            depth_threshold,
+                            crisp_threshold,
+                        );
+                    } else {
+                        let valid_bits = x1 - x0;
+                        let valid_mask = if valid_bits == 32 {
+                            u32::MAX
+                        } else {
+                            !0u32 << (32 - valid_bits)
+                        };
+                        let mut active = (!excluded_word) & valid_mask;
+                        while active != 0 {
+                            let bit = active.leading_zeros() as usize;
+                            let x = x0 + bit;
+                            let gradient = max_row[x].saturating_sub(min_row[x]);
+                            if raw_row[x] <= depth_threshold || gradient >= crisp_threshold {
+                                count += 1;
+                            }
+                            active &= !(1u32 << (31 - bit));
+                        }
+                    }
+                }
+                *row_count = count;
             }
         }
     }
@@ -3760,27 +4331,59 @@ fn edge_density(image: &GrayImage) -> f64 {
 
 fn estimated_stroke_width(binary: &BinaryImage) -> f64 {
     // Run lengths live in 1..=32, so a fixed histogram replaces collecting
-    // and sorting millions of runs; rows accumulate independently.
-    let (histogram, total) = (0..binary.height())
+    // and sorting millions of runs; rows accumulate independently over packed words.
+    let width = binary.width();
+    let height = binary.height();
+    let wpl = binary.words_per_line();
+    let words = binary.words();
+    let (histogram, total) = (0..height)
         .into_par_iter()
         .map(|y| {
             let mut local = [0usize; 33];
             let mut count = 0usize;
-            let mut start = None;
-            for x in 0..=binary.width() {
-                let black = x < binary.width() && binary.get(x, y);
-                match (start, black) {
-                    (None, true) => start = Some(x),
-                    (Some(run_start), false) => {
-                        let length = x - run_start;
-                        if length <= 32 {
-                            local[length] += 1;
+            let mut run_len = 0usize;
+            let row = &words[y * wpl..(y + 1) * wpl];
+            for (wx, &word) in row.iter().enumerate() {
+                let valid_bits = (width - wx * 32).min(32);
+                if word == 0 {
+                    if run_len > 0 {
+                        if run_len <= 32 {
+                            local[run_len] += 1;
                             count += 1;
                         }
-                        start = None;
+                        run_len = 0;
                     }
-                    _ => {}
+                    continue;
                 }
+                if word == u32::MAX && valid_bits == 32 {
+                    run_len += 32;
+                    continue;
+                }
+                let mut rem = valid_bits;
+                let mut w = word;
+                while rem > 0 {
+                    if (w & 0x8000_0000) == 0 {
+                        if run_len > 0 {
+                            if run_len <= 32 {
+                                local[run_len] += 1;
+                                count += 1;
+                            }
+                            run_len = 0;
+                        }
+                        let zeros = (w.leading_zeros() as usize).min(rem);
+                        w = w.checked_shl(zeros as u32).unwrap_or(0);
+                        rem -= zeros;
+                    } else {
+                        let ones = (w.leading_ones() as usize).min(rem);
+                        run_len += ones;
+                        w = w.checked_shl(ones as u32).unwrap_or(0);
+                        rem -= ones;
+                    }
+                }
+            }
+            if run_len > 0 && run_len <= 32 {
+                local[run_len] += 1;
+                count += 1;
             }
             (local, count)
         })
@@ -3833,11 +4436,33 @@ fn binary_agreement(left: &BinaryImage, right: &BinaryImage) -> f64 {
 }
 
 pub fn binary_to_gray(binary: &BinaryImage) -> GrayImage {
-    let mut output = GrayImage::new(binary.width(), binary.height(), 255);
-    for y in 0..binary.height() {
-        for x in 0..binary.width() {
-            if binary.get(x, y) {
-                output.set(x, y, 0);
+    let width = binary.width();
+    let height = binary.height();
+    let mut output = GrayImage::new(width, height, 255);
+    let wpl = binary.words_per_line();
+    let words = binary.words();
+    for y in 0..height {
+        let row_words = &words[y * wpl..(y + 1) * wpl];
+        let out_row = output.row_mut(y);
+        for (wi, &word) in row_words.iter().enumerate() {
+            if word == 0 {
+                continue;
+            }
+            let base = wi * 32;
+            if word == u32::MAX {
+                let end = (base + 32).min(width);
+                out_row[base..end].fill(0);
+                continue;
+            }
+            let mut w = word;
+            while w != 0 {
+                let bit = w.leading_zeros() as usize;
+                let x = base + bit;
+                if x >= width {
+                    break;
+                }
+                out_row[x] = 0;
+                w &= !(1u32 << (31 - bit));
             }
         }
     }
@@ -3989,86 +4614,103 @@ fn smooth_edges_with_topology_lut(source: &BinaryImage) -> BinaryImage {
     let msb_lut = topology_smooth_msb_lut();
     let wpl = source.words_per_line();
     let src_words = source.words();
-    let mut out_words = vec![0u32; wpl * height];
-    out_words
-        .par_chunks_mut(wpl)
-        .enumerate()
-        .for_each(|(y, out_row)| {
-            if y == 0 || y + 1 == height {
-                let row_start = y * wpl;
-                out_row.copy_from_slice(&src_words[row_start..row_start + wpl]);
-                return;
+    let fill_row = |y: usize, out_row: &mut [u32]| {
+        if y == 0 || y + 1 == height {
+            let row_start = y * wpl;
+            out_row.copy_from_slice(&src_words[row_start..row_start + wpl]);
+            return;
+        }
+        let top_row = &src_words[(y - 1) * wpl..y * wpl];
+        let mid_row = &src_words[y * wpl..(y + 1) * wpl];
+        let bot_row = &src_words[(y + 1) * wpl..(y + 2) * wpl];
+        for (wx, target) in out_row.iter_mut().enumerate() {
+            let t = top_row[wx];
+            let m = mid_row[wx];
+            let b = bot_row[wx];
+            let t_prev = if wx > 0 { top_row[wx - 1] & 1 } else { 0 };
+            let m_prev = if wx > 0 { mid_row[wx - 1] & 1 } else { 0 };
+            let b_prev = if wx > 0 { bot_row[wx - 1] & 1 } else { 0 };
+            let t_next = if wx + 1 < wpl {
+                top_row[wx + 1] >> 31
+            } else {
+                0
+            };
+            let m_next = if wx + 1 < wpl {
+                mid_row[wx + 1] >> 31
+            } else {
+                0
+            };
+            let b_next = if wx + 1 < wpl {
+                bot_row[wx + 1] >> 31
+            } else {
+                0
+            };
+            let t_ext = (u64::from(t_prev) << 33) | (u64::from(t) << 1) | u64::from(t_next);
+            let m_ext = (u64::from(m_prev) << 33) | (u64::from(m) << 1) | u64::from(m_next);
+            let b_ext = (u64::from(b_prev) << 33) | (u64::from(b) << 1) | u64::from(b_next);
+            // `msb_lut[0]` is `false` and `m == 0` implies border bits in this word are 0.
+            if (t_ext | m_ext | b_ext) == 0 {
+                continue;
             }
-            let top_row = &src_words[(y - 1) * wpl..y * wpl];
-            let mid_row = &src_words[y * wpl..(y + 1) * wpl];
-            let bot_row = &src_words[(y + 1) * wpl..(y + 2) * wpl];
-            for (wx, target) in out_row.iter_mut().enumerate() {
-                let t = top_row[wx];
-                let m = mid_row[wx];
-                let b = bot_row[wx];
-                let t_prev = if wx > 0 { top_row[wx - 1] & 1 } else { 0 };
-                let m_prev = if wx > 0 { mid_row[wx - 1] & 1 } else { 0 };
-                let b_prev = if wx > 0 { bot_row[wx - 1] & 1 } else { 0 };
-                let t_next = if wx + 1 < wpl {
-                    top_row[wx + 1] >> 31
-                } else {
-                    0
-                };
-                let m_next = if wx + 1 < wpl {
-                    mid_row[wx + 1] >> 31
-                } else {
-                    0
-                };
-                let b_next = if wx + 1 < wpl {
-                    bot_row[wx + 1] >> 31
-                } else {
-                    0
-                };
-                let t_ext = (u64::from(t_prev) << 33) | (u64::from(t) << 1) | u64::from(t_next);
-                let m_ext = (u64::from(m_prev) << 33) | (u64::from(m) << 1) | u64::from(m_next);
-                let b_ext = (u64::from(b_prev) << 33) | (u64::from(b) << 1) | u64::from(b_next);
-                // `msb_lut[0]` is `false` and `m == 0` implies border bits in this word are 0.
-                if (t_ext | m_ext | b_ext) == 0 {
-                    continue;
+            let base_x = wx * 32;
+            if wx > 0 && base_x + 32 < width {
+                let t_any = ((t_ext >> 2) | (t_ext >> 1) | t_ext) as u32;
+                let m_any = ((m_ext >> 2) | (m_ext >> 1) | m_ext) as u32;
+                let b_any = ((b_ext >> 2) | (b_ext >> 1) | b_ext) as u32;
+                let any_black = t_any | m_any | b_any;
+                let t_all = ((t_ext >> 2) & (t_ext >> 1) & t_ext) as u32;
+                let m_all = ((m_ext >> 2) & (m_ext >> 1) & m_ext) as u32;
+                let b_all = ((b_ext >> 2) & (b_ext >> 1) & b_ext) as u32;
+                let all_black = t_all & m_all & b_all;
+                let mut word = all_black;
+                let mut active = any_black & !all_black;
+                while active != 0 {
+                    let bit = active.leading_zeros() as usize;
+                    let shift = 31 - bit;
+                    active &= !(1u32 << shift);
+                    let pattern = (((t_ext >> shift) & 7)
+                        | (((m_ext >> shift) & 7) << 3)
+                        | (((b_ext >> shift) & 7) << 6)) as usize;
+                    if msb_lut[pattern] {
+                        word |= 1u32 << shift;
+                    }
                 }
-                let base_x = wx * 32;
+                *target = word;
+            } else {
                 let mut word = 0u32;
-                if wx > 0 && base_x + 32 < width {
-                    for bit in 0..32 {
-                        let shift = 31 - bit;
+                let valid_bits = (width - base_x).min(32);
+                for bit in 0..valid_bits {
+                    let x = base_x + bit;
+                    let shift = 31 - bit;
+                    let black = if x == 0 || x + 1 == width {
+                        (m & (1u32 << shift)) != 0
+                    } else {
                         let pattern = (((t_ext >> shift) & 7)
                             | (((m_ext >> shift) & 7) << 3)
                             | (((b_ext >> shift) & 7) << 6))
                             as usize;
-                        if msb_lut[pattern] {
-                            word |= 1u32 << shift;
-                        }
-                    }
-                } else {
-                    let valid_bits = (width - base_x).min(32);
-                    for bit in 0..valid_bits {
-                        let x = base_x + bit;
-                        let shift = 31 - bit;
-                        let black = if x == 0 || x + 1 == width {
-                            (m & (1u32 << shift)) != 0
-                        } else {
-                            let pattern = (((t_ext >> shift) & 7)
-                                | (((m_ext >> shift) & 7) << 3)
-                                | (((b_ext >> shift) & 7) << 6))
-                                as usize;
-                            msb_lut[pattern]
-                        };
-                        if black {
-                            word |= 1u32 << shift;
-                        }
+                        msb_lut[pattern]
+                    };
+                    if black {
+                        word |= 1u32 << shift;
                     }
                 }
                 *target = word;
             }
-        });
-    BinaryImage::from_row_words(width, height, |y, row| {
-        row.copy_from_slice(&out_words[y * wpl..(y + 1) * wpl]);
-    })
+        }
+    };
+    if scan_primitives::parallel::current_num_threads() > 1 {
+        let mut out_words = vec![0u32; wpl * height];
+        out_words
+            .par_chunks_mut(wpl)
+            .enumerate()
+            .for_each(|(y, out_row)| fill_row(y, out_row));
+        BinaryImage::from_row_words(width, height, |y, row| {
+            row.copy_from_slice(&out_words[y * wpl..(y + 1) * wpl]);
+        })
+    } else {
+        BinaryImage::from_row_words(width, height, fill_row)
+    }
 }
 
 fn topology_checked_center(pattern: u16) -> bool {
@@ -4202,40 +4844,56 @@ fn rule_scale_component_flags_with_map(
         (source.width(), source.height()),
         (raw.width(), raw.height())
     );
-    let mut raw_dark_pixels = vec![0usize; components.components().len() + 1];
-    let paper = match raw_paper_reference {
-        Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
-        None => paper_reference(raw),
-    };
-    let dark_floor = paper.saturating_sub(RULE_RAW_DEPTH);
-    for y in 0..source.height() {
-        for x in 0..source.width() {
-            if source.get(x, y) && raw.get(x, y) <= dark_floor {
-                raw_dark_pixels[components.label_at(x, y) as usize] += 1;
-            }
-        }
-    }
     let minimum_span = (dpi.max(1.0) * RULE_MINIMUM_SPAN_MM / 25.4)
         .round()
         .max(24.0) as usize;
     let maximum_thickness = (dpi.max(1.0) * RULE_MAXIMUM_THICKNESS_MM / 25.4)
         .round()
         .max(2.0) as usize;
+    let thin_thickness = (dpi.max(1.0) * RULE_THIN_THICKNESS_MM / 25.4)
+        .round()
+        .max(2.0) as usize;
     let mut flags = vec![false; components.components().len() + 1];
+    let mut any_geometry_candidate = false;
     for component in components.components() {
-        let label = component.label as usize;
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
-        let thin_thickness = (dpi.max(1.0) * RULE_THIN_THICKNESS_MM / 25.4)
-            .round()
-            .max(2.0) as usize;
         let aspect_floor = if height <= thin_thickness { 4 } else { 8 };
-        let geometry = width >= minimum_span
+        if width >= minimum_span
             && width >= height.saturating_mul(aspect_floor)
-            && height <= maximum_thickness;
-        let raw_support = raw_dark_pixels[label] >= minimum_span
-            && raw_dark_pixels[label].saturating_mul(2) >= component.area;
-        flags[label] = geometry && raw_support;
+            && height <= maximum_thickness
+        {
+            flags[component.label as usize] = true;
+            any_geometry_candidate = true;
+        }
+    }
+    if !any_geometry_candidate {
+        return flags;
+    }
+    let paper = match raw_paper_reference {
+        Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
+        None => paper_reference(raw),
+    };
+    let dark_floor = paper.saturating_sub(RULE_RAW_DEPTH);
+    let mut raw_dark_pixels = vec![0usize; components.components().len() + 1];
+    components.for_each_run(|y, x0, x1, label| {
+        let label_idx = label as usize;
+        if !flags[label_idx] {
+            return;
+        }
+        let row = raw.row(y);
+        let mut dark = 0usize;
+        for &value in &row[x0..x1] {
+            dark += usize::from(value <= dark_floor);
+        }
+        raw_dark_pixels[label_idx] += dark;
+    });
+    for component in components.components() {
+        let label = component.label as usize;
+        if flags[label] {
+            flags[label] = raw_dark_pixels[label] >= minimum_span
+                && raw_dark_pixels[label].saturating_mul(2) >= component.area;
+        }
     }
     flags
 }
@@ -4323,7 +4981,13 @@ fn despeckle_connected_impl_with_map(
             )
             .0
         });
-        protect_high_contrast_components(components, gray, cautious_keep.as_deref(), &mut keep);
+        protect_high_contrast_components(
+            source,
+            components,
+            gray,
+            cautious_keep.as_deref(),
+            &mut keep,
+        );
     }
     DespeckleOutcome {
         image: components.retain(|component| keep[component.label as usize]),
@@ -4431,17 +5095,24 @@ fn component_maximum_inscribed_radius_squared(
     source: &BinaryImage,
     components: &ComponentMap,
 ) -> Vec<u32> {
-    let distances = squared_euclidean_distance(&source.invert());
-    components.maximum_values_by_component(&distances)
+    components.maximum_inscribed_radius_squared(source)
 }
 
 fn protect_high_contrast_components(
+    source: &BinaryImage,
     components: &ComponentMap,
     normalized: &GrayImage,
     more_cautious_keep: Option<&[bool]>,
     keep: &mut [bool],
 ) {
     const INKY_CONTRAST_THRESHOLD: f64 = 40.0;
+    let has_candidates = components.components().iter().any(|component| {
+        let label = component.label as usize;
+        !keep[label] && more_cautious_keep.is_none_or(|decision| decision[label])
+    });
+    if !has_candidates {
+        return;
+    }
     let (ink_sums, ink_counts) = components.gray_sums_by_component(normalized);
     for component in components.components() {
         let label = component.label as usize;
@@ -4467,9 +5138,10 @@ fn protect_high_contrast_components(
         let mut paper_sum = 0u64;
         let mut paper_count = 0usize;
         for y in top..=bottom {
-            for x in left..=right {
-                if components.label_at(x, y) == 0 {
-                    paper_sum += u64::from(normalized.get(x, y));
+            let row = normalized.row(y);
+            for (x, &value) in row[left..=right].iter().enumerate() {
+                if !source.get(left + x, y) {
+                    paper_sum += u64::from(value);
                     paper_count += 1;
                 }
             }
@@ -5947,6 +6619,7 @@ mod tests {
             options.dpi,
             false,
             None,
+            false,
             &mut expected_interventions,
             None,
             None,

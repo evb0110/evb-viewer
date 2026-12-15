@@ -68,8 +68,10 @@ fn final_picture_ownership_applies_manual_zones_before_crop_extension() {
         },
         ..CleanupOptions::default()
     };
+    let rotated_wolf = OnceCell::new();
     let output = finalize_picture_ownership(FinalPictureOwnershipInput {
         rotated: &rotated,
+        rotated_wolf: &rotated_wolf,
         automatic_picture_mask: Some(&automatic),
         trusted_mrc_owned_tone_mask: None,
         text_mask: None,

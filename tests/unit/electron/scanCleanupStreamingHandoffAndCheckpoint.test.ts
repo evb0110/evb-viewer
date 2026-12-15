@@ -2810,6 +2810,16 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         expect(defaultConc2.maxChunkPages).toBe(4);
         expect(defaultConc2.minChunkPages).toBe(2);
 
+        const consumerScaled = resolveStreamingRasterHandoffBudget({
+            availableScratchBytes: 4 * 1024 * 1024 * 1024,
+            rasterConcurrency: 2,
+            consumerConcurrency: 5,
+            totalPages: 64,
+        });
+        expect(consumerScaled.maxChunkPages).toBe(15);
+        expect(consumerScaled.minChunkPages).toBe(2);
+        expect(consumerScaled.maxInFlightPages).toBe(30);
+
         const serialized = resolveStreamingRasterHandoffBudget({
             availableScratchBytes: 4 * 1024 * 1024 * 1024,
             rasterConcurrency: 4,

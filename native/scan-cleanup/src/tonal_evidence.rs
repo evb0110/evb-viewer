@@ -95,16 +95,37 @@ pub fn low_gradient_midtone_band(gray: &GrayImage) -> Option<(u8, u8)> {
     let inset_y = ((height as f64 * INTERIOR_INSET_FRACTION).round() as usize)
         .max(1)
         .min(height / 4);
-    let mut histogram = [0usize; 256];
+    let mut h0 = [0u32; 256];
+    let mut h1 = [0u32; 256];
+    let mut h2 = [0u32; 256];
+    let mut h3 = [0u32; 256];
+    let x_end = width - inset_x;
     let mut total = 0usize;
     for y in inset_y..height - inset_y {
-        for x in inset_x..width - inset_x {
-            histogram[usize::from(gray.get(x, y))] += 1;
-            total += 1;
+        let slice = &gray.row(y)[inset_x..x_end];
+        total += slice.len();
+        let chunks = slice.chunks_exact(8);
+        let remainder = chunks.remainder();
+        for c in chunks {
+            h0[c[0] as usize] += 1;
+            h1[c[1] as usize] += 1;
+            h2[c[2] as usize] += 1;
+            h3[c[3] as usize] += 1;
+            h0[c[4] as usize] += 1;
+            h1[c[5] as usize] += 1;
+            h2[c[6] as usize] += 1;
+            h3[c[7] as usize] += 1;
+        }
+        for &v in remainder {
+            h0[v as usize] += 1;
         }
     }
     if total == 0 {
         return None;
+    }
+    let mut histogram = [0usize; 256];
+    for i in 0..256 {
+        histogram[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
     }
     let total_u64 = total as u64;
     let p02 = percentile_from_histogram(&histogram, ((total_u64 * 2) / 100) as usize);
@@ -177,9 +198,8 @@ pub fn low_gradient_midtone_fraction_in_band(gray: &GrayImage, mid_low: u8, mid_
 pub(crate) fn low_gradient_midtone_mask(gray: &GrayImage) -> BinaryImage {
     let width = gray.width();
     let height = gray.height();
-    let mut mask = BinaryImage::new(width, height);
     let Some((mid_low, mid_high)) = low_gradient_midtone_band(gray) else {
-        return mask;
+        return BinaryImage::new(width, height);
     };
     let inset_x = ((width as f64 * INTERIOR_INSET_FRACTION).round() as usize)
         .max(1)
@@ -187,20 +207,87 @@ pub(crate) fn low_gradient_midtone_mask(gray: &GrayImage) -> BinaryImage {
     let inset_y = ((height as f64 * INTERIOR_INSET_FRACTION).round() as usize)
         .max(1)
         .min(height / 4);
-    for y in inset_y..height - inset_y {
-        for x in inset_x..width - inset_x {
-            let value = gray.get(x, y);
-            if value < mid_low || value > mid_high {
-                continue;
-            }
-            let dx = value.abs_diff(gray.get(x - 1, y));
-            let dy = value.abs_diff(gray.get(x, y - 1));
-            if dx.max(dy) < LOW_GRADIENT_MIDTONE_MAX_DIFF {
-                mask.set(x, y, true);
-            }
-        }
+    let x_end = width.saturating_sub(inset_x);
+    let y_end = height.saturating_sub(inset_y);
+    if inset_x >= x_end || inset_y >= y_end {
+        return BinaryImage::new(width, height);
     }
-    mask
+    BinaryImage::from_row_words(width, height, |y, row_words| {
+        if y < inset_y || y >= y_end {
+            return;
+        }
+        let curr = gray.row(y);
+        let prev = gray.row(y - 1);
+        let first_word = inset_x / 32;
+        let last_word = x_end.div_ceil(32);
+        for (word_idx, dst_word) in row_words
+            .iter_mut()
+            .enumerate()
+            .take(last_word)
+            .skip(first_word)
+        {
+            let base_x = word_idx * 32;
+            let bit_start = inset_x.saturating_sub(base_x);
+            let bit_end = (x_end - base_x).min(32);
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let cand_mask: u32 = if bit_start == 0 && bit_end == 32 {
+                use core::arch::wasm32::{
+                    i8x16_bitmask, u8x16_ge, u8x16_le, u8x16_splat, v128, v128_and, v128_load,
+                };
+                let v_lo = u8x16_splat(mid_low);
+                let v_hi = u8x16_splat(mid_high);
+                let ptr = curr.as_ptr();
+                // SAFETY: `base_x + 32 <= x_end <= width`.
+                let (m0, m1) = unsafe {
+                    let lo = v128_load(ptr.add(base_x).cast::<v128>());
+                    let hi = v128_load(ptr.add(base_x + 16).cast::<v128>());
+                    (
+                        i8x16_bitmask(v128_and(u8x16_ge(lo, v_lo), u8x16_le(lo, v_hi))),
+                        i8x16_bitmask(v128_and(u8x16_ge(hi, v_lo), u8x16_le(hi, v_hi))),
+                    )
+                };
+                (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits())
+            } else {
+                u32::MAX
+            };
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                if cand_mask == 0 {
+                    continue;
+                }
+                if bit_start == 0 && bit_end == 32 {
+                    let mut word = 0u32;
+                    let mut rem = cand_mask;
+                    while rem != 0 {
+                        let bit = rem.leading_zeros() as usize;
+                        rem &= !(1u32 << (31 - bit));
+                        let x = base_x + bit;
+                        let value = curr[x];
+                        let dx = value.abs_diff(curr[x - 1]);
+                        let dy = value.abs_diff(prev[x]);
+                        if dx.max(dy) < LOW_GRADIENT_MIDTONE_MAX_DIFF {
+                            word |= 1u32 << (31 - bit);
+                        }
+                    }
+                    *dst_word = word;
+                    continue;
+                }
+            }
+            let mut word = 0u32;
+            for bit in bit_start..bit_end {
+                let x = base_x + bit;
+                let value = curr[x];
+                if value >= mid_low && value <= mid_high {
+                    let dx = value.abs_diff(curr[x - 1]);
+                    let dy = value.abs_diff(prev[x]);
+                    if dx.max(dy) < LOW_GRADIENT_MIDTONE_MAX_DIFF {
+                        word |= 1u32 << (31 - bit);
+                    }
+                }
+            }
+            *dst_word = word;
+        }
+    })
 }
 
 /// Measures all three classifier-independent tonal-preservation signals on a
