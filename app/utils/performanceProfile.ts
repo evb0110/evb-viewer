@@ -355,6 +355,16 @@ function resolveCanonicalPerformanceProfile(
     const workstationProfile = resolveWorkstationProfile(tier, hardwareConcurrency, totalMemoryGiB);
     const lowTier = tier === 'low';
     const canvasPixelCeiling = mobile ? MOBILE_MAX_CANVAS_PIXELS : Number.POSITIVE_INFINITY;
+    // A phone is low tier for its memory caps alone. Without evidence of few
+    // cores or little RAM it still prefetches like the default tier, since the
+    // mobile raster budget bounds what the extra pages hold; one page of
+    // lookahead (and a buffer pixel cap smaller than two high-DPR pages) left
+    // the next page blank whenever the reader scrolled.
+    const lowPrefetch =
+        lowTier &&
+        (!mobile ||
+            (hardwareConcurrency !== null && hardwareConcurrency <= HOST_TIER_LOW_CPU_MAX) ||
+            (reportedDeviceMemoryGiB !== null && reportedDeviceMemoryGiB < HOST_TIER_LOW_RAM_MAX_GIB));
 
     return {
         performanceMode,
@@ -367,7 +377,7 @@ function resolveCanonicalPerformanceProfile(
         softwareGpu: false,
         pdfBufferPages: workstationProfile
             ? PDF_BUFFER_PAGES_WORKSTATION
-            : lowTier
+            : lowPrefetch
               ? PDF_BUFFER_PAGES_LOW_MEMORY
               : PDF_BUFFER_PAGES_DEFAULT,
         concurrentPdfRenders: workstationProfile
@@ -375,7 +385,7 @@ function resolveCanonicalPerformanceProfile(
                   PDF_RENDER_CONCURRENCY_WORKSTATION_MAX,
                   Math.max(PDF_RENDER_CONCURRENCY_DEFAULT + 1, Math.floor((hardwareConcurrency ?? 0) / 4)),
               )
-            : lowTier
+            : lowPrefetch
               ? PDF_RENDER_CONCURRENCY_LOW_CPU
               : PDF_RENDER_CONCURRENCY_DEFAULT,
         maxCachedPdfPages: workstationProfile
@@ -404,7 +414,7 @@ function resolveCanonicalPerformanceProfile(
             canvasPixelCeiling,
             workstationProfile
                 ? PDF_BUFFER_MAX_CANVAS_PIXELS_WORKSTATION
-                : lowTier
+                : lowPrefetch
                   ? PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY
                   : PDF_BUFFER_MAX_CANVAS_PIXELS_DEFAULT,
         ),

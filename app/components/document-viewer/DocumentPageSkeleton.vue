@@ -101,9 +101,11 @@ watch(
     }
 }
 
+/* Without the sweep, a static tint keeps a loading page distinct from a blank one. */
 html.app-low-graphics .document-page-skeleton__shimmer {
     animation: none;
-    opacity: 0;
+    transform: none;
+    background: color-mix(in oklab, var(--ui-text-muted) 6%, transparent);
 }
 
 html.app-low-graphics .is-deferred {
@@ -113,7 +115,8 @@ html.app-low-graphics .is-deferred {
 @media (prefers-reduced-motion: reduce) {
     .document-page-skeleton__shimmer {
         animation: none;
-        opacity: 0;
+        transform: none;
+        background: color-mix(in oklab, var(--ui-text-muted) 6%, transparent);
     }
 
     /* Keep the delay that spares a quick page the flash; drop the fade. */
