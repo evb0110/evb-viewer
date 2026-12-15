@@ -1,0 +1,141 @@
+import { EventEmitter } from 'node:events';
+import { describe, expect, it } from 'vitest';
+import { waitForMountedShellPage } from '../../integration/android/shellSmoke.mjs';
+
+interface IFakePage {
+    id: string;
+    isClosed: () => boolean;
+    context: () => IFakeContext;
+    waitForSelector: (selector: string, options: { timeout: number }) => Promise<void>;
+    close: () => void;
+}
+
+interface IFakeContext {
+    pages: () => IFakePage[];
+    waitForEvent: (event: string, options: { timeout: number }) => Promise<IFakePage>;
+    addPage: (page: IFakePage) => void;
+}
+
+function createFakeContext(): IFakeContext {
+    const emitter = new EventEmitter();
+    const list: IFakePage[] = [];
+    return {
+        pages: () => [...list],
+        waitForEvent: (event, { timeout }) =>
+            new Promise<IFakePage>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    emitter.off(event, onEvent);
+                    reject(new Error(`Timed out waiting for ${event}`));
+                }, timeout);
+                const onEvent = (page: IFakePage) => {
+                    clearTimeout(timer);
+                    resolve(page);
+                };
+                emitter.once(event, onEvent);
+            }),
+        addPage: (page) => {
+            list.push(page);
+            emitter.emit('page', page);
+        },
+    };
+}
+
+function createFakePage(context: IFakeContext, id: string, waitBehavior: (page: IFakePage) => Promise<void>): IFakePage {
+    let closed = false;
+    const page: IFakePage = {
+        id,
+        isClosed: () => closed,
+        context: () => context,
+        waitForSelector: () => waitBehavior(page),
+        close: () => {
+            closed = true;
+        },
+    };
+    return page;
+}
+
+describe('waitForMountedShellPage', () => {
+    it('returns the initial page immediately when the shell mounts normally', async () => {
+        const webview = new EventEmitter();
+        const context = createFakeContext();
+        const page = createFakePage(context, 'initial', async () => {});
+        context.addPage(page);
+
+        const mounted = await waitForMountedShellPage(webview, page, '.app-shell-root', 1_000);
+        expect(mounted).toBe(page);
+    });
+
+    it('switches to a replacement page when the initial WebView closes mid-wait on Activity relaunch', async () => {
+        const webview = new EventEmitter();
+        const context = createFakeContext();
+        const replacement = createFakePage(context, 'relaunched', async () => {});
+        const initial = createFakePage(context, 'initial', async (self) => {
+            self.close();
+            queueMicrotask(() => context.addPage(replacement));
+            throw new Error('page.waitForSelector: Target page, context or browser has been closed');
+        });
+        context.addPage(initial);
+
+        const mounted = await waitForMountedShellPage(webview, initial, '.app-shell-root', 1_000);
+        expect(mounted).toBe(replacement);
+    });
+
+    it('picks an already-open replacement page from the context without waiting for another event', async () => {
+        const webview = new EventEmitter();
+        const context = createFakeContext();
+        const initial = createFakePage(context, 'initial', async () => {
+            throw new Error('should not wait on closed page');
+        });
+        initial.close();
+        const replacement = createFakePage(context, 'relaunched', async () => {});
+        context.addPage(initial);
+        context.addPage(replacement);
+
+        const mounted = await waitForMountedShellPage(webview, initial, '.app-shell-root', 1_000);
+        expect(mounted).toBe(replacement);
+    });
+
+    it('fails fast when the Android WebView process closes while waiting for a replacement page', async () => {
+        const webview = new EventEmitter();
+        const context = createFakeContext();
+        const initial = createFakePage(context, 'initial', async (self) => {
+            self.close();
+            setTimeout(() => webview.emit('close'), 10);
+            throw new Error('page.waitForSelector: Target page, context or browser has been closed');
+        });
+        context.addPage(initial);
+
+        await expect(waitForMountedShellPage(webview, initial, '.app-shell-root', 5_000)).rejects.toThrow(
+            'Android WebView closed while waiting for replacement page',
+        );
+    });
+
+    it('propagates immediately when the Android WebView process already closed before waitForSelector fails', async () => {
+        const webview = new EventEmitter();
+        const context = createFakeContext();
+        const initial = createFakePage(context, 'initial', async (self) => {
+            self.close();
+            webview.emit('close');
+            throw new Error('page.waitForSelector: Target page, context or browser has been closed');
+        });
+        context.addPage(initial);
+
+        await expect(waitForMountedShellPage(webview, initial, '.app-shell-root', 5_000)).rejects.toThrow(
+            'Target page, context or browser has been closed',
+        );
+    });
+
+    it('rethrows selector timeouts on a live page without retrying', async () => {
+        const webview = new EventEmitter();
+        const context = createFakeContext();
+        let calls = 0;
+        const page = createFakePage(context, 'initial', async () => {
+            calls += 1;
+            throw new Error('Timeout 1000ms exceeded');
+        });
+        context.addPage(page);
+
+        await expect(waitForMountedShellPage(webview, page, '.app-shell-root', 1_000)).rejects.toThrow('Timeout 1000ms exceeded');
+        expect(calls).toBe(1);
+    });
+});
