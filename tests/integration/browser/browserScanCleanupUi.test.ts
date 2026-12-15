@@ -432,6 +432,15 @@ async function checkScanSegments(page: Page) {
 
 async function exerciseDarkThemeCleanedPaper(page: Page) {
     await checkScanSegments(page);
+    const strokes = () =>
+        page.locator('.cleaned-outputs .content-overlay').evaluateAll((boxes) =>
+            boxes.map((box) => {
+                const style = getComputedStyle(box);
+                return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 ? style.outlineColor : null;
+            }),
+        );
+    const lightInk = await strokes();
+    expect(lightInk).toEqual([expect.any(String), expect.any(String)]);
     const sourceTabId = (await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id'))!;
     await page
         .getByRole('button', {
@@ -488,6 +497,13 @@ async function exerciseDarkThemeCleanedPaper(page: Page) {
         };
     });
     expect(appearance.dark).toBe(true);
+    expect(await strokes(), 'Crop ink stays dark on the same white paper').toEqual(lightInk);
+    await page.emulateMedia({ forcedColors: 'active' });
+    try {
+        expect(await strokes(), 'Both crop outlines survive forced colors').toEqual([expect.any(String), expect.any(String)]);
+    } finally {
+        await page.emulateMedia({ forcedColors: 'none' });
+    }
     expect(appearance.surfaceRgba[3]).toBe(255);
     expect(Math.max(...appearance.surfaceRgba.slice(0, 3))).toBeLessThan(128);
     expect(appearance.pages).toHaveLength(2);

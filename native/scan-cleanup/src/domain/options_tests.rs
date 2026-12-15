@@ -792,3 +792,22 @@ fn source_cleanup_geometry_is_validated_with_its_page_options() {
     let error = options.validate().unwrap_err();
     assert!(error.contains("another rotation"), "{error}");
 }
+
+#[test]
+fn only_a_stencil_over_a_coarser_background_counts_as_bilevel_source_glyphs() {
+    let options =
+        |has_bilevel: bool, source_dpi: f64, background_dpi: Option<f64>| CleanupOptions {
+            dpi: 150.0,
+            source_dpi: Some(source_dpi),
+            source_has_bilevel_layer: has_bilevel,
+            source_background_dpi: background_dpi,
+            ..CleanupOptions::default()
+        };
+    // Compact MRC/JBIG2: 400 ppi stencil over a 100 ppi background.
+    assert!(options(true, 400.0, Some(100.0)).source_glyphs_are_bilevel());
+    // A full-resolution background may carry text the stencil omits.
+    assert!(!options(true, 400.0, Some(400.0)).source_glyphs_are_bilevel());
+    // A gray scan, or a page whose background resolution is unknown.
+    assert!(!options(false, 400.0, Some(100.0)).source_glyphs_are_bilevel());
+    assert!(!options(true, 400.0, None).source_glyphs_are_bilevel());
+}

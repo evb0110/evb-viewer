@@ -21,6 +21,7 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { useTimeoutFn } from '@vueuse/core';
+import { scanCleanupDocumentCanvasSignature } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
@@ -73,6 +74,7 @@ interface IUseScanCleanupPreviewSessionOptions {
     active: () => boolean;
     holdSameKeyRebuild?: (() => boolean) | undefined;
     authoritativeLayoutByPage: ComputedRef<ReadonlyMap<number, TScanCleanupLayoutClassification>>;
+    detectionPending?: Readonly<Ref<boolean>>;
     documentCanvasSignature: Readonly<Ref<string>>;
     /** Per-page detection evidence read lazily for cache keys and preview requests. */
     getPreviewPageEvidence: (pageNumber: number) => IScanCleanupPreviewPageEvidence | undefined;
@@ -343,6 +345,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         previewOptions = resolvedOptions.value,
         previewSourcePath = options.sourcePath.value,
         resolvedPlacementAnchors: IScanCleanupPreviewRequest['placementAnchors'] | null = null,
+        coalesceDocumentGeometry = false,
     ) {
         const authoritativeLayout = options.authoritativeLayoutByPage.value.get(pageNumber) ?? null;
         return (
@@ -352,14 +355,14 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 previewSourcePath,
                 options.documentRevision.value,
                 detected(pageNumber)?.documentPrior ?? null,
-                options.documentCanvasSignature.value,
+                coalesceDocumentGeometry ? 'provisional' : options.documentCanvasSignature.value,
                 matchedCanvasOverridesSignature.value,
                 resolveOutputModeRecommendation(pageNumber) ?? null,
                 resolveSoftAlphaForegroundRecommendation(pageNumber) ?? null,
                 authoritativeLayout,
                 detected(pageNumber)?.pagePlanEvidence ?? null,
                 options.layoutDetectionComplete.value,
-                resolvedPlacementAnchors ?? placementAnchorsFor(pageNumber) ?? null,
+                coalesceDocumentGeometry ? null : (resolvedPlacementAnchors ?? placementAnchorsFor(pageNumber) ?? null),
                 options.detectionResultStoreId?.value ?? null,
             ) + `${SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR}lifecycle:${String(lifecycleGeneration.value)}`
         );
@@ -1028,7 +1031,24 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             }
         },
     );
-    watch([cacheKey, () => options.placementAnchorCalibrationPending?.value], () => schedule());
+    // The pane pins its first matched preview until detection settles. Don't
+    // keep canceling and rebuilding it as other pages move the provisional
+    // canvas or ink anchors. Only coalesce the trigger: the request, cache and
+    // edit gate still use the full geometry. A new page, new evidence for it,
+    // user edits and every terminal detection state use their own triggers.
+    const requestTrigger = computed(() => {
+        const canvas = options.documentCanvasSignature.value;
+        if (
+            !options.detectionPending?.value ||
+            options.layoutDetectionComplete.value ||
+            !canvas ||
+            canvas === scanCleanupDocumentCanvasSignature(null)
+        ) {
+            return cacheKey();
+        }
+        return cacheKey(options.previewPage.value, resolvedOptions.value, options.sourcePath.value, null, true);
+    });
+    watch([requestTrigger, () => options.placementAnchorCalibrationPending?.value], () => schedule());
     onBeforeUnmount(() => {
         unregisterPdfPageBorrow?.();
         unregisterPdfPageBorrow = null;

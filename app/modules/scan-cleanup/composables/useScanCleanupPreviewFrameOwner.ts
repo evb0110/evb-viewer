@@ -200,6 +200,8 @@ export interface IUseScanCleanupPreviewFrameOwnerOptions<TPresentation> {
      * newer one replaces it, so the pane never holds a third generation.
      */
     holdPresented?: MaybeRefOrGetter<boolean>;
+    /** Allow a current partial plan through without consuming its future settlement. */
+    revealProvisional?: MaybeRefOrGetter<boolean>;
     onPresentedChanged?: (hadPreviousFrame: boolean) => void;
 }
 
@@ -308,11 +310,15 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
         options.onPresentedChanged?.(previous !== null);
     }
 
+    const revealProvisional = computed(() => toValue(options.revealProvisional) === true);
     function commitIncomingFrame() {
         const frame = incomingFrame.value;
         if (
             frame === null ||
-            frame.kind === 'provisional' ||
+            (frame.kind === 'provisional' &&
+                (!revealProvisional.value ||
+                    frame.result !== toRaw(toValue(result)) ||
+                    frame.transitionKey !== toValue(presentationTransitionKey))) ||
             toValue(options.holdPresented) === true ||
             !frame.result.outputs.every((output) => frame.loaded.has(output.metadata.half))
         ) {
@@ -467,14 +473,11 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
         return revealed;
     }
 
-    watch(
-        () => toValue(options.holdPresented) === true,
-        (held) => {
-            if (!held) {
-                commitIncomingFrame();
-            }
-        },
-    );
+    watch([() => toValue(options.holdPresented) === true, revealProvisional], ([held]) => {
+        if (!held) {
+            commitIncomingFrame();
+        }
+    });
 
     watch(
         () => toValue(rawResult),

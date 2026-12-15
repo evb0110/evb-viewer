@@ -977,6 +977,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
             recommendation,
             calibration,
             options.source_dpi(),
+            options.source_glyphs_are_bilevel(),
             median_line_height,
             edge_ratio,
         );
@@ -1640,7 +1641,12 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     let mixed_foreground_fidelity_veto = resolved_output_mode == ResolvedOutputMode::Mixed
         && picture_ownership_diagnostics.is_some_and(|diagnostics| {
             !should_refine_line_art_picture_ownership(&diagnostics)
-                && should_veto_bilevel_fidelity(calibration, leaf.median_line_height, &diagnostics)
+                && should_veto_bilevel_fidelity(
+                    calibration,
+                    leaf.median_line_height,
+                    &diagnostics,
+                    options.source_glyphs_are_bilevel(),
+                )
         });
     let computed_soft_alpha_foreground = resolved_output_mode == ResolvedOutputMode::Mixed
         && text_line_count > 0
