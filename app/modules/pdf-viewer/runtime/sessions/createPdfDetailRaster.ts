@@ -54,6 +54,7 @@ interface IDetailJob {
     readonly base: IPdfLayerRenderResult;
     readonly content: IDetailContent;
     readonly demand: IPdfRasterDemand;
+    drawing?: 'painting' | 'superseded';
 }
 
 interface IShownDetail extends IDetailJob {
@@ -218,6 +219,7 @@ export function createPdfDetailRaster(options: {
     getSourceMaxPixels: (pageNumber: TPageNumber) => number | null;
     isCommittedVisual: (pageNumber: TPageNumber) => boolean;
     canStartWork: (waitForInputIdle?: boolean) => boolean;
+    requestReconcileFrame: () => void;
     onCanvasContextLost?: (() => void) | undefined;
 }) {
     const shown = new Map<TPageNumber, IShownDetail>();
@@ -225,7 +227,7 @@ export function createPdfDetailRaster(options: {
     const pendingRestoreDisposers = new Map<TPageNumber, () => void>();
     const contextLostKeys = new Set<string>();
     const retriedContextLostKeys = new Set<string>();
-    const jobs = new Map<string, IDetailJob>();
+    const jobs = new Map<TPageNumber, IDetailJob>();
     let revalidationVersion = 0;
     // Render keys the budget evicted or that failed every attempt, per page;
     // asking again while the page stays in view would only repeat that.
@@ -283,7 +285,7 @@ export function createPdfDetailRaster(options: {
 
     function isJobCurrent(job: IDetailJob) {
         return (
-            jobs.get(job.demand.renderKey) === job &&
+            jobs.get(job.pageNumber) === job &&
             options.getMountedTarget(job.pageNumber)?.detailHost != null &&
             isContentCurrent(job.pageNumber, job.content)
         );
@@ -292,8 +294,8 @@ export function createPdfDetailRaster(options: {
     const target: IPdfRasterRenderTarget<IPreparedDetail> = {
         id: options.sourceId,
         async prepare(demand, page, signal, captureSettlement) {
-            const job = jobs.get(demand.renderKey);
-            if (!job || !isJobCurrent(job)) {
+            const job = jobs.get(demand.pageNumber);
+            if (!job || job.demand.renderKey !== demand.renderKey || job.drawing === 'superseded' || !isJobCurrent(job)) {
                 return null;
             }
             const shouldContinue = () => !signal.aborted && isJobCurrent(job);
@@ -329,12 +331,17 @@ export function createPdfDetailRaster(options: {
                   }
                 : null;
         },
-        start: (prepared) => prepared.render.startRender(),
+        start({ job, render }) {
+            if (job.base.preferDetail) {
+                job.drawing = 'painting';
+            }
+            return render.startRender();
+        },
         additionalResourceBytes: (prepared) => prepared.render.additionalResourceBytes,
         commit(prepared, _demand, commitRaster) {
             const { job, render } = prepared;
             const host = options.getMountedTarget(job.pageNumber)?.detailHost;
-            if (!host || !isJobCurrent(job)) {
+            if (!host || !isJobCurrent(job) || job.drawing === 'superseded') {
                 return false;
             }
             if (isCanvasContextLost(render.canvas)) {
@@ -389,7 +396,7 @@ export function createPdfDetailRaster(options: {
             if (previous) {
                 options.canvasRenderer.cleanupCanvasRenderResult(previous.render);
             }
-            jobs.delete(job.demand.renderKey);
+            jobs.delete(job.pageNumber);
             return true;
         },
         discard(prepared) {
@@ -408,11 +415,21 @@ export function createPdfDetailRaster(options: {
             removeShown(pageNumber);
         },
         onRenderUncommitted(outcome) {
+            const job = jobs.get(outcome.demand.pageNumber);
+            if (job?.demand.renderKey !== outcome.demand.renderKey) {
+                return;
+            }
+            jobs.delete(job.pageNumber);
             const wasContextLoss = contextLostKeys.delete(outcome.demand.renderKey);
+            if (job.drawing === 'superseded') {
+                options.requestReconcileFrame();
+                if (outcome.status === 'discarded') {
+                    return;
+                }
+            }
             if (!wasContextLoss) {
                 refuse(outcome.demand.pageNumber, outcome.demand.renderKey);
             }
-            jobs.delete(outcome.demand.renderKey);
             logPdfRenderTrace('renderer-detail-raster-exhausted', {
                 pageNumber: outcome.demand.pageNumber,
                 status: outcome.status,
@@ -543,8 +560,8 @@ export function createPdfDetailRaster(options: {
         if (refused.get(pageNumber)?.has(renderKey)) {
             return 'keep';
         }
-        const pending = jobs.get(renderKey);
-        if (pending) {
+        const pending = jobs.get(pageNumber);
+        if (pending?.demand.renderKey === renderKey) {
             return pending;
         }
         const detailPixels = resolvePdfRegionPixelDimensions(pageGrid, area);
@@ -607,7 +624,6 @@ export function createPdfDetailRaster(options: {
             }
         }
         const demands: IPdfRasterDemand[] = [];
-        const nextJobs: IDetailJob[] = [];
         let cachedViewerClipRect: IViewerClipRect | null | undefined;
         const getViewerClipRect = () => {
             if (cachedViewerClipRect === undefined) {
@@ -617,32 +633,29 @@ export function createPdfDetailRaster(options: {
         };
         requiredPages.forEach((pageNumber, ordinal) => {
             const plan = canStart ? planPage(pageNumber, ordinal, activeScheduler, getViewerClipRect) : 'keep';
+            const pending = jobs.get(pageNumber);
             if (plan === 'drop') {
                 clear(pageNumber);
-            } else if (plan === 'keep') {
+            } else if (pending?.drawing && pending.revalidationVersion === revalidationVersion && isJobCurrent(pending)) {
+                // Cancelling a running tile retires its worker and loses the
+                // prepared drawing. Keep this paint charged until it settles,
+                // then discard obsolete pixels and plan the latest view.
+                pending.drawing = plan === pending ? 'painting' : 'superseded';
+                demands.push(pending.demand);
+            } else if (plan !== 'keep' && options.canStartWork(plan.base.preferDetail)) {
+                jobs.set(pageNumber, plan);
+                demands.push(plan.demand);
+            } else {
                 const detail = shown.get(pageNumber);
                 if (detail) {
                     demands.push(detail.demand);
                 }
-            } else {
-                nextJobs.push(plan);
             }
         });
-        for (const job of nextJobs) {
-            if (options.canStartWork(job.base.preferDetail)) {
-                jobs.set(job.demand.renderKey, job);
-                demands.push(job.demand);
-            } else {
-                const detail = shown.get(job.pageNumber);
-                if (detail) {
-                    demands.push(detail.demand);
-                }
-            }
-        }
         const demandKeys = new Set(demands.map((demand) => demand.renderKey));
-        for (const key of jobs.keys()) {
-            if (!demandKeys.has(key)) {
-                jobs.delete(key);
+        for (const [pageNumber, job] of jobs) {
+            if (!demandKeys.has(job.demand.renderKey)) {
+                jobs.delete(pageNumber);
             }
         }
         activeScheduler.setDemand({
@@ -662,12 +675,11 @@ export function createPdfDetailRaster(options: {
             clearPendingRestore(pageNumber);
         }
         removeShown(pageNumber);
-        for (const [key, job] of jobs) {
-            if (job.pageNumber === pageNumber) {
-                jobs.delete(key);
-                contextLostKeys.delete(key);
-                retriedContextLostKeys.delete(key);
-            }
+        const job = jobs.get(pageNumber);
+        if (job) {
+            jobs.delete(pageNumber);
+            contextLostKeys.delete(job.demand.renderKey);
+            retriedContextLostKeys.delete(job.demand.renderKey);
         }
         scheduler?.invalidate({
             pages: [pageNumber],
@@ -698,11 +710,7 @@ export function createPdfDetailRaster(options: {
         /** Called as a new whole-page raster is published; other content ends the detail. */
         handleBaseCommit(pageNumber: TPageNumber, render: IPdfLayerRenderResult) {
             const content = readBaseContent(render);
-            if (
-                [shown.get(pageNumber), ...jobs.values()].some(
-                    (detail) => detail?.pageNumber === pageNumber && !isSameContent(detail.content, content),
-                )
-            ) {
+            if ([shown.get(pageNumber), jobs.get(pageNumber)].some((detail) => detail && !isSameContent(detail.content, content))) {
                 clear(pageNumber);
             }
         },

@@ -796,6 +796,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     : { availableBytesBeforeRender: prepareContext.availableBytesBeforeRender }),
             };
         },
+        reusesRaster: (prepared) => prepared.reusedRender !== undefined,
         start: (prepared) => prepared.render.startRender(),
         additionalResourceBytes: (prepared) => prepared.render.additionalResourceBytes,
         grantedPixels: (prepared) => prepared.render.grantedPixels,
@@ -1771,6 +1772,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         // A rotation preview turns the old raster; a detail of it would not.
         isCommittedVisual: (pageNumber) => !rotationPreviewCanvases.has(pageNumber) && isCommittedVisual(pageNumber),
         canStartWork: qualityRefineGate.canRefineVisibleRaster,
+        requestReconcileFrame: queueDetailReconcileFrame,
         onCanvasContextLost: () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
                 pendingVisibilityReconcile = true;

@@ -3417,6 +3417,9 @@ describe('PdfViewportSession layout placement receipt', () => {
         const rev1 = requireDocumentRevisionToken('rev-supersample-1');
         const documentRevisionToken = ref<TDocumentRevisionToken | null>(rev1);
         const renderScalesByPage = new Map<number, number[]>();
+        const firstDetail = Promise.withResolvers<void>();
+        const lastDetail = Promise.withResolvers<void>();
+        const cancelDetail = vi.fn(() => firstDetail.reject(new DOMException('Cancelled', 'AbortError')));
         const pageAnnotations = new Map<number, Array<{ id: string; annotationFlags?: number }>>([
             [1, []],
             [2, [{ id: 'nozoom-note', annotationFlags: 1 << 3 }]],
@@ -3443,13 +3446,22 @@ describe('PdfViewportSession layout placement receipt', () => {
                     const list = renderScalesByPage.get(pageNumber) ?? [];
                     list.push(Number((viewport.width / 400).toFixed(3)));
                     renderScalesByPage.set(pageNumber, list);
+                    if (largeContentSpan && pageNumber === 1) {
+                        if (list.length === 2) {
+                            return { promise: firstDetail.promise, cancel: cancelDetail };
+                        }
+                        if (list.length === 3) {
+                            return { promise: lastDetail.promise, cancel: lastDetail.resolve };
+                        }
+                    }
                     return { promise: Promise.resolve(), cancel() {} };
                 },
             });
+        const pages = [makePage(1), makePage(2)];
         const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
         const scheduler = createPdfPageRasterScheduler({
             documentFence: { loadToken: 1, documentVersion: 1, documentRevision: rev1 },
-            leasePage: async (pageNumber) => ({ page: makePage(pageNumber), release() {} }),
+            leasePage: async (pageNumber) => ({ page: pages[pageNumber - 1]!, release() {} }),
             surfaceBudget: budget,
         });
         const downsample = vi.fn();
@@ -3545,8 +3557,21 @@ describe('PdfViewportSession layout placement receipt', () => {
             const detail = () => canvasHost1.parentElement?.querySelector<HTMLCanvasElement>('.page_canvas__detail-layer canvas');
             if (largeContentSpan) {
                 expect(upscaledCanvas1).toBe(initialCanvas1);
-                await expect.poll(() => detail()?.width).toBe(560);
-                expect(detail()?.height).toBe(840);
+                // Resume zooming after the first detail has started. Aborting
+                // it would discard the worker's prepared drawing.
+                fixture.viewport.viewportWritePort.observeUserInteraction(fixture.container);
+                zoom.value = 1.5;
+                await nextTick();
+                await expect.poll(() => renderScalesByPage.get(2)?.at(-1)).toBe(1.5);
+                expect(cancelDetail).not.toHaveBeenCalled();
+                expect(canvasHost1.querySelector('canvas')).toBe(initialCanvas1);
+                firstDetail.resolve();
+                await expect.poll(() => renderScalesByPage.get(1)?.at(-1)).toBe(1.5);
+                // The obsolete 1.4x detail must never replace the visible page.
+                expect(detail()).toBeNull();
+                lastDetail.resolve();
+                await expect.poll(() => detail()?.width).toBe(600);
+                expect(detail()?.height).toBe(900);
 
                 // Returning to a warm drawing should show the sharp region
                 // immediately. While hidden it must yield to the active tab.
@@ -3560,7 +3585,7 @@ describe('PdfViewportSession layout placement receipt', () => {
                 fixture.isActive.value = true;
                 await expect.poll(() => scheduler.snapshot().residentPages.some((page) => page.lane === 'viewport-detail')).toBe(true);
                 expect(detail()).toBe(sharp);
-                expect(renderScalesByPage.get(1)).toHaveLength(2);
+                expect(renderScalesByPage.get(1)).toEqual([1.2, 1.4, 1.5]);
             } else {
                 expect(upscaledCanvas1).not.toBe(initialCanvas1);
                 expect(detail()).toBeNull();
@@ -3581,7 +3606,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             } else {
                 expect(downsample).not.toHaveBeenCalled();
             }
-            const paintsBeforeRotation = largeContentSpan ? 2 : 3;
+            const paintsBeforeRotation = 3;
             expect(renderScalesByPage.get(1)).toHaveLength(paintsBeforeRotation);
 
             // 5) 90-degree rotated portrait page: supersampled reuse must project page metrics
@@ -3599,6 +3624,8 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(renderScalesByPage.get(1)).toHaveLength(paintsBeforeRotation + 1);
             expect(canvasHost1.querySelector('canvas')).toBe(rotatedCanvas1);
         } finally {
+            firstDetail.resolve();
+            lastDetail.resolve();
             await fixture.dispose();
             await scheduler.dispose();
             fixture.container.remove();

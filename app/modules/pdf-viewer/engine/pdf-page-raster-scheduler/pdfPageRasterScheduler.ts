@@ -77,6 +77,8 @@ export interface IPdfRasterRenderTarget<TPrepared> {
         reserveAdditionalBytes: (bytes: number) => void,
         prepareContext?: IPdfRasterPrepareContext,
     ): Promise<TPrepared | null>;
+    /** Relayout of a committed canvas needs no coordinated page paint. */
+    reusesRaster?(prepared: TPrepared): boolean;
     start(prepared: TPrepared, page: IPdfPage): IPdfRenderTask;
     commit(prepared: TPrepared, demand: IPdfRasterDemand, commitRaster: () => boolean): boolean | Promise<boolean>;
     additionalResourceBytes?(prepared: TPrepared): number;
@@ -637,39 +639,43 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 }
                 reservedBaseBytes = actualBaseBytes;
             }
-            work.stage = 'rendering';
-            await runCoordinatedPdfPageRender({
-                owner: work.target.id,
-                pageNumber: work.demand.pageNumber,
-                pdfPage: pageLease.page,
-                priority: LANE_ORDER[work.demand.lane],
-                continuation: {
-                    key: `${surfaceScopeId}:${work.key}`,
-                    priority: LANE_CONTINUATION_PRIORITY[work.demand.lane],
-                },
-                signal: work.controller.signal,
-                shouldStart: () => isDemandCurrent(work),
-                startRender: () => work.target.start(work.prepared, pageLease.page),
-                watchdog: {
-                    key: `raster-canvas-render:${surfaceScopeId}:${String(work.sequence)}`,
-                    metadata: {
-                        lane: work.demand.lane,
-                        renderKey: work.demand.renderKey,
-                        sourceId: work.sourceId,
-                        targetId: work.target.id,
+            if (!work.target.reusesRaster?.(work.prepared)) {
+                work.stage = 'rendering';
+                await runCoordinatedPdfPageRender({
+                    owner: work.target.id,
+                    pageNumber: work.demand.pageNumber,
+                    pdfPage: pageLease.page,
+                    priority: LANE_ORDER[work.demand.lane],
+                    continuation: {
+                        key: `${surfaceScopeId}:${work.key}`,
+                        priority: LANE_CONTINUATION_PRIORITY[work.demand.lane],
                     },
-                    onRenderStall: (payload) => work.target.onRenderStall?.(payload),
-                    payload: {
-                        pageNumber: work.demand.pageNumber,
-                        stage: 'canvas-render',
-                        timeoutMs: pageLease.page.largeContentSpan ? PDF_LARGE_CONTENT_RENDER_TIMEOUT_MS : resolvePdfPageRenderTimeoutMs(),
+                    signal: work.controller.signal,
+                    shouldStart: () => isDemandCurrent(work),
+                    startRender: () => work.target.start(work.prepared, pageLease.page),
+                    watchdog: {
+                        key: `raster-canvas-render:${surfaceScopeId}:${String(work.sequence)}`,
+                        metadata: {
+                            lane: work.demand.lane,
+                            renderKey: work.demand.renderKey,
+                            sourceId: work.sourceId,
+                            targetId: work.target.id,
+                        },
+                        onRenderStall: (payload) => work.target.onRenderStall?.(payload),
+                        payload: {
+                            pageNumber: work.demand.pageNumber,
+                            stage: 'canvas-render',
+                            timeoutMs: pageLease.page.largeContentSpan
+                                ? PDF_LARGE_CONTENT_RENDER_TIMEOUT_MS
+                                : resolvePdfPageRenderTimeoutMs(),
+                        },
+                        renderSupervisor,
+                        shouldNotify: () =>
+                            isDemandCurrent(work) && (work.demand.lane === 'navigation-target' || work.demand.lane === 'viewport-visible'),
                     },
-                    renderSupervisor,
-                    shouldNotify: () =>
-                        isDemandCurrent(work) && (work.demand.lane === 'navigation-target' || work.demand.lane === 'viewport-visible'),
-                },
-                captureSettlement: (settlement) => captureWorkSettlement(work, settlement),
-            });
+                    captureSettlement: (settlement) => captureWorkSettlement(work, settlement),
+                });
+            }
             if (!isDemandCurrent(work)) {
                 discardPrepared(work);
                 releaseReservation(work);

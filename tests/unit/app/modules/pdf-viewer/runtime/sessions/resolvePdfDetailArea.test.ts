@@ -371,6 +371,7 @@ describe('resolvePdfDetailArea', () => {
             getSourceMaxPixels: () => sourceMaxPixels,
             isCommittedVisual: () => true,
             canStartWork: () => true,
+            requestReconcileFrame: vi.fn(),
         });
 
         detail.reconcile([pageNumber], true);
