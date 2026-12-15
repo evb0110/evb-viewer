@@ -87,16 +87,45 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
     );
     onScopeDispose(removeOfferToast);
 
-    // One-time outcomes go to the window that claimed them: a restart that was
-    // held to keep open work, and the update this launch now runs.
+    let upToDateToastId: string | number | null = null;
+    const removeUpToDateToast = () => {
+        if (upToDateToastId !== null) {
+            toast.remove(upToDateToastId);
+            upToDateToastId = null;
+        }
+    };
+    onScopeDispose(removeUpToDateToast);
+
+    // One-time outcomes go to the window that claimed them: an up-to-date
+    // manual check, a restart that was held to keep open work, and the update
+    // this launch now runs.
     watch(
         () => options.updatesStatus.value,
         (status) => {
+            if (status.phase !== 'no-update') {
+                removeUpToDateToast();
+            }
             if (status.requestedHere !== true) {
                 return;
             }
             const version = status.version ?? t('updates.unknownVersion');
-            if (status.phase === 'downloaded' && status.reason === 'restart-held') {
+            if (status.phase === 'no-update' && status.origin === 'manual') {
+                removeUpToDateToast();
+                const customMessage =
+                    options.updatesDialog.value.phase === 'no-update' ? options.updatesDialog.value.message : status.message;
+                let toastId: string | number | null = null;
+                toastId = presentNoticeToast({
+                    tone: customMessage ? 'info' : 'success',
+                    title: t(customMessage ? 'settings.updates' : 'updates.upToDateTitle'),
+                    description: customMessage ?? t('updates.upToDateDescription', { version }),
+                    onDismiss: () => {
+                        if (upToDateToastId === toastId) {
+                            upToDateToastId = null;
+                        }
+                    },
+                });
+                upToDateToastId = toastId;
+            } else if (status.phase === 'downloaded' && status.reason === 'restart-held') {
                 presentNoticeToast({
                     tone: 'warning',
                     title: t('updates.restartHeldTitle'),

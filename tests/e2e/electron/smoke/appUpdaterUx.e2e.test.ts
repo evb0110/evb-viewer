@@ -383,8 +383,9 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         expect(fakeServer.requests).toEqual(expect.arrayContaining(['GET /latest', `GET /v${targetVersion}/update-${targetVersion}.zip`]));
     });
 
-    it('triggers a manual check from the status bar button and restores the idle version without shifting the slot', async () => {
-        const expectedVersionLabel = `v${resolveExpectedAppVersion()}`;
+    it('triggers a manual check from the status bar button, shows an up-to-date toast without a modal, and restores the idle version without shifting the slot', async () => {
+        const expectedVersion = resolveExpectedAppVersion();
+        const expectedVersionLabel = `v${expectedVersion}`;
         fakeServer = await startFakeUpdateServer({
             version: '0.0.1',
             holdMetadataCheck: true,
@@ -461,20 +462,34 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         await expect
             .poll(
                 () =>
-                    evaluateInPage(page, () => {
-                        const status = document.querySelector<HTMLElement>('.update-status');
-                        const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
-                        const checkButton = status?.querySelector<HTMLButtonElement>('button.update-status-check-button') ?? null;
-                        const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-                        return {
-                            isVisible: Boolean(status?.classList.contains('is-visible')),
-                            versionVisible: Boolean(version?.checkVisibility()),
-                            versionText: version?.textContent?.trim() ?? null,
-                            checkButtonVisible: Boolean(checkButton?.checkVisibility()),
-                            slotWidth: status?.getBoundingClientRect().width ?? 0,
-                            upToDateDialogVisible: Boolean(dialog?.checkVisibility() && dialog.textContent?.includes('You are up to date')),
-                        };
-                    }),
+                    evaluateInPage(
+                        page,
+                        (versionTextToExpect: string) => {
+                            const status = document.querySelector<HTMLElement>('.update-status');
+                            const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
+                            const checkButton = status?.querySelector<HTMLButtonElement>('button.update-status-check-button') ?? null;
+                            const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+                            const toastTitles = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="title"]'))
+                                .filter((node) => node.checkVisibility())
+                                .map((node) => node.textContent?.trim() ?? '');
+                            const toastDescriptions = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="description"]'))
+                                .filter((node) => node.checkVisibility())
+                                .map((node) => node.textContent?.trim() ?? '');
+                            return {
+                                isVisible: Boolean(status?.classList.contains('is-visible')),
+                                versionVisible: Boolean(version?.checkVisibility()),
+                                versionText: version?.textContent?.trim() ?? null,
+                                checkButtonVisible: Boolean(checkButton?.checkVisibility()),
+                                slotWidth: status?.getBoundingClientRect().width ?? 0,
+                                dialogVisible: Boolean(dialog?.checkVisibility()),
+                                hasUpToDateToastTitle: toastTitles.includes('You are up to date'),
+                                hasUpToDateToastDescription: toastDescriptions.some((text) =>
+                                    text.includes(`You already have the latest version (${versionTextToExpect}).`),
+                                ),
+                            };
+                        },
+                        expectedVersion,
+                    ),
                 { timeout: 15_000 },
             )
             .toEqual({
@@ -483,7 +498,9 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                 versionText: expectedVersionLabel,
                 checkButtonVisible: true,
                 slotWidth: initialSnapshot.slotWidth,
-                upToDateDialogVisible: true,
+                dialogVisible: false,
+                hasUpToDateToastTitle: true,
+                hasUpToDateToastDescription: true,
             });
     });
 

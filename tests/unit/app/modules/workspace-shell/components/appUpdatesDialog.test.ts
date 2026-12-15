@@ -299,6 +299,7 @@ describe('useAppShellUpdatesDialog toasts', () => {
         interface IToastEntry {
             id: number;
             title: string;
+            description?: string;
             color?: string;
             duration?: number;
             actions?: IToastAction[];
@@ -423,6 +424,87 @@ describe('useAppShellUpdatesDialog toasts', () => {
         await nextTick();
         expect([...activeToasts.values()].map((toast) => [toast.title, toast.color])).toEqual([
             ['updates.appliedTitle:{"version":"2.0.0"}', 'success'],
+        ]);
+
+        // Manual up-to-date results show a non-blocking toast only to the requesting window.
+        activeToasts.clear();
+        updatesStatus.value = {
+            phase: 'no-update',
+            origin: 'manual',
+            version: '2.0.0',
+            percent: null,
+            message: null,
+            requestedHere: false,
+        };
+        await nextTick();
+        expect(activeToasts.size).toBe(0);
+
+        updatesStatus.value = {
+            phase: 'no-update',
+            origin: 'auto',
+            version: '2.0.0',
+            percent: null,
+            message: null,
+            requestedHere: true,
+        };
+        await nextTick();
+        expect(activeToasts.size).toBe(0);
+
+        updatesDialog.value = {
+            open: false,
+            kind: 'status',
+            phase: 'no-update',
+            version: '2.0.0',
+            percent: null,
+            message: null,
+            failure: null,
+        };
+        updatesStatus.value = {
+            phase: 'no-update',
+            origin: 'manual',
+            version: '2.0.0',
+            percent: null,
+            message: null,
+            requestedHere: true,
+        };
+        await nextTick();
+        expect([...activeToasts.values()].map((toast) => [toast.title, toast.color, toast.description])).toEqual([
+            ['updates.upToDateTitle', 'success', 'updates.upToDateDescription:{"version":"2.0.0"}'],
+        ]);
+
+        // Starting another check removes the earlier up-to-date toast cleanly.
+        updatesStatus.value = {
+            phase: 'checking',
+            origin: 'manual',
+            version: null,
+            percent: null,
+            message: null,
+            requestedHere: true,
+        };
+        await nextTick();
+        expect(activeToasts.size).toBe(0);
+
+        // Returning to stable uses the informational channel notice toast instead of a modal.
+        updatesDialog.value = {
+            open: false,
+            kind: 'status',
+            phase: 'no-update',
+            version: '2.0.1-nightly.1',
+            percent: null,
+            message: 'You will stay on 2.0.1-nightly.1 until a newer stable version is available.',
+            failure: null,
+        };
+        updatesStatus.value = {
+            phase: 'no-update',
+            origin: 'manual',
+            version: '2.0.1-nightly.1',
+            percent: null,
+            message: null,
+            requestedHere: true,
+        };
+        await nextTick();
+        expect([...activeToasts.values()].map((toast) => [toast.title, toast.color, toast.description])).toEqual([
+            ['settings.updates', 'info', 'You will stay on 2.0.1-nightly.1 until a newer stable version is available.'],
         ]);
     });
 });

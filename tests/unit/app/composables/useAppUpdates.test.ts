@@ -67,7 +67,10 @@ describe('useAppUpdates', () => {
         publish({ origin: 'manual', phase: 'checking', version: null, percent: null, message: null, requestedHere: false });
         await vi.waitFor(() => expect(updates.channelState.value).toEqual(selected));
         publish({ origin: 'manual', phase: 'no-update', version, percent: null, message: null, requestedHere: true });
+        expect(updates.dialog.value.open).toBe(false);
         expect(updates.dialog.value.message).toContain(`stay on ${version}`);
+        updates.showUpdateDialog();
+        expect(updates.dialog.value.open).toBe(false);
         setChannel.mockResolvedValueOnce(current);
         await updates.setUpdateChannel('nightly');
         expect(setChannel).toHaveBeenCalledExactlyOnceWith('nightly');
@@ -224,6 +227,14 @@ describe('useAppUpdates', () => {
 
         pushToAskingWindow({ phase: 'available' });
         expect(updates.dialog.value.open).toBe(true);
+
+        pushToAskingWindow({ phase: 'no-update' });
+        expect(updates.dialog.value).toMatchObject({
+            open: false,
+            phase: 'no-update',
+        });
+        updates.showUpdateDialog();
+        expect(updates.dialog.value.open).toBe(false);
 
         pushToAskingWindow({ phase: 'checking' });
         expect(updates.isCheckInProgress.value).toBe(true);
