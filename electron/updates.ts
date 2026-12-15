@@ -92,6 +92,11 @@ const GITHUB_RELEASE_DOWNLOAD_BASE_URL = `https://github.com/${GITHUB_RELEASE_OW
 let resolvedReleaseFeedBaseUrl = GITHUB_RELEASE_DOWNLOAD_BASE_URL;
 let configuredUpdaterFeedUrl: string | null = null;
 
+interface IVerifiedNightlySelection {
+    version: string;
+    feedBaseUrl: string;
+}
+
 interface IUpdaterCheckDecision {
     shouldCheck: boolean;
     targetVersion: string | null;
@@ -271,7 +276,7 @@ export async function setUpdateChannel(requester: IUpdateRequester, channel: TAp
     switchingChannel = true;
     channelGeneration += 1;
     activeCheck?.abort();
-    let verifiedNightlyVersion: string | undefined;
+    let verifiedNightly: IVerifiedNightlySelection | undefined;
     try {
         await currentCheckPromise;
         if (status.phase === 'checking') {
@@ -280,13 +285,19 @@ export async function setUpdateChannel(requester: IUpdateRequester, channel: TAp
         if (channel === 'nightly') {
             // A Stable release can ship this control before the first Nightly.
             // Keep the user's existing feed, skip and staged update until the
-            // rollout service actually selects a valid Nightly for this client.
+            // rollout service selects a Nightly with a feed for this platform.
             activeCheck = new AbortController();
             try {
-                verifiedNightlyVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
+                const deadlineMs = performance.now() + METADATA_REQUEST_TIMEOUT_MS;
+                const version = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
                     channel,
                     signal: activeCheck.signal,
                 });
+                const feedBaseUrl = await findUpdaterMetadataBaseUrl(version, channel, deadlineMs, activeCheck.signal);
+                if (!feedBaseUrl) {
+                    return await getUpdateChannel();
+                }
+                verifiedNightly = { version, feedBaseUrl };
             } catch (error) {
                 logger.warn('Nightly selection unavailable', { error: getErrorMessage(error) });
                 return await getUpdateChannel();
@@ -313,7 +324,7 @@ export async function setUpdateChannel(requester: IUpdateRequester, channel: TAp
     }
     // Use the exact selection above, not another rollout response; status
     // events carry the resulting feed check without blocking the preference IPC.
-    runDetached(() => requestManualCheck(requester, verifiedNightlyVersion), { label: 'check new update channel', logger });
+    runDetached(() => requestManualCheck(requester, verifiedNightly), { label: 'check new update channel', logger });
     return { supported: true, channel, buildChannel: inferBuildUpdateChannel() };
 }
 
@@ -459,9 +470,18 @@ function remainingDeadlineMs(deadlineMs: number | undefined, fallbackMs: number)
 }
 
 async function hasUpdaterMetadataForVersion(version: string, channel: TAppUpdateChannel, deadlineMs?: number, signal?: AbortSignal) {
+    const baseUrl = await findUpdaterMetadataBaseUrl(version, channel, deadlineMs, signal);
+    if (!baseUrl) {
+        return false;
+    }
+    resolvedReleaseFeedBaseUrl = baseUrl;
+    return true;
+}
+
+async function findUpdaterMetadataBaseUrl(version: string, channel: TAppUpdateChannel, deadlineMs?: number, signal?: AbortSignal) {
     const assetName = getUpdaterMetadataAssetName();
     if (!assetName) {
-        return false;
+        return null;
     }
 
     const automationFeedBaseUrl = resolveAutomationUpdateFeedBaseUrl();
@@ -486,8 +506,7 @@ async function hasUpdaterMetadataForVersion(version: string, channel: TAppUpdate
             if (!response.ok) {
                 throw new Error(`Updater metadata probe responded with ${response.status}`);
             }
-            resolvedReleaseFeedBaseUrl = baseUrl;
-            return true;
+            return baseUrl;
         } catch (error) {
             signal?.throwIfAborted();
             errors.push({
@@ -504,7 +523,7 @@ async function hasUpdaterMetadataForVersion(version: string, channel: TAppUpdate
             { cause: errors[0]?.error },
         );
     }
-    return false;
+    return null;
 }
 
 function validateDownloadedUpdateForInstall(version: string) {
@@ -1040,21 +1059,24 @@ async function finishDownloadedUpdate(requesters: Set<number> | null, completion
     }
 }
 
-async function resolveUpdaterCheckDecision(signal?: AbortSignal, verifiedNightlyVersion?: string): Promise<IUpdaterCheckDecision> {
+async function resolveUpdaterCheckDecision(
+    signal?: AbortSignal,
+    verifiedNightly?: IVerifiedNightlySelection,
+): Promise<IUpdaterCheckDecision> {
     const currentVersion = normalizeVersion(resolveApplicationVersion(app));
     let latestVersion: string;
     resolvedReleaseFeedBaseUrl = GITHUB_RELEASE_DOWNLOAD_BASE_URL;
 
     const { channel } = await getUpdateChannel();
     signal?.throwIfAborted();
+    const verified = channel === 'nightly' ? verifiedNightly : undefined;
     try {
         latestVersion =
-            channel === 'nightly' && verifiedNightlyVersion
-                ? verifiedNightlyVersion
-                : await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
-                      channel,
-                      ...(signal ? { signal } : {}),
-                  });
+            verified?.version ??
+            (await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
+                channel,
+                ...(signal ? { signal } : {}),
+            }));
         signal?.throwIfAborted();
     } catch (error) {
         signal?.throwIfAborted();
@@ -1088,7 +1110,9 @@ async function resolveUpdaterCheckDecision(signal?: AbortSignal, verifiedNightly
     }
 
     try {
-        if (!(await hasUpdaterMetadataForVersion(latestVersion, channel, undefined, signal))) {
+        if (verified) {
+            resolvedReleaseFeedBaseUrl = verified.feedBaseUrl;
+        } else if (!(await hasUpdaterMetadataForVersion(latestVersion, channel, undefined, signal))) {
             logger.info('Skipping in-app updater check because the release has no updater feed', {
                 latestVersion,
                 assetName: getUpdaterMetadataAssetName() ?? '<unsupported platform>',
@@ -1148,7 +1172,7 @@ function setCheckingStatus() {
     });
 }
 
-async function checkForUpdates(origin: TAppUpdateCheckOrigin, verifiedNightlyVersion?: string): Promise<void> {
+async function checkForUpdates(origin: TAppUpdateCheckOrigin, verifiedNightly?: IVerifiedNightlySelection): Promise<void> {
     // A slow download owns the status; an automatic poll would publish over it.
     const generation = channelGeneration;
     if (isShuttingDown || switchingChannel || (origin === 'auto' && currentDownloadPromise)) {
@@ -1227,7 +1251,7 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin, verifiedNightlyVer
             return;
         }
 
-        const decision = await resolveUpdaterCheckDecision(signal, verifiedNightlyVersion);
+        const decision = await resolveUpdaterCheckDecision(signal, verifiedNightly);
         signal.throwIfAborted();
         if (!decision.shouldCheck) {
             if (decision.errorMessage && origin === 'manual') {
@@ -1375,7 +1399,7 @@ export async function triggerManualUpdateCheck(requester: IUpdateRequester) {
     return requestManualCheck(requester);
 }
 
-async function requestManualCheck(requester: IUpdateRequester, verifiedNightlyVersion?: string) {
+async function requestManualCheck(requester: IUpdateRequester, verifiedNightly?: IVerifiedNightlySelection) {
     if (isShuttingDown || switchingChannel) {
         return { started: false };
     }
@@ -1391,7 +1415,7 @@ async function requestManualCheck(requester: IUpdateRequester, verifiedNightlyVe
     operationRequesters = requesters;
     requesters.add(requester.senderId);
     try {
-        await checkForUpdates('manual', verifiedNightlyVersion);
+        await checkForUpdates('manual', verifiedNightly);
     } finally {
         if (operationRequesters === requesters && !currentCheckPromise) {
             requesters.clear();

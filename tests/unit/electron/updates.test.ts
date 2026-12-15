@@ -422,6 +422,38 @@ describe('updates robustness', () => {
         expect(updates.getUpdateStatus()).toMatchObject({ phase: 'downloaded', version: '1.1.0' });
     });
 
+    it.each([
+        ['win32', 'x64', 'latest-win-x64.yml', 404],
+        ['win32', 'arm64', 'latest-win-arm64.yml', 404],
+        ['darwin', 'arm64', 'latest-mac.yml', 503],
+    ] as const)(
+        'preserves the staged Stable update when a valid Nightly has no usable %s/%s feed',
+        async (platform, arch, asset, status) => {
+            Object.defineProperty(process, 'platform', { configurable: true, value: platform });
+            Object.defineProperty(process, 'arch', { configurable: true, value: arch });
+            const stored = useStoredChannelSettings();
+            const updates = await loadUpdatesModule();
+            updates.initializeUpdates(() => undefined);
+            await stageDownloadedUpdate(updates, '1.1.0');
+            stored.skippedUpdateVersion = '1.2.0';
+            const before = { ...stored };
+            mocks.fetch.mockClear();
+            mocks.fetch
+                .mockResolvedValueOnce(createMetadataResponse(`v${nightly}`))
+                .mockResolvedValueOnce(createEmptyResponse(404))
+                .mockResolvedValueOnce(createEmptyResponse(status));
+            await expect(updates.setUpdateChannel(requester, 'nightly')).resolves.toMatchObject({ channel: 'stable' });
+            expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+                'https://updates.example.test/latest?channel=nightly',
+                `https://github.com/evb0110/evb-viewer/releases/download/v${nightly}/${asset}`,
+                `https://mirror.example.test/nightly/releases/v${nightly}/${asset}`,
+            ]);
+            expect(mocks.fetch.mock.calls.slice(1).every(([, init]) => init.method === 'HEAD')).toBe(true);
+            expect(stored).toEqual(before);
+            expect(updates.getUpdateStatus()).toMatchObject({ phase: 'downloaded', version: '1.1.0' });
+        },
+    );
+
     it('keeps a valid Nightly selection when a later catalog check fails', async () => {
         const stored = useStoredChannelSettings({ updateChannel: 'nightly' });
         const updates = await loadUpdatesModule();
