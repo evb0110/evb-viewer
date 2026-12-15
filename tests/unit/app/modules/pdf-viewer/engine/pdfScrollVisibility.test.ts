@@ -232,4 +232,95 @@ describe('viewport visibility page layout fallback', () => {
         });
         expect(scroll.getViewportVisibility(container, 3).mostVisiblePage).toBe(1);
     });
+
+    it('uses layout math without DOM queries when preferLayout is requested', () => {
+        const querySelectorAll = vi.fn(() => [createPageElementStub(1, 0, 100)]);
+        const container = createElementShim({
+            clientHeight: 200,
+            clientWidth: 200,
+            scrollHeight: 2000,
+            scrollWidth: 200,
+            scrollLeft: 0,
+            scrollTop: 400,
+            querySelector: () => null,
+            querySelectorAll,
+        });
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: Array.from({ length: 10 }, () => ({
+                width: 200,
+                height: 100,
+            })),
+            totalPages: 10,
+            viewMode: 'single',
+            scale: 1,
+            gap: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
+        });
+
+        expect(getViewportVisibility(container, 10, layout, 0, { preferLayout: true })).toEqual({
+            range: {
+                start: 5,
+                end: 6,
+            },
+            mostVisiblePage: 5,
+        });
+        expect(querySelectorAll).not.toHaveBeenCalled();
+
+        // Falls back to DOM measurement when layout metrics are unavailable.
+        container.scrollTop = 0;
+        expect(getViewportVisibility(container, 10, null, 0, { preferLayout: true })).toEqual({
+            range: {
+                start: 1,
+                end: 1,
+            },
+            mostVisiblePage: 1,
+        });
+        expect(querySelectorAll).toHaveBeenCalledOnce();
+    });
+
+    it('tracks centered narrow pages inside a wider scroll track and preserves vertical visibility when panned horizontally into margins', () => {
+        // Simulates a mixed-width document (e.g. one 5000px foldout page) where
+        // normal 603px pages are centered inside scrollWidth=5407 with scrollLeft=1998.5.
+        const container = createElementShim({
+            clientHeight: 776,
+            clientWidth: 1410,
+            scrollHeight: 20_000,
+            scrollWidth: 5407,
+            scrollLeft: 1998.5,
+            scrollTop: 8510,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        });
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: Array.from({ length: 20 }, (_, index) => ({
+                width: index === 0 ? 5000 : 603,
+                height: 851,
+            })),
+            totalPages: 20,
+            viewMode: 'single',
+            scale: 1,
+            gap: 0,
+            paddingTop: 0,
+            paddingBottom: 0,
+        });
+
+        expect(getViewportVisibility(container, 20, layout, 0, { preferLayout: true })).toEqual({
+            range: {
+                start: 11,
+                end: 11,
+            },
+            mostVisiblePage: 11,
+        });
+
+        // Panning horizontally past the narrow centered page into blank margin still resolves vertical pages.
+        container.scrollLeft = 0;
+        expect(getViewportVisibility(container, 20, layout, 0, { preferLayout: true })).toEqual({
+            range: {
+                start: 11,
+                end: 11,
+            },
+            mostVisiblePage: 11,
+        });
+    });
 });

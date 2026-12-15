@@ -6,6 +6,7 @@ import {
 import { assembleSearchablePageText, findPdfSearchMatches, mapAssembledSearchablePageTextRange } from '@pdf-core';
 import { restorePdfRtlItemTexts } from '@pdf-core/pdfTextItems';
 import type { IAssembledSearchablePageText, IPdfSearchUtf16Range, ISearchMatchOptions } from '@contracts/search';
+import type { IPdfTextContent } from '@app/types/pdfDocument';
 
 export type TTextLayerRun =
     | {
@@ -32,6 +33,7 @@ export interface ITextLayerIndexCacheEntry {
 export interface ITextLayerTextMapping {
     textDivs: readonly HTMLElement[];
     textContentItemsStr: readonly string[];
+    textContent?: Pick<IPdfTextContent, 'items' | 'styles'> | undefined;
 }
 
 const textLayerIndexCache = new WeakMap<HTMLElement, ITextLayerIndexCacheEntry>();
@@ -41,6 +43,7 @@ const textLayerTextMappingCache = new WeakMap<
         textBySpan: WeakMap<HTMLElement, string>;
         textDivs: readonly HTMLElement[];
         textContentItemsStr: readonly string[];
+        textContent?: Pick<IPdfTextContent, 'items' | 'styles'> | undefined;
     }
 >();
 
@@ -51,6 +54,7 @@ export function getTextLayerTextMapping(textLayerDiv: HTMLElement): ITextLayerTe
         ? {
               textDivs: mapping.textDivs,
               textContentItemsStr: mapping.textContentItemsStr,
+              ...(mapping.textContent ? { textContent: mapping.textContent } : {}),
           }
         : null;
 }
@@ -629,6 +633,7 @@ export function registerTextLayerTextMapping(textLayerDiv: HTMLElement, mapping:
         textBySpan,
         textDivs: mapping.textDivs,
         textContentItemsStr: mapping.textContentItemsStr,
+        ...(mapping.textContent ? { textContent: mapping.textContent } : {}),
     });
     clearTextLayerIndexCache(textLayerDiv);
 }

@@ -373,15 +373,49 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     let displayZoomToRestore: number | null = null;
     let activeReloadTransactionId: number | null = null;
     let visualReloadTransitionToken: number | null = null;
-    function projectViewportVisibleRange(container: HTMLElement | null, totalPages: number) {
+    let sessionDisposed = false;
+    let scrollProjectionFrameId: number | null = null;
+    let hasPendingScrollProjection = false;
+    function cancelScrollProjectionFrame() {
+        if (scrollProjectionFrameId !== null && typeof window !== 'undefined') {
+            window.cancelAnimationFrame(scrollProjectionFrameId);
+        }
+        scrollProjectionFrameId = null;
+        hasPendingScrollProjection = false;
+    }
+    function projectViewportVisibleRange(container: HTMLElement | null, totalPages: number, projectOptions?: { preferLayout?: boolean }) {
         if (!container || totalPages <= 0) {
             return visibleRange.value;
         }
-        const visibility = getViewportVisibility(container, totalPages, getPageLayout(), getActivePhysicalScrollOrigin());
+        const visibility = getViewportVisibility(container, totalPages, getPageLayout(), getActivePhysicalScrollOrigin(), projectOptions);
         if (visibility.range) {
             visibleRange.value = visibility.range;
         }
         return visibleRange.value;
+    }
+    function scheduleScrollVisibleRangeProjection(container: HTMLElement) {
+        const preferLayout = options.continuousScroll.value;
+        if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+            projectViewportVisibleRange(container, numPages.value, { preferLayout });
+            return;
+        }
+        if (scrollProjectionFrameId !== null) {
+            hasPendingScrollProjection = true;
+            return;
+        }
+        projectViewportVisibleRange(container, numPages.value, { preferLayout });
+        scrollProjectionFrameId = window.requestAnimationFrame(() => {
+            scrollProjectionFrameId = null;
+            if (sessionDisposed || !hasPendingScrollProjection) {
+                hasPendingScrollProjection = false;
+                return;
+            }
+            hasPendingScrollProjection = false;
+            const liveContainer = options.viewerContainer.value;
+            if (liveContainer) {
+                projectViewportVisibleRange(liveContainer, numPages.value, { preferLayout: options.continuousScroll.value });
+            }
+        });
     }
     /**
      * Moves the segment origin under a viewport the reader scrolled near a
@@ -751,6 +785,19 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             ...next,
         };
     }
+    let unmountedDemandFlushScheduled = false;
+    function scheduleUnmountedDemandFlush() {
+        if (unmountedDemandFlushScheduled) {
+            return;
+        }
+        unmountedDemandFlushScheduled = true;
+        queueMicrotask(() => {
+            unmountedDemandFlushScheduled = false;
+            if (!sessionDisposed) {
+                publishDemand();
+            }
+        });
+    }
     let mountedPageFlushFrameId: number | null = null;
     function cancelMountedPageFlush() {
         if (mountedPageFlushFrameId !== null && typeof window !== 'undefined') {
@@ -1067,9 +1114,11 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         if (
             wasAuthorityScroll ||
             viewportWritePort.isCommandResidueLive() ||
-            isStrictScrollClamp(previousTop, container.scrollTop, container.scrollHeight - container.clientHeight)
+            (previousTop !== null &&
+                container.scrollTop < previousTop &&
+                isStrictScrollClamp(previousTop, container.scrollTop, container.scrollHeight - container.clientHeight))
         ) {
-            projectViewportVisibleRange(container, numPages.value);
+            projectViewportVisibleRange(container, numPages.value, { preferLayout: options.continuousScroll.value });
             return;
         }
         if (previousTop !== null) {
@@ -1092,7 +1141,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             rebasePhysicalScroll(container, layout, nextOrigin, documentTop, scrollEventSequence);
             return;
         }
-        projectViewportVisibleRange(container, numPages.value);
+        scheduleScrollVisibleRangeProjection(container);
     }
     // A custom zoom that lands on the continuous fit-width scale is Fit Width.
     // Defer the automatic snap while a wheel/pinch zoom gesture is live so it
@@ -1747,9 +1796,11 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
     });
     documentSession.registerDisposable(() => {
+        sessionDisposed = true;
         physicalScrollTransitionSequence += 1;
         clearResizePreview();
         endZoomGesture();
+        cancelScrollProjectionFrame();
         cancelMountedPageFlush();
         mountedPageGeometryObserver?.disconnect();
         observedPageContainers.clear();
@@ -1802,7 +1853,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         markPageUnmounted(pageNumber: TPageNumber) {
             pageSlots.markUnmounted(pageNumber);
             unobservePageContainer(pageNumber);
-            publishDemand();
+            scheduleUnmountedDemandFlush();
         },
         settleMandatoryRaster,
         commitVisibleRange,

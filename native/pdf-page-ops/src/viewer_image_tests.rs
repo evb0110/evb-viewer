@@ -1371,3 +1371,593 @@ fn admits_all_twelve_separable_blend_modes_and_compatible() {
         }
     }
 }
+
+#[test]
+fn lut_1bit_stencil_and_gray_match_bit_by_bit_reference_with_tail_pixels() {
+    // 13x3 non-byte-aligned 1-bit image (stride = 2 bytes/row, 5-bit tail)
+    let w = 13usize;
+    let h = 3usize;
+    let data: Vec<u8> = vec![
+        0b1011_0100,
+        0b1101_0000, // row 0
+        0b0000_0000,
+        0b1111_1000, // row 1
+        0b1111_1111,
+        0b0101_1000, // row 2
+    ];
+
+    for (is_stencil, inverted) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => w as i64,
+            "Height" => h as i64,
+            "BitsPerComponent" => 1,
+        };
+        if is_stencil {
+            dict.set("ImageMask", true);
+        } else {
+            dict.set("ColorSpace", "DeviceGray");
+        }
+        if inverted {
+            dict.set("Decode", vec![1.into(), 0.into()]);
+        }
+
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let img_id = doc.add_object(Stream::new(dict, data.clone()));
+        let content_id = doc.add_object(Stream::new(dictionary! {}, b"/Im0 Do".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat_id);
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        let mut rgba = Vec::new();
+        let report = decode(
+            &pdf_bytes,
+            br#"{"pageNumber":1,"resource":"Im0"}"#,
+            &mut rgba,
+        )
+        .unwrap();
+        assert!(matches!(
+            report,
+            DecodePageImageReport::Decoded {
+                width: 13,
+                height: 3,
+                byte_length: 156,
+                ..
+            }
+        ));
+
+        let mut expected = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            let row = &data[y * 2..(y + 1) * 2];
+            for x in 0..w {
+                let bit = (row[x / 8] & (0x80 >> (x % 8))) != 0;
+                if is_stencil {
+                    let alpha = if bit == inverted { 255 } else { 0 };
+                    expected.extend_from_slice(&[255, 255, 255, alpha]);
+                } else {
+                    let g = if bit != inverted { 255 } else { 0 };
+                    expected.extend_from_slice(&[g, g, g, 255]);
+                }
+            }
+        }
+        assert_eq!(
+            rgba, expected,
+            "1:1 LUT mismatch for is_stencil={is_stencil}, inverted={inverted}"
+        );
+    }
+}
+
+#[test]
+fn downsamples_1bit_stencil_and_gray_with_uneven_ratios_preserving_thin_strokes() {
+    // 2878x8 1-bit image downsampled to 1207x4 (real scan width ratio 2878 -> 1207).
+    // White background (bit 1 for DeviceGray / bit 1 transparent for default Stencil),
+    // with a 1-pixel vertical dark stroke at x = 1439 and a 1-pixel horizontal dark stroke at y = 2.
+    let sw = 2878usize;
+    let sh = 8usize;
+    let ow = 1207u32;
+    let oh = 4u32;
+    let stride = sw.div_ceil(8);
+    let mut data = vec![0xFFu8; stride * sh];
+    // Horizontal dark stroke on row y = 2 (all 0 bits)
+    for b in &mut data[2 * stride..3 * stride] {
+        *b = 0x00;
+    }
+    // Vertical 1-px dark stroke at x = 1439 across all rows
+    for y in 0..sh {
+        data[y * stride + (1439 / 8)] &= !(0x80 >> (1439 % 8));
+    }
+
+    // Build floating-point exact area reference for 1-bit value in {0.0, 255.0}.
+    let bit_at =
+        |x: usize, y: usize| -> bool { (data[y * stride + (x / 8)] & (0x80 >> (x % 8))) != 0 };
+
+    for (is_stencil, inverted) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => sw as i64,
+            "Height" => sh as i64,
+            "BitsPerComponent" => 1,
+        };
+        if is_stencil {
+            dict.set("ImageMask", true);
+        } else {
+            dict.set("ColorSpace", "DeviceGray");
+        }
+        if inverted {
+            dict.set("Decode", vec![1.into(), 0.into()]);
+        }
+
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let img_id = doc.add_object(Stream::new(dict, data.clone()));
+        let content_id = doc.add_object(Stream::new(dictionary! {}, b"/Im0 Do".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat_id);
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        let req = serde_json::to_vec(&serde_json::json!({
+            "pageNumber": 1,
+            "resource": "Im0",
+            "targetWidth": ow,
+            "targetHeight": oh,
+        }))
+        .unwrap();
+        let mut rgba = Vec::new();
+        let report = decode(&pdf_bytes, &req, &mut rgba).unwrap();
+        assert_eq!(
+            report,
+            DecodePageImageReport::Decoded {
+                format: "rgba8",
+                width: ow,
+                height: oh,
+                byte_length: u64::from(ow) * u64::from(oh) * 4,
+                is_mask: is_stencil,
+                has_alpha: is_stencil,
+                interpolate: false,
+                compatibility: SampleCompatibility::Exact,
+            }
+        );
+        assert_eq!(rgba.len(), (ow as usize) * (oh as usize) * 4);
+
+        // Verify uniform background pixel (ox=10, oy=0) has zero banding.
+        let bg_px = &rgba[10 * 4..10 * 4 + 4];
+        if is_stencil {
+            let expected_a = if inverted { 255 } else { 0 };
+            assert_eq!(bg_px, &[255, 255, 255, expected_a]);
+        } else {
+            let expected_g = if inverted { 0 } else { 255 };
+            assert_eq!(bg_px, &[expected_g, expected_g, expected_g, 255]);
+        }
+
+        // Verify horizontal stroke (row oy=1 covers source rows y=2..4, so 50% dark -> 128).
+        let h_stroke_px = &rgba[((ow as usize) + 10) * 4..((ow as usize) + 10) * 4 + 4];
+        if is_stencil {
+            assert_eq!(h_stroke_px[0..3], [255, 255, 255]);
+            assert!((h_stroke_px[3] as i32 - 128).abs() <= 1);
+        } else {
+            assert_eq!(h_stroke_px[3], 255);
+            assert!((h_stroke_px[0] as i32 - 128).abs() <= 1);
+        }
+
+        // Verify vertical 1-px stroke at sx=1439 is preserved at ox = floor(1439 * 1207 / 2878) = 603.
+        let stroke_ox = (1439 * ow as usize) / sw;
+        let v_stroke_px = &rgba[stroke_ox * 4..stroke_ox * 4 + 4];
+        if is_stencil {
+            let bg_a = if inverted { 255 } else { 0 };
+            assert_ne!(
+                v_stroke_px[3], bg_a,
+                "1-px vertical stroke must be preserved in stencil alpha"
+            );
+        } else {
+            let bg_g = if inverted { 0 } else { 255 };
+            assert_ne!(
+                v_stroke_px[0], bg_g,
+                "1-px vertical stroke must be preserved in DeviceGray"
+            );
+        }
+
+        // Spot-check exact area coverage against floating-point reference across sample columns.
+        for oy in 0..oh as usize {
+            let y0 = (oy * sh) as f64 / oh as f64;
+            let y1 = ((oy + 1) * sh) as f64 / oh as f64;
+            for ox in [0usize, 1, 602, 603, 604, 1205, 1206] {
+                let x0 = (ox * sw) as f64 / ow as f64;
+                let x1 = ((ox + 1) * sw) as f64 / ow as f64;
+                let mut sum = 0.0f64;
+                let mut area = 0.0f64;
+                for sy in (y0.floor() as usize)..(y1.ceil() as usize).min(sh) {
+                    let wy = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
+                    for sx in (x0.floor() as usize)..(x1.ceil() as usize).min(sw) {
+                        let wx = ((sx + 1) as f64).min(x1) - (sx as f64).max(x0);
+                        let bit = bit_at(sx, sy);
+                        let v = if is_stencil {
+                            if bit == inverted {
+                                255.0
+                            } else {
+                                0.0
+                            }
+                        } else if bit != inverted {
+                            255.0
+                        } else {
+                            0.0
+                        };
+                        sum += v * wx * wy;
+                        area += wx * wy;
+                    }
+                }
+                let expected_v = (sum / area).round() as u8;
+                let idx = (oy * ow as usize + ox) * 4;
+                let actual_v = if is_stencil { rgba[idx + 3] } else { rgba[idx] };
+                assert!(
+                    (actual_v as i32 - expected_v as i32).abs() <= 1,
+                    "area mismatch at ({ox},{oy}) is_stencil={is_stencil} inv={inverted}: got {actual_v}, expected {expected_v}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn downsamples_8bit_gray_rgb_indexed_and_soft_mask() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+
+    // 4x2 8-bit DeviceGray -> 2x1:
+    // row 0: [0, 100, 200, 250]
+    // row 1: [20, 80, 180, 230]
+    // left 2x2 avg = (0+100+20+80)/4 = 50; right 2x2 avg = (200+250+180+230)/4 = 215
+    let gray8_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 4, "Height" => 2,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        vec![0, 100, 200, 250, 20, 80, 180, 230],
+    ));
+
+    // 4x2 8-bit DeviceRGB + 8-bit SMask -> 2x1
+    let smask8_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 4, "Height" => 2,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        vec![0, 40, 200, 240, 40, 80, 200, 240],
+    ));
+    let rgb_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 4, "Height" => 2,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+            "SMask" => smask8_id,
+        },
+        vec![
+            // row 0: (10,20,30), (30,40,50), (100,110,120), (140,150,160)
+            10, 20, 30, 30, 40, 50, 100, 110, 120, 140, 150, 160,
+            // row 1: (50,60,70), (70,80,90), (180,190,200), (220,230,240)
+            50, 60, 70, 70, 80, 90, 180, 190, 200, 220, 230, 240,
+        ],
+    ));
+
+    // 4x2 Indexed over DeviceRGB + 1-bit SMask -> 2x1
+    // palette: 0 -> (0, 100, 200), 1 -> (200, 100, 0)
+    let smask1_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 4, "Height" => 2,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 1,
+        },
+        vec![0b1100_0000, 0b1010_0000], // left 2x2 has 3 ones -> 191, right 2x2 has 1 one -> 64
+    ));
+    let indexed_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 4, "Height" => 2,
+            "ColorSpace" => vec![
+                Object::Name(b"Indexed".to_vec()),
+                Object::Name(b"DeviceRGB".to_vec()),
+                Object::Integer(1),
+                Object::String(vec![0, 100, 200, 200, 100, 0], lopdf::StringFormat::Literal),
+            ],
+            "BitsPerComponent" => 8,
+            "SMask" => smask1_id,
+        },
+        vec![0, 1, 1, 1, 0, 1, 1, 1], // left: 2x(0)+2x(1) -> (100,100,100); right: 4x(1) -> (200,100,0)
+    ));
+
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        b"/G8 Do /Rgb0 Do /Idx0 Do".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! {
+                "G8" => gray8_id,
+                "Rgb0" => rgb_id,
+                "Idx0" => indexed_id,
+            },
+        },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut pdf_bytes = Vec::new();
+    doc.save_to(&mut pdf_bytes).unwrap();
+
+    // 8-bit Gray
+    let mut out = Vec::new();
+    let rep = decode(
+        &pdf_bytes,
+        br#"{"pageNumber":1,"resource":"G8","targetWidth":2,"targetHeight":1}"#,
+        &mut out,
+    )
+    .unwrap();
+    assert!(matches!(
+        rep,
+        DecodePageImageReport::Decoded {
+            width: 2,
+            height: 1,
+            byte_length: 8,
+            ..
+        }
+    ));
+    assert_eq!(out, vec![50, 50, 50, 255, 215, 215, 215, 255]);
+
+    // 8-bit RGB + 8-bit SMask
+    out.clear();
+    let rep = decode(
+        &pdf_bytes,
+        br#"{"pageNumber":1,"resource":"Rgb0","targetWidth":2,"targetHeight":1}"#,
+        &mut out,
+    )
+    .unwrap();
+    assert!(matches!(
+        rep,
+        DecodePageImageReport::Decoded {
+            width: 2,
+            height: 1,
+            byte_length: 8,
+            has_alpha: true,
+            ..
+        }
+    ));
+    assert_eq!(out, vec![40, 50, 60, 40, 160, 170, 180, 220]);
+
+    // Indexed + 1-bit SMask
+    out.clear();
+    let rep = decode(
+        &pdf_bytes,
+        br#"{"pageNumber":1,"resource":"Idx0","targetWidth":2,"targetHeight":1}"#,
+        &mut out,
+    )
+    .unwrap();
+    assert!(matches!(
+        rep,
+        DecodePageImageReport::Decoded {
+            width: 2,
+            height: 1,
+            byte_length: 8,
+            has_alpha: true,
+            ..
+        }
+    ));
+    assert_eq!(out, vec![100, 100, 100, 191, 200, 100, 0, 64]);
+}
+
+#[test]
+fn validates_target_dimensions_and_never_upscales() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let img_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 6, "Height" => 4,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        vec![120; 24],
+    ));
+    let content_id = doc.add_object(Stream::new(dictionary! {}, b"/Im0 Do".to_vec()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut pdf_bytes = Vec::new();
+    doc.save_to(&mut pdf_bytes).unwrap();
+
+    // Invalid requests: only one axis, zero, exceeding max dimension, exceeding maxPixels
+    for bad_req in [
+        r#"{"pageNumber":1,"resource":"Im0","targetWidth":3}"#,
+        r#"{"pageNumber":1,"resource":"Im0","targetHeight":2}"#,
+        r#"{"pageNumber":1,"resource":"Im0","targetWidth":0,"targetHeight":2}"#,
+        r#"{"pageNumber":1,"resource":"Im0","targetWidth":3,"targetHeight":0}"#,
+        r#"{"pageNumber":1,"resource":"Im0","targetWidth":32769,"targetHeight":2}"#,
+        r#"{"pageNumber":1,"resource":"Im0","maxPixels":24,"targetWidth":5,"targetHeight":5}"#,
+    ] {
+        let mut sink = Vec::new();
+        assert!(
+            decode(&pdf_bytes, bad_req.as_bytes(), &mut sink).is_err(),
+            "must reject {bad_req}"
+        );
+        assert!(sink.is_empty());
+    }
+
+    // Target >= native on both axes -> returns native (6, 4) without upscaling
+    let mut sink = Vec::new();
+    let rep = decode(
+        &pdf_bytes,
+        br#"{"pageNumber":1,"resource":"Im0","targetWidth":12,"targetHeight":8}"#,
+        &mut sink,
+    )
+    .unwrap();
+    assert!(matches!(
+        rep,
+        DecodePageImageReport::Decoded {
+            width: 6,
+            height: 4,
+            byte_length: 96,
+            ..
+        }
+    ));
+
+    // Target smaller on one axis, larger on the other -> clamps to (3, 4)
+    sink.clear();
+    let rep = decode(
+        &pdf_bytes,
+        br#"{"pageNumber":1,"resource":"Im0","targetWidth":3,"targetHeight":10}"#,
+        &mut sink,
+    )
+    .unwrap();
+    assert!(matches!(
+        rep,
+        DecodePageImageReport::Decoded {
+            width: 3,
+            height: 4,
+            byte_length: 48,
+            ..
+        }
+    ));
+    assert_eq!(sink.len(), 48);
+    assert!(sink.chunks_exact(4).all(|px| px == [120, 120, 120, 255]));
+}
+
+#[test]
+fn fast_skips_invisible_ocr_text_while_preserving_graphics_state_and_visible_text() {
+    // 1. Invisible OCR block with an unsupported font subtype (Type3) + second BT inheriting 3 Tr,
+    //    followed by a visible BT switching to 0 Tr and using Standard14 Helvetica (/F1).
+    let pdf = make_single_page_pdf(
+        b"BT 3 Tr /FBad 12 Tf 1 0 0 1 10 20 Tm (OCR word) Tj [(a) -20 (b)] TJ ET \
+          BT (more OCR inheriting 3 Tr) Tj ET \
+          BT /F1 12 Tf 0 Tr 1 0 0 1 10 40 Tm (Hi) Tj ET",
+        dictionary! {},
+        Some(dictionary! {
+            "Font" => dictionary! {
+                "FBad" => dictionary! {
+                    "Type" => "Font",
+                    "Subtype" => "Type3",
+                },
+                "F1" => dictionary! {
+                    "Type" => "Font",
+                    "Subtype" => "Type1",
+                    "BaseFont" => "Helvetica",
+                },
+            },
+        }),
+        None,
+    );
+    let dl: serde_json::Value = serde_json::from_slice(&read_list(&pdf, 1).unwrap()).unwrap();
+    let cmds = dl.as_array().expect("admitted display list");
+    let draw_glyphs: Vec<_> = cmds.iter().filter(|c| c["op"] == "drawGlyph").collect();
+    assert_eq!(draw_glyphs.len(), 2, "only visible 'H' and 'i' should draw");
+
+    // 2. Font selected in an invisible BT persists into a subsequent visible BT (lazy resolution).
+    let pdf_persist = make_single_page_pdf(
+        b"BT 3 Tr /F1 12 Tf (hidden) Tj ET BT 0 Tr 1 0 0 1 5 5 Tm (A) Tj ET",
+        dictionary! {},
+        Some(dictionary! {
+            "Font" => dictionary! {
+                "F1" => dictionary! {
+                    "Type" => "Font",
+                    "Subtype" => "Type1",
+                    "BaseFont" => "Helvetica",
+                },
+            },
+        }),
+        None,
+    );
+    let dl_persist: serde_json::Value =
+        serde_json::from_slice(&read_list(&pdf_persist, 1).unwrap()).unwrap();
+    let glyphs_persist: Vec<_> = dl_persist
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["op"] == "drawGlyph")
+        .collect();
+    assert_eq!(glyphs_persist.len(), 1);
+
+    // 3. Mixed 3 Tr + 0 Tr inside a single BT must NOT fast-skip: visible text advances past hidden prefix.
+    let pdf_mixed = make_single_page_pdf(
+        b"BT /F1 10 Tf 1 0 0 1 0 0 Tm 3 Tr (A) Tj 0 Tr (A) Tj ET",
+        dictionary! {},
+        Some(dictionary! {
+            "Font" => dictionary! {
+                "F1" => dictionary! {
+                    "Type" => "Font",
+                    "Subtype" => "Type1",
+                    "BaseFont" => "Helvetica",
+                },
+            },
+        }),
+        None,
+    );
+    let dl_mixed: serde_json::Value =
+        serde_json::from_slice(&read_list(&pdf_mixed, 1).unwrap()).unwrap();
+    let glyphs_mixed: Vec<_> = dl_mixed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["op"] == "drawGlyph")
+        .collect();
+    assert_eq!(glyphs_mixed.len(), 1);
+    let tx = glyphs_mixed[0]["matrix"][4].as_f64().unwrap();
+    assert!(
+        tx > 5.0,
+        "visible glyph after invisible prefix in same BT must advance X (got {tx})"
+    );
+}

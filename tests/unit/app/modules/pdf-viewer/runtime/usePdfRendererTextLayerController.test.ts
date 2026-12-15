@@ -361,6 +361,39 @@ describe('usePdfRendererTextLayerController', () => {
         }
     });
 
+    it('defers detached staged text layers during active scroll when viewportContainer is provided', async () => {
+        vi.useFakeTimers();
+        const scrollActivity = createPdfViewportScrollActivityTracker({ settleDelayMs: 120 });
+        const explicitViewport = document.createElement('div');
+        explicitViewport.className = 'pdfViewer';
+        document.body.append(explicitViewport);
+        const harness = createHarness({
+            scrollActivity,
+            viewportContainer: () => explicitViewport,
+        });
+        const detachedText = document.createElement('div');
+        detachedText.className = 'text-layer';
+        const page = createPage('Deferred detached text');
+        try {
+            scrollActivity.markMotion(explicitViewport);
+            const pending = harness.render(page, 1, () => true, detachedText);
+
+            await Promise.resolve();
+            expect(page.getTextContent).not.toHaveBeenCalled();
+
+            await vi.advanceTimersByTimeAsync(120);
+            await expect(pending).resolves.toBe(true);
+            expect(page.getTextContent).toHaveBeenCalledOnce();
+            expect(detachedText.textContent).toBe('Deferred detached text');
+        } finally {
+            harness.textLayerRenderer.cleanupTextLayerDom(detachedText);
+            scrollActivity.reset();
+            vi.useRealTimers();
+            explicitViewport.remove();
+            harness.dispose();
+        }
+    });
+
     it('coalesces streamed mirrored RTL OCR glyphs into unified positive-scale dir=rtl spans', async () => {
         const harness = createHarness();
         try {

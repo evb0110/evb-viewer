@@ -5,7 +5,7 @@ import type { TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
 import type { IPdfDocument, IPdfPage, IPdfRenderTask, TPdfPageRenderOptions } from '@app/types/pdfDocument';
 import { recordPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
-import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import { computeImageTargetDimensions, createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
 import { createPdfDocumentPageCache } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
 import { PDF_PAGE_IMAGE_CACHE_BYTES } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageImageBitmapCache';
 import { cast } from '@tests/helpers/cast';
@@ -239,8 +239,12 @@ describe('decoded page images across repaints', () => {
         );
         readImage
             .mockReset()
-            .mockImplementation((_path, { request }: { request: { width: number; height: number } }) =>
-                Promise.resolve({ pixels: new Uint8Array(request.width * request.height * 4) }),
+            .mockImplementation(
+                (_path, { request }: { request: { width: number; height: number; targetWidth?: number; targetHeight?: number } }) => {
+                    const w = request.targetWidth ?? request.width;
+                    const h = request.targetHeight ?? request.height;
+                    return Promise.resolve({ pixels: new Uint8Array(w * h * 4) });
+                },
             );
         vi.stubGlobal(
             'ImageData',
@@ -268,10 +272,10 @@ describe('decoded page images across repaints', () => {
         vi.unstubAllGlobals();
     });
 
-    // 2048 x 2048 RGBA is 16 MiB: four fill the budget.
-    const SIDE = 2048;
+    // 1024 x 1024 RGBA is 4 MiB: six fill the 24 MiB budget.
+    const SIDE = 1024;
     function imagePage(resource: string): TPdfPageDisplayList {
-        return [{ op: 'image', resource, width: SIDE, height: SIDE, matrix: [10, 0, 0, 10, 0, 0] }];
+        return [{ op: 'image', resource, width: SIDE, height: SIDE, matrix: [SIDE, 0, 0, SIDE, 0, 0] }];
     }
 
     function openDocument(name: string) {
@@ -366,7 +370,7 @@ describe('decoded page images across repaints', () => {
     it('keeps decoded images within one byte budget and closes the oldest first', async () => {
         const opened = openDocument('revision-a');
         const view = createView(opened);
-        const pagesWithinBudget = PDF_PAGE_IMAGE_CACHE_BYTES / (SIDE * SIDE * 4);
+        const pagesWithinBudget = Math.floor(PDF_PAGE_IMAGE_CACHE_BYTES / (SIDE * SIDE * 4));
         for (let pageNumber = 1; pageNumber <= pagesWithinBudget + 1; pageNumber += 1) {
             await view.paint(pageNumber);
         }
@@ -397,13 +401,13 @@ describe('decoded page images across repaints', () => {
     it('draws a thumbnail of an undecoded scan with the tile renderer and reuses images the page view decoded', async () => {
         const opened = openDocument('revision-a');
         const thumbnails = createView(opened, { width: 240, height: 340 });
-        await thumbnails.paint(2, 0.2);
+        await thumbnails.paint(2, 1);
         expect(readImage).not.toHaveBeenCalled();
         expect(render).toHaveBeenCalledOnce();
         expect(thumbnails.context.fillRect).not.toHaveBeenCalled();
 
         await createView(opened).paint(1);
-        await thumbnails.paint(1, 0.2);
+        await thumbnails.paint(1, 1);
         expect(readImage).toHaveBeenCalledOnce();
         expect(render).toHaveBeenCalledOnce();
         expect(thumbnails.context.drawImage).toHaveBeenCalledOnce();
@@ -420,5 +424,120 @@ describe('decoded page images across repaints', () => {
         expect(readImage).toHaveBeenCalledOnce();
         expect(render).toHaveBeenCalledTimes(3);
         expect(view.context.fillRect).not.toHaveBeenCalled();
+    });
+
+    it('requests targetWidth/targetHeight when downscaling and takes max size across multi-draw occurrences', async () => {
+        const opened = openDocument('revision-a');
+        const view = createView(opened);
+        read.mockResolvedValueOnce({
+            commands: [
+                { op: 'image', resource: 'ImShared', width: 2000, height: 1000, matrix: [200, 0, 0, 100, 0, 0] },
+                { op: 'image', resource: 'ImShared', width: 2000, height: 1000, matrix: [500, 0, 0, 250, 0, 0] },
+                { op: 'image', resource: 'ImFull', width: 400, height: 300, matrix: [600, 0, 0, 450, 0, 0] },
+            ],
+        });
+        await view.paint(5, 1);
+        expect(readImage).toHaveBeenCalledTimes(2);
+        const requests = readImage.mock.calls.map(([, opts]) => opts.request);
+        expect(requests).toContainEqual({
+            pageNumber: 5,
+            resource: 'ImShared',
+            width: 2000,
+            height: 1000,
+            targetWidth: 500,
+            targetHeight: 250,
+        });
+        expect(requests).toContainEqual({
+            pageNumber: 5,
+            resource: 'ImFull',
+            width: 400,
+            height: 300,
+        });
+        opened.pages.cleanupAll();
+    });
+
+    it('fetches multiple missing images concurrently with bounded concurrency of 3', async () => {
+        const opened = openDocument('revision-a');
+        const view = createView(opened);
+        read.mockResolvedValueOnce({
+            commands: [
+                { op: 'image', resource: 'Im1', width: 100, height: 100, matrix: [100, 0, 0, 100, 0, 0] },
+                { op: 'image', resource: 'Im2', width: 100, height: 100, matrix: [100, 0, 0, 100, 0, 0] },
+                { op: 'image', resource: 'Im3', width: 100, height: 100, matrix: [100, 0, 0, 100, 0, 0] },
+                { op: 'image', resource: 'Im4', width: 100, height: 100, matrix: [100, 0, 0, 100, 0, 0] },
+            ],
+        });
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const gates: Array<ReturnType<typeof Promise.withResolvers<{ pixels: Uint8Array }>>> = [];
+        readImage.mockImplementation(() => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            const gate = Promise.withResolvers<{ pixels: Uint8Array }>();
+            gates.push(gate);
+            return gate.promise.finally(() => {
+                inFlight -= 1;
+            });
+        });
+
+        const pending = view.paint(6, 1);
+        await vi.waitFor(() => {
+            expect(gates).toHaveLength(3);
+        });
+        expect(maxInFlight).toBe(3);
+
+        gates[0]!.resolve({ pixels: new Uint8Array(100 * 100 * 4) });
+        await vi.waitFor(() => {
+            expect(gates).toHaveLength(4);
+        });
+        for (const gate of gates.slice(1)) {
+            gate.resolve({ pixels: new Uint8Array(100 * 100 * 4) });
+        }
+        await pending;
+        expect(maxInFlight).toBe(3);
+        expect(view.context.drawImage).toHaveBeenCalledTimes(4);
+        opened.pages.cleanupAll();
+    });
+});
+
+describe('computeImageTargetDimensions', () => {
+    it('computes exact device dimensions across normal, rotated, and upscaled transforms without upscaling beyond native size', () => {
+        const item = { width: 2000, height: 1000, matrix: [600, 0, 0, 400, 0, 0] as const };
+
+        // Normal 1x viewport with 2x device transform -> 1200 x 800
+        expect(computeImageTargetDimensions(item, [1, 0, 0, -1, 0, 800], [2, 0, 0, 2, 0, 0])).toEqual({
+            width: 1200,
+            height: 800,
+        });
+
+        // 90-degree viewport rotation (0, 1, -1, 0) with 1.5x device transform -> 900 x 600
+        expect(computeImageTargetDimensions(item, [0, 1, -1, 0, 800, 0], [1.5, 0, 0, 1.5, 0, 0])).toEqual({
+            width: 900,
+            height: 600,
+        });
+
+        // 180-degree viewport rotation (-1, 0, 0, 1) -> 600 x 400
+        expect(computeImageTargetDimensions(item, [-1, 0, 0, 1, 600, 0])).toEqual({
+            width: 600,
+            height: 400,
+        });
+
+        // 270-degree viewport rotation (0, -1, 1, 0) -> 600 x 400
+        expect(computeImageTargetDimensions(item, [0, -1, 1, 0, 0, 600])).toEqual({
+            width: 600,
+            height: 400,
+        });
+
+        // Upscaled beyond native dimensions -> clamped to native 2000 x 1000 (no upscaling)
+        expect(computeImageTargetDimensions(item, [4, 0, 0, -4, 0, 3200], [2, 0, 0, 2, 0, 0])).toEqual({
+            width: 2000,
+            height: 1000,
+        });
+
+        // Tiny sub-pixel draw -> clamped to at least 1 x 1
+        expect(computeImageTargetDimensions(item, [0.0001, 0, 0, -0.0001, 0, 1])).toEqual({
+            width: 1,
+            height: 1,
+        });
     });
 });

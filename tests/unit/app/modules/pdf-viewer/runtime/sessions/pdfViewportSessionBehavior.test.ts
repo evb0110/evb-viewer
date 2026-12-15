@@ -14,6 +14,7 @@ import type { IPdfDocumentTransition, TPdfDocumentView } from '@app/modules/pdf-
 import { createPdfViewportSession, type IPdfViewportDemand } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
 import { createPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import { createWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 import { createPdfRenderingSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
 import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
@@ -270,6 +271,7 @@ function createViewportFixture(
         viewMode?: 'single' | 'facing' | 'facing-first-single';
         viewRotation?: Ref<0 | 90 | 180 | 270>;
         equalizePageWidths?: Ref<boolean>;
+        outputScale?: Ref<number>;
         zoom?: Ref<number>;
         zoomMode?: 'custom' | 'fit-width' | 'fit-height';
     } = {},
@@ -285,7 +287,7 @@ function createViewportFixture(
         documentSession.pageMetrics.value = input.pageMetrics;
     }
     const zoom = input.zoom ?? ref(1);
-    const outputScale = ref(1);
+    const outputScale = input.outputScale ?? ref(1);
     const zoomMode = ref(input.zoomMode ?? 'fit-width');
     const viewMode = ref(input.viewMode ?? 'single');
     const viewRotation = input.viewRotation ?? ref<0 | 90 | 180 | 270>(0);
@@ -3558,6 +3560,229 @@ describe('PdfViewportSession layout placement receipt', () => {
             fixture.container.remove();
             context.mockRestore();
             geometry.restore();
+        }
+    });
+
+    it('renders newly entering pages at 1x DPR during active scroll motion and refines to Retina after settle', async () => {
+        const renderedSizes: Array<{ page: number; width: number; height: number }> = [];
+        const outputScale = ref(2);
+        const demand = ref<IPdfViewportDemand>({
+            revision: 1,
+            visibleRange: { start: 1, end: 1 },
+            requiredPages: [1],
+            nearbyPages: [],
+            residentPages: [1],
+            mountedPages: [1],
+            currentPage: 1,
+            destinationPage: null,
+            operational: true,
+            mandatoryRaster: null,
+        });
+        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-fast-scroll' },
+            surfaceBudget: budget,
+            leasePage: async (pageNumber) => ({
+                page: cast<IPdfPage>({
+                    pageNumber,
+                    rotate: 0,
+                    getViewport: ({ scale }: { scale: number }) =>
+                        cast({
+                            width: 400 * scale,
+                            height: 500 * scale,
+                            scale,
+                            userUnit: 1,
+                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
+                            rawDims: { pageWidth: 400, pageHeight: 500 },
+                        }),
+                    getAnnotations: async () => [],
+                    getTextContent: async () => ({ items: [] }),
+                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
+                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
+                        if (canvas) {
+                            renderedSizes.push({ page: pageNumber, width: canvas.width, height: canvas.height });
+                        }
+                        return { cancel() {}, promise: Promise.resolve() };
+                    },
+                }),
+                release() {},
+            }),
+        });
+        const fixture = createViewportFixture({
+            pageCount: 2,
+            pageMetrics: [
+                { width: 400, height: 500 },
+                { width: 400, height: 500 },
+            ],
+            zoomMode: 'custom',
+            zoom: ref(1),
+            outputScale,
+            rasterScheduler: scheduler,
+            rasterDemand: demand,
+            settledMaxCanvasPixels: 16_000_000,
+        });
+        const context = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
+        document.body.append(fixture.container);
+        try {
+            const page1 = document.createElement('div');
+            page1.className = 'page_container';
+            page1.dataset.page = '1';
+            const canvasHost1 = document.createElement('div');
+            canvasHost1.className = 'page_canvas__render-layer';
+            page1.append(canvasHost1);
+            fixture.container.append(page1);
+
+            // Simulate active fast-scroll motion on a 2x Retina display.
+            pdfViewportScrollActivity.markMotion(fixture.container);
+            demand.value = { ...demand.value, revision: 2 };
+
+            await expect.poll(() => renderedSizes.length, { timeout: 2_000 }).toBeGreaterThanOrEqual(1);
+            // First commit during active scroll is 1x preview (400x500 instead of 800x1000).
+            expect(renderedSizes[0]).toEqual({ page: 1, width: 400, height: 500 });
+
+            // Once scroll settles, the page automatically refines to full 2x Retina (800x1000).
+            pdfViewportScrollActivity.flushSettled(fixture.container);
+            await expect
+                .poll(() => renderedSizes.some((entry) => entry.page === 1 && entry.width === 800 && entry.height === 1000), {
+                    timeout: 2_000,
+                })
+                .toBe(true);
+        } finally {
+            pdfViewportScrollActivity.reset();
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+        }
+    });
+
+    it('captures a compact snapshot on eviction and restores it synchronously on scroll-back before full render commits', async () => {
+        const closedBitmaps: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+        vi.stubGlobal(
+            'OffscreenCanvas',
+            class {
+                readonly width: number;
+                readonly height: number;
+                constructor(width: number, height: number) {
+                    this.width = width;
+                    this.height = height;
+                }
+                getContext() {
+                    return { drawImage: vi.fn() };
+                }
+                transferToImageBitmap() {
+                    const bitmap = { width: this.width, height: this.height, close: vi.fn() };
+                    closedBitmaps.push(bitmap);
+                    return bitmap;
+                }
+            },
+        );
+        let holdSecondRender: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+        let renderCount = 0;
+        const demand = ref<IPdfViewportDemand>({
+            revision: 1,
+            visibleRange: { start: 1, end: 1 },
+            requiredPages: [1],
+            nearbyPages: [],
+            residentPages: [1],
+            mountedPages: [1],
+            currentPage: 1,
+            destinationPage: null,
+            operational: true,
+            mandatoryRaster: null,
+        });
+        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-snap' },
+            surfaceBudget: budget,
+            leasePage: async (pageNumber) => ({
+                page: cast<IPdfPage>({
+                    pageNumber,
+                    rotate: 0,
+                    getViewport: ({ scale }: { scale: number }) =>
+                        cast({
+                            width: 400 * scale,
+                            height: 500 * scale,
+                            scale,
+                            userUnit: 1,
+                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
+                            rawDims: { pageWidth: 400, pageHeight: 500 },
+                        }),
+                    getAnnotations: async () => [],
+                    getTextContent: async () => ({ items: [] }),
+                    render: () => {
+                        renderCount += 1;
+                        return {
+                            cancel() {},
+                            promise: renderCount === 2 && holdSecondRender ? holdSecondRender.promise : Promise.resolve(),
+                        };
+                    },
+                }),
+                release() {},
+            }),
+        });
+        const fixture = createViewportFixture({
+            pageCount: 2,
+            pageMetrics: [
+                { width: 400, height: 500 },
+                { width: 400, height: 500 },
+            ],
+            zoomMode: 'custom',
+            zoom: ref(1),
+            rasterScheduler: scheduler,
+            rasterDemand: demand,
+        });
+        const context = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
+        document.body.append(fixture.container);
+        try {
+            const page1 = document.createElement('div');
+            page1.className = 'page_container';
+            page1.dataset.page = '1';
+            const canvasHost1 = document.createElement('div');
+            canvasHost1.className = 'page_canvas__render-layer';
+            const skeleton1 = document.createElement('div');
+            skeleton1.className = 'document-page-skeleton';
+            page1.append(canvasHost1, skeleton1);
+            fixture.container.append(page1);
+
+            demand.value = { ...demand.value, revision: 2 };
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
+
+            // Evict page 1 (simulating scrolling far away): captures compact snapshot and clears live canvas.
+            fixture.rendering!.releaseUnmountedPage(requirePageNumber(1));
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
+            expect(closedBitmaps).toHaveLength(1);
+            expect(skeleton1.style.display).toBe('');
+
+            // Scroll back to page 1 while its authoritative render is still in flight.
+            holdSecondRender = Promise.withResolvers<void>();
+            demand.value = { ...demand.value, revision: 3 };
+
+            await expect
+                .poll(() => canvasHost1.querySelector<HTMLCanvasElement>('canvas[data-pdf-snapshot-preview="true"]'), {
+                    timeout: 2_000,
+                })
+                .not.toBeNull();
+            // Skeleton is hidden immediately by the snapshot preview while authoritative render is still pending.
+            expect(skeleton1.style.display).toBe('none');
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
+
+            // Authoritative render finishes: snapshot preview is removed and replaced cleanly by the real canvas.
+            holdSecondRender.resolve();
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
+            expect(canvasHost1.querySelector('canvas[data-pdf-snapshot-preview="true"]')).toBeNull();
+            expect(canvasHost1.querySelectorAll('canvas')).toHaveLength(1);
+        } finally {
+            holdSecondRender?.resolve();
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            vi.unstubAllGlobals();
         }
     });
 });

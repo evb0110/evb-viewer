@@ -1,6 +1,7 @@
 import type { TPdfClampedVisibleRefineMode } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 const QUALITY_REFINE_INPUT_IDLE_MS = 160;
+const FAST_SCROLL_REFINE_RETRY_MS = 120;
 
 export interface ICreatePdfRasterQualityRefineGateOptions {
     getClampedVisibleRefineMode: () => TPdfClampedVisibleRefineMode | undefined;
@@ -8,6 +9,8 @@ export interface ICreatePdfRasterQualityRefineGateOptions {
     getInteractionEpoch: () => number;
     /** Whether a viewport transaction is live; its end republishes the demand. */
     hasActiveTransaction: () => boolean;
+    /** Whether active scroll motion is currently suppressing quality refines. */
+    isScrollMotionActive?: () => boolean;
     requestReconcileFrame: () => void;
 }
 
@@ -50,6 +53,13 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
 
     return {
         canRefineVisibleRaster() {
+            if (options.isScrollMotionActive?.() === true) {
+                idleTimer ??= window.setTimeout(() => {
+                    idleTimer = null;
+                    options.requestReconcileFrame();
+                }, FAST_SCROLL_REFINE_RETRY_MS);
+                return false;
+            }
             if ((options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
                 return true;
             }

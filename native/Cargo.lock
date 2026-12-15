@@ -391,8 +391,8 @@ dependencies = [
 
 [[package]]
 name = "evb-pdf-reader"
-version = "0.1.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=47abae265a29958ecbae28d6eccfde9944ee2c36#47abae265a29958ecbae28d6eccfde9944ee2c36"
+version = "0.1.1"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6ed3997ca663713cf0d97f537e4b199be73ba424#6ed3997ca663713cf0d97f537e4b199be73ba424"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -422,8 +422,8 @@ dependencies = [
 
 [[package]]
 name = "evb-pdf-wasm-support"
-version = "0.1.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=47abae265a29958ecbae28d6eccfde9944ee2c36#47abae265a29958ecbae28d6eccfde9944ee2c36"
+version = "0.1.1"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6ed3997ca663713cf0d97f537e4b199be73ba424#6ed3997ca663713cf0d97f537e4b199be73ba424"
 dependencies = [
  "serde",
  "serde_json",

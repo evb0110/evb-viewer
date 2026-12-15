@@ -69,7 +69,14 @@ pub(crate) fn evb_decode_page_image<S: ByteSource>(
     let request = images::parse_decode_page_image_request(tail)?;
     let resource = request.resource.as_bytes();
     let (pdf, id) = session.page(request.page_number, PageRead::Image(resource))?;
-    images::decode_page_image_from_loaded(&pdf, id, resource, request.max_pixels, output)
+    images::decode_page_image_from_loaded(
+        &pdf,
+        id,
+        resource,
+        request.max_pixels,
+        request.target_size(),
+        output,
+    )
 }
 
 #[cfg(test)]

@@ -20,15 +20,18 @@ describe('constrained host pool caps, TTLs, and 2x timeout scaling', () => {
         vi.useRealTimers();
     });
 
-    it('caps PageOps/QPDF and Search pools to 1 lane on <=4 GiB and keeps 2 lanes on >4 GiB and unknown RAM', () => {
+    it('caps PageOps/QPDF and Search pools to 1 lane on <=4 GiB, 2 lanes on mid-tier, and 4 lanes on >=16 GiB && >=8 CPUs', () => {
         for (const ramBytes of [2 * GIB, 4 * GIB]) {
-            expect(resolveDesktopWasmMaxLanes(ramBytes)).toBe(1);
+            expect(resolveDesktopWasmMaxLanes(ramBytes, 16)).toBe(1);
             expect(resolvePdfSearchMaxWarmWorkers(ramBytes)).toBe(1);
         }
-        for (const ramBytes of [Math.round(4.1 * GIB), 8 * GIB, 12 * GIB, 16 * GIB, 0]) {
-            expect(resolveDesktopWasmMaxLanes(ramBytes)).toBe(2);
+        for (const ramBytes of [Math.round(4.1 * GIB), 8 * GIB, 12 * GIB, 0]) {
+            expect(resolveDesktopWasmMaxLanes(ramBytes, 8)).toBe(2);
             expect(resolvePdfSearchMaxWarmWorkers(ramBytes)).toBe(2);
         }
+        expect(resolveDesktopWasmMaxLanes(16 * GIB, 4)).toBe(2);
+        expect(resolveDesktopWasmMaxLanes(16 * GIB, 8)).toBe(4);
+        expect(resolveDesktopWasmMaxLanes(32 * GIB, 12)).toBe(4);
     });
 
     it('shortens idle stateful lane TTLs to 10s (<=2 GiB) and 20s (>2 to <=4 GiB) while keeping >4 GiB unchanged', () => {

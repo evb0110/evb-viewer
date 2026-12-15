@@ -16,6 +16,7 @@ import {
     type IDocumentOpenSurfaceRenderOwner,
 } from '@app/modules/document-viewer/public';
 import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import { createPdfPageRasterSnapshotCache } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageRasterSnapshotCache';
 import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 import { renderPdfDocumentThumbnail } from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
 import type { IPdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
@@ -30,7 +31,6 @@ import {
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 import {
     createPdfPageResources,
-    isPdfPageBusy,
     resolvePdfCommittedRasterQuality,
     type IPdfRasterJob,
     type TPdfPageRasterState,
@@ -77,6 +77,12 @@ const PDF_RASTER_SCALE_RELATIVE_TOLERANCE = 0.000_1;
 // at or above 100% native device-pixel density without re-rasterizing.
 const PDF_RASTER_SUPERSAMPLE_REUSE_MAX_RATIO = 1.35;
 const PDF_ANNOTATION_FLAG_NO_ZOOM = 0x08;
+// When 3+ pages fit simultaneously in the viewport (zoomed-out multi-page
+// overview), hydrate text-layer DOM only for the active/interacted/searched
+// page instead of creating thousands of Blink LayoutNGBlockFlows across all
+// overview pages at once. Normal reading zooms (1-2 visible pages) still
+// hydrate every visible page automatically.
+const MULTI_PAGE_OVERVIEW_TEXT_THRESHOLD = 3;
 // Chromium hibernates 2D canvases shortly after a tab hides and can discard
 // their backing store on backgrounded/mobile tabs without firing `contextlost`.
 const BACKGROUND_CANVAS_REVALIDATE_MS = 5_000;
@@ -183,6 +189,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     });
     // What each page of this view wants and shows; the scheduler owns the work.
     const pageResources = createPdfPageResources();
+    const snapshotCache = createPdfPageRasterSnapshotCache();
+    const fastScrollPreviewJobs = new WeakSet<IPdfRasterJob>();
+    let fastScrollRefineWaitPending = false;
+    let hadSearchHighlights = false;
+    let pointerInteractedPage: TPageNumber | null = null;
     const jobEqualizePageWidths = new WeakMap<IPdfRasterJob, boolean>();
     let activeRasterScheduler: IPdfPageRasterScheduler | null = null;
     let subscribedHeadroomScheduler: IPdfPageRasterScheduler | null = null;
@@ -243,18 +254,149 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     };
     const getRenderDocumentToken = () =>
         `${String(options.workingCopyPath.value ?? '')}\0${String(options.documentRevisionToken.value ?? '')}`;
+    const getPageSnapshotKey = (pageNumber: TPageNumber) =>
+        `${getRenderDocumentToken()}:${String(options.viewRotation?.value ?? 0)}:${pageRenderer.annotationPaintIdentity(pageNumber)}:${String(pageNumber)}`;
+    const mountedRasterTargets = new Map<
+        TPageNumber,
+        {
+            container: HTMLElement;
+            canvasHost: HTMLDivElement;
+            detailHost: HTMLDivElement | null;
+        }
+    >();
     const getMountedRasterTarget = (pageNumber: TPageNumber) => {
         const root = options.viewerContainer.value;
-        const container = root ? getPageContainer(root, pageNumberToPageIndex(pageNumber)) : null;
+        if (!root) {
+            mountedRasterTargets.clear();
+            return null;
+        }
+        const cached = mountedRasterTargets.get(pageNumber);
+        if (
+            cached &&
+            cached.container.isConnected &&
+            cached.container.dataset.page === String(pageNumber) &&
+            cached.canvasHost.isConnected &&
+            root.contains(cached.container) &&
+            (cached.detailHost === null || cached.detailHost.isConnected)
+        ) {
+            return cached;
+        }
+        const container = getPageContainer(root, pageNumberToPageIndex(pageNumber));
         const canvasHost = container?.querySelector<HTMLDivElement>('.page_canvas__render-layer') ?? null;
-        return container && canvasHost
-            ? {
-                  container,
-                  canvasHost,
-                  detailHost: container.querySelector<HTMLDivElement>('.page_canvas__detail-layer'),
-              }
-            : null;
+        if (!container || !canvasHost) {
+            mountedRasterTargets.delete(pageNumber);
+            return null;
+        }
+        const entry = {
+            container,
+            canvasHost,
+            detailHost: container.querySelector<HTMLDivElement>('.page_canvas__detail-layer'),
+        };
+        mountedRasterTargets.set(pageNumber, entry);
+        return entry;
     };
+    function clearSnapshotPreviewCanvas(canvasHost: HTMLElement) {
+        const preview = canvasHost.querySelector<HTMLCanvasElement>('canvas[data-pdf-snapshot-preview="true"]');
+        if (preview) {
+            preview.width = 0;
+            preview.height = 0;
+            preview.remove();
+        }
+    }
+    function tryRestorePageSnapshotPreview(pageNumber: TPageNumber) {
+        if (isPagePainted(pageNumber)) {
+            return false;
+        }
+        const target = getMountedRasterTarget(pageNumber);
+        if (!target) {
+            return false;
+        }
+        if (target.canvasHost.querySelector('canvas[data-pdf-snapshot-preview="true"]')) {
+            return true;
+        }
+        const snapshot = snapshotCache.get(getPageSnapshotKey(pageNumber));
+        if (!snapshot) {
+            return false;
+        }
+        const previewCanvas = document.createElement('canvas');
+        previewCanvas.width = snapshot.width;
+        previewCanvas.height = snapshot.height;
+        previewCanvas.style.display = 'block';
+        previewCanvas.style.margin = '0';
+        previewCanvas.style.width = '100%';
+        previewCanvas.style.height = '100%';
+        previewCanvas.dataset.pdfSnapshotPreview = 'true';
+        previewCanvas.setAttribute('aria-hidden', 'true');
+        const ctx = previewCanvas.getContext('2d', { alpha: false });
+        if (!ctx) {
+            return false;
+        }
+        ctx.drawImage(snapshot.bitmap, 0, 0, previewCanvas.width, previewCanvas.height);
+        target.canvasHost.replaceChildren(previewCanvas);
+        const skeleton = target.container.querySelector<HTMLElement>('.document-page-skeleton');
+        if (skeleton) {
+            skeleton.style.display = 'none';
+        }
+        return true;
+    }
+    function isPageInTextHydrationScope(pageNumber: TPageNumber, visibleRange: PdfUi.IPageRange) {
+        if (pageNumber < visibleRange.start || pageNumber > visibleRange.end) {
+            return false;
+        }
+        const visibleCount = visibleRange.end - visibleRange.start + 1;
+        if (visibleCount < MULTI_PAGE_OVERVIEW_TEXT_THRESHOLD) {
+            return true;
+        }
+        const pageIndex = pageNumber - 1;
+        if (options.searchPageMatches.value.has(pageIndex) || options.currentSearchMatch.value?.pageIndex === pageIndex) {
+            return true;
+        }
+        if (pointerInteractedPage === pageNumber || pageResources.get(pageNumber).textFirst) {
+            return true;
+        }
+        return pageNumber === viewport.currentPage.value;
+    }
+    function pruneOutOfScopeTextLayers(visibleRange: PdfUi.IPageRange) {
+        const activeSearchPage = options.currentSearchMatch.value ? options.currentSearchMatch.value.pageIndex + 1 : null;
+        for (const pageNumber of [...pageResources.resources.keys()]) {
+            if (pageNumber !== activeSearchPage && !isPageInTextHydrationScope(pageNumber, visibleRange)) {
+                pageRenderer.releasePageTextLayer(pageNumber);
+            }
+        }
+    }
+    function isFastScrollPreviewActive() {
+        return options.outputScale.value > 1 && pdfViewportScrollActivity.isMotionActive(options.viewerContainer.value);
+    }
+    function scheduleFastScrollRefineOnSettle() {
+        if (disposed || fastScrollRefineWaitPending) {
+            return;
+        }
+        const container = options.viewerContainer.value;
+        if (!pdfViewportScrollActivity.isMotionActive(container)) {
+            queueFrame();
+            return;
+        }
+        fastScrollRefineWaitPending = true;
+        void pdfViewportScrollActivity.waitUntilSettled(container).then(
+            () => {
+                fastScrollRefineWaitPending = false;
+                if (!disposed) {
+                    queueFrame();
+                }
+            },
+            () => {
+                fastScrollRefineWaitPending = false;
+            },
+        );
+    }
+    function applySearchHighlightsIfNeeded() {
+        const hasMatches = options.searchPageMatches.value.size > 0;
+        if (!hasMatches && !hadSearchHighlights) {
+            return;
+        }
+        hadSearchHighlights = hasMatches;
+        pageRenderer?.applySearchHighlights();
+    }
     const isTextLayerReady = (pageNumber: TPageNumber) => pageResources.get(pageNumber).text?.isConnected === true;
     const textLayerWaits = new Set<() => void>();
     // Resolves true once the page's text layer is ready, false on timeout or disposal.
@@ -706,12 +848,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     delete prepared.job.renderOptions.annotationCommit;
                 }
                 const isBudgetDowngradedReplacement = prepared.budgetDowngraded === true && prepared.render.wasClamped;
+                const isFastScrollPreview = fastScrollPreviewJobs.has(prepared.job) && prepared.render.wasClamped;
                 if (
                     !pageResources.publish(pageNumber, prepared.job, {
                         render: prepared.render,
                         quality: resolvePdfCommittedRasterQuality(
                             prepared.render,
-                            isBudgetDowngradedReplacement ? 'budget-limited' : 'settled',
+                            isBudgetDowngradedReplacement || isFastScrollPreview ? 'budget-limited' : 'settled',
                         ),
                         container: prepared.container,
                         documentToken: getRenderDocumentToken(),
@@ -723,6 +866,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 }
                 detailRaster.handleBaseCommit(pageNumber, prepared.render);
                 canvasRenderer.applyContainerUserUnit(prepared.container, prepared.render.userUnit);
+                clearSnapshotPreviewCanvas(prepared.canvasHost);
                 canvasRenderer.mountCanvas(prepared.canvasHost, prepared.render.canvas, previousRender?.canvas);
                 if (!commitRaster()) {
                     return false;
@@ -742,6 +886,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     }
                 } else {
                     budgetDowngradedWatermarkByPage.delete(pageNumber);
+                }
+                if (isFastScrollPreview) {
+                    scheduleFastScrollRefineOnSettle();
+                } else if (prepared.job.renderOptions.contentIntent === 'canvas-only-refine') {
+                    queueFrame();
                 }
                 clearPageRotationPreview(pageNumber, false);
                 initialVisual.handlePageCanvasMounted(canvasFence(prepared.job, demand));
@@ -778,7 +927,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         },
         release(pageNumber, reason) {
             if (reason === 'surface-budget-eviction' || !isViewportRasterDemanded(pageNumber)) {
-                clearAuthoritativePage(pageNumber, false);
+                clearAuthoritativePage(pageNumber, false, {
+                    captureSnapshot: reason !== 'surface-budget-eviction',
+                });
             }
         },
         retains: isViewportRasterDemanded,
@@ -845,8 +996,15 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 jobs.push(wantedJob!);
                 continue;
             }
-            const pageRenderOptions =
-                lane === 'viewport-nearby' || lane === 'prefetch'
+            const deferOverviewTextLayer =
+                lane === 'viewport-visible' &&
+                !renderOptions.prioritizeTextLayer &&
+                renderOptions.authoritativeRaster !== true &&
+                !renderOptions.annotationCommit &&
+                renderOptions.contentIntent === undefined &&
+                !isPageInTextHydrationScope(pageNumber, range);
+            const basePageRenderOptions =
+                lane === 'viewport-nearby' || lane === 'prefetch' || deferOverviewTextLayer
                     ? {
                           ...renderOptions,
                           contentIntent: 'canvas-only-buffer' as const,
@@ -856,6 +1014,27 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                         isRasterTargetCurrent(wantedJob, pageNumber)
                       ? wantedJob.renderOptions
                       : renderOptions;
+            const useCompactPreview =
+                (isFastScrollPreviewActive() || (options.outputScale.value > 1 && lane === 'prefetch')) &&
+                !isPagePainted(pageNumber) &&
+                lane !== 'navigation-target' &&
+                basePageRenderOptions.authoritativeRaster !== true &&
+                basePageRenderOptions.forceRerender !== true &&
+                !basePageRenderOptions.annotationCommit &&
+                basePageRenderOptions.contentIntent !== 'canvas-only-refine';
+            const fastScrollMaxPixels = useCompactPreview
+                ? Math.max(1, Math.ceil(estimatedCssDimensions.width) * Math.ceil(estimatedCssDimensions.height))
+                : undefined;
+            const pageRenderOptions =
+                fastScrollMaxPixels === undefined
+                    ? basePageRenderOptions
+                    : {
+                          ...basePageRenderOptions,
+                          maxCanvasPixels:
+                              basePageRenderOptions.maxCanvasPixels === undefined
+                                  ? fastScrollMaxPixels
+                                  : Math.min(basePageRenderOptions.maxCanvasPixels, fastScrollMaxPixels),
+                      };
             const committedRasterState = getPageRasterState(pageNumber);
             // A forced rerender replaces current pixels after content changes; it and a
             // deliberate navigation target also retry a page whose earlier raster failed.
@@ -924,6 +1103,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             };
             if (!existing) {
                 jobEqualizePageWidths.set(job, options.equalizePageWidths?.value === true);
+            }
+            if (useCompactPreview) {
+                fastScrollPreviewJobs.add(job);
             }
             Object.assign(job.demand, demand);
             job.renderOptions = pageRenderOptions;
@@ -1092,7 +1274,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             // renderer preserves the outgoing current mark while this target
             // is still hydrating, then clears it in the same refresh that paints
             // the target mark.
-            pageRenderer?.applySearchHighlights();
+            applySearchHighlightsIfNeeded();
             queueFrame();
         },
         pageResources,
@@ -1173,6 +1355,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             } else if (previous.document !== null) {
                 const plan = documentSession.activeLoadPlan;
                 const preserved = plan.isSelectiveReload && plan.preserveVisibleContent;
+                if (!preserved) {
+                    snapshotCache.clear();
+                }
                 bumpRenderVersion(preserved, preserved ? (plan.pagesToInvalidate ?? []) : []);
             }
         },
@@ -1264,7 +1449,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         }
         return didCancel;
     }
-    function clearAuthoritativePage(pageNumber: TPageNumber, invalidateScheduler = true) {
+    function clearAuthoritativePage(
+        pageNumber: TPageNumber,
+        invalidateScheduler = true,
+        clearOptions?: { captureSnapshot?: boolean; evictPageProxy?: boolean },
+    ) {
+        const captureSnapshot = clearOptions?.captureSnapshot ?? true;
+        const evictPageProxy = clearOptions?.evictPageProxy ?? false;
         unwatchShownPageCanvases(pageNumber);
         clearPendingContextRestore(pageNumber);
         clearPageRotationPreview(pageNumber, true);
@@ -1276,7 +1467,21 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 sourceId: viewportRasterSourceId,
             });
         }
-        const render = pageResources.get(pageNumber).shown?.render;
+        const shown = pageResources.get(pageNumber).shown;
+        const render = shown?.render;
+        if (
+            captureSnapshot &&
+            shown &&
+            render &&
+            render.canvas.width > 0 &&
+            render.canvas.height > 0 &&
+            !isRenderContextLost(render) &&
+            documentSession.pdfDocument.value !== null &&
+            isRasterScaleCurrent(shown.targetScale, viewport.getPageRenderScale(pageNumber))
+        ) {
+            const layout = render.layoutViewport ?? render.viewport;
+            snapshotCache.captureFromCanvas(getPageSnapshotKey(pageNumber), render.canvas, layout.width, layout.height, shown.targetScale);
+        }
         if (render) {
             canvasRenderer.cleanupCanvasRenderResult(render);
         }
@@ -1285,24 +1490,33 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         budgetDowngradedWatermarkByPage.delete(pageNumber);
         const target = getMountedRasterTarget(pageNumber);
         if (target) {
+            clearSnapshotPreviewCanvas(target.canvasHost);
             target.canvasHost.replaceChildren();
             const skeleton = target.container.querySelector<HTMLElement>('.document-page-skeleton');
             if (skeleton) {
                 skeleton.style.display = '';
             }
         }
-        documentSession.evictPage(pageNumber);
+        if (evictPageProxy) {
+            documentSession.evictPage(pageNumber);
+        }
         deletePageStateVersion(pageNumber);
     }
     // Drops every page this view shows, with its rasters on the scheduler;
     // another view keeps its own, and the document owns the page cache.
     async function cleanupRenderedPages() {
         const release = activeRasterScheduler?.releaseSource(viewportRasterSourceId);
+        snapshotCache.clear();
+        mountedRasterTargets.clear();
+        hadSearchHighlights = false;
+        pointerInteractedPage = null;
         pageStateVersions.clear();
         retriedContextLostPages.clear();
         budgetDowngradedWatermarkByPage.clear();
         bumpRenderVersion();
-        [...pageResources.resources.keys()].forEach((pageNumber) => clearAuthoritativePage(pageNumber, false));
+        [...pageResources.resources.keys()].forEach((pageNumber) =>
+            clearAuthoritativePage(pageNumber, false, { captureSnapshot: false, evictPageProxy: true }),
+        );
         await Promise.all([release, detailRaster.release(), pageRenderer.cleanupAllLayers()]);
     }
     function isPageRenderFailed(pageNumber: TPageNumber) {
@@ -1405,7 +1619,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     return;
                 }
                 markPageStateChanged(pageNumber);
-                clearAuthoritativePage(pageNumber);
+                clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
                 if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
                     pendingVisibilityReconcile = true;
                     return;
@@ -1444,7 +1658,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         for (const [pageNumber, resource] of [...pageResources.resources]) {
             if (resource.shown && isRenderContextLost(resource.shown.render)) {
                 markPageStateChanged(pageNumber);
-                clearAuthoritativePage(pageNumber);
+                clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
                 needsReconcile = true;
             }
         }
@@ -1504,6 +1718,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getClampedVisibleRefineMode: () => options.performancePolicy.clampedVisibleRefineMode,
         getInteractionEpoch: () => viewport.viewportWritePort.getInteractionEpoch(),
         hasActiveTransaction: () => viewport.viewportWork.activeWorkKind.value !== null,
+        isScrollMotionActive: () => pdfViewportScrollActivity.isMotionActive(options.viewerContainer.value),
         requestReconcileFrame: () => queueFrame(),
     });
     // Deep zoom clamps the whole-page canvas; this adds full-resolution pixels
@@ -1575,6 +1790,12 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         for (const [pageNumber, resource] of pageResources.resources) {
             if (resource.hydration && !resource.textFirst && !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage) {
                 resource.hydration.controller.abort();
+            }
+        }
+        pruneOutOfScopeTextLayers(demand.visibleRange);
+        for (const page of requiredPages) {
+            if (!isPagePainted(page)) {
+                tryRestorePageSnapshotPreview(page);
             }
         }
         const requiredStates = requiredPages.map(getPageRasterState);
@@ -1657,6 +1878,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         const initialMissing = initialRequiredPages.filter((page) => !isPagePainted(page) && getPageRasterState(page) !== 'failed');
         if (initialMissing.length === 0) {
             return;
+        }
+        for (const page of initialMissing) {
+            tryRestorePageSnapshotPreview(page);
         }
         await pendingRasterCancellation;
         const document = documentSession.pdfDocument.value;
@@ -1768,6 +1992,12 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 resource.hydration.controller.abort();
             }
         }
+        pruneOutOfScopeTextLayers(demand.visibleRange);
+        for (const page of requiredPages) {
+            if (!isPagePainted(page)) {
+                tryRestorePageSnapshotPreview(page);
+            }
+        }
         const requiredStates = requiredPages.map(getPageRasterState);
         const stretchAndSettleActive = isStretchAndSettleActive();
         detailRaster.reconcile(
@@ -1783,6 +2013,41 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         const repairPages = requiredPages.filter((_, index) => requiredStates[index] === 'stale-scale');
+        const allRequiredSettled =
+            repairPages.length === 0 &&
+            !requiredStates.includes('absent') &&
+            !requiredStates.some((state) => state === 'in-flight' || state === 'failed');
+        if (allRequiredSettled) {
+            const refinePage = requiredPages.find((page) => {
+                const resource = pageResources.get(page);
+                if (
+                    resource.job?.rasterState === 'in-flight' ||
+                    resource.shown?.quality.wasClamped !== true ||
+                    resource.shown.quality.intent !== 'budget-limited'
+                ) {
+                    return false;
+                }
+                const watermark = budgetDowngradedWatermarkByPage.get(page);
+                if (watermark !== undefined && readAvailableSurfaceBytes() <= watermark) {
+                    return false;
+                }
+                return true;
+            });
+            if (refinePage !== undefined && qualityRefineGate.canRefineVisibleRaster()) {
+                qualityRefineGate.clearIdleTimer();
+                void runVisiblePageRender(
+                    singlePageRange(refinePage),
+                    {
+                        bufferOverride: 0,
+                        contentIntent: 'canvas-only-refine',
+                        forceRerender: true,
+                        rasterDemandPages: [refinePage],
+                    },
+                    true,
+                );
+                return;
+            }
+        }
         const rasterPages = repairPages.length ? repairPages : demand.residentPages;
         const rasterRange = repairPages.length
             ? {
@@ -1803,13 +2068,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             },
             true,
         );
-        if (repairPages.length || requiredStates.includes('absent')) {
+        if (!allRequiredSettled) {
             return;
         }
-        if (requiredStates.some((state) => state === 'in-flight' || state === 'failed')) {
-            return;
-        }
-        const promotion = pageRenderer.resolveLayerPromotionDemand(requiredPages);
+        const textHydrationPages = requiredPages.filter((page) => isPageInTextHydrationScope(page, demand.visibleRange));
+        const promotion = pageRenderer.resolveLayerPromotionDemand(textHydrationPages);
         if (promotion) {
             const viewportEl = options.viewerContainer.value;
             const includesCurrentMatch =
@@ -1837,40 +2100,45 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 return;
             }
             cancelPromotionScrollSettleWait();
-            qualityRefineGate.clearIdleTimer();
             void renderVisiblePages(promotion.range, promotion.options);
-            return;
         }
-        const refinePage = requiredPages.find((page) => {
-            const resource = pageResources.get(page);
-            if (
-                isPdfPageBusy(resource) ||
-                resource.shown?.quality.wasClamped !== true ||
-                resource.shown.quality.intent !== 'budget-limited'
-            ) {
-                return false;
-            }
-            const watermark = budgetDowngradedWatermarkByPage.get(page);
-            if (watermark !== undefined && readAvailableSurfaceBytes() <= watermark) {
-                return false;
-            }
-            return true;
-        });
-        if (refinePage === undefined || !qualityRefineGate.canRefineVisibleRaster()) {
-            return;
-        }
-        qualityRefineGate.clearIdleTimer();
-        void runVisiblePageRender(
-            singlePageRange(refinePage),
-            {
-                bufferOverride: 0,
-                contentIntent: 'canvas-only-refine',
-                forceRerender: true,
-                rasterDemandPages: [refinePage],
-            },
-            true,
-        );
     }
+    const stopPointerTextPromotionWatch = watch(
+        options.viewerContainer,
+        (container, _previous, onCleanup) => {
+            if (!container) {
+                return;
+            }
+            const promoteInteractedPage = (event: Event) => {
+                if (disposed || !(event.target instanceof Element)) {
+                    return;
+                }
+                const pageElement = event.target.closest<HTMLElement>('.page_container[data-page]');
+                const rawPage = Number.parseInt(pageElement?.dataset.page ?? '', 10);
+                if (!Number.isSafeInteger(rawPage) || rawPage < 1 || rawPage > documentSession.numPages.value) {
+                    return;
+                }
+                const pageNumber = toPageNumber(rawPage);
+                if (pointerInteractedPage === pageNumber) {
+                    return;
+                }
+                pointerInteractedPage = pageNumber;
+                const resource = pageResources.get(pageNumber);
+                if (resource.shown && resource.layers === 'canvas-only') {
+                    queueFrame();
+                }
+            };
+            container.addEventListener('pointerover', promoteInteractedPage, { passive: true });
+            container.addEventListener('pointerdown', promoteInteractedPage, { passive: true });
+            container.addEventListener('focusin', promoteInteractedPage, { passive: true });
+            onCleanup(() => {
+                container.removeEventListener('pointerover', promoteInteractedPage);
+                container.removeEventListener('pointerdown', promoteInteractedPage);
+                container.removeEventListener('focusin', promoteInteractedPage);
+            });
+        },
+        { immediate: true },
+    );
     const stopDemandWatch = watch(
         viewport.demand,
         (demand) => {
@@ -1912,7 +2180,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         for (const [pageNumber, resource] of [...pageResources.resources]) {
             if (resource.shown && isRenderContextLost(resource.shown.render)) {
                 markPageStateChanged(pageNumber);
-                clearAuthoritativePage(pageNumber);
+                clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
                 cleared = true;
             }
         }
@@ -2082,8 +2350,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             if (transition.plan.isSelectiveReload && transition.plan.pagesToInvalidate) {
                 for (const pageNumber of transition.plan.pagesToInvalidate) {
                     const brandedPage = requirePageNumber(pageNumber);
+                    snapshotCache.delete(getPageSnapshotKey(brandedPage));
                     if (!transition.plan.preserveVisibleContent) {
-                        clearAuthoritativePage(brandedPage);
+                        clearAuthoritativePage(brandedPage, true, { captureSnapshot: false, evictPageProxy: true });
                     }
                 }
             } else if (!transition.plan.preserveVisibleContent) {
@@ -2104,7 +2373,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         } else if (transition.phase === 'settled') {
             await nextTick();
             if (transition.isCurrent()) {
-                pageRenderer.applySearchHighlights();
+                applySearchHighlightsIfNeeded();
             }
         }
     });
@@ -2126,6 +2395,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         unsubscribeDocumentTransitions();
         syncHeadroomSubscription(null);
         stopDemandWatch();
+        stopPointerTextPromotionWatch();
         stopScrollClipWatch();
         stopActiveContextCheckWatch();
         stopOpenSurfaceResidentAdoptionWatch();
@@ -2145,6 +2415,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         await cancelRasterDemand();
         [...textLayerWaits].forEach((giveUp) => giveUp());
         await cleanupRenderedPages();
+        snapshotCache.clear();
+        mountedRasterTargets.clear();
         pageRenderer.dispose();
     });
     return {

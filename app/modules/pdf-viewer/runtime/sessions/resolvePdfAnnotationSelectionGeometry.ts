@@ -95,10 +95,11 @@ export async function resolvePdfAnnotationSelectionGeometry(
             if (!isCurrent()) {
                 return { status: 'stale' };
             }
-            const textContent = await lease.page.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
+            const rawTextContent = await lease.page.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
             if (!isCurrent()) {
                 return { status: 'stale' };
             }
+            const textContent = textMapping.textContent ?? rawTextContent;
             const lineBoxes = mergeLineBoxesOnBaseline(
                 buildTextLineBoxesFromTextContent({
                     textContent,
@@ -112,7 +113,7 @@ export async function resolvePdfAnnotationSelectionGeometry(
             }
             const pageViewport = lease.page.getViewport({ scale: 1 });
             previewTextByPage.set(candidate.pageNumber, {
-                textItems: textContent.items as IPdfTextPreviewItem[],
+                textItems: rawTextContent.items as IPdfTextPreviewItem[],
                 viewport: {
                     transform: [...pageViewport.transform],
                     width: pageViewport.width,

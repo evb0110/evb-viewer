@@ -30,12 +30,45 @@ export type TPdfPagePainter = (page: IPdfPage, options: TPdfPageRenderOptions, a
 // One cache for linked views, bounded even when a thumbnail sweep visits
 // thousands of pages. Never share an in-flight read or its cancellation.
 const displayLists = new WeakMap<IPdfDocument, Map<number, TPdfPageDisplayList | null>>();
-const MAX_CACHED_PAGES = 8;
-// Rail thumbnails of scanned pages decode 100-280 image pixels per canvas pixel.
-const MAX_DECODED_PIXELS_PER_CANVAS_PIXEL = 16;
+const MAX_CACHED_PAGES = 32;
+// Guard against extreme cropped/clipped images requesting far more pixels than
+// the target canvas after device-pixel downsampling.
+const MAX_DECODED_PIXELS_PER_CANVAS_PIXEL = 4;
+const IMAGE_DECODE_CONCURRENCY = 3;
+const IDENTITY_TRANSFORM = [1, 0, 0, 1, 0, 0] as const;
+
+function multiplyAffine(left: readonly number[], right: readonly number[]): readonly [number, number, number, number, number, number] {
+    const a1 = left[0] ?? 1;
+    const b1 = left[1] ?? 0;
+    const c1 = left[2] ?? 0;
+    const d1 = left[3] ?? 1;
+    const e1 = left[4] ?? 0;
+    const f1 = left[5] ?? 0;
+    const a2 = right[0] ?? 1;
+    const b2 = right[1] ?? 0;
+    const c2 = right[2] ?? 0;
+    const d2 = right[3] ?? 1;
+    const e2 = right[4] ?? 0;
+    const f2 = right[5] ?? 0;
+    return [a1 * a2 + c1 * b2, b1 * a2 + d1 * b2, a1 * c2 + c1 * d2, b1 * c2 + d1 * d2, a1 * e2 + c1 * f2 + e1, b1 * e2 + d1 * f2 + f1];
+}
+
+export function computeImageTargetDimensions(
+    item: { readonly width: number; readonly height: number; readonly matrix: readonly number[] },
+    viewportTransform: readonly number[],
+    deviceTransform?: readonly number[],
+): { width: number; height: number } {
+    const combined = multiplyAffine(multiplyAffine(deviceTransform ?? IDENTITY_TRANSFORM, viewportTransform), item.matrix);
+    const targetW = Math.ceil(Math.hypot(combined[0], combined[1]));
+    const targetH = Math.ceil(Math.hypot(combined[2], combined[3]));
+    return {
+        width: Math.min(item.width, Math.max(1, Number.isFinite(targetW) ? targetW : item.width)),
+        height: Math.min(item.height, Math.max(1, Number.isFinite(targetH) ? targetH : item.height)),
+    };
+}
 
 // Resource names are local to a page's resource dictionary.
-function imageKey(pageNumber: number, { resource, width, height }: TPdfPageImageCommand) {
+function imageKey(pageNumber: number, resource: string, width: number, height: number) {
     return `${String(pageNumber)}:${resource}:${String(width)}x${String(height)}`;
 }
 
@@ -137,21 +170,31 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
         async function prepareImages(commands: TPdfPageDisplayList, canvas: HTMLCanvasElement, leases: IPdfPageImageLease[]) {
             const teardown = readPdfPageDocumentTeardownSignal(page);
             const images = new Map<string, ImageBitmap>();
-            const missing: TPdfPageImageCommand[] = [];
-            const seen = new Set<string>();
-            let missingPixels = 0;
+            const required = new Map<string, { item: TPdfPageImageCommand; effectiveW: number; effectiveH: number }>();
             for (const item of commands) {
-                if (item.op !== 'image' || seen.has(item.resource)) {
+                if (item.op !== 'image') {
                     continue;
                 }
-                seen.add(item.resource);
-                const cached = acquirePdfPageImage(document, teardown, imageKey(pageNumber, item));
-                if (cached) {
-                    leases.push(cached);
-                    images.set(item.resource, cached.bitmap);
+                const target = computeImageTargetDimensions(item, options.viewport.transform, options.transform);
+                const existing = required.get(item.resource);
+                if (existing) {
+                    existing.effectiveW = Math.min(item.width, Math.max(existing.effectiveW, target.width));
+                    existing.effectiveH = Math.min(item.height, Math.max(existing.effectiveH, target.height));
                 } else {
-                    missing.push(item);
-                    missingPixels += item.width * item.height;
+                    required.set(item.resource, { item, effectiveW: target.width, effectiveH: target.height });
+                }
+            }
+            const missing: Array<{ item: TPdfPageImageCommand; effectiveW: number; effectiveH: number }> = [];
+            let missingPixels = 0;
+            for (const entry of required.values()) {
+                const key = imageKey(pageNumber, entry.item.resource, entry.effectiveW, entry.effectiveH);
+                const cachedImage = acquirePdfPageImage(document, teardown, key);
+                if (cachedImage) {
+                    leases.push(cachedImage);
+                    images.set(entry.item.resource, cachedImage.bitmap);
+                } else {
+                    missing.push(entry);
+                    missingPixels += entry.effectiveW * entry.effectiveH;
                 }
             }
             // A thumbnail or a far zoom-out would decode and transfer far more
@@ -159,31 +202,75 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
             if (missingPixels > MAX_DECODED_PIXELS_PER_CANVAS_PIXEL * canvas.width * canvas.height) {
                 return null;
             }
-            for (const item of missing) {
-                const { resource, width, height } = item;
-                const { pixels } = await awaitWithAbort(
-                    getDocumentFilesCapability().getPdfPageImage(path, {
-                        expectedDocumentRevisionToken: revision,
-                        request: { pageNumber, resource, width, height },
+            if (missing.length === 0) {
+                return images;
+            }
+            const state: { outcome: 'ok' | 'declined' | 'fallback'; hasError: boolean } = {
+                outcome: 'ok',
+                hasError: false,
+            };
+            let nextIndex = 0;
+            const workerCount = Math.min(IMAGE_DECODE_CONCURRENCY, missing.length);
+            const workers = Array.from({ length: workerCount }, async () => {
+                while (state.outcome === 'ok' && !state.hasError && nextIndex < missing.length) {
+                    signal.throwIfAborted();
+                    const { item, effectiveW, effectiveH } = missing[nextIndex++]!;
+                    const { resource, width, height } = item;
+                    const needsDownsample = effectiveW < width || effectiveH < height;
+                    const { pixels } = await awaitWithAbort(
+                        getDocumentFilesCapability().getPdfPageImage(path, {
+                            expectedDocumentRevisionToken: revision,
+                            request: {
+                                pageNumber,
+                                resource,
+                                width,
+                                height,
+                                ...(needsDownsample ? { targetWidth: effectiveW, targetHeight: effectiveH } : {}),
+                            },
+                            signal,
+                        }),
                         signal,
+                    );
+                    signal.throwIfAborted();
+                    if (state.outcome !== 'ok' || state.hasError) {
+                        return;
+                    }
+                    if (pixels === null) {
+                        state.outcome = 'declined';
+                        return;
+                    }
+                    if (pixels.byteLength !== effectiveW * effectiveH * 4 || !(pixels.buffer instanceof ArrayBuffer) || !isCurrent()) {
+                        state.outcome = 'fallback';
+                        return;
+                    }
+                    // This conversion cannot be cancelled. Take ownership before
+                    // checking cancellation so the bitmap is also released on abort.
+                    const stencilRgb = item.mask === true ? resolveStencilResourceRgb(commands, resource) : undefined;
+                    const bitmap = await decodePdfPageImageBitmap(pixels, effectiveW, effectiveH, stencilRgb);
+                    const decoded = storePdfPageImage(document, teardown, imageKey(pageNumber, resource, effectiveW, effectiveH), bitmap);
+                    leases.push(decoded);
+                    images.set(resource, decoded.bitmap);
+                    signal.throwIfAborted();
+                }
+            });
+            const settled = await Promise.allSettled(
+                workers.map((worker) =>
+                    worker.catch((error: unknown) => {
+                        state.hasError = true;
+                        throw error;
                     }),
-                    signal,
-                );
-                signal.throwIfAborted();
-                if (pixels === null) {
-                    return 'declined';
+                ),
+            );
+            for (const result of settled) {
+                if (result.status === 'rejected') {
+                    throw result.reason;
                 }
-                if (pixels.byteLength !== width * height * 4 || !(pixels.buffer instanceof ArrayBuffer) || !isCurrent()) {
-                    return null;
-                }
-                // This conversion cannot be cancelled. Take ownership before
-                // checking cancellation so the bitmap is also released on abort.
-                const stencilRgb = item.mask === true ? resolveStencilResourceRgb(commands, resource) : undefined;
-                const bitmap = await decodePdfPageImageBitmap(pixels, width, height, stencilRgb);
-                const decoded = storePdfPageImage(document, teardown, imageKey(pageNumber, item), bitmap);
-                leases.push(decoded);
-                images.set(resource, decoded.bitmap);
-                signal.throwIfAborted();
+            }
+            if (state.outcome === 'declined') {
+                return 'declined';
+            }
+            if (state.outcome !== 'ok') {
+                return null;
             }
             return images;
         }

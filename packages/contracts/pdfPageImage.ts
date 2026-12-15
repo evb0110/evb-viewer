@@ -50,13 +50,21 @@ const tile = v.strictObject({
     edits: v.optional(edits),
 });
 export type TPdfPageTileRequest = v.InferOutput<typeof tile>;
+const resourceImage = v.strictObject({
+    pageNumber,
+    ...PDF_PAGE_IMAGE_FIELDS,
+    targetWidth: v.optional(dimension),
+    targetHeight: v.optional(dimension),
+});
 export const PDF_VIEWER_SLICE_MAX_BYTES = 64 * 1024 * 1024;
 export const PDF_PAGE_IMAGE_REQUEST_SCHEMA = v.pipe(
-    v.union([v.strictObject({ pageNumber, ...PDF_PAGE_IMAGE_FIELDS }), tile]),
+    v.union([resourceImage, tile]),
     v.check(({ width, height }) => width * height <= PDF_PAGE_IMAGE_MAX_PIXELS),
     v.check((request) => {
         if ('resource' in request) {
-            return true;
+            const targetWidth = request.targetWidth ?? request.width;
+            const targetHeight = request.targetHeight ?? request.height;
+            return targetWidth * targetHeight <= PDF_PAGE_IMAGE_MAX_PIXELS;
         }
         if (request.stamp && (request.intent !== 'none' || request.annotationId || request.hiddenAnnotationIds?.length || request.edits)) {
             return false;
@@ -67,6 +75,16 @@ export const PDF_PAGE_IMAGE_REQUEST_SCHEMA = v.pipe(
     }),
 );
 export type TPdfPageImageRequest = v.InferOutput<typeof PDF_PAGE_IMAGE_REQUEST_SCHEMA>;
+
+export function resolvePdfPageImageEffectiveDimensions(request: TPdfPageImageRequest): { width: number; height: number } {
+    if (!('resource' in request)) {
+        return { width: request.width, height: request.height };
+    }
+    return {
+        width: request.targetWidth !== undefined ? Math.min(request.targetWidth, request.width) : request.width,
+        height: request.targetHeight !== undefined ? Math.min(request.targetHeight, request.height) : request.height,
+    };
+}
 export const PDF_PAGE_IMAGE_REPORT_SCHEMA = v.variant('status', [
     v.strictObject({
         status: v.literal('decoded'),

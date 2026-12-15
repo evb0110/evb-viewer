@@ -18,6 +18,7 @@ interface IViewportMotionState {
 export interface IDocumentViewportScrollActivity {
     isMotionActive: (container?: HTMLElement | null) => boolean;
     markMotion: (container: HTMLElement | null) => void;
+    recordAuthoredScroll: (container: HTMLElement | null, left?: number, top?: number) => void;
     flushSettled: (container: HTMLElement | null) => void;
     waitUntilSettled: (container: HTMLElement | null, signal?: AbortSignal) => Promise<void>;
     observeViewport: (container: HTMLElement) => () => void;
@@ -40,6 +41,7 @@ export function createDocumentViewportScrollActivityTracker(
     const settleDelayMs = options.settleDelayMs ?? DEFAULT_SCROLL_SETTLE_DELAY_MS;
     const maxDeferralMs = options.maxDeferralMs ?? DEFAULT_MAX_DEFERRAL_MS;
     const activeByViewport = new Map<HTMLElement, IViewportMotionState>();
+    const authoredByViewport = new WeakMap<HTMLElement, { left: number; top: number }>();
     const globalWaiters = new Set<IScrollSettleWaiter>();
 
     function resolveWaiters(waiters: Set<IScrollSettleWaiter>) {
@@ -106,6 +108,16 @@ export function createDocumentViewportScrollActivityTracker(
         }, settleDelayMs);
     }
 
+    function recordAuthoredScroll(container: HTMLElement | null, left?: number, top?: number) {
+        if (!container) {
+            return;
+        }
+        authoredByViewport.set(container, {
+            left: left ?? container.scrollLeft,
+            top: top ?? container.scrollTop,
+        });
+    }
+
     function flushSettled(container: HTMLElement | null) {
         if (container) {
             settleViewport(container);
@@ -160,11 +172,17 @@ export function createDocumentViewportScrollActivityTracker(
     }
 
     function releaseViewport(container: HTMLElement) {
+        authoredByViewport.delete(container);
         settleViewport(container);
     }
 
     function observeViewport(container: HTMLElement) {
         const onScroll = () => {
+            const authored = authoredByViewport.get(container);
+            if (authored && authored.left === container.scrollLeft && authored.top === container.scrollTop) {
+                return;
+            }
+            authoredByViewport.delete(container);
             markMotion(container);
         };
         container.addEventListener('scroll', onScroll, { passive: true });
@@ -184,6 +202,7 @@ export function createDocumentViewportScrollActivityTracker(
     return {
         isMotionActive,
         markMotion,
+        recordAuthoredScroll,
         flushSettled,
         waitUntilSettled,
         observeViewport,

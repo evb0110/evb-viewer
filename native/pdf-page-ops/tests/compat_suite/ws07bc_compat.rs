@@ -137,8 +137,9 @@ fn render_pdftoppm(pdf: &Path, dpi: &str) -> PpmImage {
 }
 
 fn render_gs_ppm(pdf: &Path, dpi: &str) -> Option<PpmImage> {
-    let out_ppm = temp_path("gs-render", "ppm");
-    let status = Command::new("gs")
+    // Ghostscript can exit successfully even when its sandbox rejects the
+    // destination file. Read the image directly, as we do for pdftoppm.
+    let output = Command::new("gs")
         .args([
             "-q",
             "-dBATCH",
@@ -149,18 +150,17 @@ fn render_gs_ppm(pdf: &Path, dpi: &str) -> Option<PpmImage> {
             &format!("-r{dpi}"),
             "-dFirstPage=1",
             "-dLastPage=1",
-            &format!("-sOutputFile={}", out_ppm.display()),
+            "-sOutputFile=-",
         ])
         .arg(pdf)
         .output()
         .ok()?;
-    if !status.status.success() {
-        let _ = remove_file(&out_ppm);
-        panic!("gs failed: {}", String::from_utf8_lossy(&status.stderr));
-    }
-    let bytes = std::fs::read(&out_ppm).unwrap();
-    let _ = remove_file(&out_ppm);
-    Some(parse_ppm(&bytes))
+    assert!(
+        output.status.success() && output.stdout.starts_with(b"P6"),
+        "gs failed to render a PPM: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(parse_ppm(&output.stdout))
 }
 
 fn is_red((r, g, b): (u8, u8, u8)) -> bool {

@@ -8,9 +8,10 @@ interface IPdfTextRunGeometry {
 }
 
 interface IPdfTextRunStyle {
-    vertical?: boolean;
-    ascent?: number;
-    descent?: number;
+    vertical?: boolean | undefined;
+    ascent?: number | undefined;
+    descent?: number | undefined;
+    charWidths?: Readonly<Record<string, number>> | undefined;
 }
 
 /**
@@ -724,6 +725,374 @@ export function coalesceMirroredRtlTextContent<TContent extends IPdfTextLayerCon
  * mirrored RTL tail across chunk boundaries, keeping non-mirrored chunks
  * zero-copy.
  */
+const INLINE_COALESCE_MIN_AXIS_DOT = 0.999;
+const INLINE_COALESCE_MAX_HEIGHT_DIFF_RATIO = 0.1;
+const INLINE_COALESCE_MAX_ACROSS_RATIO = 0.25;
+const INLINE_COALESCE_MAX_SPACE_WIDTH_RATIO = 1.25;
+const INLINE_COALESCE_MAX_SPACE_DIFF_RATIO = 0.35;
+const INLINE_COALESCE_MAX_JOIN_GAP_RATIO = 0.2;
+const INLINE_COALESCE_MIN_JOIN_GAP_RATIO = -0.15;
+
+interface ICoalescedInlineRun {
+    firstItem: IPdfTextLayerRawItem;
+    lastItem: IPdfTextLayerRawItem;
+    fontName: string;
+    dir: string;
+    ux: number;
+    uy: number;
+    fontHeight: number;
+    startX: number;
+    startY: number;
+    endX: number;
+    endY: number;
+    text: string;
+    minSpaceWidth: number;
+    maxSpaceWidth: number;
+    spaceWidthSum: number;
+    spaceWidthCount: number;
+    hasEOL: boolean;
+    mergedCount: number;
+}
+
+function isCoalesceableInlineItem(
+    item: TPdfTextLayerContentItem,
+    styles?: Readonly<Record<string, IPdfTextRunStyle>>,
+): item is IPdfTextLayerRawItem {
+    if (!isRawTextLayerItem(item) || item.actualText === true || !item.fontName) {
+        return false;
+    }
+    const style = styles?.[item.fontName];
+    if (!style || style.vertical === true || !style.charWidths) {
+        return false;
+    }
+    const [a, b, c, d] = item.transform;
+    if (a === undefined || b === undefined || c === undefined || d === undefined) {
+        return false;
+    }
+    // Leave mirrored items to the dedicated mirrored-RTL coalescer.
+    if (a * d - b * c < 0) {
+        return false;
+    }
+    return true;
+}
+
+function coalesceInlineTextLayerSlice(
+    slice: readonly IPdfTextLayerRawItem[],
+    styles: Readonly<Record<string, IPdfTextRunStyle>> | undefined,
+    output: TPdfTextLayerContentItem[],
+): void {
+    let active: ICoalescedInlineRun | null = null;
+    let pendingSpace: IPdfTextLayerRawItem | null = null;
+
+    const recordSpace = (run: ICoalescedInlineRun, w: number) => {
+        if (!Number.isFinite(w) || w <= 0) {
+            return;
+        }
+        run.minSpaceWidth = Math.min(run.minSpaceWidth, w);
+        run.maxSpaceWidth = Math.max(run.maxSpaceWidth, w);
+        run.spaceWidthSum += w;
+        run.spaceWidthCount += 1;
+    };
+
+    const flush = (forceEol = false) => {
+        if (active) {
+            if (pendingSpace) {
+                const sw = resolvePositiveSpaceWidth(pendingSpace.width);
+                const spaceOk =
+                    sw !== null &&
+                    sw <= active.fontHeight * INLINE_COALESCE_MAX_SPACE_WIDTH_RATIO &&
+                    (active.spaceWidthCount === 0 ||
+                        (Math.abs(sw - active.minSpaceWidth) <= active.fontHeight * INLINE_COALESCE_MAX_SPACE_DIFF_RATIO &&
+                            Math.abs(sw - active.maxSpaceWidth) <= active.fontHeight * INLINE_COALESCE_MAX_SPACE_DIFF_RATIO));
+                if (spaceOk && !active.text.endsWith(' ')) {
+                    active.text += pendingSpace.str;
+                    const [sa, sb, , , sx, sy] = pendingSpace.transform as [number, number, number, number, number, number];
+                    const sScale = Math.hypot(sa, sb) || 1;
+                    active.endX = sx + (sa / sScale) * pendingSpace.width;
+                    active.endY = sy + (sb / sScale) * pendingSpace.width;
+                    recordSpace(active, sw);
+                    active.mergedCount += 1;
+                    if (pendingSpace.hasEOL) {
+                        forceEol = true;
+                    }
+                    pendingSpace = null;
+                }
+            }
+            const hasEOL = forceEol || active.hasEOL;
+            if (active.mergedCount === 1 && !forceEol) {
+                output.push(active.firstItem);
+            } else {
+                const totalWidth = Math.max(
+                    active.firstItem.width,
+                    (active.endX - active.startX) * active.ux + (active.endY - active.startY) * active.uy,
+                );
+                const averageSpaceWidth =
+                    active.spaceWidthCount > 0 ? active.spaceWidthSum / active.spaceWidthCount : active.firstItem.spaceWidth;
+                output.push({
+                    ...active.firstItem,
+                    str: active.text,
+                    width: totalWidth,
+                    hasEOL,
+                    ...(averageSpaceWidth !== undefined ? { spaceWidth: averageSpaceWidth } : {}),
+                });
+            }
+            active = null;
+        }
+        if (pendingSpace) {
+            output.push(pendingSpace);
+            pendingSpace = null;
+        }
+    };
+
+    for (const item of slice) {
+        if (item.str.length === 0) {
+            if (item.hasEOL) {
+                if (active) {
+                    flush(true);
+                } else {
+                    output.push(item);
+                }
+            } else {
+                output.push(item);
+            }
+            continue;
+        }
+
+        if (!isCoalesceableInlineItem(item, styles)) {
+            flush();
+            output.push(item);
+            continue;
+        }
+
+        const [a, b, c, d, x, y] = item.transform as [number, number, number, number, number, number];
+        const scale = Math.hypot(a, b);
+        const fontHeight = Math.hypot(c, d) || scale;
+        if (!Number.isFinite(scale) || scale <= Number.EPSILON || !Number.isFinite(fontHeight) || fontHeight <= Number.EPSILON) {
+            flush();
+            output.push(item);
+            continue;
+        }
+        const ux = a / scale;
+        const uy = b / scale;
+        const width = Number.isFinite(item.width) && item.width >= 0 ? item.width : 0;
+
+        if (item.str === ' ') {
+            if (active && !pendingSpace && !active.hasEOL && item.fontName === active.fontName) {
+                const dx = x - active.endX;
+                const dy = y - active.endY;
+                const along = dx * active.ux + dy * active.uy;
+                const across = Math.abs(-dx * active.uy + dy * active.ux);
+                if (
+                    width > 0 &&
+                    width <= active.fontHeight * INLINE_COALESCE_MAX_SPACE_WIDTH_RATIO &&
+                    across <= active.fontHeight * INLINE_COALESCE_MAX_ACROSS_RATIO &&
+                    along >= active.fontHeight * INLINE_COALESCE_MIN_JOIN_GAP_RATIO &&
+                    along <= active.fontHeight * 0.35
+                ) {
+                    pendingSpace = item;
+                    if (item.hasEOL) {
+                        flush(true);
+                    }
+                    continue;
+                }
+            }
+            flush();
+            output.push(item);
+            continue;
+        }
+
+        if (active && !active.hasEOL && item.fontName === active.fontName && item.dir === active.dir) {
+            const axisDot = ux * active.ux + uy * active.uy;
+            const heightDiff = Math.abs(fontHeight - active.fontHeight) / active.fontHeight;
+            const dx = x - active.endX;
+            const dy = y - active.endY;
+            const along = dx * active.ux + dy * active.uy;
+            const across = Math.abs(-dx * active.uy + dy * active.ux);
+            const itemSpaceWidth = resolvePositiveSpaceWidth(item.spaceWidth);
+            const gapSpaceWidth = pendingSpace ? (along > 0 ? along : resolvePositiveSpaceWidth(pendingSpace.width)) : null;
+            const canMergeSpace =
+                pendingSpace !== null
+                    ? along >= active.fontHeight * INLINE_COALESCE_MIN_JOIN_GAP_RATIO &&
+                      along <= active.fontHeight * INLINE_COALESCE_MAX_SPACE_WIDTH_RATIO
+                    : along >= active.fontHeight * INLINE_COALESCE_MIN_JOIN_GAP_RATIO &&
+                      along <= active.fontHeight * INLINE_COALESCE_MAX_JOIN_GAP_RATIO;
+
+            let spaceConsistent = true;
+            if (gapSpaceWidth !== null || itemSpaceWidth !== null) {
+                const minW = Math.min(
+                    active.minSpaceWidth,
+                    gapSpaceWidth ?? Number.POSITIVE_INFINITY,
+                    itemSpaceWidth ?? Number.POSITIVE_INFINITY,
+                );
+                const maxW = Math.max(
+                    active.maxSpaceWidth,
+                    gapSpaceWidth ?? Number.NEGATIVE_INFINITY,
+                    itemSpaceWidth ?? Number.NEGATIVE_INFINITY,
+                );
+                if (maxW - minW > active.fontHeight * INLINE_COALESCE_MAX_SPACE_DIFF_RATIO) {
+                    spaceConsistent = false;
+                }
+            }
+
+            if (
+                axisDot >= INLINE_COALESCE_MIN_AXIS_DOT &&
+                heightDiff <= INLINE_COALESCE_MAX_HEIGHT_DIFF_RATIO &&
+                across <= active.fontHeight * INLINE_COALESCE_MAX_ACROSS_RATIO &&
+                canMergeSpace &&
+                spaceConsistent
+            ) {
+                if (pendingSpace) {
+                    active.text += ' ';
+                    if (gapSpaceWidth !== null) {
+                        recordSpace(active, gapSpaceWidth);
+                    }
+                    active.mergedCount += 1;
+                    pendingSpace = null;
+                }
+                if (itemSpaceWidth !== null) {
+                    recordSpace(active, itemSpaceWidth);
+                }
+                active.text += item.str;
+                active.lastItem = item;
+                active.endX = x + ux * width;
+                active.endY = y + uy * width;
+                active.hasEOL = item.hasEOL === true;
+                active.mergedCount += 1;
+                if (item.hasEOL) {
+                    flush(true);
+                }
+                continue;
+            }
+        }
+
+        flush();
+        const initialSpace = resolvePositiveSpaceWidth(item.spaceWidth);
+        active = {
+            firstItem: item,
+            lastItem: item,
+            fontName: item.fontName!,
+            dir: item.dir,
+            ux,
+            uy,
+            fontHeight,
+            startX: x,
+            startY: y,
+            endX: x + ux * width,
+            endY: y + uy * width,
+            text: item.str,
+            minSpaceWidth: initialSpace ?? Number.POSITIVE_INFINITY,
+            maxSpaceWidth: initialSpace ?? Number.NEGATIVE_INFINITY,
+            spaceWidthSum: initialSpace ?? 0,
+            spaceWidthCount: initialSpace !== null ? 1 : 0,
+            hasEOL: item.hasEOL === true,
+            mergedCount: 1,
+        };
+        if (item.hasEOL) {
+            flush(true);
+        }
+    }
+
+    flush();
+}
+
+function isIdlessMarkedContentBegin(item: TPdfTextLayerContentItem): boolean {
+    return (
+        !isRawTextLayerItem(item) &&
+        (item.type === 'beginMarkedContent' || item.type === 'beginMarkedContentProps') &&
+        !(typeof item.id === 'string' && item.id.length > 0)
+    );
+}
+
+/**
+ * Coalesces both mirrored RTL glyph runs and contiguous same-font, same-line
+ * word+space runs (when char metrics are present for exact `--word-spacing`
+ * alignment), and elides balanced ID-less marked-content wrappers (which carry
+ * no StructTree MCID) to cut per-page `position: absolute` span counts 3x–4x
+ * without altering text content, column gutters, StructTree links, or character
+ * alignment.
+ */
+export function coalescePdfTextLayerItems<TItem extends TPdfTextLayerContentItem>(
+    items: readonly TItem[],
+    styles?: Readonly<Record<string, IPdfTextRunStyle>>,
+): TItem[] {
+    const rtlCoalesced = coalesceMirroredRtlTextLayerItems(items, styles);
+    let hasCoalesceable = false;
+    for (const item of rtlCoalesced) {
+        if (isCoalesceableInlineItem(item, styles) || isIdlessMarkedContentBegin(item)) {
+            hasCoalesceable = true;
+            break;
+        }
+    }
+    if (!hasCoalesceable) {
+        return rtlCoalesced;
+    }
+
+    const output: TPdfTextLayerContentItem[] = [];
+    let rawSlice: IPdfTextLayerRawItem[] = [];
+    const markedContentHasIdStack: boolean[] = [];
+    const flushRawSlice = () => {
+        if (rawSlice.length === 0) {
+            return;
+        }
+        coalesceInlineTextLayerSlice(rawSlice, styles, output);
+        rawSlice = [];
+    };
+
+    for (const item of rtlCoalesced) {
+        if (isRawTextLayerItem(item)) {
+            rawSlice.push(item);
+            continue;
+        }
+        if (item.type === 'beginMarkedContent' || item.type === 'beginMarkedContentProps') {
+            const hasId = typeof item.id === 'string' && item.id.length > 0;
+            markedContentHasIdStack.push(hasId);
+            if (hasId) {
+                flushRawSlice();
+                output.push(item);
+            }
+            continue;
+        }
+        if (item.type === 'endMarkedContent') {
+            const hasId = markedContentHasIdStack.pop();
+            if (hasId === false) {
+                continue;
+            }
+            flushRawSlice();
+            output.push(item);
+            continue;
+        }
+        flushRawSlice();
+        output.push(item);
+    }
+    flushRawSlice();
+    return output.length === rtlCoalesced.length ? rtlCoalesced : (output as TItem[]);
+}
+
+export function coalescePdfTextLayerContent<TContent extends IPdfTextLayerContentLike>(content: TContent): TContent {
+    const coalesced = coalescePdfTextLayerItems(content.items, content.styles);
+    if (coalesced === content.items) {
+        return content;
+    }
+    return {
+        ...content,
+        items: coalesced,
+    };
+}
+
+export function createPdfTextLayerCoalesceTransformStream<TContent extends IPdfTextLayerContentLike>() {
+    const rtlTransform = createMirroredRtlTextContentTransformStream<TContent>();
+    const inlineTransform = new TransformStream<TContent, TContent>({
+        transform(chunk, controller) {
+            controller.enqueue(coalescePdfTextLayerContent(chunk));
+        },
+    });
+    void rtlTransform.readable.pipeTo(inlineTransform.writable).catch(() => undefined);
+    return {
+        readable: inlineTransform.readable,
+        writable: rtlTransform.writable,
+    };
+}
+
 export function createMirroredRtlTextContentTransformStream<TContent extends IPdfTextLayerContentLike>() {
     let pendingItems: TPdfTextLayerContentItem[] = [];
     let mergedStyles: Record<string, IPdfTextRunStyle> = {};
