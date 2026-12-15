@@ -1,6 +1,9 @@
 import type { TPdfClampedVisibleRefineMode } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 const QUALITY_REFINE_INPUT_IDLE_MS = 160;
+// Interrupting an expensive drawing can discard its prepared geometry. Let
+// short pauses between wheel bursts pass before starting the detail paint.
+const SLOW_PAGE_INPUT_IDLE_MS = 320;
 const FAST_SCROLL_REFINE_RETRY_MS = 120;
 
 export interface ICreatePdfRasterQualityRefineGateOptions {
@@ -64,7 +67,8 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
                 return true;
             }
             synchronizeViewportInteractionEpoch();
-            const remainingIdleMs = QUALITY_REFINE_INPUT_IDLE_MS - (Date.now() - lastInteractionAtMs);
+            const idleMs = waitForInputIdle ? SLOW_PAGE_INPUT_IDLE_MS : QUALITY_REFINE_INPUT_IDLE_MS;
+            const remainingIdleMs = idleMs - (Date.now() - lastInteractionAtMs);
             const scheduling =
                 typeof navigator === 'undefined'
                     ? undefined
@@ -83,7 +87,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
                     idleTimer = null;
                     options.requestReconcileFrame();
                 },
-                remainingIdleMs > 0 ? remainingIdleMs : QUALITY_REFINE_INPUT_IDLE_MS,
+                remainingIdleMs > 0 ? remainingIdleMs : idleMs,
             );
             return false;
         },

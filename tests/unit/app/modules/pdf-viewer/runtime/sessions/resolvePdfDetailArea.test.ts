@@ -46,7 +46,7 @@ describe('resolvePdfDetailArea', () => {
         expect((area.x1 - area.x0) * (area.y1 - area.y0)).toBeLessThan(visibleArea * 1.4);
     });
 
-    it('defers expensive detail until the end of a scroll burst even under the immediate desktop policy', () => {
+    it.each([32, 220])('defers expensive detail across wheel events %i ms apart under the immediate desktop policy', (gapMs) => {
         vi.useFakeTimers();
         let epoch = 0;
         const reconcile = vi.fn();
@@ -61,10 +61,10 @@ describe('resolvePdfDetailArea', () => {
                 epoch++;
                 expect(gate.canRefineVisibleRaster()).toBe(true);
                 expect(gate.canRefineVisibleRaster(true)).toBe(false);
-                vi.advanceTimersByTime(32);
+                vi.advanceTimersByTime(gapMs);
             }
             expect(reconcile).not.toHaveBeenCalled();
-            vi.advanceTimersByTime(200);
+            vi.advanceTimersByTime(350);
             expect(reconcile).toHaveBeenCalledOnce();
             expect(gate.canRefineVisibleRaster(true)).toBe(true);
         } finally {
