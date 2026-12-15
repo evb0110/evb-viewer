@@ -23,8 +23,8 @@ export function usesPackageInstaller(status: IAppUpdateStatus) {
 
 export function updateReadyDescription(status: IAppUpdateStatus, t: TTranslate) {
     const version = status.version ?? t('updates.unknownVersion');
-    if (status.reason === 'restart-held' && usesSystemUpdateInstaller()) {
-        return t('updates.systemInstallHeld');
+    if (status.reason === 'restart-held') {
+        return t(usesPackageInstaller(status) ? 'updates.systemInstallHeld' : 'updates.restartHeldDescription');
     }
     if (!usesPackageInstaller(status)) {
         return t('updates.readyDescription', { version });

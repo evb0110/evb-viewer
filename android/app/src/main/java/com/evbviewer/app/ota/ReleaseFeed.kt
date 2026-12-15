@@ -10,7 +10,9 @@ import java.io.InputStream
 import java.net.HttpCookie
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.Timer
 import javax.net.ssl.HttpsURLConnection
+import kotlin.concurrent.schedule
 import org.json.JSONObject
 
 private const val LATEST = "https://evb-viewer.com/api/releases/latest"
@@ -19,6 +21,7 @@ private const val GITHUB = "https://github.com/evb0110/evb-viewer/releases/downl
 private const val COHORT = "evb_release_cohort"
 
 private class RolloutPaused : Exception()
+private val metadataTimer = Timer("EVB metadata timeout", true)
 
 // Share one time budget across the primary, fallback and detached signature.
 // Socket inactivity timeouts alone do not bound a slow trickle of metadata.
@@ -49,6 +52,11 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
         url: String, limit: Long, offset: Long = 0, deadline: MetadataDeadline? = null, read: (InputStream, Boolean) -> T,
     ): T {
         val connection = URL(url).openConnection() as HttpsURLConnection
+        // responseCode reads headers inside Android's HTTP stack. A slow stream
+        // can keep it busy without ever triggering the socket inactivity timeout.
+        val timeout = deadline?.let {
+            metadataTimer.schedule(it.remainingMs().toLong()) { connection.disconnect() }
+        }
         try {
             connection.connectTimeout = deadline?.remainingMs()?.coerceAtMost(6000) ?: 12000
             connection.readTimeout = deadline?.remainingMs()?.coerceAtMost(6000) ?: 30000
@@ -58,7 +66,9 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
                 connection.instanceFollowRedirects = false
                 prefs.getString(COHORT, null)?.let { connection.setRequestProperty("Cookie", "$COHORT=$it") }
             }
-            val resumed = when (val status = connection.responseCode) {
+            val status = connection.responseCode
+            deadline?.remainingMs()
+            val resumed = when (status) {
                 200 -> false
                 206 -> {
                     require(offset > 0 && connection.getHeaderField("Content-Range") ==
@@ -82,7 +92,11 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
             val max = if (resumed) limit - offset else limit
             require(connection.contentLengthLong <= max)
             return connection.inputStream.use { read(Bounded(it, max, deadline), resumed) }
+        } catch (failure: IOException) {
+            deadline?.remainingMs()
+            throw failure
         } finally {
+            timeout?.cancel()
             connection.disconnect()
         }
     }

@@ -100,7 +100,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 presentNoticeToast({
                     tone: 'warning',
                     title: t('updates.restartHeldTitle'),
-                    description: t(status.androidPayload ? 'updates.systemInstallHeld' : 'updates.restartHeldDescription'),
+                    description: updateReadyDescription(status, t),
                 });
             } else if (status.phase === 'idle' && status.reason === 'update-applied') {
                 presentNoticeToast({

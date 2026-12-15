@@ -99,6 +99,9 @@ it('checks beyond a staged web update and leaves the system install retry under 
     await push({ androidPayload: 'web', origin: 'auto' });
     expect(status()).toBe('updates.readyDescription:{"version":"2.0.0"}');
     button('updates.installAction');
+    await push({ androidPayload: 'web', reason: 'restart-held', requestedHere: true });
+    expect(status()).toBe('updates.restartHeldDescription');
+    expect(ui.dialogOpen.value).toBe(false);
     await push({ androidPayload: 'apk', reason: 'restart-held', requestedHere: true });
     expect(status()).toBe('updates.systemInstallHeld');
     expect(ui.dialogOpen.value).toBe(false);
