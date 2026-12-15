@@ -3532,6 +3532,9 @@ describe('PdfViewportSession layout placement receipt', () => {
 
             // 3) Zoom in above the committed scale. Large drawings keep the
             // backdrop and reach the target density through a detail raster.
+            // A layer promotion during the input idle window must leave that
+            // detail scheduled, even without any further user interaction.
+            fixture.viewport.viewportWritePort.observeUserInteraction(fixture.container);
             zoom.value = 1.4;
             await nextTick();
             await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(2);

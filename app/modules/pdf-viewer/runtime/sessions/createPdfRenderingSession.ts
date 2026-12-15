@@ -2037,6 +2037,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             void reconcileStretchDemand(requiredPages);
             return;
         }
+        // A detail paint can be waiting for idle. Neither refining another
+        // page nor promoting text layers guarantees a subsequent frame, so
+        // leave the gate's wake-up scheduled across both operations.
         const repairPages = requiredPages.filter((_, index) => requiredStates[index] === 'stale-scale');
         const allRequiredSettled =
             repairPages.length === 0 &&
@@ -2059,7 +2062,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 return true;
             });
             if (refinePage !== undefined && qualityRefineGate.canRefineVisibleRaster()) {
-                qualityRefineGate.clearIdleTimer();
                 void runVisiblePageRender(
                     singlePageRange(refinePage),
                     {
