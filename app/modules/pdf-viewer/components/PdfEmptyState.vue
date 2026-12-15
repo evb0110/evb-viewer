@@ -506,6 +506,10 @@ function openFile() {
 }
 
 .empty-state {
+    @include app.compact-browser {
+        padding: 0;
+    }
+
     width: 100%;
     height: 100%;
 
@@ -751,6 +755,7 @@ function openFile() {
 @container (max-width: 640px) {
     .start-shell {
         padding: var(--app-space-3xl);
+        padding-inline: var(--app-space-9xl);
         padding-bottom: max(var(--app-space-6xl), env(safe-area-inset-bottom));
 
         @include app.compact-browser {
@@ -786,7 +791,9 @@ function openFile() {
         text-align: center;
         text-overflow: clip;
         white-space: normal;
-        overflow-wrap: break-word;
+        max-inline-size: 100%;
+        overflow-wrap: anywhere;
+        hyphens: auto;
     }
 
     .rail-count {
@@ -816,21 +823,58 @@ function openFile() {
         justify-content: center;
     }
 
-    @include app.compact-browser {
-        .start-open-panel :deep(button) {
-            min-block-size: var(--app-compact-touch-target);
-            justify-content: center;
-        }
+    @include start-single-scroll;
+}
 
-        .start-open-panel :deep(button .truncate) {
-            white-space: normal;
-            overflow: visible;
-            overflow-wrap: break-word;
-            text-overflow: clip;
-        }
+@container (max-width: 22rem) {
+    .start-rail {
+        flex-direction: column;
     }
 
-    @include start-single-scroll;
+    .rail-section {
+        flex: 0 0 auto;
+    }
+
+    .rail-item {
+        flex-direction: row;
+        height: auto;
+        min-block-size: var(--app-compact-touch-target);
+        align-items: center;
+        gap: var(--app-space-3xl);
+    }
+
+    .rail-item span:not(.rail-count) {
+        text-align: start;
+        font-size: var(--app-text-size-body-sm);
+    }
+
+    .rail-count {
+        position: static;
+        margin-inline-start: auto;
+    }
+}
+
+@media (pointer: coarse) and (width >= 641px) {
+    .rail-item {
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .start-open-panel :deep(button) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: 100%;
+        justify-content: center;
+    }
+
+    html[data-shell-runtime='browser'] .start-open-panel :deep(button .truncate) {
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: break-word;
+        text-overflow: clip;
+    }
 }
 
 .start-open-panel:has(.open-panel-library) {

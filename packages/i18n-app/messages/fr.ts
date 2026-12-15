@@ -1800,6 +1800,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Informations du document',
         jumpToPage: 'Aller à la page',
+        invalidPage: 'Saisissez un numéro de page entre 1 et {total}.',
         annotate: 'Annoter',
         annotationStyle: 'Style',
         modeDone: 'Terminé',

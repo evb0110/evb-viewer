@@ -12,6 +12,7 @@
             <DocumentWorkspace
                 :key="renderKey"
                 :inert="isStartVisible"
+                :aria-hidden="isStartVisible ? 'true' : undefined"
                 :tab-id="tabId"
                 :is-active="isActive"
                 :is-render-active="isRenderActive"

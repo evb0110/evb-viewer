@@ -1170,14 +1170,27 @@ it.each([
         const jumpDialog = page.getByRole('dialog', { name: 'Jump to page' });
         const pageInput = jumpDialog.getByRole('textbox', { name: 'Jump to page' });
         expect(await pageInput.getAttribute('inputmode')).toBe('numeric');
+        await pageInput.fill('0');
+        await jumpDialog.getByRole('button', { name: 'Jump to page' }).click();
+        expect(await jumpDialog.getByRole('alert').textContent()).toBe('Enter a page number from 1 to 4.');
+        expect(await pageInput.evaluate((element) => element === document.activeElement)).toBe(true);
         await pageInput.fill('3');
         await jumpDialog.getByRole('button', { name: 'Jump to page' }).click();
         await expect.poll(() => chip.textContent()).toContain('3 / 4');
+        expect(await chip.getAttribute('aria-label')).toContain('3 / 4');
         expect(await reader.boundingBox()).toEqual(before);
 
         await page.getByRole('button', { name: 'More tools' }).click();
         await page.getByRole('menuitem', { name: 'Annotate' }).click();
         const tools = page.getByRole('dialog', { name: 'Annotate' });
+        await tools.waitFor();
+        for (const button of await tools.locator('.compact-tool-grid button').all()) {
+            const box = await button.boundingBox();
+            expect(box!.width).toBeGreaterThanOrEqual(48);
+            expect(box!.height).toBeGreaterThanOrEqual(48);
+            expect(box!.x).toBeGreaterThanOrEqual(0);
+            expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+        }
         await tools.getByRole('button', { name: 'Draw', exact: true }).click();
         await tools.waitFor({ state: 'hidden' });
         const annotationSurface = page.locator('.page_container[data-page="3"] [data-placement-tool="draw"]');
@@ -1240,6 +1253,7 @@ it.each([
             await page.getByRole('menuitem', { name: 'Zoom In', exact: true }).click();
             const fitWidth = page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' });
             await fitWidth.waitFor();
+            expect(await fitWidth.getAttribute('aria-label')).toContain((await fitWidth.innerText()).trim());
             expect(await fitWidth.textContent()).toMatch(/\d+%/u);
             await fitWidth.click();
             await fitWidth.waitFor({ state: 'hidden' });
@@ -1368,6 +1382,7 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         const page = await context.newPage();
         await page.setViewportSize({ width: 412, height: 820 });
         await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
+        await waitForOpenFileReady(page);
         await page.getByRole('button', { name: 'Open File', exact: true }).first().waitFor();
         const start = page.locator('.start-shell:visible');
         await start.waitFor();
@@ -1377,10 +1392,16 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
             48,
         );
+        const scanPages = page.getByRole('button', { name: 'Scan pages', exact: true });
+        expect(await scanPages.isVisible()).toBe(true);
+        expect((await scanPages.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         const recentSearch = page.getByRole('searchbox', { name: 'Search recent files' });
         expect((await recentSearch.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         expect((await start.locator('.start-rail').boundingBox())!.y).toBeGreaterThanOrEqual(48);
         await page.setViewportSize({ width: 900, height: 1100 });
+        expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
+            48,
+        );
         const pdf = await PDFDocument.create();
         pdf.addPage([612, 792]).drawText('Tablet pen and Back fixture', { x: 60, y: 720 });
         await openPdfFromChooser(page, { name: 'pen.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });

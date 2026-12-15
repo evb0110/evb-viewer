@@ -1827,6 +1827,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Сведения о документе',
         jumpToPage: 'Перейти к странице',
+        invalidPage: 'Введите номер страницы от 1 до {total}.',
         annotate: 'Аннотировать',
         annotationStyle: 'Стиль',
         modeDone: 'Готово',

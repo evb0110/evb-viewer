@@ -15,7 +15,7 @@
         </button>
         <button
             type="button"
-            :aria-label="t('mobile.jumpToPage')"
+            :aria-label="`${display.label}, ${t('mobile.jumpToPage')}`"
             aria-haspopup="dialog"
             @click="openJump"
         >
@@ -33,10 +33,10 @@
         <button
             v-if="!snapshot.isFitWidthActive"
             type="button"
-            :aria-label="t('zoom.fitWidth')"
+            :aria-label="`${zoomPercent}, ${t('zoom.fitWidth')}`"
             @click="emit('fit-width')"
         >
-            {{ Math.round(snapshot.effectiveZoom * 100) }}% <UIcon name="i-ph-corners-in" />
+            {{ zoomPercent }} <UIcon name="i-ph-corners-in" />
         </button>
         <UModal
             v-model:open="jumpOpen"
@@ -48,6 +48,7 @@
                     @submit.prevent="submit"
                 >
                     <UInput
+                        ref="pageInput"
                         v-model="query"
                         autofocus
                         :inputmode="hasCustomLabels ? 'text' : 'numeric'"
@@ -55,9 +56,18 @@
                         size="xl"
                         :aria-label="t('mobile.jumpToPage')"
                         :aria-invalid="invalid"
+                        :aria-describedby="invalid ? errorId : undefined"
                         :ui="{ base: 'text-base' }"
                         @update:model-value="invalid = false"
                     />
+                    <p
+                        v-if="invalid"
+                        :id="errorId"
+                        class="compact-page-error"
+                        role="alert"
+                    >
+                        {{ t('mobile.invalidPage', { total: snapshot.totalPages }) }}
+                    </p>
                     <UButton
                         type="submit"
                         :label="t('mobile.jumpToPage')"
@@ -105,6 +115,9 @@ useBackDismissal(jumpOpen, () => {
 });
 const query = ref('');
 const invalid = ref(false);
+const errorId = useId();
+const pageInput = useTemplateRef<{ inputRef: HTMLInputElement | null }>('pageInput');
+const zoomPercent = computed(() => `${Math.round(snapshot.effectiveZoom * 100)}%`);
 const display = computed(() =>
     getPdfPageDropdownDisplayState({
         page: snapshot.currentPage,
@@ -140,6 +153,7 @@ function submit() {
     const page = findPageByPageLabelInput(query.value, snapshot.totalPages, display.value.effectivePageLabels);
     if (page === null) {
         invalid.value = true;
+        pageInput.value?.inputRef?.focus();
         return;
     }
     jump(page);
@@ -195,6 +209,7 @@ function step(direction: -1 | 1) {
 }
 
 .compact-page-form > :first-child,
+.compact-page-form > .compact-page-error,
 .compact-page-form > [type='submit'] {
     grid-column: 1 / -1;
 }

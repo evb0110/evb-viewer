@@ -1792,6 +1792,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Informações do documento',
         jumpToPage: 'Ir para a página',
+        invalidPage: 'Insira um número de página entre 1 e {total}.',
         annotate: 'Anotar',
         annotationStyle: 'Estilo',
         modeDone: 'Concluído',

@@ -19,7 +19,7 @@
                     size="sm"
                     type="search"
                     icon="i-ph-magnifying-glass"
-                    :placeholder="t('emptyState.searchPlaceholder')"
+                    :placeholder="isCompactViewport ? t('search.placeholder') : t('emptyState.searchPlaceholder')"
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
                 <UButton
@@ -344,6 +344,7 @@ const emit = defineEmits<{
     'retry-recent': [];
 }>();
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 // As many as the list can hold; the count the head script found shows that many.
 const recentSkeletonRows = 30;
 const RECENT_FILE_TAIL_LENGTH = 24;
@@ -1133,6 +1134,18 @@ html.app-low-graphics .recent-skeleton-line::after {
 .start-recent {
     @include app.compact-browser {
         --app-action-size-sm: var(--app-compact-touch-target);
+        --app-start-recent-header-padding: var(--app-space-9xl);
+
+        .recent-title {
+            max-inline-size: 100%;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
+        .recent-search :deep([data-slot='base']:placeholder-shown) {
+            padding-inline-end: var(--app-space-3xl);
+            text-overflow: ellipsis;
+        }
 
         :deep(button),
         :deep(input) {

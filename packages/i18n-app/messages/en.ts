@@ -1769,6 +1769,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Document info',
         jumpToPage: 'Jump to page',
+        invalidPage: 'Enter a page number from 1 to {total}.',
         annotate: 'Annotate',
         annotationStyle: 'Style',
         modeDone: 'Done',

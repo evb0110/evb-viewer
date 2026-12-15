@@ -1808,6 +1808,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Dokumentinformationen',
         jumpToPage: 'Zur Seite springen',
+        invalidPage: 'Geben Sie eine Seitenzahl von 1 bis {total} ein.',
         annotate: 'Kommentieren',
         annotationStyle: 'Stil',
         modeDone: 'Fertig',

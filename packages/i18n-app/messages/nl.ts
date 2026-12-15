@@ -1795,6 +1795,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Documentinformatie',
         jumpToPage: 'Ga naar pagina',
+        invalidPage: 'Voer een paginanummer van 1 tot en met {total} in.',
         annotate: 'Annoteren',
         annotationStyle: 'Stijl',
         modeDone: 'Klaar',

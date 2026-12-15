@@ -35,7 +35,7 @@ const { t } = useTypedI18n();
 <style lang="scss" scoped>
 .compact-tool-grid {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
     gap: var(--app-compact-modebar-gap);
     padding-block-end: env(safe-area-inset-bottom, 0);
 }
@@ -44,11 +44,15 @@ const { t } = useTypedI18n();
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
+    gap: var(--app-space-sm);
+    min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-sheet-tool-size);
+    padding-block: var(--app-space-sm);
     border-radius: var(--app-radius-sm);
     font-size: var(--app-text-size-caption);
     overflow-wrap: anywhere;
+    hyphens: auto;
 }
 
 .compact-tool-grid button > span:first-child {
@@ -61,11 +65,5 @@ const { t } = useTypedI18n();
 
 .compact-tool-grid button:focus-visible {
     @include app.focus-ring-inset;
-}
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 339px) {
-    .compact-tool-grid {
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
 }
 </style>
