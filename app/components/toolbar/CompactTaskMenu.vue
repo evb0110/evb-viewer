@@ -5,7 +5,7 @@
         :fullscreen="true"
         :transition="false"
         :content="{ onOpenAutoFocus: handleOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus }"
-        :ui="{ body: 'app-task-page-panel p-0' }"
+        :ui="{ content: 'compact-task-menu-dialog', body: 'app-task-page-panel p-0' }"
         @update:open="handleOpenChange"
         @after:enter="focusInitial"
     >

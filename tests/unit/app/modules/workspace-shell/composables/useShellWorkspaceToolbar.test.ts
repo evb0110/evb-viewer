@@ -1,5 +1,7 @@
+// @vitest-environment happy-dom
+
 import { describe, expect, it, vi } from 'vitest';
-import { computed, nextTick, ref, shallowRef } from 'vue';
+import { computed, effectScope, nextTick, ref, shallowRef } from 'vue';
 import { useShellWorkspaceToolbar } from '@app/modules/workspace-shell/composables/useShellWorkspaceToolbar';
 import {
     createDefaultWorkspaceToolbarSnapshot,
@@ -73,6 +75,31 @@ function useToolbar(activeTab: { value: { session: IWorkspaceDocumentController;
 }
 
 describe('useShellWorkspaceToolbar', () => {
+    it('keeps the compact menu open for its own focus and closes it for another dialog', async () => {
+        const scope = effectScope();
+        const toolbar = scope.run(() => useToolbar(shallowRef(null)))!;
+        await nextTick();
+        toolbar.shellToolbarAppMenuOpen.value = true;
+        const menu = document.createElement('div');
+        menu.setAttribute('role', 'dialog');
+        menu.classList.add('compact-task-menu-dialog');
+        const menuButton = document.createElement('button');
+        menu.append(menuButton);
+        document.body.append(menu);
+        menuButton.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        expect(toolbar.shellToolbarAppMenuOpen.value).toBe(true);
+
+        const dialog = document.createElement('div');
+        dialog.setAttribute('role', 'dialog');
+        const dialogButton = document.createElement('button');
+        dialog.append(dialogButton);
+        document.body.append(dialog);
+        dialogButton.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        expect(toolbar.shellToolbarAppMenuOpen.value).toBe(false);
+        scope.stop();
+        menu.remove();
+        dialog.remove();
+    });
     it('shows a view whose workspace has not mounted from its retained snapshot, with no reader commands', () => {
         const session = createSession('tab-1', { hasPdf: true, toolbarHasPdf: true, canSave: true, currentPage: 12, totalPages: 80 });
         const toolbar = useToolbar(shallowRef({ session, tabId: 'tab-1' }));
