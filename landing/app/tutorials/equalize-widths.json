@@ -28,13 +28,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Open More tools (…) → View",
-        "text": "Tap (…) at the top right, then swipe up in the menu until you reach View."
+        "title": "Open More tools (⋮) → View",
+        "text": "Tap the three dots at the top right. Swipe up in the menu, then tap “View”."
       },
       {
         "id": "equalize",
         "title": "Choose “Equalize page widths”",
-        "text": "It’s below Fit Height, above Continuous Scroll."
+        "text": "Tap this option in “View” to give the pages the same width on screen."
       },
       {
         "id": "compare",
@@ -44,7 +44,7 @@
       {
         "id": "restore",
         "title": "Turn it off again",
-        "text": "Open (…) again and clear this option under View."
+        "text": "Open (⋮) again and clear this option under View."
       }
     ]
   },
@@ -77,13 +77,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Откройте «Ещё» (…) → «Вид»",
-        "text": "Нажмите (…) справа вверху. Проведите по меню вверх до раздела «Вид»."
+        "title": "Откройте «Ещё» (⋮) → «Вид»",
+        "text": "Нажмите на три точки вверху справа. Пролистайте меню и нажмите «Вид»."
       },
       {
         "id": "equalize",
         "title": "Выберите «Выровнять ширину страниц»",
-        "text": "Эта строка находится сразу под пунктом «По высоте»."
+        "text": "Включите этот параметр в разделе «Вид». Страницы разного формата будут одинаковой ширины на экране."
       },
       {
         "id": "compare",
@@ -93,7 +93,7 @@
       {
         "id": "restore",
         "title": "Отключите выравнивание",
-        "text": "Снова откройте (…) и отключите этот параметр в разделе «Вид»."
+        "text": "Снова откройте (⋮) и отключите этот параметр в разделе «Вид»."
       }
     ]
   },
@@ -126,13 +126,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Ouvrez Plus d’outils (…) → Affichage",
-        "text": "Touchez (…) en haut à droite. Balayez le menu vers le haut jusqu’à Affichage."
+        "title": "Ouvrez Plus d’outils (⋮) → Affichage",
+        "text": "Touchez les trois points en haut à droite. Faites défiler le menu, puis touchez « Affichage »."
       },
       {
         "id": "equalize",
         "title": "Choisissez « Égaliser la largeur des pages »",
-        "text": "Cette ligne suit le réglage de la hauteur."
+        "text": "Activez cette option dans « Affichage » pour donner la même largeur aux pages à l’écran."
       },
       {
         "id": "compare",
@@ -142,7 +142,7 @@
       {
         "id": "restore",
         "title": "Désactivez l’option",
-        "text": "Rouvrez (…) et désactivez l’option sous Affichage."
+        "text": "Rouvrez (⋮) et désactivez l’option sous Affichage."
       }
     ]
   },
@@ -175,13 +175,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Öffnen Sie Weitere Werkzeuge (…) → Ansicht",
-        "text": "Tippen Sie oben rechts auf (…). Wischen Sie im Menü nach oben bis „Ansicht“."
+        "title": "Öffnen Sie Weitere Werkzeuge (⋮) → Ansicht",
+        "text": "Tippen Sie oben rechts auf die drei Punkte. Wischen Sie im Menü nach oben und tippen Sie auf „Ansicht“."
       },
       {
         "id": "equalize",
         "title": "Wählen Sie „Seitenbreiten angleichen“",
-        "text": "Die Zeile folgt auf die Einstellung für die Seitenhöhe."
+        "text": "Aktivieren Sie diese Option unter „Ansicht“, damit alle Seiten auf dem Bildschirm gleich breit sind."
       },
       {
         "id": "compare",
@@ -191,7 +191,7 @@
       {
         "id": "restore",
         "title": "Schalten Sie die Option aus",
-        "text": "Öffnen Sie erneut (…) und deaktivieren Sie die Option unter Ansicht."
+        "text": "Öffnen Sie erneut (⋮) und deaktivieren Sie die Option unter Ansicht."
       }
     ]
   },
@@ -224,13 +224,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Abre Más herramientas (…) → Ver",
-        "text": "Toca (…) arriba a la derecha y desliza el dedo hacia arriba en el menú hasta Ver."
+        "title": "Abre Más herramientas (⋮) → Ver",
+        "text": "Toca los tres puntos en la esquina superior derecha. Desliza el menú hacia arriba y toca «Ver»."
       },
       {
         "id": "equalize",
         "title": "Elige «Igualar el ancho de las páginas»",
-        "text": "Está justo debajo del ajuste de altura."
+        "text": "Activa esta opción en «Ver» para que las páginas tengan el mismo ancho en pantalla."
       },
       {
         "id": "compare",
@@ -240,7 +240,7 @@
       {
         "id": "restore",
         "title": "Desactiva la opción",
-        "text": "Abre (…) otra vez y desactiva la opción en Ver."
+        "text": "Abre (⋮) otra vez y desactiva la opción en Ver."
       }
     ]
   },
@@ -273,13 +273,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Apri Altri strumenti (…) → Vista",
-        "text": "Tocca (…) in alto a destra e scorri il menu verso l’alto fino a Vista."
+        "title": "Apri Altri strumenti (⋮) → Vista",
+        "text": "Tocca i tre puntini in alto a destra. Scorri il menu verso l’alto e tocca «Vista»."
       },
       {
         "id": "equalize",
         "title": "Scegli «Uniforma la larghezza delle pagine»",
-        "text": "La riga segue l’opzione per l’altezza."
+        "text": "Attiva questa opzione in «Vista» per visualizzare tutte le pagine con la stessa larghezza."
       },
       {
         "id": "compare",
@@ -289,7 +289,7 @@
       {
         "id": "restore",
         "title": "Disattiva l’opzione",
-        "text": "Riapri (…) e disattiva l’opzione in Vista."
+        "text": "Riapri (⋮) e disattiva l’opzione in Vista."
       }
     ]
   },
@@ -322,13 +322,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Abra Mais ferramentas (…) → Vista",
-        "text": "Toque em (…) no canto superior direito. Deslize o dedo para cima no menu até Vista."
+        "title": "Abra Mais ferramentas (⋮) → Vista",
+        "text": "Toque nos três pontos no canto superior direito. Deslize o menu para cima e toque em «Vista»."
       },
       {
         "id": "equalize",
         "title": "Selecione «Igualar a largura das páginas»",
-        "text": "A linha fica logo abaixo da opção de altura."
+        "text": "Ative esta opção em «Vista» para dar a todas as páginas a mesma largura no ecrã."
       },
       {
         "id": "compare",
@@ -338,7 +338,7 @@
       {
         "id": "restore",
         "title": "Desative a opção",
-        "text": "Volte a abrir (…) e desative a opção em Vista."
+        "text": "Volte a abrir (⋮) e desative a opção em Vista."
       }
     ]
   },
@@ -371,13 +371,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Abra Mais ferramentas (…) → Exibir",
-        "text": "Toque em (…) no canto superior direito. Deslize o dedo para cima no menu até Exibir."
+        "title": "Abra Mais ferramentas (⋮) → Exibir",
+        "text": "Toque nos três pontos no canto superior direito. Deslize o menu para cima e toque em “Exibir”."
       },
       {
         "id": "equalize",
         "title": "Selecione “Igualar a largura das páginas”",
-        "text": "Essa linha fica logo abaixo da opção de altura."
+        "text": "Ative essa opção em “Exibir” para mostrar todas as páginas com a mesma largura na tela."
       },
       {
         "id": "compare",
@@ -387,7 +387,7 @@
       {
         "id": "restore",
         "title": "Desative a opção",
-        "text": "Abra (…) de novo e desative a opção em Exibir."
+        "text": "Abra (⋮) de novo e desative a opção em Exibir."
       }
     ]
   },
@@ -420,13 +420,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Open Meer gereedschap (…) → Weergave",
-        "text": "Tik rechtsboven op (…). Veeg omhoog in het menu tot Weergave."
+        "title": "Open Meer gereedschap (⋮) → Weergave",
+        "text": "Tik rechtsboven op de drie puntjes. Veeg omhoog in het menu en tik op ‘Weergave’."
       },
       {
         "id": "equalize",
         "title": "Kies ‘Paginabreedtes gelijkmaken’",
-        "text": "De rij staat direct onder de hoogteoptie."
+        "text": "Schakel deze optie in bij ‘Weergave’ om de pagina’s even breed weer te geven."
       },
       {
         "id": "compare",
@@ -436,7 +436,7 @@
       {
         "id": "restore",
         "title": "Schakel de optie weer uit",
-        "text": "Open (…) opnieuw en schakel de optie uit onder Weergave."
+        "text": "Open (⋮) opnieuw en schakel de optie uit onder Weergave."
       }
     ]
   }

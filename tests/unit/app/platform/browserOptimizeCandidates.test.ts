@@ -47,6 +47,7 @@ const state = vi.hoisted(() => ({
     renders: [] as Array<{ scale: number; annotationMode: number; width?: number; height?: number }>,
     /** Bytes the canvas encoder returns for a preview of this size; a real PNG when null. */
     previewPngBytes: null as null | ((width: number, height: number) => number),
+    pdfaLevel: null as string | null,
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
@@ -92,12 +93,30 @@ vi.mock('@app/platform/browser/browserStagedArtifact', () => ({
 }));
 
 vi.mock('@app/platform/browser-api/browserPdfValidation', () => ({
-    analyzeBrowserPdfConformance: async () => ({ isSigned: false, isEncrypted: false }),
+    analyzeBrowserPdfConformance: async () => ({
+        isSigned: false,
+        isEncrypted: false,
+        isTagged: false,
+        pdfaLevel: state.pdfaLevel,
+        hasAcroForm: false,
+        hasXfa: false,
+        canIncrementalSave: true,
+        saveRestrictions: [],
+    }),
     analyzeBrowserPdfConformanceData: async (source: Blob) => {
         if (!(source instanceof Blob)) {
             throw new Error('Conformance must read the document by range');
         }
-        return { isSigned: false, isEncrypted: false };
+        return {
+            isSigned: false,
+            isEncrypted: false,
+            isTagged: false,
+            pdfaLevel: state.pdfaLevel,
+            hasAcroForm: false,
+            hasXfa: false,
+            canIncrementalSave: true,
+            saveRestrictions: [],
+        };
     },
     validateBrowserPdfFile: async (candidate: Blob) => {
         state.validations.push(candidate);
@@ -119,8 +138,6 @@ vi.mock('@app/platform/browser-api/browserQpdfEngineClient', () => ({
         return { exitCode: 0, stdout: '', stderr: '', output: new File([state.compacted as Uint8Array<ArrayBuffer>], 'r2.pdf') };
     },
 }));
-
-vi.mock('@pdf-core/pdfConformanceHelpers', () => ({ getPdfLosslessOptimizationSkipReason: () => null }));
 
 vi.mock('@app/platform/browser-api/browserSaveTargets', () => ({
     savePdfAsFromWorkingCopy: async (
@@ -644,6 +661,7 @@ describe('browser Optimize PDF capability methods', () => {
         state.publishResult = 'saved';
         state.pickCalls = 0;
         state.pickCanceled = false;
+        state.pdfaLevel = null;
     });
 
     it('passes custom settings through instead of keeping only the preset', async () => {
@@ -684,5 +702,25 @@ describe('browser Optimize PDF capability methods', () => {
         await expect(save!(WORKING, ready.candidateId)).resolves.toMatchObject({ outcome: 'saved' });
         expect(state.published[0]!.target).toEqual({ canceled: false, fileName: 'working-optimized.pdf', handle: null });
         expect(state.published[0]!.forbidOverwriteOriginal).toBe(true);
+    });
+
+    it('refuses PDF/A without removePdfa and forwards stripPdfa when accepted', async () => {
+        const { browserOptimizeMethods } = await import('@app/platform/browser-api/browserOptimizeMethods');
+        state.pdfaLevel = 'PDF/A-3B';
+
+        await expect(browserOptimizeMethods.prepareOptimizedPdfCandidate(WORKING, { preset: 'lossless' })).rejects.toThrow(
+            /PDF\/A-3B PDF/u,
+        );
+        expect(state.recompress).toHaveLength(0);
+
+        const ready = await browserOptimizeMethods.prepareOptimizedPdfCandidate(WORKING, {
+            preset: 'custom',
+            settings: { mode: 'lossless', losslessImageOptimization: false },
+            removePdfa: true,
+        });
+        expect(ready.outcome).toBe('ready');
+        expect(state.recompress.map(({ instructions }) => instructions)).toEqual([
+            { losslessOnly: true, maxByteRatio: 1, stripThumbnails: false, stripPdfa: true, skipPages: [1, 2] },
+        ]);
     });
 });

@@ -1614,8 +1614,13 @@ export default {
             title: 'Dieses PDF kann nicht optimiert werden',
             signed: 'Es ist digital signiert. Ein Neuschreiben würde die Signatur ungültig machen.',
             encrypted: 'Es ist verschlüsselt. Ein Neuschreiben würde seinen Schutz entfernen.',
-            pdfa: 'Es ist ein PDF/A-Archiv. Ein Neuschreiben würde seine Konformität verletzen.',
             xfa: 'Es enthält ein XFA-Formular, das durch ein Neuschreiben beschädigt würde.',
+        },
+        pdfa: {
+            title: '{level}-Konformität wird entfernt',
+            description:
+                'Beim Optimieren wird dieses PDF neu geschrieben und die {level}-Konformität aus der Kopie entfernt. Die Originaldatei bleibt unverändert.',
+            acceptLabel: 'PDF/A-Konformität aus der optimierten Kopie entfernen',
         },
         progress: {
             preparing: 'Vorbereitung...',
@@ -1704,6 +1709,7 @@ export default {
                 other: '{count} Miniaturansichten entfernt',
             }),
             linearized: 'Linearisiert',
+            pdfaRemoved: 'PDF/A entfernt',
             inspectSample: 'Beispielseite prüfen',
             comparePresets: 'Voreinstellungen vergleichen',
             minimalLossyTitle: 'Keine Bilder wurden neu komprimiert',

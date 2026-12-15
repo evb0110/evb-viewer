@@ -43,13 +43,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "More tools (…)",
+        "title": "More tools (⋮)",
         "text": "Open page 1. Tap the three dots at the top right."
       },
       {
         "id": "crop-pages",
         "title": "Crop Pages",
-        "text": "Swipe up inside the menu until you see Crop Pages, then tap it."
+        "text": "Scroll down if needed, then tap “Crop Pages”."
       },
       {
         "id": "draw",
@@ -59,17 +59,17 @@
       {
         "id": "current-page",
         "title": "Current page (1)",
-        "text": "Swipe up inside the dialog to reach the page options. Tap Current page (1) to leave the other pages alone."
+        "text": "Scroll down to the page options and select “Current page (1)”. The crop will apply only to page 1."
       },
       {
         "id": "apply",
         "title": "Apply Crop",
-        "text": "Check the margins, then choose Apply Crop at the bottom right. Wait for the page to refresh."
+        "text": "Check the margins, then tap the “Apply Crop” button across the bottom. Wait for the page to refresh."
       },
       {
         "id": "save-copy",
         "title": "Save As...",
-        "text": "Tap the three dots again and choose “Save As...”. Give the copy a new name if asked."
+        "text": "Tap the three dots (⋮) again. Choose “Save As...” near the top of the menu, below the filename. Give the copy a new name if asked."
       },
       {
         "id": "check-pages",
@@ -122,13 +122,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Ещё (…)",
+        "title": "Ещё (⋮)",
         "text": "Откройте первую страницу и нажмите на три точки справа вверху."
       },
       {
         "id": "crop-pages",
         "title": "Обрезка страниц",
-        "text": "Проведите вверх внутри меню и нажмите «Обрезка страниц»."
+        "text": "Если пункта не видно, пролистайте меню вниз и нажмите «Обрезка страниц»."
       },
       {
         "id": "draw",
@@ -138,17 +138,17 @@
       {
         "id": "current-page",
         "title": "Текущая страница (1)",
-        "text": "Проведите вверх внутри окна до выбора страниц. Нажмите «Текущая страница (1)», чтобы не затронуть остальные."
+        "text": "Пролистайте окно до выбора страниц и отметьте «Текущая страница (1)». Поля изменятся только на первой странице."
       },
       {
         "id": "apply",
         "title": "Обрезать",
-        "text": "Проверьте поля и выберите «Обрезать» справа внизу. Дождитесь обновления страницы."
+        "text": "Проверьте поля и нажмите широкую кнопку «Обрезать» внизу. Дождитесь обновления страницы."
       },
       {
         "id": "save-copy",
         "title": "Сохранить как…",
-        "text": "Снова нажмите на три точки и выберите «Сохранить как…». Если появится запрос, задайте копии новое имя."
+        "text": "Снова нажмите на три точки (⋮) и выберите «Сохранить как…» вверху меню, под именем файла. Если появится запрос, задайте копии новое имя."
       },
       {
         "id": "check-pages",
@@ -201,13 +201,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Plus d’outils (…)",
+        "title": "Plus d’outils (⋮)",
         "text": "Ouvrez la page 1 et touchez les trois points en haut à droite."
       },
       {
         "id": "crop-pages",
         "title": "Recadrer les pages",
-        "text": "Balayez le menu vers le haut, puis touchez « Recadrer les pages »."
+        "text": "Faites défiler le menu si nécessaire, puis touchez « Recadrer les pages »."
       },
       {
         "id": "draw",
@@ -217,17 +217,17 @@
       {
         "id": "current-page",
         "title": "Page actuelle (1)",
-        "text": "Balayez la fenêtre vers le haut pour voir les options de page. Touchez « Page actuelle (1) »."
+        "text": "Faites défiler jusqu’aux options de page et sélectionnez « Page actuelle (1) ». Seule la page 1 sera recadrée."
       },
       {
         "id": "apply",
         "title": "Appliquer le recadrage",
-        "text": "Vérifiez les marges, puis choisissez « Appliquer le recadrage » en bas à droite. Attendez que la page s’actualise."
+        "text": "Vérifiez les marges, puis touchez le bouton « Appliquer le recadrage » tout en bas. Attendez que la page s’actualise."
       },
       {
         "id": "save-copy",
         "title": "Enregistrer sous…",
-        "text": "Touchez à nouveau les trois points, puis « Enregistrer sous… ». Donnez un autre nom à la copie si nécessaire."
+        "text": "Touchez à nouveau les trois points (⋮). Choisissez « Enregistrer sous… » en haut du menu, sous le nom du fichier. Donnez un autre nom à la copie si nécessaire."
       },
       {
         "id": "check-pages",
@@ -280,13 +280,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Weitere Werkzeuge (…)",
+        "title": "Weitere Werkzeuge (⋮)",
         "text": "Öffnen Sie Seite 1 und tippen Sie oben rechts auf die drei Punkte."
       },
       {
         "id": "crop-pages",
         "title": "Seiten zuschneiden",
-        "text": "Wischen Sie im Menü nach oben und tippen Sie auf „Seiten zuschneiden“."
+        "text": "Scrollen Sie im Menü bei Bedarf nach unten und tippen Sie auf „Seiten zuschneiden“."
       },
       {
         "id": "draw",
@@ -296,17 +296,17 @@
       {
         "id": "current-page",
         "title": "Aktuelle Seite (1)",
-        "text": "Wischen Sie im Dialog nach oben bis zur Seitenauswahl. Tippen Sie auf „Aktuelle Seite (1)“."
+        "text": "Scrollen Sie zur Seitenauswahl und wählen Sie „Aktuelle Seite (1)“. Nur die erste Seite wird zugeschnitten."
       },
       {
         "id": "apply",
         "title": "Zuschnitt anwenden",
-        "text": "Prüfen Sie die Ränder und wählen Sie unten rechts „Zuschnitt anwenden“. Warten Sie, bis die Seite aktualisiert ist."
+        "text": "Prüfen Sie die Ränder und tippen Sie unten auf die breite Schaltfläche „Zuschnitt anwenden“. Warten Sie, bis die Seite aktualisiert ist."
       },
       {
         "id": "save-copy",
         "title": "Speichern unter…",
-        "text": "Tippen Sie erneut auf die drei Punkte und auf „Speichern unter…“. Geben Sie der Kopie auf Nachfrage einen neuen Namen."
+        "text": "Tippen Sie erneut auf die drei Punkte (⋮). Wählen Sie oben im Menü unter dem Dateinamen „Speichern unter…“. Geben Sie der Kopie bei Bedarf einen neuen Namen."
       },
       {
         "id": "check-pages",
@@ -359,13 +359,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Más herramientas (…)",
+        "title": "Más herramientas (⋮)",
         "text": "Abre la página 1 y toca los tres puntos de arriba a la derecha."
       },
       {
         "id": "crop-pages",
         "title": "Recortar páginas",
-        "text": "Desliza el menú hacia arriba hasta ver «Recortar páginas» y toca esa opción."
+        "text": "Desplázate hacia abajo si hace falta y toca «Recortar páginas»."
       },
       {
         "id": "draw",
@@ -375,17 +375,17 @@
       {
         "id": "current-page",
         "title": "Página actual (1)",
-        "text": "Desliza hacia arriba dentro del cuadro hasta ver las opciones de página. Toca «Página actual (1)»."
+        "text": "Desplázate hasta las opciones de página y selecciona «Página actual (1)». Solo se recortará la primera página."
       },
       {
         "id": "apply",
         "title": "Aplicar recorte",
-        "text": "Comprueba los márgenes y elige «Aplicar recorte» abajo a la derecha. Espera a que se actualice la página."
+        "text": "Comprueba los márgenes y toca el botón «Aplicar recorte» en la parte inferior. Espera a que se actualice la página."
       },
       {
         "id": "save-copy",
         "title": "Guardar como…",
-        "text": "Toca de nuevo los tres puntos y elige «Guardar como…». Dale otro nombre a la copia si se te pide."
+        "text": "Toca de nuevo los tres puntos (⋮) y elige «Guardar como…» en la parte superior del menú, debajo del nombre del archivo. Si se te pide, ponle otro nombre a la copia."
       },
       {
         "id": "check-pages",
@@ -438,13 +438,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Altri strumenti (…)",
+        "title": "Altri strumenti (⋮)",
         "text": "Apri la pagina 1 e tocca i tre puntini in alto a destra."
       },
       {
         "id": "crop-pages",
         "title": "Ritaglia pagine",
-        "text": "Scorri verso l’alto nel menu e tocca «Ritaglia pagine»."
+        "text": "Se serve, scorri il menu verso il basso e tocca «Ritaglia pagine»."
       },
       {
         "id": "draw",
@@ -454,17 +454,17 @@
       {
         "id": "current-page",
         "title": "Pagina corrente (1)",
-        "text": "Scorri verso l’alto nella finestra fino alle opzioni della pagina e tocca «Pagina corrente (1)»."
+        "text": "Scorri fino alle opzioni delle pagine e seleziona «Pagina corrente (1)». Il ritaglio sarà applicato solo alla prima pagina."
       },
       {
         "id": "apply",
         "title": "Applica ritaglio",
-        "text": "Controlla i margini e scegli «Applica ritaglio» in basso a destra. Attendi che la pagina si aggiorni."
+        "text": "Controlla i margini e tocca il pulsante «Applica ritaglio» in fondo. Attendi che la pagina si aggiorni."
       },
       {
         "id": "save-copy",
         "title": "Salva con nome…",
-        "text": "Tocca di nuovo i tre puntini e scegli «Salva con nome…». Se richiesto, dai un nuovo nome alla copia."
+        "text": "Tocca di nuovo i tre puntini (⋮). Scegli «Salva con nome…» in alto nel menu, sotto il nome del file. Se richiesto, dai un altro nome alla copia."
       },
       {
         "id": "check-pages",
@@ -517,13 +517,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Mais ferramentas (…)",
+        "title": "Mais ferramentas (⋮)",
         "text": "Abra a página 1 e toque nos três pontos no canto superior direito."
       },
       {
         "id": "crop-pages",
         "title": "Recortar páginas",
-        "text": "Deslize para cima no menu e toque em «Recortar páginas»."
+        "text": "Desloque o menu para baixo, se necessário, e toque em «Recortar páginas»."
       },
       {
         "id": "draw",
@@ -533,17 +533,17 @@
       {
         "id": "current-page",
         "title": "Página atual (1)",
-        "text": "Deslize para cima na janela até ver as opções de página. Toque em «Página atual (1)»."
+        "text": "Desloque a janela até às opções de página e selecione «Página atual (1)». Só a primeira página será recortada."
       },
       {
         "id": "apply",
         "title": "Aplicar recorte",
-        "text": "Confira as margens e escolha «Aplicar recorte» no canto inferior direito. Aguarde a atualização da página."
+        "text": "Verifique as margens e toque no botão «Aplicar recorte» no fundo da janela. Aguarde que a página seja atualizada."
       },
       {
         "id": "save-copy",
         "title": "Guardar Como…",
-        "text": "Volte a tocar nos três pontos e escolha «Guardar Como…». Se necessário, dê outro nome à cópia."
+        "text": "Volte a tocar nos três pontos (⋮). Escolha «Guardar Como…» no início do menu, abaixo do nome do ficheiro. Se necessário, dê outro nome à cópia."
       },
       {
         "id": "check-pages",
@@ -596,13 +596,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Mais ferramentas (…)",
+        "title": "Mais ferramentas (⋮)",
         "text": "Abra a página 1 e toque nos três pontos no canto superior direito."
       },
       {
         "id": "crop-pages",
         "title": "Recortar páginas",
-        "text": "Deslize para cima no menu e toque em “Recortar páginas”."
+        "text": "Role o menu para baixo se necessário e toque em “Recortar páginas”."
       },
       {
         "id": "draw",
@@ -612,17 +612,17 @@
       {
         "id": "current-page",
         "title": "Página atual (1)",
-        "text": "Deslize para cima na janela até ver as opções de página. Toque em “Página atual (1)”."
+        "text": "Role até as opções de página e selecione “Página atual (1)”. O recorte só será aplicado à primeira página."
       },
       {
         "id": "apply",
         "title": "Aplicar recorte",
-        "text": "Confira as margens e escolha “Aplicar recorte” no canto inferior direito. Aguarde a atualização da página."
+        "text": "Confira as margens e toque no botão “Aplicar recorte” na parte inferior. Aguarde a atualização da página."
       },
       {
         "id": "save-copy",
         "title": "Salvar Como…",
-        "text": "Toque de novo nos três pontos e escolha “Salvar Como…”. Se necessário, dê outro nome à cópia."
+        "text": "Toque de novo nos três pontos (⋮). Escolha “Salvar Como…” no início do menu, abaixo do nome do arquivo. Se necessário, dê outro nome à cópia."
       },
       {
         "id": "check-pages",
@@ -675,13 +675,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Meer gereedschap (…)",
+        "title": "Meer gereedschap (⋮)",
         "text": "Open pagina 1 en tik rechtsboven op de drie puntjes."
       },
       {
         "id": "crop-pages",
         "title": "Pagina's bijsnijden",
-        "text": "Veeg in het menu omhoog en tik op ‘Pagina's bijsnijden’."
+        "text": "Scrol zo nodig omlaag in het menu en tik op ‘Pagina's bijsnijden’."
       },
       {
         "id": "draw",
@@ -691,17 +691,17 @@
       {
         "id": "current-page",
         "title": "Huidige pagina (1)",
-        "text": "Veeg in het venster omhoog tot de paginakeuze zichtbaar is. Tik op ‘Huidige pagina (1)’."
+        "text": "Scrol naar de paginakeuze en kies ‘Huidige pagina (1)’. Alleen de eerste pagina wordt bijgesneden."
       },
       {
         "id": "apply",
         "title": "Bijsnijden toepassen",
-        "text": "Controleer de marges en kies rechtsonder ‘Bijsnijden toepassen’. Wacht tot de pagina is bijgewerkt."
+        "text": "Controleer de marges en tik onderaan op de brede knop ‘Bijsnijden toepassen’. Wacht tot de pagina is bijgewerkt."
       },
       {
         "id": "save-copy",
         "title": "Opslaan als…",
-        "text": "Tik opnieuw op de drie puntjes en kies ‘Opslaan als…’. Geef de kopie een nieuwe naam als daarom wordt gevraagd."
+        "text": "Tik opnieuw op de drie puntjes (⋮). Kies ‘Opslaan als…’ bovenaan in het menu, onder de bestandsnaam. Geef de kopie zo nodig een andere naam."
       },
       {
         "id": "check-pages",

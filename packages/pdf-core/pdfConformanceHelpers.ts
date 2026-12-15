@@ -103,20 +103,24 @@ export const PDF_LOSSLESS_OPTIMIZE_MIN_BYTES = 64 * 1024 * 1024;
 export const PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES = 4 * 1024 * 1024;
 export const PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES = 4 * 1024;
 
-export function getPdfLosslessOptimizationSkipReason(profile: IPdfConformanceProfile): string | null {
+export function getPdfOptimizeRefusalReason(profile: IPdfConformanceProfile, options?: { allowRemovePdfa?: boolean }): string | null {
     if (profile.isSigned) {
         return 'signed PDF';
     }
     if (profile.isEncrypted) {
         return 'encrypted PDF';
     }
-    if (profile.pdfaLevel) {
+    if (profile.pdfaLevel && options?.allowRemovePdfa !== true) {
         return `${profile.pdfaLevel} PDF`;
     }
     if (profile.hasXfa) {
         return 'XFA PDF';
     }
     return null;
+}
+
+export function getPdfLosslessOptimizationSkipReason(profile: IPdfConformanceProfile): string | null {
+    return getPdfOptimizeRefusalReason(profile);
 }
 
 const MAX_PDFA_MARKER_TOKEN_BYTES = 256;

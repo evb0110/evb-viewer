@@ -26,7 +26,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { toPdfDateString } from '@app/utils/pdfDate';
 import { getDocumentFilesCapability, getDocumentPdfCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
-import { getPdfLosslessOptimizationSkipReason } from '@pdf-core/pdfConformanceHelpers';
+import { getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
 import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
 import { committedAffectedPageIndices } from '@app/modules/pdf-viewer/public';
 import type {
@@ -1038,7 +1038,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
             .catch((error: unknown) => BrowserLogger.warn('workspace', 'Failed to cancel a PDF optimization', { error }));
     }
 
-    async function assertOptimizeEligibleBeforeFlush(path: TDocumentRef) {
+    async function assertOptimizeEligibleBeforeFlush(path: TDocumentRef, options: IPdfOptimizeOptions) {
         if (deps.document.wasEncrypted?.value === true) {
             throw new Error(OPTIMIZE_ENCRYPTED_REFUSAL_ERROR);
         }
@@ -1047,7 +1047,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
             return;
         }
         const conformance = await analyze(path, { purpose: 'save-restrictions' });
-        const skipReason = getPdfLosslessOptimizationSkipReason(conformance);
+        const skipReason = getPdfOptimizeRefusalReason(conformance, { allowRemovePdfa: options.removePdfa === true });
         if (skipReason) {
             throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
         }
@@ -1081,7 +1081,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     return null;
                 }
                 if (canSave.value) {
-                    await assertOptimizeEligibleBeforeFlush(requestedPath);
+                    await assertOptimizeEligibleBeforeFlush(requestedPath, options);
                     if (
                         controller.signal.aborted ||
                         deps.document.sessionKey.value !== sessionKey ||

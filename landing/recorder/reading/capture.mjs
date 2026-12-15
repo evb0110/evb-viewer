@@ -1,12 +1,14 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
+import { cutterPrints } from '../guides/harbor.mjs';
 import { bounds, record } from './walkthrough.mjs';
 
-async function sample(dir, mixed) {
+async function sample(dir, mixed, phone = false) {
     const name = mixed ? 'Tides' : 'Coast';
     const pdf = await PDFDocument.create();
     const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const print = phone ? await cutterPrints(pdf) : undefined;
     for (let i = 0; i < 6; i++) {
         const p = pdf.addPage([600, 330]);
         const back = [rgb(0.046, 0.26, 0.33), rgb(0.67, 0.22, 0.074), rgb(0, 0.43, 0.43)][i % 3];
@@ -22,6 +24,7 @@ async function sample(dir, mixed) {
         }
         p.drawText(String(i + 1).padStart(2, '0'), { x: 30, y: 145, size: 119, color: paper, font });
         p.drawText(i % 2 ? 'BAY' : 'BAYVIEW', { x: 37, y: 280, size: 23, color: paper, font });
+        print?.(p, i);
         if (mixed && i % 2) {
             p.scale(0.5, 0.5);
         }
@@ -31,7 +34,7 @@ async function sample(dir, mixed) {
     return fixture;
 }
 async function layout({ page, dir, phone, button, act, open, shot, target, step, swipe }, mixed) {
-    await open(await sample(dir, mixed));
+    await open(await sample(dir, mixed, phone));
     const rects = () =>
         page.locator('.page_container[data-page]:visible').evaluateAll((els) =>
             els.slice(0, 4).map((el) => {
@@ -47,24 +50,32 @@ async function layout({ page, dir, phone, button, act, open, shot, target, step,
     const before = await rects();
     const zoom = phone ? button('More tools') : page.locator('.zoom-controls-display:visible').first();
     const label = mixed ? 'Equalize page widths' : 'Facing (First Page Single)';
-    const control = phone ? page.getByRole('menuitem', { name: label, exact: true }) : button(label);
+    const control = phone ? page.getByRole(mixed ? 'menuitemcheckbox' : 'menuitemradio', { name: label, exact: true }) : button(label);
     const menu = async () => {
-        await target(zoom, 2.8, phone ? [180, 0, 210, 76] : [566, 0, 265, 76]);
+        await target(zoom, 2.8, phone ? [242, 0, 148, 56] : [566, 0, 265, 76]);
         await act(zoom);
         await shot(1.3);
-        console.log('Menu', await bounds(control));
         if (phone) {
-            let i = 0;
-            while ((await bounds(control))[1] > 690) {
-                assert(++i < 5);
-                await swipe(250, 676, 406);
-                console.log('Scrolled to', await bounds(control));
+            const view = page.getByRole('menuitem', { name: 'View', exact: true });
+            await view.waitFor();
+            for (let i = 0; (await bounds(view))[1] > 788; i++) {
+                assert(i < 4);
+                await swipe(248, 690, 400);
+            }
+            const [, y] = await bounds(view);
+            await target(view, 2.7, [0, y - 56, 390, 112]);
+            await act(view);
+            await control.waitFor();
+            await shot(1);
+            for (let i = 0; (await bounds(control))[1] > 788; i++) {
+                assert(i < 4);
+                await swipe(220, 680, 345);
             }
         }
     };
     const choose = async () => {
         const [x, y, w] = await bounds(control);
-        const area = phone ? [x - 7, y - 43, w + 14, 133] : mixed ? [x - 8, y - 38, w + 16, 118] : [535, y - 39, 326, 92];
+        const area = phone ? [0, y - 56, 390, 168] : mixed ? [x - 8, y - 38, w + 16, 118] : [535, y - 39, 326, 92];
         await target(control, 3.2, area);
         await act(control);
         if (!phone) {
@@ -86,6 +97,12 @@ async function layout({ page, dir, phone, button, act, open, shot, target, step,
     if (mixed) {
         assert(before[0][2] > before[1][2] * 1.9 && after[0][2] === after[1][2]);
         step('compare');
+        // The viewer preserves the reading position when the narrow pages
+        // grow. Pan back to the top to compare the same page edges.
+        if (phone && after[0][1] < before[0][1]) {
+            await swipe(239, 310, after[0][1] - before[0][1] - 35, 6);
+            assert.equal((await rects())[0][1], before[0][1]);
+        }
         await shot(4);
         step('restore');
         await menu();

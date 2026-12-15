@@ -47,18 +47,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Tap More tools (…)",
-        "text": "Open the scanned PDF and tap the three dots at the top right. The menu starts with File."
+        "title": "Tap More tools (⋮)",
+        "text": "Open the scanned PDF and tap the three dots at the top right."
       },
       {
         "id": "scan-cleanup",
-        "title": "Swipe up to Scan cleanup",
-        "text": "Swipe up inside the menu until you see Scan cleanup. Tap it to open the preview."
+        "title": "Tap “Scan cleanup”",
+        "text": "Scroll down if needed, then tap “Scan cleanup” to open the preview."
       },
       {
         "id": "original",
         "title": "Tap Original",
-        "text": "Wait for the preview and page count. Above the preview, tap Original. Note the page number and the last line of text."
+        "text": "Wait for the preview to load. Tap “Original” above it and note the page number and the last line of text."
       },
       {
         "id": "cleaned",
@@ -68,12 +68,12 @@
       {
         "id": "page-count",
         "title": "Check the page count",
-        "text": "The count at the top should show four output pages for the four pages in this example. Stop if any pages are missing."
+        "text": "Tap “Controls”. In “Settings”, check that the four source pages will give you four output pages. Use the back arrow at the top left to return to the preview."
       },
       {
         "id": "clean-up",
-        "title": "Tap Clean up at the bottom",
-        "text": "Use Clean up in the bottom bar, not Done. Wait for the new PDF to open."
+        "title": "Tap “Clean up” at the bottom right",
+        "text": "Keep the viewer open until the new PDF appears."
       },
       {
         "id": "save-copy",
@@ -135,18 +135,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Нажмите «Ещё» (…)",
-        "text": "Откройте скан в PDF и нажмите на три точки вверху справа. Меню начинается с раздела «Файл»."
+        "title": "Нажмите «Ещё» (⋮)",
+        "text": "Откройте PDF со сканом и нажмите на три точки вверху справа."
       },
       {
         "id": "scan-cleanup",
-        "title": "Найдите «Очистка скана»",
-        "text": "Проведите пальцем вверх по меню до пункта «Очистка скана». Нажмите на него, чтобы увидеть результат."
+        "title": "Нажмите «Очистка скана»",
+        "text": "Если пункта не видно, пролистайте меню вниз. Нажмите «Очистка скана», чтобы открыть предпросмотр."
       },
       {
         "id": "original",
         "title": "Нажмите «Оригинал»",
-        "text": "Дождитесь предпросмотра и подсчёта страниц. Над страницей нажмите «Оригинал». Обратите внимание на номер страницы и последнюю строку."
+        "text": "Дождитесь, пока появится страница. Над ней нажмите «Оригинал» и обратите внимание на номер страницы и последнюю строку."
       },
       {
         "id": "cleaned",
@@ -156,12 +156,12 @@
       {
         "id": "page-count",
         "title": "Проверьте число страниц",
-        "text": "Сверху указано, сколько страниц получится. В примере должны остаться все четыре. Если какой-то страницы нет, не запускайте очистку."
+        "text": "Нажмите «Управление». В разделе «Настройки» проверьте, что из четырёх исходных страниц получится четыре. Чтобы вернуться к просмотру, нажмите стрелку вверху слева."
       },
       {
         "id": "clean-up",
-        "title": "Внизу нажмите «Очистить»",
-        "text": "На нижней панели нажмите «Очистить», а не «Готово». Дождитесь открытия нового PDF."
+        "title": "Нажмите «Очистить» внизу справа",
+        "text": "Оставьте вкладку открытой, пока не появится новый PDF."
       },
       {
         "id": "save-copy",
@@ -223,18 +223,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Touchez Plus d’outils (…)",
+        "title": "Touchez Plus d’outils (⋮)",
         "text": "Ouvrez le PDF numérisé. Touchez les trois points en haut à droite."
       },
       {
         "id": "scan-cleanup",
-        "title": "Faites défiler le menu",
-        "text": "Balayez le menu vers le haut jusqu’à Nettoyage des scans. Touchez cette option."
+        "title": "Touchez « Nettoyage des scans »",
+        "text": "Au besoin, faites défiler le menu. Touchez « Nettoyage des scans » pour ouvrir l’aperçu."
       },
       {
         "id": "original",
         "title": "Affichez Original",
-        "text": "Attendez que l’aperçu et le nombre de pages s’affichent. Choisissez Original au-dessus de l’aperçu. Repérez le numéro de page et la dernière ligne."
+        "text": "Attendez que l’aperçu s’affiche. Touchez « Original » juste au-dessus et repérez le numéro de page et la dernière ligne de texte."
       },
       {
         "id": "cleaned",
@@ -244,12 +244,12 @@
       {
         "id": "page-count",
         "title": "Vérifiez le nombre de pages",
-        "text": "En haut, le résultat doit compter quatre pages dans cet exemple. N’allez pas plus loin s’il en manque."
+        "text": "Touchez « Commandes ». Dans « Paramètres », vérifiez que les quatre pages d’origine donneront quatre pages en sortie. Revenez à l’aperçu avec la flèche en haut à gauche."
       },
       {
         "id": "clean-up",
-        "title": "Touchez Nettoyer en bas",
-        "text": "Touchez Nettoyer dans la barre du bas, et non Terminé. Attendez que le nouveau PDF s’ouvre."
+        "title": "Touchez « Nettoyer » en bas à droite",
+        "text": "Laissez la visionneuse ouverte jusqu’à ce que le nouveau PDF s’affiche."
       },
       {
         "id": "save-copy",
@@ -311,18 +311,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Weitere Werkzeuge (…) antippen",
+        "title": "Weitere Werkzeuge (⋮) antippen",
         "text": "Öffnen Sie den Scan als PDF und tippen Sie oben rechts auf die drei Punkte."
       },
       {
         "id": "scan-cleanup",
-        "title": "Zur Scanbereinigung scrollen",
-        "text": "Wischen Sie im Menü nach oben, bis Scanbereinigung erscheint. Tippen Sie darauf."
+        "title": "Auf „Scanbereinigung“ tippen",
+        "text": "Scrollen Sie im Menü bei Bedarf nach unten. Tippen Sie auf „Scanbereinigung“, um die Vorschau zu öffnen."
       },
       {
         "id": "original",
         "title": "Original ansehen",
-        "text": "Warten Sie, bis Vorschau und Seitenanzahl angezeigt werden. Wählen Sie über der Vorschau Original. Achten Sie auf die Seitenzahl und die letzte Textzeile."
+        "text": "Warten Sie, bis die Vorschau erscheint. Tippen Sie darüber auf „Original“ und merken Sie sich die Seitenzahl und die letzte Textzeile."
       },
       {
         "id": "cleaned",
@@ -332,12 +332,12 @@
       {
         "id": "page-count",
         "title": "Seitenzahl prüfen",
-        "text": "Oben sollten im Beispiel vier Ausgabeseiten stehen. Fahren Sie nicht fort, wenn Seiten fehlen."
+        "text": "Tippen Sie auf „Steuerung“. Prüfen Sie unter „Einstellungen“, ob aus den vier Quellseiten vier Ausgabeseiten werden. Über den Pfeil oben links geht es zurück zur Vorschau."
       },
       {
         "id": "clean-up",
-        "title": "Unten auf Bereinigen tippen",
-        "text": "Tippen Sie unten auf Bereinigen, nicht auf Fertig. Warten Sie, bis sich das neue PDF öffnet."
+        "title": "Unten rechts auf „Bereinigen“ tippen",
+        "text": "Lassen Sie den Viewer geöffnet, bis das neue PDF erscheint."
       },
       {
         "id": "save-copy",
@@ -399,18 +399,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Toca Más herramientas (…)",
+        "title": "Toca Más herramientas (⋮)",
         "text": "Abre el PDF escaneado. Toca los tres puntos de arriba a la derecha."
       },
       {
         "id": "scan-cleanup",
-        "title": "Busca Limpieza de escaneos",
-        "text": "Desliza el dedo hacia arriba dentro del menú hasta ver Limpieza de escaneos y toca esa opción."
+        "title": "Toca «Limpieza de escaneos»",
+        "text": "Desplázate hacia abajo si hace falta y toca «Limpieza de escaneos» para abrir la vista previa."
       },
       {
         "id": "original",
         "title": "Mira el Original",
-        "text": "Espera a que aparezcan la vista previa y el número de páginas. Elige Original encima de la vista previa. Fíjate en el número de página y en la última línea."
+        "text": "Espera a que aparezca la vista previa. Toca «Original» encima y fíjate en el número de página y en la última línea de texto."
       },
       {
         "id": "cleaned",
@@ -420,12 +420,12 @@
       {
         "id": "page-count",
         "title": "Comprueba el total de páginas",
-        "text": "En la parte superior deben figurar cuatro páginas de salida en este ejemplo. No sigas si falta alguna."
+        "text": "Toca «Controles». En «Ajustes», comprueba que las cuatro páginas de origen darán cuatro páginas de salida. Vuelve a la vista previa con la flecha de arriba a la izquierda."
       },
       {
         "id": "clean-up",
-        "title": "Toca Limpiar abajo",
-        "text": "En la barra inferior toca Limpiar, no Listo. Espera a que se abra el nuevo PDF."
+        "title": "Toca «Limpiar» abajo a la derecha",
+        "text": "Mantén el visor abierto hasta que aparezca el nuevo PDF."
       },
       {
         "id": "save-copy",
@@ -487,18 +487,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Tocca Altri strumenti (…)",
+        "title": "Tocca Altri strumenti (⋮)",
         "text": "Apri il PDF scansionato e tocca i tre puntini in alto a destra."
       },
       {
         "id": "scan-cleanup",
-        "title": "Cerca Pulizia delle scansioni",
-        "text": "Scorri verso l’alto nel menu fino a Pulizia delle scansioni e tocca la voce."
+        "title": "Tocca «Pulizia delle scansioni»",
+        "text": "Se serve, scorri il menu. Tocca «Pulizia delle scansioni» per aprire l’anteprima."
       },
       {
         "id": "original",
         "title": "Controlla l’Originale",
-        "text": "Attendi che appaiano l’anteprima e il numero di pagine. Scegli Originale sopra l’anteprima. Osserva il numero della pagina e l’ultima riga."
+        "text": "Aspetta che si carichi l’anteprima. Tocca «Originale» sopra la pagina e osserva il numero di pagina e l’ultima riga del testo."
       },
       {
         "id": "cleaned",
@@ -508,12 +508,12 @@
       {
         "id": "page-count",
         "title": "Controlla il numero di pagine",
-        "text": "In alto devono risultare quattro pagine in questo esempio. Non procedere se ne manca una."
+        "text": "Tocca «Controlli». Nelle «Impostazioni», verifica che dalle quattro pagine di partenza ne risultino quattro. Torna all’anteprima con la freccia in alto a sinistra."
       },
       {
         "id": "clean-up",
-        "title": "Tocca Pulisci in basso",
-        "text": "Nella barra in basso tocca Pulisci, non Fine. Attendi che si apra il nuovo PDF."
+        "title": "Tocca «Pulisci» in basso a destra",
+        "text": "Tieni aperto il visualizzatore finché non compare il nuovo PDF."
       },
       {
         "id": "save-copy",
@@ -575,18 +575,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Toque em Mais ferramentas (…)",
+        "title": "Toque em Mais ferramentas (⋮)",
         "text": "Abra o PDF digitalizado e toque nos três pontos no canto superior direito."
       },
       {
         "id": "scan-cleanup",
-        "title": "Procure Limpeza de digitalizações",
-        "text": "Deslize o dedo para cima no menu até ver Limpeza de digitalizações e toque nessa opção."
+        "title": "Toque em «Limpeza de digitalizações»",
+        "text": "Desloque o menu para baixo, se necessário, e toque em «Limpeza de digitalizações» para abrir a pré-visualização."
       },
       {
         "id": "original",
         "title": "Veja o Original",
-        "text": "Aguarde que a pré-visualização e o número de páginas apareçam. Escolha Original acima da pré-visualização. Repare no número da página e na última linha."
+        "text": "Aguarde que a pré-visualização carregue. Toque em «Original» logo acima e repare no número da página e na última linha de texto."
       },
       {
         "id": "cleaned",
@@ -596,12 +596,12 @@
       {
         "id": "page-count",
         "title": "Confira o número de páginas",
-        "text": "No topo, o resultado deve indicar quatro páginas neste exemplo. Não prossiga se faltar alguma."
+        "text": "Toque em «Controlos». Em «Definições», confirme que das quatro páginas de origem resultam quatro páginas. Use a seta no canto superior esquerdo para regressar à pré-visualização."
       },
       {
         "id": "clean-up",
-        "title": "Toque em Limpar na barra inferior",
-        "text": "Na barra inferior, toque em Limpar, não em Concluído. Aguarde que o novo PDF abra."
+        "title": "Toque em «Limpar» no canto inferior direito",
+        "text": "Mantenha o visualizador aberto até aparecer o novo PDF."
       },
       {
         "id": "save-copy",
@@ -663,18 +663,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Toque em Mais ferramentas (…)",
+        "title": "Toque em Mais ferramentas (⋮)",
         "text": "Abra o PDF digitalizado e toque nos três pontos no canto superior direito."
       },
       {
         "id": "scan-cleanup",
-        "title": "Procure Limpeza de digitalização",
-        "text": "Deslize o dedo para cima no menu até ver Limpeza de digitalização e toque nessa opção."
+        "title": "Toque em “Limpeza de digitalização”",
+        "text": "Role o menu para baixo se necessário. Toque em “Limpeza de digitalização” para abrir a prévia."
       },
       {
         "id": "original",
         "title": "Veja o Original",
-        "text": "Aguarde até ver a prévia e o número de páginas. Escolha Original acima da prévia. Observe o número da página e a última linha."
+        "text": "Aguarde a prévia carregar. Toque em “Original” acima da página e observe o número da página e a última linha de texto."
       },
       {
         "id": "cleaned",
@@ -684,12 +684,12 @@
       {
         "id": "page-count",
         "title": "Confira o total de páginas",
-        "text": "No topo, o resultado deve mostrar quatro páginas neste exemplo. Não prossiga se faltar alguma."
+        "text": "Toque em “Controles”. Em “Configurações”, confira se as quatro páginas originais vão gerar quatro páginas no resultado. Use a seta no canto superior esquerdo para voltar à prévia."
       },
       {
         "id": "clean-up",
-        "title": "Toque em Limpar na barra inferior",
-        "text": "Na barra inferior, toque em Limpar, não em Concluído. Aguarde o novo PDF abrir."
+        "title": "Toque em “Limpar” no canto inferior direito",
+        "text": "Mantenha o visualizador aberto até aparecer o novo PDF."
       },
       {
         "id": "save-copy",
@@ -751,18 +751,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Tik op Meer gereedschap (…)",
+        "title": "Tik op Meer gereedschap (⋮)",
         "text": "Open de gescande pdf en tik rechtsboven op de drie puntjes."
       },
       {
         "id": "scan-cleanup",
-        "title": "Scrol naar Scanopschoning",
-        "text": "Veeg in het menu omhoog tot je Scanopschoning ziet en tik erop."
+        "title": "Tik op ‘Scanopschoning’",
+        "text": "Scrol zo nodig omlaag en tik op ‘Scanopschoning’ om het voorbeeld te openen."
       },
       {
         "id": "original",
         "title": "Bekijk Origineel",
-        "text": "Wacht tot het voorbeeld en het aantal pagina’s verschijnen. Kies Origineel boven het voorbeeld. Let op het paginanummer en de laatste regel."
+        "text": "Wacht tot het voorbeeld is geladen. Tik erboven op ‘Origineel’ en let op het paginanummer en de laatste regel tekst."
       },
       {
         "id": "cleaned",
@@ -772,12 +772,12 @@
       {
         "id": "page-count",
         "title": "Controleer het aantal pagina’s",
-        "text": "Bovenaan hoort in dit voorbeeld te staan dat het resultaat vier pagina’s telt. Ga niet verder als er een ontbreekt."
+        "text": "Tik op ‘Bediening’. Controleer bij ‘Instellingen’ of de vier bronpagina’s vier nieuwe pagina’s opleveren. Met de pijl linksboven ga je terug naar het voorbeeld."
       },
       {
         "id": "clean-up",
-        "title": "Tik onderaan op Opschonen",
-        "text": "Tik onderaan op Opschonen, niet op Klaar. Wacht tot de nieuwe pdf opent."
+        "title": "Tik rechtsonder op ‘Opschonen’",
+        "text": "Laat de viewer open totdat de nieuwe pdf verschijnt."
       },
       {
         "id": "save-copy",

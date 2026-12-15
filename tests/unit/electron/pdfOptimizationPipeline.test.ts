@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
     rewriteBytes: 8 as number,
     rewriteError: null as Error | null,
     isSigned: false,
+    pdfaLevel: null as string | null,
 }));
 
 vi.mock('electron', () => ({
@@ -88,7 +89,7 @@ vi.mock('@electron/features/documents/main/pdfConformance', () => ({
         isSigned: state.isSigned,
         isEncrypted: false,
         isTagged: false,
-        pdfaLevel: null,
+        pdfaLevel: state.pdfaLevel,
         hasAcroForm: false,
         hasXfa: false,
         canIncrementalSave: true,
@@ -149,6 +150,7 @@ beforeEach(async () => {
     state.rewriteBytes = 8;
     state.rewriteError = null;
     state.isSigned = false;
+    state.pdfaLevel = null;
     inputPath = join(state.tempRoot, 'input.pdf');
     await writeFile(inputPath, Buffer.alloc(4096, 0x25));
 });
@@ -165,6 +167,12 @@ describe('normalizePdfOptimizeOptions', () => {
             settings: { maxDpi: null, linearize: true },
         });
         expect(normalizePdfOptimizeOptions({ preset: 'lossless', settings: undefined })).toEqual({ preset: 'lossless' });
+        expect(normalizePdfOptimizeOptions({ preset: 'balancedScanned', removePdfa: true })).toEqual({
+            preset: 'balancedScanned',
+            removePdfa: true,
+        });
+        expect(normalizePdfOptimizeOptions({ preset: 'balancedScanned', removePdfa: false })).toEqual({ preset: 'balancedScanned' });
+        expect(() => normalizePdfOptimizeOptions({ preset: 'balancedScanned', removePdfa: 'yes' })).toThrow('Invalid PDF optimize options');
         expect(() => normalizePdfOptimizeOptions({ preset: 'tiny' })).toThrow('Invalid PDF optimize options');
         expect(() => normalizePdfOptimizeOptions({ preset: 'custom', settings: { maxDpi: '300' } })).toThrow(
             'Invalid PDF optimize options',
@@ -242,6 +250,35 @@ describe('optimizePdfCandidateFile', () => {
         ).rejects.toThrow(/does not rewrite/u);
         expect(state.recompressCalls).toHaveLength(0);
         expect(state.rewriteCalls).toHaveLength(0);
+    });
+
+    it('refuses a PDF/A document unless removePdfa is accepted, and strips PDF/A metadata when accepted', async () => {
+        state.pdfaLevel = 'PDF/A-3B';
+        await expect(
+            optimizePdfCandidateFile(
+                inputPath,
+                join(state.tempRoot, 'candidate-refused.pdf'),
+                { preset: 'lossless' },
+                { requestId: requireRequestId('pdfa-refused') },
+            ),
+        ).rejects.toThrow(/PDF\/A-3B PDF/u);
+        expect(state.recompressCalls).toHaveLength(0);
+        expect(state.rewriteCalls).toHaveLength(0);
+
+        const candidatePath = join(state.tempRoot, 'candidate-allowed.pdf');
+        const result = await optimizePdfCandidateFile(
+            inputPath,
+            candidatePath,
+            { preset: 'custom', settings: { mode: 'lossless', losslessImageOptimization: false }, removePdfa: true },
+            { requestId: requireRequestId('pdfa-allowed') },
+        );
+        expect(result.outcome).toBe('ready');
+        expect(state.recompressCalls).toHaveLength(1);
+        expect(state.recompressCalls[0]?.instructions).toMatchObject({
+            losslessOnly: true,
+            stripPdfa: true,
+            skipPages: [1],
+        });
     });
 
     it('publishes a smaller legacy Optimize copy with its diagnostics', async () => {

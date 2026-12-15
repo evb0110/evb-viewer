@@ -16,7 +16,10 @@ export async function record(slug, view, lang, task) {
     const story = { slug, view, lang, ...viewport, steps: [] };
     const dir = '.devkit/tutorials/' + slug + '/' + view + '/' + lang;
     await mkdir(dir, { recursive: true });
-    const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome' });
+    const browser = await chromium.launch({
+        channel: process.env.CHROME_CHANNEL || 'chrome',
+        executablePath: process.env.CHROME_EXECUTABLE,
+    });
     try {
         const page = await browser.newPage({
             locale: lang,
@@ -34,13 +37,16 @@ export async function record(slug, view, lang, task) {
         await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
         const button = (name) => page.getByRole('button', { name, exact: true }).first();
-        const sidebar = button(lang === 'ru' ? 'Боковая панель' : 'Toggle Sidebar');
+        const sidebar = phone
+            ? page.getByRole('menuitemcheckbox', { name: lang === 'ru' ? 'Страницы и закладки' : 'Pages and bookmarks', exact: true })
+            : button(lang === 'ru' ? 'Боковая панель' : 'Toggle Sidebar');
+        const more = button(lang === 'ru' ? 'Ещё' : 'More tools');
         const act = async (locator) => (phone ? locator.tap() : locator.click());
         const open = async (path) => {
             const chooser = page.waitForEvent('filechooser');
             await act(button(lang === 'ru' ? 'Открыть файл' : 'Open File'));
             await (await chooser).setFiles(path);
-            await sidebar.waitFor();
+            await (phone ? more : sidebar).waitFor();
             await page.locator('.page_container[data-page="1"] canvas:visible').first().waitFor();
             const dismiss = page.getByRole('button', { name: /^Dismiss install|^Скрыть подсказку/i });
             if (await dismiss.isVisible()) {
@@ -94,7 +100,7 @@ export async function record(slug, view, lang, task) {
             await session.detach();
             await page.waitForTimeout(400);
         };
-        await task({ page, dir, phone, button, sidebar, open, act, step, shot, detail, target, wheel, swipe });
+        await task({ page, dir, phone, button, more, sidebar, open, act, step, shot, detail, target, wheel, swipe });
         await writeFile(dir + '/story.json', JSON.stringify(story, null, 2) + '\n');
         console.log(
             dir,

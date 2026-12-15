@@ -28,7 +28,7 @@ import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
 import { BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS } from '@contracts/browserPdfCombineWorker';
 import { isAbortError } from '@contracts/isAbortError';
 import { SerializableError } from '@contracts/serializableError';
-import { getPdfLosslessOptimizationSkipReason } from '@pdf-core/pdfConformanceHelpers';
+import { getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
 import { extractQpdfWarnings, isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS } from '@pdf-core/qpdfCommands';
 import {
     LOSSLESS_MAX_BYTE_RATIO,
@@ -547,7 +547,13 @@ async function compactCandidate(input: Blob, settings: IResolvedPdfOptimizeSetti
  * Each image pass appends its revision to what the pass before it left, so a run holds no copy of the document;
  * the closing rewrite always runs and drops what the revisions superseded.
  */
-async function runOptimizePasses(source: Blob, settings: IResolvedPdfOptimizeSettings, run: IOptimizeRun, scratch: OptimizeScratch) {
+async function runOptimizePasses(
+    source: Blob,
+    settings: IResolvedPdfOptimizeSettings,
+    run: IOptimizeRun,
+    scratch: OptimizeScratch,
+    stripPdfa: boolean,
+) {
     const tally = createDiagnostics(settings.linearize);
     let current = source;
     let replacedPages: number[] = [];
@@ -588,12 +594,13 @@ async function runOptimizePasses(source: Blob, settings: IResolvedPdfOptimizeSet
         result.report.pages.forEach((page) => tally.changedPages.add(page));
     };
     if (settings.mode === 'lossless') {
-        if (settings.losslessImageOptimization || settings.stripThumbnails) {
+        if (settings.losslessImageOptimization || settings.stripThumbnails || stripPdfa) {
             await recompress('lossless-images', {
                 losslessOnly: true,
                 maxByteRatio: LOSSLESS_MAX_BYTE_RATIO,
                 stripThumbnails: settings.stripThumbnails,
-                // Thumbnails alone: every page's images are left as they are.
+                ...(stripPdfa ? { stripPdfa: true } : {}),
+                // Thumbnails or PDF/A metadata alone: every page's images are left as they are.
                 ...(settings.losslessImageOptimization ? {} : { skipPages: Array.from({ length: pageCount }, (_, index) => index + 1) }),
             });
         }
@@ -605,6 +612,7 @@ async function runOptimizePasses(source: Blob, settings: IResolvedPdfOptimizeSet
             recompressFlateImages: settings.recompressFlateImages,
             ...(settings.imageScale < 1 ? { imageScale: settings.imageScale } : {}),
             stripThumbnails: settings.stripThumbnails,
+            ...(stripPdfa ? { stripPdfa: true } : {}),
             maxByteRatio: settings.maxByteRatio,
             skipPages: replacedPages,
         });
@@ -641,6 +649,7 @@ function toOptimizeOptions(options: IPdfOptimizeOptions): IPdfOptimizeOptions {
     return {
         preset: options.preset,
         ...(options.settings ? { settings: options.settings } : {}),
+        ...(options.removePdfa === true ? { removePdfa: true } : {}),
     };
 }
 
@@ -676,12 +685,15 @@ async function optimizeWorkingCopy(
         await browserDocumentStore.assertDocumentRevisionCurrent(path, revision);
         run.signal.throwIfAborted();
 
-        const skipReason = getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(source, { signal: run.signal }));
+        const allowRemovePdfa = options.removePdfa === true;
+        const conformance = await analyzeBrowserPdfConformanceData(source, { signal: run.signal });
+        const skipReason = getPdfOptimizeRefusalReason(conformance, { allowRemovePdfa });
         if (skipReason) {
             throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
         }
+        const stripPdfa = conformance.pdfaLevel !== null && allowRemovePdfa;
 
-        const optimized = await runOptimizePasses(source, settings, run, scratch);
+        const optimized = await runOptimizePasses(source, settings, run, scratch, stripPdfa);
         const { candidate } = optimized;
         const sizes = {
             preset: options.preset,
@@ -1034,7 +1046,8 @@ export async function inspectBrowserPdfForOptimization(
     revisionOptions?: IDocumentMutationRevisionOptions,
 ): Promise<IPdfOptimizeInspection> {
     const { blob, token } = await browserDocumentStore.readableRevision(path, expectedRevision(revisionOptions));
-    const skipReason = getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformance(path));
+    const conformance = await analyzeBrowserPdfConformance(path);
+    const skipReason = getPdfOptimizeRefusalReason(conformance, { allowRemovePdfa: true });
     if (skipReason) {
         throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
     }
@@ -1043,6 +1056,7 @@ export async function inspectBrowserPdfForOptimization(
     return {
         ...report,
         fileBytes: blob.size,
+        pdfaLevel: conformance.pdfaLevel,
     };
 }
 

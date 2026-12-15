@@ -1,7 +1,14 @@
 import * as v from 'valibot';
 import { LOCALE_CODES, type TLocale } from '~/i18n/locales';
 import { detailScale } from '~~/shared/tutorialGesture';
-import { tutorialLayouts, type TTutorialLayout, type TTutorialSlug } from '~~/shared/tutorials';
+import {
+    isPortraitTutorialLayout,
+    tutorialFilmStem,
+    tutorialLayouts,
+    tutorialPrimaryLayout,
+    type TTutorialLayout,
+    type TTutorialSlug,
+} from '~~/shared/tutorials';
 
 const name = v.pipe(v.string(), v.nonEmpty());
 const stepId = v.pipe(name, v.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/));
@@ -12,7 +19,7 @@ const translation = v.object({
     title: name,
     description: name,
     aliases: v.optional(v.string()),
-    steps: textSteps,
+    steps: v.optional(textSteps),
     phoneSteps: v.optional(textSteps),
 });
 const point = v.strictTuple([offset, offset]);
@@ -36,7 +43,7 @@ const movie = v.object({
     ru: v.optional(v.boolean()),
     ruDetails: v.optional(v.array(detail)),
 });
-const variants = v.partial(v.object({ computer: movie, phone: movie, mac: movie }));
+const variants = v.partial(v.strictObject({ computer: movie, phone: movie, mac: movie, android: movie }));
 type TMovie = v.InferOutput<typeof movie>;
 export type TTutorialFilm = TMovie & { readonly src: string; readonly english: boolean };
 export interface ITutorialStep {
@@ -58,7 +65,7 @@ export function formatLessonTime(t: number) {
 }
 
 function checkFilm(film: TMovie, context: string, view: TTutorialLayout) {
-    const factor = detailScale / (view === 'phone' ? 2 : 1);
+    const factor = detailScale / (isPortraitTutorialLayout(view) ? 2 : 1);
     const { width, height, steps, duration } = film;
     if (
         steps[0]?.start !== 0 ||
@@ -84,6 +91,10 @@ function checkFilm(film: TMovie, context: string, view: TTutorialLayout) {
     }
 }
 
+function tutorialStepKey(view: TTutorialLayout) {
+    return isPortraitTutorialLayout(view) ? 'phoneSteps' : 'steps';
+}
+
 // Parse generated timing and editorial data together. A missing film leaves the
 // written variant intact; a film that disagrees with the script fails the build.
 export function readTutorial(slug: TTutorialSlug, rawCopy: unknown, rawMedia: unknown) {
@@ -93,8 +104,9 @@ export function readTutorial(slug: TTutorialSlug, rawCopy: unknown, rawMedia: un
     if (!english) {
         throw new Error(`${slug}: missing English instructions`);
     }
-    const views: TTutorialLayout[] = [slug === 'copy-region' ? 'mac' : 'computer'];
-    if (english.phoneSteps) {
+    const primary = tutorialPrimaryLayout(slug);
+    const views: TTutorialLayout[] = [primary];
+    if (primary !== 'android' && english.phoneSteps) {
         views.push('phone');
     }
     for (const view of tutorialLayouts) {
@@ -109,7 +121,7 @@ export function readTutorial(slug: TTutorialSlug, rawCopy: unknown, rawMedia: un
         if (film) {
             checkFilm(film, context, view);
         }
-        const key = view === 'phone' ? 'phoneSteps' : 'steps';
+        const key = tutorialStepKey(view);
         const source = english[key];
         if (!source || (film && film.steps.length !== source.length)) {
             throw new Error(`${context}: chapter count differs from script`);
@@ -128,10 +140,11 @@ export function readTutorial(slug: TTutorialSlug, rawCopy: unknown, rawMedia: un
         }
         const layouts = views.map((view): ITutorialVariant => {
             const film = media[view];
-            const russian = locale === 'ru' && film?.ru;
+            const russian = locale === 'ru' && film?.ru === true;
             const showOriginal = Boolean(film && !russian && locale !== 'en');
-            const original = view === 'phone' ? english.phoneSteps : english.steps;
-            const steps = view === 'phone' ? local.phoneSteps : local.steps;
+            const key = tutorialStepKey(view);
+            const original = english[key];
+            const steps = local[key];
             if (!steps) {
                 throw new Error(`${slug}: missing ${view} steps`);
             }
@@ -140,7 +153,7 @@ export function readTutorial(slug: TTutorialSlug, rawCopy: unknown, rawMedia: un
                 film: film
                     ? {
                           ...film,
-                          src: `/films/${slug}/v3-${view}${russian ? '-ru' : ''}`,
+                          src: `/films/${slug}/${tutorialFilmStem(view, russian)}`,
                           english: showOriginal,
                           details: russian && film.ruDetails ? film.ruDetails : film.details,
                       }

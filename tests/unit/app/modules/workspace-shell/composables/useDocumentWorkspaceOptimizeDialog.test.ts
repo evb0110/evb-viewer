@@ -225,6 +225,46 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         expect(service.prepareOptimizedPdfCandidate).not.toHaveBeenCalled();
     });
 
+    it('keeps a PDF/A document inspectable and surfaces its pdfaLevel for opt-in removal', async () => {
+        const { service } = createSaveService();
+        service.inspectPdfForOptimization.mockResolvedValueOnce({ ...INSPECTION, pdfaLevel: 'PDF/A-3B' });
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });
+        const { state } = mountDialogState(service);
+
+        state.openOptimizeDialog();
+        await flush();
+
+        expect(state.optimizeInspection.value.status).toBe('ready');
+        expect(state.optimizeInspection.value.ineligibleReason).toBeNull();
+        expect(state.optimizeInspection.value.pdfaLevel).toBe('PDF/A-3B');
+
+        await state.handleOptimizeDialogSubmit({ preset: 'balancedScanned', removePdfa: true });
+        expect(service.prepareOptimizedPdfCandidate).toHaveBeenCalledWith(
+            { preset: 'balancedScanned', removePdfa: true },
+            expect.any(String),
+        );
+        expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('candidate-1');
+    });
+
+    it('surfaces a PDF/A refusal during submit as opt-in pdfaLevel rather than hard ineligibility', async () => {
+        const { service } = createSaveService();
+        service.inspectPdfForOptimization.mockRejectedValueOnce(new Error('transient inspect failure'));
+        service.prepareOptimizedPdfCandidate.mockRejectedValueOnce(
+            new Error('Optimize PDF does not rewrite a PDF/A-2B PDF: it would no longer be one.'),
+        );
+        const { state } = mountDialogState(service);
+
+        state.openOptimizeDialog();
+        await flush();
+        expect(state.optimizeInspection.value.status).toBe('error');
+
+        await state.handleOptimizeDialogSubmit({ preset: 'lossless' });
+        expect(state.optimizeInspection.value.status).toBe('error');
+        expect(state.optimizeInspection.value.ineligibleReason).toBeNull();
+        expect(state.optimizeInspection.value.pdfaLevel).toBe('PDF/A-2B');
+        expect(state.optimizeNotice.value).toBeNull();
+    });
+
     it('holds a ready candidate and discards it when the dialog closes', async () => {
         const { service } = createSaveService();
         service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });

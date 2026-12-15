@@ -7,7 +7,7 @@
     :title="title"
     :steps="variant.steps"
     :index="index"
-    :phone="variant.view === 'phone'"
+    :phone="isPortraitTutorialLayout(variant.view)"
     @error="failed = true"
     @seek="select"
     @progress="activate"
@@ -65,6 +65,7 @@
 
 <script setup lang="ts">
 import { useMounted } from '@vueuse/core';
+import { isPortraitTutorialLayout } from '~~/shared/tutorials';
 import { type ITutorialVariant, formatLessonTime } from '~/utils/tutorial';
 
 const props = defineProps<{
