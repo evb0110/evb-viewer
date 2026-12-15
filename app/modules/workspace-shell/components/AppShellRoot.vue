@@ -388,7 +388,7 @@ import { useScanCleanupRunCoordinator } from '@app/modules/workspace-shell/compo
 import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs/pruneStartPresentationByTabId';
 import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
 import type { ICompactTabGroup, ITab } from '@app/types/tabs';
-import { defaultWindow, useMutationObserver } from '@vueuse/core';
+import { defaultWindow, useDocumentVisibility, useMutationObserver } from '@vueuse/core';
 import { isElectronRoutePath } from '@app/utils/platform';
 import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
@@ -458,6 +458,7 @@ function presentDocumentNotice(notice: TDocumentNotice) {
                 title: t('externalDocuments.unsupportedTitle', { names: notice.names.join(', ') }),
                 description: t('externalDocuments.unsupportedDescription'),
                 duration: Number.POSITIVE_INFINITY,
+                progress: false,
                 ...(openSupported
                     ? {
                           actions: [
@@ -482,6 +483,7 @@ function presentDocumentNotice(notice: TDocumentNotice) {
                 title: t('externalDocuments.pickInterruptedTitle'),
                 description: t('externalDocuments.pickInterruptedDescription'),
                 duration: Number.POSITIVE_INFINITY,
+                progress: false,
             });
             return;
         case 'save-interrupted': {
@@ -491,6 +493,7 @@ function presentDocumentNotice(notice: TDocumentNotice) {
                 title: t('externalDocuments.saveInterruptedTitle'),
                 description: t('externalDocuments.saveInterruptedDescription', { name: notice.name }),
                 duration: Number.POSITIVE_INFINITY,
+                progress: false,
                 ...(retry
                     ? {
                           actions: [
@@ -512,7 +515,33 @@ function presentDocumentNotice(notice: TDocumentNotice) {
             assertNever(notice);
     }
 }
-onScopeDispose(onDocumentNotice(presentDocumentNotice));
+// A notice from Android can arrive while EVB is returning from the share sheet or a picker,
+// before the WebView paints again. A toast mounted then measures and animates off screen,
+// so present queued notices only once the page renders frames.
+const documentVisibility = useDocumentVisibility();
+const queuedNotices: TDocumentNotice[] = [];
+let noticeFrame = 0;
+function flushNotices() {
+    if (documentVisibility.value !== 'visible' || noticeFrame || !queuedNotices.length) {
+        return;
+    }
+    noticeFrame = requestAnimationFrame(() => {
+        noticeFrame = requestAnimationFrame(() => {
+            noticeFrame = 0;
+            for (const notice of queuedNotices.splice(0)) {
+                presentDocumentNotice(notice);
+            }
+        });
+    });
+}
+watch(documentVisibility, flushNotices);
+onScopeDispose(
+    onDocumentNotice((notice) => {
+        queuedNotices.push(notice);
+        flushNotices();
+    }),
+);
+onScopeDispose(() => cancelAnimationFrame(noticeFrame));
 const { settings: appSettings, save: saveAppSettings, updateSetting } = useSettings();
 
 const equalizePageWidths = computed({
