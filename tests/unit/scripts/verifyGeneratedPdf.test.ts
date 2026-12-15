@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { resolvePython } from '@scripts/lib/python.mjs';
 
 const verifierPath = join(process.cwd(), 'scripts/diagnostics/verify-generated-pdf.py');
 
@@ -22,7 +23,7 @@ expected, unexpected = module.classify_decoder_failures(
 print(json.dumps({"expected": expected, "unexpected": unexpected}))
 `;
     const result = spawnSync(
-        'python3',
+        resolvePython(),
         ['-c', source, verifierPath, JSON.stringify(messages), JSON.stringify(jpxPages), JSON.stringify(requestedPages)],
         { encoding: 'utf8' },
     );

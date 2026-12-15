@@ -23,6 +23,7 @@ import { recoverSessionRecording } from '@scripts/electron-run/sessionRecording'
 import { prepareRecordingReview } from '@scripts/electron-run/recordingAnalysis';
 import { serveRecordingReview } from '@scripts/electron-run/serveRecordingReview';
 import { stopSession, stopSingleSession } from '@scripts/electron-run/stopSession';
+import { ensureElectronBuild } from '@scripts/electron-run/ensureElectronBuild';
 
 const CLI_COMMANDS = [
     'record',
@@ -351,6 +352,7 @@ Options:
   --session <name>, -s <name>   Session name (default: "default")
   --all                         Apply to all sessions (with stop)
   --keep-nuxt                   Keep the default Nuxt dev server alive when stopping one session
+  --no-build                    Skip automatic dist-electron rebuild check before starting
 
 Session:
   record              Start an isolated hidden recorded session (requires a non-default name)
@@ -418,6 +420,7 @@ interface IParsedCliArgs {
     sessionName: string;
     stopAll: boolean;
     keepNuxt: boolean;
+    noBuild: boolean;
     rawCommand: string | null;
     command: TCliCommand | null;
     args: string[];
@@ -427,6 +430,7 @@ function parseCliArgs(rawArgs: string[]): IParsedCliArgs {
     let sessionName = 'default';
     let stopAll = false;
     let keepNuxt = false;
+    let noBuild = false;
     const filteredArgs: string[] = [];
 
     for (let i = 0; i < rawArgs.length; i += 1) {
@@ -439,6 +443,8 @@ function parseCliArgs(rawArgs: string[]): IParsedCliArgs {
             stopAll = true;
         } else if (arg === '--keep-nuxt') {
             keepNuxt = true;
+        } else if (arg === '--no-build') {
+            noBuild = true;
         } else if (arg) {
             filteredArgs.push(arg);
         }
@@ -450,6 +456,7 @@ function parseCliArgs(rawArgs: string[]): IParsedCliArgs {
         sessionName,
         stopAll,
         keepNuxt,
+        noBuild,
         rawCommand,
         command: rawCommand && isCliCommand(rawCommand) ? rawCommand : null,
         args,
@@ -591,7 +598,7 @@ async function printSessionList() {
     }
 }
 
-async function restartSession(detached: boolean) {
+async function restartSession(detached: boolean, noBuild: boolean) {
     console.log(
         detached
             ? `Restarting session '${getCurrentSessionName()}' in background...`
@@ -599,6 +606,7 @@ async function restartSession(detached: boolean) {
     );
     await stopSingleSession(getCurrentSessionName());
     await delay(1000);
+    ensureElectronBuild({ noBuild });
     if (detached) {
         await startSessionDetached();
     } else {
@@ -609,13 +617,14 @@ async function restartSession(detached: boolean) {
 type TCliCommandHandler = (args: string[], parsed: IParsedCliArgs) => Promise<void>;
 
 const CLI_COMMAND_HANDLERS: Record<TCliCommand, TCliCommandHandler> = {
-    async record() {
+    async record(_args, parsed) {
         if (getCurrentSessionName() === 'default') {
             throw new Error('Choose a task-owned session: electron:run -s <name> record');
         }
         if ((await isSessionRunning()) || isProcessAlive(getSessionInfo()?.pid ?? 0) || getSessionStartingInfo()) {
             throw new Error('Session already exists; choose a new task-owned name');
         }
+        ensureElectronBuild({ noBuild: parsed.noBuild });
         process.env.EVB_RECORD_SESSION = '1';
         process.env.EVB_AUTOMATION_NO_FOCUS = '1';
         process.env.EVB_AUTOMATION_HIDE_WINDOW = '1';
@@ -715,15 +724,18 @@ const CLI_COMMAND_HANDLERS: Record<TCliCommand, TCliCommandHandler> = {
             printJson(await recoverSessionRecording(join(root, latest, 'manifest.json')));
         }
     },
-    async start() {
+    async start(_args, parsed) {
+        ensureElectronBuild({ noBuild: parsed.noBuild });
         console.log(`Starting session '${getCurrentSessionName()}'...`);
         await devSupervisor(false);
     },
-    async cleanstart() {
+    async cleanstart(_args, parsed) {
+        ensureElectronBuild({ noBuild: parsed.noBuild });
         console.log(`Starting fresh session '${getCurrentSessionName()}'...`);
         await devSupervisor(true);
     },
-    async startd() {
+    async startd(_args, parsed) {
+        ensureElectronBuild({ noBuild: parsed.noBuild });
         await startSessionDetached();
     },
     async stop(args, parsed) {
@@ -736,11 +748,11 @@ const CLI_COMMAND_HANDLERS: Record<TCliCommand, TCliCommandHandler> = {
     async status() {
         await printStatus();
     },
-    async restart() {
-        await restartSession(false);
+    async restart(_args, parsed) {
+        await restartSession(false, parsed.noBuild);
     },
-    async restartd() {
-        await restartSession(true);
+    async restartd(_args, parsed) {
+        await restartSession(true, parsed.noBuild);
     },
     async list() {
         await printSessionList();

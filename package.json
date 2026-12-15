@@ -79,8 +79,8 @@
     "diag:scan-cleanup-corpus-verify": "node scripts/diagnostics/scan-cleanup-corpus-verify.mjs",
     "diag:scan-cleanup-preview-harness": "node scripts/diagnostics/scan-cleanup-preview-harness.mjs",
     "diag:scan-cleanup-representative-audit": "node scripts/diagnostics/scan-cleanup-representative-audit.mjs",
-    "diag:scan-cleanup-rendered-metrics": "python3 scripts/diagnostics/scan-cleanup-rendered-metrics.py",
-    "diag:verify-generated-pdf": "python3 scripts/diagnostics/verify-generated-pdf.py",
+    "diag:scan-cleanup-rendered-metrics": "node scripts/run-python.mjs scripts/diagnostics/scan-cleanup-rendered-metrics.py",
+    "diag:verify-generated-pdf": "node scripts/run-python.mjs scripts/diagnostics/verify-generated-pdf.py",
     "diag:pdf-tabs:ci": "sh -c 'pnpm electron:run stop --session=pdf-tabs-ci >/dev/null 2>&1 || true; pnpm run build:electron && pnpm electron:run startd --session=pdf-tabs-ci && pnpm diag:pdf-tabs --session pdf-tabs-ci --tabs 4 --cycles 3 --gc --sample-heap --max-inactive-canvases 0 --max-inactive-rendered-pages 0 --max-inactive-djvu-images 0 --max-inactive-canvas-pixels 0; status=$?; pnpm electron:run stop --session=pdf-tabs-ci >/dev/null 2>&1 || true; exit $status'",
     "benchmark:save-pipeline": "node scripts/benchmark-save-pipeline.mjs",
     "dist": "node scripts/check-dev-environment.mjs --strict && pnpm run build:desktop && electron-builder",
@@ -92,7 +92,7 @@
     "release:nightly": "HUSKY=0 node scripts/release/cut-nightly.mjs",
     "release:status": "node scripts/release/release-status.mjs",
     "check:dev-env": "node scripts/check-dev-environment.mjs",
-    "worktree:ready": "pnpm install --frozen-lockfile --prefer-offline && node scripts/ensure-wasm-artifacts.mjs && node scripts/check-dev-environment.mjs --strict",
+    "worktree:ready": "node scripts/worktree-ready.mjs",
     "check:electron:install": "node scripts/check-electron-install.mjs",
     "check:electron-builder:asar-unpack": "node scripts/check-electron-builder-asar-unpack.mjs",
     "check:production-dependency-audit": "pnpm exec tsx scripts/checkProductionDependencyAudit.ts",
@@ -103,8 +103,8 @@
     "check:architecture": "pnpm exec depcruise --cache .devkit/cache/depcruise --cache-strategy content --config .dependency-cruiser.cjs app electron landing packages scripts server",
     "preversion": "pnpm run fetch:runtime-binaries",
     "prepare": "pnpm run fetch:runtime-binaries --if-published && pnpm run generate:build-artifacts && husky",
-    "android:test": "./android/gradlew -p android :app:testDebugUnitTest",
-    "android:build": "node scripts/build-android-web.mjs && ./android/gradlew -p android :app:assembleDebug"
+    "android:test": "node scripts/android/gradle.mjs :app:testDebugUnitTest",
+    "android:build": "node scripts/build-android-web.mjs && node scripts/android/gradle.mjs :app:assembleDebug"
   },
   "lint-staged": {
     "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue}": "oxlint --fix --deny-warnings --report-unused-disable-directives",

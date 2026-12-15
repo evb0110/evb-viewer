@@ -459,7 +459,9 @@ describe('local WASM cache retention and worktree:ready policy', () => {
         });
         const pkg = v.parse(pkgSchema, JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')));
         const worktreeReady = pkg.scripts['worktree:ready'] ?? '';
-        expect(worktreeReady).toContain('node scripts/ensure-wasm-artifacts.mjs');
-        expect(worktreeReady).not.toContain('ensure-wasm-artifacts.mjs --restore-only');
+        expect(worktreeReady).toBe('node scripts/worktree-ready.mjs');
+        const worktreeReadyScript = readFileSync(path.join(process.cwd(), 'scripts/worktree-ready.mjs'), 'utf8');
+        expect(worktreeReadyScript).toContain("'ensure-wasm-artifacts.mjs'");
+        expect(worktreeReadyScript).not.toMatch(/ensure-wasm-artifacts\.mjs['"],\s*['"]--restore-only['"]/u);
     });
 });
