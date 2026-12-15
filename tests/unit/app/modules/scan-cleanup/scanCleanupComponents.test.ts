@@ -2335,6 +2335,7 @@ describe('Scan cleanup components', () => {
         const result = shallowRef(spread(50));
         const current = ref(true);
         const settled = ref(false);
+        const interrupted = ref(false);
         const page = ref(1);
         const harness = mount(
             defineComponent({
@@ -2344,6 +2345,7 @@ describe('Scan cleanup components', () => {
                         resultCurrent: current.value,
                         resultPresentationKey: 'spread',
                         layoutDetectionComplete: settled.value,
+                        layoutDetectionInterrupted: interrupted.value,
                         loading: !current.value,
                         error: '',
                         viewMode: 'cleaned',
@@ -2385,13 +2387,42 @@ describe('Scan cleanup components', () => {
         }
         checkFrame(false, '10%');
 
-        // The final pair swaps together, not as each half decodes.
+        // Stop detection with a different plan. The coalesced, decoded
+        // frame is now stale; only the latest complete pair may be revealed.
+        current.value = false;
+        interrupted.value = true;
+        await nextTick();
+        checkFrame(false, '10%');
+        result.value = spread(25);
+        current.value = true;
+        await nextTick();
+        const [partialLeft, partialRight] = incoming();
+        await decode(partialLeft!);
+        checkFrame(false, '10%');
+        await decode(partialRight!);
+        checkFrame(true, '5%');
+
+        // Stop can also arrive after the current pair has already decoded.
+        interrupted.value = false;
+        result.value = spread(30);
+        await nextTick();
+        for (const image of incoming()) {
+            await decode(image);
+        }
+        checkFrame(false, '5%');
+        interrupted.value = true;
+        await nextTick();
+        checkFrame(true, '6%');
+
+        // The interrupted frame stays provisional. A later detection run
+        // can still settle the pair, never just its first decoded half.
+        interrupted.value = false;
         settled.value = true;
         result.value = spread(40);
         await nextTick();
         const [left, right] = incoming();
         await decode(left!);
-        checkFrame(false, '10%');
+        checkFrame(false, '6%');
         await decode(right!);
         checkFrame(true, '8%');
 

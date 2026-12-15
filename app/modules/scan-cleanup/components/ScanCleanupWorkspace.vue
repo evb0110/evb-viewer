@@ -198,6 +198,7 @@
                     :source="pageSource"
                     :layout-classification="authoritativeLayoutByPage.get(previewPage)"
                     :layout-detection-complete="layoutDetectionComplete"
+                    :layout-detection-interrupted="detectionTerminalStatus === 'canceled' || detectionTerminalStatus === 'failed'"
                     :rotation-degrees="currentPageOverride.rotationDegrees"
                     :view-mode="previewViewMode"
                     :match-page-size="settings.matchPageSize"

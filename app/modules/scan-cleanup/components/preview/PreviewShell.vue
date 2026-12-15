@@ -737,6 +737,7 @@ const {
     source,
     layoutClassification,
     layoutDetectionComplete,
+    layoutDetectionInterrupted,
     rotationDegrees,
     activity,
     activityTimeline,
@@ -769,6 +770,7 @@ const {
     source?: IDocumentPageSource | null;
     layoutClassification?: IScanCleanupPreviewMetadata['layoutClassification'] | undefined;
     layoutDetectionComplete?: boolean;
+    layoutDetectionInterrupted?: boolean;
     rotationDegrees?: TScanCleanupPageRotation;
     activity?: IScanCleanupActivity | null;
     activityTimeline?: IScanCleanupActivityTimeline | null;
@@ -843,6 +845,9 @@ const {
     captureFramePresentation,
     presentationTransitionKey: () => resultPresentationKey,
     frameIsSettled: (presentation) => presentation.resultCurrent && presentation.settled,
+    // A stopped or failed run cannot send a settled plan. Show the latest
+    // valid pair, still marked provisional, so a later run may settle it.
+    revealProvisional: () => layoutDetectionInterrupted === true && resultCurrent === true && result?.pageNumber === pageNumber,
     holdPresented: () => dragTransaction.active.value,
     onPresentedChanged: (hadPreviousFrame) => {
         void nextTick(() => {
