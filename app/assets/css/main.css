@@ -1,6 +1,12 @@
 @import 'tailwindcss';
 @import '@nuxt/ui';
 
+/* Nuxt UI themes for User and ChangelogVersion, which the app does not use,
+   emit `:where(.group):has(:focus-visible) *` rules. Chromium cannot scope a
+   `:has()` ancestor over a universal subject, so every DOM text change restyled
+   the whole document (seconds per search on Android). */
+@source not inline('group-has-focus-visible/user:scale-115 group-has-focus-visible/changelog-version-image:scale-105');
+
 /* normal extended */
 @font-face {
     font-family: 'EVB Noto Sans';

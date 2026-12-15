@@ -336,6 +336,7 @@ function createViewportFixture(
                         isDragging: ref(false),
                         isViewerPanDragModeActive: computed(() => false),
                         isSelectionMarkupToolActive: computed(() => false),
+                        isPlacementToolActive: computed(() => false),
                         isTextSelectionModeActive: computed(() => false),
                         fitMode: computed(() => fitMode.value),
                         zoomMode: computed(() => zoomMode.value),

@@ -60,6 +60,7 @@ interface IUsePdfViewportViewModelOptions {
         isDragging: Ref<boolean>;
         isViewerPanDragModeActive: ComputedRef<boolean>;
         isSelectionMarkupToolActive: ComputedRef<boolean>;
+        isPlacementToolActive: ComputedRef<boolean>;
         isTextSelectionModeActive: ComputedRef<boolean>;
         fitMode: ComputedRef<TFitMode>;
         zoomMode: ComputedRef<TZoomMode>;
@@ -378,6 +379,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         'is-dragging': options.classState.isDragging.value,
         'drag-mode': options.classState.isViewerPanDragModeActive.value,
         'is-selection-markup-tool': options.classState.isSelectionMarkupToolActive.value,
+        'is-placement-tool': options.classState.isPlacementToolActive.value,
         'is-text-selection-mode': options.classState.isTextSelectionModeActive.value,
         'pdfViewer--single-page': !options.continuousScroll.value,
         'pdfViewer--mode-single': options.viewMode.value === 'single',
