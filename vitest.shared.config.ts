@@ -430,7 +430,14 @@ function createUnitTestProject(
                       globalSetup: ['scripts/run-browser-integration.mjs'],
                   }
                 : {}),
-            ...(sourceRunImageCombine ? { globalSetup: ['tests/helpers/stageImageCombineWorkers.ts'] } : {}),
+            ...(sourceRunImageCombine
+                ? {
+                      globalSetup:
+                          name === vitestProjectNames.unitElectron
+                              ? ['tests/setupUnitElectronGlobal.ts', 'tests/helpers/stageImageCombineWorkers.ts']
+                              : ['tests/helpers/stageImageCombineWorkers.ts'],
+                  }
+                : {}),
             setupFiles: [
                 ...(setupFiles ?? unitTestSetupFiles),
                 ...(sourceRunImageCombine ? ['tests/helpers/useStagedImageCombineWorkers.ts'] : []),
