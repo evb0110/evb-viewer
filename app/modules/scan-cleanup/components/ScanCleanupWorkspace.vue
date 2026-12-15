@@ -50,11 +50,12 @@
             :transition="!isCompactViewport"
             @after:enter="focusCompactSizeFindings"
             @after:leave="focusCompactCropPreview"
-            :ui="{ header: 'compact-scan-controls-header', body: 'app-task-page-panel' }"
+            :ui="{ body: 'app-task-page-panel' }"
         >
             <template #close>
                 <UButton
                     data-slot="close"
+                    class="app-task-back"
                     icon="i-ph-arrow-left"
                     :aria-label="t('common.back')"
                     variant="ghost"
@@ -1484,20 +1485,6 @@ whenever(isRunning, () => {
         overflow: visible;
         white-space: normal;
         text-overflow: clip;
-    }
-}
-
-:global(.compact-scan-controls-header) {
-    @include app.compact-browser {
-        display: flex;
-        align-items: center;
-    }
-}
-
-:global(.compact-scan-controls-header [data-slot='close']) {
-    @include app.compact-browser {
-        position: static;
-        order: -1;
     }
 }
 

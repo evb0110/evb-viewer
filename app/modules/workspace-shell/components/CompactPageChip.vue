@@ -41,7 +41,6 @@
         <UModal
             v-model:open="jumpOpen"
             :title="t('mobile.jumpToPage')"
-            :close="{ 'aria-label': t('common.close') }"
         >
             <template #body>
                 <form

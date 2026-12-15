@@ -962,16 +962,26 @@ function openFile() {
 
 .empty-state {
     @include app.compact-browser {
+        /* Equal columns while both labels fit, one full-width row each when they do not. */
         .start-compact-actions {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+            display: flex;
+            flex-wrap: wrap;
             gap: var(--app-space-3xl);
         }
 
         .start-compact-actions :deep(button) {
+            flex: 1 1 0;
+            justify-content: center;
             min-block-size: var(--app-compact-touch-target);
-            min-inline-size: 0;
+            min-inline-size: min(100%, max-content);
             white-space: normal;
+        }
+
+        .start-compact-actions :deep([data-slot='label']) {
+            overflow: visible;
+            text-overflow: clip;
+            white-space: normal;
+            overflow-wrap: break-word;
         }
 
         .open-panel-art,

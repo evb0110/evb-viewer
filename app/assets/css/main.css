@@ -1841,6 +1841,12 @@ textarea,
         min-block-size: var(--app-compact-touch-target);
     }
 
+    /* A task page's Back arrow leads the title, as Android's Up affordance does. */
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='close'].app-task-back {
+        order: -1;
+        margin-inline-start: 0;
+    }
+
     html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] {
         display: flex;
         flex-wrap: wrap;

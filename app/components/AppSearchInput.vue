@@ -82,6 +82,12 @@ defineExpose<IAppSearchInputExpose>({ focus });
     );
 }
 
+/* The buttons render only once there is a query, so an empty field gives the
+   placeholder the whole width instead of clipping it on narrow phones. */
+.app-search-input :deep([data-slot='base']:placeholder-shown) {
+    padding-inline-end: var(--app-search-input-trailing-inset);
+}
+
 .app-search-input :deep(.app-search-input-trailing) {
     padding-inline-end: var(--app-search-input-trailing-inset);
 }

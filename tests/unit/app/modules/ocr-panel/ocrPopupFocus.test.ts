@@ -287,7 +287,8 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
         expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
         focusSpy.mockRestore();
         expect(list.scrollTop).toBe(160);
-        expect(list.nextElementSibling?.getAttribute('role')).toBe('note');
+        // The note scrolls with the list as its last item, so the page keeps a single scroll region.
+        expect(list.lastElementChild?.getAttribute('role')).toBe('note');
     });
 
     it('restores focus to the affected language checkbox after toggling and after clicking Make primary', async () => {

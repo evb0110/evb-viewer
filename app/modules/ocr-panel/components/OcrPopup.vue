@@ -2,7 +2,7 @@
     <UModal
         v-if="props.workingCopyPath"
         :open="isOpen"
-        :title="t('ocr.runTitle')"
+        :title="languagePage && isCompactViewport ? t('ocr.languages') : t('ocr.runTitle')"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :ui="ocrModalUi"
@@ -10,16 +10,16 @@
     >
         <template
             v-if="isCompactViewport && languagePage"
-            #header
+            #close
         >
             <UButton
+                data-slot="close"
+                class="app-task-back"
                 color="neutral"
                 variant="ghost"
                 icon="i-ph-arrow-left"
                 :aria-label="t('common.back')"
-                @click="closeLanguagePage"
             />
-            <DialogTitle data-slot="title">{{ t('ocr.languages') }}</DialogTitle>
         </template>
         <template #description>
             <span class="sr-only">
@@ -282,6 +282,7 @@
                                 icon="i-ph-magnifying-glass"
                                 :placeholder="isCompactViewport ? t('sidebar.search') : t('ocr.languagePicker.searchPlaceholder')"
                                 :aria-label="t('ocr.languagePicker.searchPlaceholder')"
+                                enterkeyhint="search"
                                 class="language-search"
                             />
                         </div>
@@ -580,7 +581,6 @@ import AppSearchInput from '@app/components/AppSearchInput.vue';
 import { useMediaQuery, useWindowSize } from '@vueuse/core';
 import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { I18nT } from 'vue-i18n';
-import { DialogTitle } from 'reka-ui';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { OCR_LANGUAGE_NAME_KEYS } from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
 
@@ -1419,6 +1419,12 @@ function getLanguageModelStateIcon(state: string) {
             flex: 1 1 auto;
         }
 
+        /* Rows with a touch-target min-size must not shrink below their text inside a scrolling column. */
+        .ocr-settings > *,
+        .language-picker-list > * {
+            flex-shrink: 0;
+        }
+
         .language-summary,
         .recognition-toggle {
             display: flex;
@@ -1517,7 +1523,17 @@ function getLanguageModelStateIcon(state: string) {
     display: none;
 }
 
+/* The full-screen task page owns its own inset. Drop the desktop centering. */
+:global(.ocr-dialog-content.is-compact) {
+    width: auto;
+    max-width: none;
+    max-height: none;
+}
+
 :global(.ocr-dialog-content.is-compact.is-configuring) {
     min-height: 0;
+    max-width: none;
+    top: 0;
+    translate: none;
 }
 </style>
