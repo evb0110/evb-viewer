@@ -629,13 +629,37 @@ describe('browser Scan Cleanup workspace', () => {
                 const skipBlank = page.getByRole('checkbox', { name: 'Skip blank pages', exact: true });
                 const skipRow = controls.locator('.scan-cleanup-check').filter({ has: skipBlank });
                 await skipRow.scrollIntoViewIfNeeded();
-                const rowBox = await skipRow.boundingBox();
-                const checkboxBox = await skipBlank.boundingBox();
-                if (!rowBox || !checkboxBox) {
-                    throw new Error('Checkbox row has no bounding box');
-                }
-                expect(rowBox.height).toBeGreaterThanOrEqual(48);
-                expect(Math.abs(rowBox.y + rowBox.height / 2 - checkboxBox.y - checkboxBox.height / 2)).toBeLessThanOrEqual(1);
+                // The panel can still be moving after the scroll and the rotation change, so read the
+                // row and its checkbox in one frame once the row stands still for two frames.
+                const measureSkipRow = async () => {
+                    await expect
+                        .poll(() =>
+                            skipRow.evaluate(
+                                (row) =>
+                                    new Promise<boolean>((resolve) => {
+                                        const before = row.getBoundingClientRect().y;
+                                        requestAnimationFrame(() =>
+                                            requestAnimationFrame(() => resolve(row.getBoundingClientRect().y === before)),
+                                        );
+                                    }),
+                            ),
+                        )
+                        .toBe(true);
+                    return skipRow.evaluate((row) => {
+                        const box = row.getBoundingClientRect();
+                        const checkbox = row.querySelector('[role="checkbox"]')!.getBoundingClientRect();
+                        return { x: box.x, y: box.y, height: box.height, checkboxMiddle: checkbox.y + checkbox.height / 2 };
+                    });
+                };
+                const skipRowBox = await measureSkipRow();
+                expect(skipRowBox.height).toBeGreaterThanOrEqual(48);
+                expect(Math.abs(skipRowBox.y + skipRowBox.height / 2 - skipRowBox.checkboxMiddle)).toBeLessThanOrEqual(1);
+                const checked = await skipBlank.getAttribute('aria-checked');
+                await page.touchscreen.tap(skipRowBox.x + 2, skipRowBox.y + 2);
+                await expect.poll(() => skipBlank.getAttribute('aria-checked')).not.toBe(checked);
+                const toggledRowBox = await measureSkipRow();
+                await page.touchscreen.tap(toggledRowBox.x + 2, toggledRowBox.y + 2);
+                await expect.poll(() => skipBlank.getAttribute('aria-checked')).toBe(checked);
                 const output = controls.getByRole('combobox', { name: 'Output', exact: true });
                 await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await output.tap();
