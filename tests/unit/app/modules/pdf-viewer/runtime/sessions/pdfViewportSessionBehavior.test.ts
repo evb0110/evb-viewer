@@ -3412,11 +3412,14 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
-    it('reuses a supersampled committed canvas on moderate sidebar-like shrink and bounce-back, while rerendering on zoom-in, large zoom-out, or NoZoom annotations', async () => {
+    it.each([false, true])('keeps zoom and NoZoom content sharp (large drawing %s)', async (largeContentSpan) => {
         const geometry = installGeometryObservers();
         const rev1 = requireDocumentRevisionToken('rev-supersample-1');
         const documentRevisionToken = ref<TDocumentRevisionToken | null>(rev1);
         const renderScalesByPage = new Map<number, number[]>();
+        const firstDetail = Promise.withResolvers<void>();
+        const lastDetail = Promise.withResolvers<void>();
+        const cancelDetail = vi.fn(() => firstDetail.reject(new DOMException('Cancelled', 'AbortError')));
         const pageAnnotations = new Map<number, Array<{ id: string; annotationFlags?: number }>>([
             [1, []],
             [2, [{ id: 'nozoom-note', annotationFlags: 1 << 3 }]],
@@ -3424,6 +3427,8 @@ describe('PdfViewportSession layout placement receipt', () => {
         const makePage = (pageNumber: number) =>
             cast<IPdfPage>({
                 pageNumber,
+                largeContentSpan,
+                hasAnnotations: pageNumber !== 1,
                 rotate: 0,
                 getAnnotations: async () => pageAnnotations.get(pageNumber) ?? [],
                 getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => {
@@ -3441,19 +3446,30 @@ describe('PdfViewportSession layout placement receipt', () => {
                     const list = renderScalesByPage.get(pageNumber) ?? [];
                     list.push(Number((viewport.width / 400).toFixed(3)));
                     renderScalesByPage.set(pageNumber, list);
+                    if (largeContentSpan && pageNumber === 1) {
+                        if (list.length === 2) {
+                            return { promise: firstDetail.promise, cancel: cancelDetail };
+                        }
+                        if (list.length === 3) {
+                            return { promise: lastDetail.promise, cancel: lastDetail.resolve };
+                        }
+                    }
                     return { promise: Promise.resolve(), cancel() {} };
                 },
             });
+        const pages = [makePage(1), makePage(2)];
         const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
         const scheduler = createPdfPageRasterScheduler({
             documentFence: { loadToken: 1, documentVersion: 1, documentRevision: rev1 },
-            leasePage: async (pageNumber) => ({ page: makePage(pageNumber), release() {} }),
+            leasePage: async (pageNumber) => ({ page: pages[pageNumber - 1]!, release() {} }),
             surfaceBudget: budget,
         });
+        const downsample = vi.fn();
         const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
             () =>
                 ({
                     isContextLost: () => false,
+                    drawImage: downsample,
                     save: () => {},
                     restore: () => {},
                     scale: () => {},
@@ -3486,7 +3502,10 @@ describe('PdfViewportSession layout placement receipt', () => {
                 pageCanvas.className = 'page_canvas';
                 const canvasHost = document.createElement('div');
                 canvasHost.className = 'page_canvas__render-layer';
-                pageCanvas.append(canvasHost);
+                const detailHost = document.createElement('div');
+                detailHost.className = 'page_canvas__detail-layer';
+                pageCanvas.append(canvasHost, detailHost);
+                pageCanvas.getBoundingClientRect = () => new DOMRect(0, top, 400 * zoom.value, 600 * zoom.value);
                 pageBox.append(pageCanvas);
                 fixture.viewport.markPageMounted(requirePageNumber(pageNumber));
                 return canvasHost;
@@ -3526,35 +3545,87 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(renderScalesByPage.get(1)).toHaveLength(1);
             expect(canvasHost1.querySelector('canvas')).toBe(initialCanvas1);
 
-            // 3) Zoom in above committed scale (1.2 -> 1.4): MUST re-render so DPI never drops below 100%.
+            // 3) Zoom in above the committed scale. Large drawings keep the
+            // backdrop and reach the target density through a detail raster.
+            // A layer promotion during the input idle window must leave that
+            // detail scheduled, even without any further user interaction.
+            fixture.viewport.viewportWritePort.observeUserInteraction(fixture.container);
             zoom.value = 1.4;
             await nextTick();
             await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(2);
             const upscaledCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
-            expect(upscaledCanvas1).not.toBe(initialCanvas1);
+            const detail = () => canvasHost1.parentElement?.querySelector<HTMLCanvasElement>('.page_canvas__detail-layer canvas');
+            if (largeContentSpan) {
+                expect(upscaledCanvas1).toBe(initialCanvas1);
+                // Resume zooming after the first detail has started. Aborting
+                // it would discard the worker's prepared drawing.
+                fixture.viewport.viewportWritePort.observeUserInteraction(fixture.container);
+                zoom.value = 1.5;
+                await nextTick();
+                await expect.poll(() => renderScalesByPage.get(2)?.at(-1)).toBe(1.5);
+                expect(cancelDetail).not.toHaveBeenCalled();
+                expect(canvasHost1.querySelector('canvas')).toBe(initialCanvas1);
+                firstDetail.resolve();
+                await expect.poll(() => renderScalesByPage.get(1)?.at(-1)).toBe(1.5);
+                // The obsolete 1.4x detail must never replace the visible page.
+                expect(detail()).toBeNull();
+                lastDetail.resolve();
+                await expect.poll(() => detail()?.width).toBe(600);
+                expect(detail()?.height).toBe(900);
 
-            // 4) Large zoom out beyond 1.35x supersample ceiling (1.4 -> 0.6, ratio 2.33 > 1.35):
-            //    MUST re-render to release excess VRAM and preserve crisp downsampling.
+                // Returning to a warm drawing should show the sharp region
+                // immediately. While hidden it must yield to the active tab.
+                const sharp = detail()!;
+                fixture.isActive.value = false;
+                await expect.poll(() => scheduler.snapshot().residentPages.every((page) => page.lane === 'prefetch')).toBe(true);
+                expect(sharp.isConnected).toBe(true);
+                const inactive = budget.getSnapshot();
+                expect(inactive.reservedBytes).toBeGreaterThanOrEqual(sharp.width * sharp.height * 4);
+                expect(inactive.reclaimableBytes).toBe(inactive.reservedBytes);
+                fixture.isActive.value = true;
+                await expect.poll(() => scheduler.snapshot().residentPages.some((page) => page.lane === 'viewport-detail')).toBe(true);
+                expect(detail()).toBe(sharp);
+                expect(renderScalesByPage.get(1)).toEqual([1.2, 1.4, 1.5]);
+            } else {
+                expect(upscaledCanvas1).not.toBe(initialCanvas1);
+                expect(detail()).toBeNull();
+            }
+
+            // 4) A large zoom out must release the oversized canvas. An
+            //    unannotated drawing can shrink it without replaying the PDF.
+            const oldWidth = upscaledCanvas1.width;
             zoom.value = 0.6;
             await nextTick();
-            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(3);
-            expect(canvasHost1.querySelector('canvas')).not.toBe(upscaledCanvas1);
+            await expect.poll(() => canvasHost1.querySelector('canvas')).not.toBe(upscaledCanvas1);
+            await expect.poll(detail).toBeNull();
+            const smaller = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(smaller.width).toBeGreaterThan(0);
+            expect(smaller.width).toBeLessThan(oldWidth);
+            if (largeContentSpan) {
+                expect(downsample).toHaveBeenCalledWith(upscaledCanvas1, 0, 0, smaller.width, smaller.height);
+            } else {
+                expect(downsample).not.toHaveBeenCalled();
+            }
+            const paintsBeforeRotation = 3;
+            expect(renderScalesByPage.get(1)).toHaveLength(paintsBeforeRotation);
 
             // 5) 90-degree rotated portrait page: supersampled reuse must project page metrics
             //    for viewRotation instead of comparing rotated canvas dims against unrotated dims.
             viewRotation.value = 90;
             zoom.value = 1.2;
             await nextTick();
-            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(4);
+            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(paintsBeforeRotation + 1);
             const rotatedCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
             expect(rotatedCanvas1).toBeTruthy();
             zoom.value = 1.0;
             await nextTick();
             await expect.poll(() => renderScalesByPage.get(2)?.length ?? 0, { timeout: 2_000 }).toBeGreaterThanOrEqual(5);
             await yieldToBrowser();
-            expect(renderScalesByPage.get(1)).toHaveLength(4);
+            expect(renderScalesByPage.get(1)).toHaveLength(paintsBeforeRotation + 1);
             expect(canvasHost1.querySelector('canvas')).toBe(rotatedCanvas1);
         } finally {
+            firstDetail.resolve();
+            lastDetail.resolve();
             await fixture.dispose();
             await scheduler.dispose();
             fixture.container.remove();

@@ -54,6 +54,7 @@ interface IMockElectronState {
     nextPid: number;
     sessionFromPathCalls: number;
     sessionProxyConfigs: Array<{ mode?: string }>;
+    storageClear?: Promise<void>;
     browserWindowCalls: number;
     destroyedWindows: number;
     loadUrlImpl: ((url: string) => Promise<void>) | null;
@@ -147,7 +148,9 @@ vi.mock('electron', async () => {
         protocol = {
             handle: () => {},
         };
-        async clearStorageData() {}
+        clearStorageData() {
+            return mockState.storageClear ?? Promise.resolve();
+        }
         async closeAllConnections() {}
     }
 
@@ -330,6 +333,7 @@ function createTestBroker() {
 function resetMockState() {
     mockState.appReady = false;
     mockState.sessionFromPathCalls = 0;
+    delete mockState.storageClear;
     mockState.browserWindowCalls = 0;
     mockState.destroyedWindows = 0;
     mockState.loadUrlImpl = null;
@@ -697,10 +701,18 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         await expect(liveJob.cleanupStagedOutputs()).rejects.toMatchObject({ code: 'INVALID_STATE' });
         expect(existsSync(liveJob.stagedDir)).toBe(true);
 
-        // After proven close with keepStagedOutputs: true, terminationProven === true -> cleanupStagedOutputs deletes jobDir.
+        // Chromium's storage wipe can stall indefinitely after the renderer exits.
+        // OCR still needs the verified page, and the disposable profile must go.
+        mockState.storageClear = new Promise<void>(() => {});
+        const sessionDir = join(liveJob.stagedDir, '..', 'session');
+        const output = join(liveJob.stagedDir, 'page.ppm');
+        await writeFile(output, 'P6\n1 1\n255\nabc');
+        await writeFile(join(sessionDir, 'Preferences'), '{}');
         const closed = await liveJob.close({ keepStagedOutputs: true });
         expect(closed.terminationProven).toBe(true);
-        expect(existsSync(liveJob.stagedDir)).toBe(true);
+        expect(broker.getSnapshot().active).toBe(0);
+        expect(existsSync(sessionDir)).toBe(false);
+        expect(await readFile(output, 'utf8')).toBe('P6\n1 1\n255\nabc');
         await liveJob.cleanupStagedOutputs();
         expect(existsSync(liveJob.stagedDir)).toBe(false);
 

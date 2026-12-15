@@ -21,6 +21,7 @@ import {
     tryRunBrowserPageOpsWithWasm,
     isBrowserPageOpsWasmFailure,
     releaseTileRender,
+    isTileRenderSource,
 } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     beginPdfPageOpsRequestTelemetry,
@@ -249,19 +250,11 @@ function handleScanCleanupPageOpsFileRequest(
     });
 }
 
-let activeTileRenderViewerSourceId: number | undefined;
-
 async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdentity?: TObserveWasmIdentity) {
     const isSameDocumentViewerRead =
-        (request.type === 'readViewerData' || request.type === 'readPageDisplayList') &&
-        request.viewerSourceId !== undefined &&
-        request.viewerSourceId === activeTileRenderViewerSourceId;
+        (request.type === 'readViewerData' || request.type === 'readPageDisplayList') && isTileRenderSource(request.viewerSourceId);
     if (request.type !== 'decodePageImage' && !isSameDocumentViewerRead) {
-        activeTileRenderViewerSourceId = undefined;
         releaseTileRender();
-    }
-    if (request.type === 'decodePageImage') {
-        activeTileRenderViewerSourceId = request.viewerSourceId;
     }
     switch (request.type) {
         case 'printAppearances':
@@ -365,7 +358,6 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         return;
     }
     if (v.is(TILE_RENDER_RELEASE_SCHEMA, event.data)) {
-        activeTileRenderViewerSourceId = undefined;
         releaseTileRender(event.data.id);
         return;
     }

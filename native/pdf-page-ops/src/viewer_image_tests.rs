@@ -1961,3 +1961,11 @@ fn fast_skips_invisible_ocr_text_while_preserving_graphics_state_and_visible_tex
         "visible glyph after invisible prefix in same BT must advance X (got {tx})"
     );
 }
+
+#[test]
+fn declines_an_oversized_display_list_so_the_tile_renderer_can_take_over() {
+    let mut content = b"0 0 1 rg 0 0 100 100 re f\n".to_vec();
+    content.resize(crate::viewer_resources::MAX_CONTENT_BYTES + 1, b' ');
+    let pdf = make_single_page_pdf(&content, dictionary! {}, None, None);
+    assert_eq!(read_list(&pdf, 1).unwrap(), b"null");
+}

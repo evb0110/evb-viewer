@@ -125,7 +125,7 @@ describe('pdfPageTile reusable session', () => {
         }
     });
 
-    it('reuses one open evb-pdf-tile instance across translated, scaled, opaque/transparent, and >4MP overlap renders with exact pixels', () => {
+    it('reuses one open evb-pdf-tile instance across translated, scaled, opaque/transparent, and single and multi-tile renders with exact pixels', () => {
         const slice = buildSinglePageColoredPdf();
         const session = openPdfPageTileSession(TILE_MODULE, slice);
         try {
@@ -137,8 +137,9 @@ describe('pdfPageTile reusable session', () => {
                 makeTileRequest({ width: 50, height: 50, matrix: [1, 0, 0, -1, -50, 100], opaque: true }),
                 makeTileRequest({ width: 50, height: 50, matrix: [1, 0, 0, -1, -50, 50], opaque: false }),
                 makeTileRequest({ width: 128, height: 96, matrix: [4, 0, 0, -4, -120, 360], opaque: true }),
-                // Exceeds MAX_SUBTILE_PIXELS (8,500,000 px) to verify bounded overlap subtile division on an open session.
-                makeTileRequest({ width: 3000, height: 3000, matrix: [30, 0, 0, -30, 0, 3000], opaque: true }),
+                // A Retina viewport fits one tile, the larger sheet crosses a seam.
+                makeTileRequest({ width: 2048, height: 2048, matrix: [20.48, 0, 0, -20.48, 0, 2048], opaque: true }),
+                makeTileRequest({ width: 3072, height: 3072, matrix: [30.72, 0, 0, -30.72, 0, 3072], opaque: true }),
             ];
 
             for (const req of requests) {
@@ -156,7 +157,7 @@ describe('pdfPageTile reusable session', () => {
         expect(() => session.render(makeTileRequest())).toThrow('PDF tile session is closed');
     });
 
-    it('uses balanced pixel-budget subtiles for >8.5MP renders with exact seam pixels and fewer OP_RENDER invocations', () => {
+    it('fits a 4K viewport into one pass and uses bounded overlapping tiles with exact seam pixels for larger renders', () => {
         const memory = new WebAssembly.Memory({ initial: 520 });
         const renderSizes: Array<[number, number]> = [];
         let lastOutputLength = 0;
@@ -194,7 +195,10 @@ describe('pdfPageTile reusable session', () => {
                 for (const [width, height, expectedSubtiles] of [
                     [2048, 2048, 1],
                     [3000, 3000, 2],
+                    [3840, 2160, 1],
+                    [4144, 2000, 1],
                     [4096, 4096, 2],
+                    [4096, 1024, 1],
                     [8192, 1024, 1],
                     [32_768, 512, 2],
                 ] as const) {
@@ -214,13 +218,15 @@ describe('pdfPageTile reusable session', () => {
         const slice = buildSinglePageColoredPdf();
         const session = openPdfPageTileSession(TILE_MODULE, slice);
         try {
-            const full = session.render(makeTileRequest({ width: 3000, height: 3000, matrix: [30, 0, 0, -30, 0, 3000], opaque: true }));
-            const seamY = 1500 - 16;
+            const full = session.render(
+                makeTileRequest({ width: 3072, height: 3072, matrix: [30.72, 0, 0, -30.72, 0, 3072], opaque: true }),
+            );
+            const seamY = 1536 - 16;
             const seamRef = session.render(
-                makeTileRequest({ width: 64, height: 32, matrix: [30, 0, 0, -30, -512, 3000 - seamY], opaque: true }),
+                makeTileRequest({ width: 64, height: 32, matrix: [30.72, 0, 0, -30.72, -512, 3072 - seamY], opaque: true }),
             );
             for (let row = 0; row < 32; row += 1) {
-                const fullStart = ((seamY + row) * 3000 + 512) * 4;
+                const fullStart = ((seamY + row) * 3072 + 512) * 4;
                 expect(
                     Buffer.compare(full.subarray(fullStart, fullStart + 64 * 4), seamRef.subarray(row * 64 * 4, (row + 1) * 64 * 4)),
                 ).toBe(0);
@@ -326,13 +332,13 @@ describe('pdfPageTile reusable session', () => {
             return { exports: fakeExports } as unknown as WebAssembly.Instance;
         } as unknown as typeof WebAssembly.Instance);
         try {
-            const tileRunner = createPdfPageTileRunner(TILE_MODULE, { maxRetainedBytes: 64 * 1024 * 1024 });
+            const tileRunner = createPdfPageTileRunner(TILE_MODULE, { highWaterBytes: 64 * 1024 * 1024 });
             try {
-                const first = tileRunner.open(new Uint8Array([1, 2, 3, 4]));
+                const first = tileRunner.openSlice(new Uint8Array([1, 2, 3, 4]));
                 first.render(makeTileRequest({ width: 16, height: 16 }));
                 first.close();
 
-                const second = tileRunner.open(new Uint8Array([5, 6, 7, 8]));
+                const second = tileRunner.openSlice(new Uint8Array([5, 6, 7, 8]));
                 second.render(makeTileRequest({ width: 16, height: 16 }));
                 expect(instantiateCount).toBe(1);
                 expect(opsSeen).toEqual([1, 2, 3, 1, 2]);

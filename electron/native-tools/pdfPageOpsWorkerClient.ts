@@ -851,6 +851,10 @@ interface IPageOpsTask extends IDesktopWasmTask<unknown> {
     appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
 }
 
+// A hint for idle lanes only. The runner still checks the file witness and
+// every slice option before reusing a prepared page.
+const lastTileByLane = new WeakMap<IDesktopWasmLane, { inputPath: string; pageNumber: number }>();
+
 function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDesktopWasmExchange<unknown> {
     if (task.sessionKey !== undefined) {
         lane.sessions.add(task.sessionKey);
@@ -971,7 +975,12 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         }
                         if (task.request.kind === 'decodePageImage') {
                             dispatch.assertCurrent();
-                            return decodeInMemoryPageImageResult(rawReplyData, task.request.request);
+                            const { inputPath, request } = task.request;
+                            const pixels = decodeInMemoryPageImageResult(rawReplyData, request);
+                            if ('matrix' in request) {
+                                lastTileByLane.set(lane, { inputPath, pageNumber: request.pageNumber });
+                            }
+                            return pixels;
                         }
                         if (task.request.kind === 'readPageDisplayList') {
                             dispatch.assertCurrent();
@@ -1037,7 +1046,25 @@ const pageOpsWorkerPool = createDesktopWasmWorkerPool<IPageOpsTask, unknown>({
         if (key !== undefined) {
             return lanes.find((lane) => lane.sessions.has(key));
         }
-        return task.affinityKey === undefined ? undefined : lanes.find((lane) => lane.affinityKeys.has(task.affinityKey!));
+        const { affinityKey } = task;
+        const warmDocument = affinityKey === undefined ? undefined : lanes.find((lane) => lane.affinityKeys.has(affinityKey));
+        // A small metadata job can retire a drawing worker if its heap
+        // exceeds the enclosing job's budget. Use an idle spare instead.
+        const spare = warmDocument && !lastTileByLane.has(warmDocument) ? warmDocument : lanes.find((lane) => !lastTileByLane.has(lane));
+        if (task.request.kind !== 'decodePageImage' || !('matrix' in task.request.request)) {
+            return warmDocument ?? spare;
+        }
+        const { inputPath, request } = task.request;
+        // A document read may have visited the worker holding another
+        // drawing. Keep both preparations when a spare is available.
+        return (
+            lanes.find((lane) => {
+                const last = lastTileByLane.get(lane);
+                return last?.inputPath === inputPath && last.pageNumber === request.pageNumber;
+            }) ??
+            spare ??
+            warmDocument
+        );
     },
     isLaneBound: (task) => task.sessionKey !== undefined || task.closeSessionKey !== undefined,
     sessionKey: (task) => task.sessionKey,

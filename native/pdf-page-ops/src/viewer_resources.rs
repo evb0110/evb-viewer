@@ -38,9 +38,19 @@ pub(crate) fn viewer_program<S: ByteSource>(
         return decline();
     };
     let stream =
-        page_content_read_with_limit(doc, page_id, MAX_CONTENT_BYTES, |id, stream, limit| {
+        match page_content_read_with_limit(doc, page_id, MAX_CONTENT_BYTES, |id, stream, limit| {
             pdf.with_bytes(id, stream, limit)
-        })?;
+        }) {
+            Ok(stream) => stream,
+            // This budget belongs to the display list. The tile renderer can
+            // still handle the page and callers cache an explicit decline.
+            Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                ..
+            })) => {
+                return decline();
+            }
+            Err(error) => return Err(error.into()),
+        };
     let (Ok(content), inline) = parse_complete_content_with_inline_images(&stream)? else {
         return decline();
     };
