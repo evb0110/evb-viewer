@@ -36,9 +36,19 @@ working copies of password-protected files or older unsaved drafts whose
 protection is unknown. To open a PDF from another app, choose **Share → EVB
 Viewer** in that app.
 
+## Finding tools on a phone
+
+With a document open, tap **More tools** (⋯) and use **Search tools** to
+find actions inside File, Edit, Pages and View. Back returns to the section
+you chose. OCR, Scan cleanup and PDF optimization run in the foreground.
+Keep EVB Viewer open while they run. Hiding a progress window inside EVB
+is different from leaving the app or locking the screen.
+
 ## Updating a direct-download installation
 
-In a signed release, open **Settings → Updates → Check for Updates** for the
+On a phone, open **Menu → Updates** to jump to the existing Updates section
+of Settings. Opening it does not start a check, change channels or install anything.
+In a signed release, tap **Check for Updates** for the
 full app, even if the web workspace is already up to date. Choose **Download**,
 save your work, then **Install update**. If Android opens “Install unknown apps”,
 allow this source for EVB Viewer, return and tap **Install update** again.

@@ -15,10 +15,10 @@
                 :ui="{ leadingIcon: 'compact-topbar-icon' }"
                 class="toolbar-icon-button"
                 :aria-label="t('toolbar.moreTools')"
-                aria-haspopup="menu"
+                aria-haspopup="dialog"
                 :aria-expanded="hasOverflowMenuCommands ? isOpen : false"
                 :disabled="!hasOverflowMenuCommands"
-                @click="isOpen = true"
+                @click="openCompactMenu"
             />
             <UDropdownMenu
                 v-else
@@ -85,6 +85,7 @@
             v-model:open="isOpen"
             :title="compactSection ? compactSectionLabels[compactSection] : t('toolbar.moreTools')"
             :items="overflowMenuItems"
+            :search-groups="compactSection === null ? compactItems?.searchGroups : undefined"
             :document-title="compactSection ? undefined : documentInfo?.documentTitle"
             :document-details="compactDocumentDetails"
             :can-go-back="compactSection !== null"
@@ -95,7 +96,7 @@
 
 <script setup lang="ts">
 import CompactTaskMenu from '@app/components/toolbar/CompactTaskMenu.vue';
-import { useBrowserMenuItems } from '@app/composables/useBrowserMenuItems';
+import { useBrowserMenuItems, type IBrowserMenuCommandItem } from '@app/composables/useBrowserMenuItems';
 import { COMPACT_MENU_PARTITION } from '@app/utils/compactMenuPartition';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import type { TPdfViewMode } from '@contracts/shared';
@@ -155,13 +156,15 @@ type TToolbarOverflowMenuItem =
     | IToolbarOverflowMenuCommandItem;
 
 interface IToolbarOverflowMenuCommandItem {
+    type?: 'checkbox';
     label: string;
     icon?: string;
     slot?: string;
     disabled?: boolean;
     checked?: boolean;
     class?: string;
-    isSubmenuTrigger?: boolean;
+    submenuId?: string;
+    radioGroup?: string;
     leading?: boolean;
     onSelect: (event?: Event) => void;
 }
@@ -203,6 +206,7 @@ interface IProps {
     triggerIcon: string;
     showDocumentSection?: boolean;
     documentInfo?: IWorkspaceToolbarSnapshot;
+    compactAppCommands?: IBrowserMenuCommandItem[];
     canCombineFiles?: boolean;
     canPrint?: boolean;
     canSave?: boolean;
@@ -224,6 +228,7 @@ interface IProps {
 
 const {
     documentInfo,
+    compactAppCommands = [],
     canCombineFiles,
     canConvertToPdf,
     canPrint = true,
@@ -465,11 +470,14 @@ useBackDismissal(
     },
 );
 
-function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
-    const info = documentInfo;
-    if (!info) {
-        return [];
+function openCompactMenu(event: MouseEvent) {
+    if (event.currentTarget instanceof HTMLElement) {
+        event.currentTarget.focus({ preventScroll: true });
     }
+    isOpen.value = true;
+}
+
+function buildCompactDocumentMenu(info: IWorkspaceToolbarSnapshot) {
     const mutationDisabled = !hasMutableDocument.value || isAnySaving || isHistoryBusy;
     const pageCount = info.selectedPageCount ?? 0;
     const selected = menuState.value?.canMutatePages === true && pageCount > 0;
@@ -564,40 +572,48 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
             }),
         ],
     };
-    if (compactSection.value !== null) {
-        return [groups[compactSection.value]];
-    }
-    // A phone shows what a reader reaches for first and keeps the rest one
-    // level down, as Android's settings lists do, instead of a 50-row menu.
-    return [
+    // Keep direct actions in reach. Filtering uses the very same commands and
+    // availability, including those one level down under File, Edit, Pages or View.
+    const tools = createMenuSection(t('mobile.tools'), [
+        ...buildSidebarItems(),
+        ...groups.tools.filter((item) => item.leading),
+        ...groups.tools.filter((item) => !item.leading),
+    ]);
+    const sections = COMPACT_MENU_PARTITION.documentSections.filter((kind) => groups[kind].length > 0);
+    const root: TToolbarOverflowMenuItem[][] = [
         [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }, ...primary],
-        createMenuSection(t('mobile.tools'), [
-            ...buildSidebarItems(),
-            ...groups.tools.filter((item) => item.leading),
-            ...groups.tools.filter((item) => !item.leading),
-        ]),
-        COMPACT_MENU_PARTITION.documentSections
-            .filter((kind) => groups[kind].length > 0)
-            .map((kind) =>
-                buildMenuItem(
-                    compactSectionLabels.value[kind],
-                    (event) => {
-                        event?.preventDefault();
-                        compactSection.value = kind;
-                    },
-                    COMPACT_SECTION_ICONS[kind],
-                    { submenu: true },
-                ),
+        tools,
+        sections.map((kind) =>
+            buildMenuItem(
+                compactSectionLabels.value[kind],
+                (event) => {
+                    event?.preventDefault();
+                    compactSection.value = kind;
+                },
+                COMPACT_SECTION_ICONS[kind],
+                { submenu: kind },
             ),
+        ),
     ];
+    const searchGroups = [
+        primary,
+        tools,
+        ...sections.map((kind) => createMenuSection(compactSectionLabels.value[kind], groups[kind])),
+        createMenuSection(t('mobile.app'), compactAppCommands),
+    ];
+    return { root, groups, searchGroups };
 }
+
+const compactItems = computed(() => (isCompactViewport.value && documentInfo ? buildCompactDocumentMenu(documentInfo) : null));
 
 // The dropdown keys its groups and entries by position, so each section is a
 // group of its own: one section's entries coming or going with the toolbar's
 // width or the document never moves another section's.
 const overflowMenuItems = computed(() =>
-    compactDocumentMenu.value
-        ? buildCompactDocumentMenu()
+    compactItems.value
+        ? compactSection.value === null
+            ? compactItems.value.root
+            : [compactItems.value.groups[compactSection.value]]
         : [
               createMenuSection(t('menu.file'), buildDocumentItems()),
               createMenuSection(t('menu.edit'), buildEditItems()),
@@ -757,6 +773,7 @@ function buildToolItems() {
         items.push(
             createReaderCommandItem('toggle-text-review', 'toggle-text-review', t('textReview.title'), {
                 disabled: !hasInteractiveDocument.value || !canReviewText,
+                toggle: true,
                 checked: showTextReview,
             }),
         );
@@ -816,6 +833,7 @@ function buildViewItems() {
     if (shouldShowMenuCommand('fit-width', 2)) {
         items.push(
             createReaderCommandItem('fit-width', 'fit-width', t('zoom.fitWidth'), {
+                radioGroup: 'fit',
                 checked: isFitWidthActive,
                 disabled: !hasInteractiveDocument.value,
             }),
@@ -825,6 +843,7 @@ function buildViewItems() {
     if (shouldShowMenuCommand('fit-height', 2)) {
         items.push(
             createReaderCommandItem('fit-height', 'fit-height', t('zoom.fitHeight'), {
+                radioGroup: 'fit',
                 checked: isFitHeightActive,
                 disabled: !hasInteractiveDocument.value,
             }),
@@ -834,6 +853,7 @@ function buildViewItems() {
     if (compactDocumentMenu.value) {
         items.push(
             createCommandItem('toggle-equalize-page-widths', t('zoom.equalizePageWidths'), 'i-ph-arrows-out-line-horizontal', {
+                toggle: true,
                 checked: equalizePageWidths,
                 disabled: !hasInteractiveDocument.value || !documentInfo?.viewerCapabilities.equalizePageWidths,
             }),
@@ -843,6 +863,7 @@ function buildViewItems() {
     if (shouldShowMenuCommand('continuous-scroll', 2)) {
         items.push(
             createReaderCommandItem('continuous-scroll', 'toggle-continuous-scroll', t('zoom.continuousScroll'), {
+                toggle: true,
                 checked: continuousScroll,
                 disabled: !hasInteractiveDocument.value || !canToggleContinuousScroll,
             }),
@@ -852,6 +873,7 @@ function buildViewItems() {
     if (shouldShowMenuCommand('drag-mode', 4)) {
         items.push(
             createReaderCommandItem('drag-mode', 'enable-drag', t('zoom.handTool'), {
+                radioGroup: 'pointer',
                 checked: dragMode && !isPlacingPageNote,
                 disabled: !hasInteractiveDocument.value,
             }),
@@ -861,6 +883,7 @@ function buildViewItems() {
     if (shouldShowMenuCommand('text-select', 4)) {
         items.push(
             createReaderCommandItem('text-select', 'disable-drag', t('zoom.textSelect'), {
+                radioGroup: 'pointer',
                 checked: !dragMode && !isPlacingPageNote,
                 disabled: !hasInteractiveDocument.value,
             }),
@@ -891,6 +914,7 @@ function buildSidebarItems() {
             'toggle-sidebar',
             isCompactViewport.value ? t('mobile.pagesAndBookmarks') : t('toolbar.toggleSidebar'),
             {
+                toggle: true,
                 checked: showSidebar,
                 disabled: !hasInteractiveDocument.value || canToggleSidebar === false,
             },
@@ -931,10 +955,12 @@ function createMenuSection(label: string, sectionItems: IToolbarOverflowMenuComm
 }
 
 interface IOverflowMenuItemOptions {
+    toggle?: boolean;
     checked?: boolean;
     disabled?: boolean;
     slot?: string | undefined;
-    submenu?: boolean;
+    submenu?: TCompactSection;
+    radioGroup?: 'layout' | 'fit' | 'pointer';
     /** Listed first among a phone's tools. */
     leading?: boolean;
 }
@@ -950,7 +976,9 @@ function buildMenuItem(
         onSelect,
         ...(icon !== undefined ? { icon } : {}),
         ...(options.checked !== undefined ? { checked: options.checked } : {}),
-        ...(options.submenu ? { isSubmenuTrigger: true } : {}),
+        ...(options.toggle && isCompactViewport.value ? { type: 'checkbox' as const } : {}),
+        ...(options.submenu ? { submenuId: options.submenu } : {}),
+        ...(options.radioGroup && isCompactViewport.value ? { radioGroup: options.radioGroup } : {}),
         ...(options.leading ? { leading: true } : {}),
         ...(options.disabled !== undefined ? { disabled: options.disabled } : {}),
         ...(options.slot !== undefined ? { slot: options.slot } : {}),
@@ -978,6 +1006,7 @@ function createReaderCommandItem(
 
 function createViewModeItem(mode: TPdfViewMode, label: string, icon?: string, slot?: string) {
     return buildMenuItem(label, () => handleViewModeCommand(mode), icon, {
+        radioGroup: 'layout',
         checked: viewMode === mode,
         disabled: !hasInteractiveDocument.value || !canUseViewModes,
         slot,

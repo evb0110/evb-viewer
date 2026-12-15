@@ -7,28 +7,31 @@ declare const __EVB_ANDROID_SHELL__: boolean;
 
 let browserPlatformApi: IPlatformApi | null = null;
 
+export function isInstalledAndroidApp() {
+    return typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__;
+}
+
 export async function loadBrowserPlatformApi() {
-    browserPlatformApi ??=
-        typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__
-            ? (await import('@app/platform/androidPlatformApi')).initializeAndroidPlatform()
-            : (await import('@app/platform/browserPlatformApi')).browserPlatformApi;
+    browserPlatformApi ??= isInstalledAndroidApp()
+        ? (await import('@app/platform/androidPlatformApi')).initializeAndroidPlatform()
+        : (await import('@app/platform/browserPlatformApi')).browserPlatformApi;
     return browserPlatformApi;
 }
 
 // Full app updates on this platform go through the system installer.
 // Older builds can also deliver a signed web bundle through the same API.
 export function usesSystemUpdateInstaller() {
-    return typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__;
+    return isInstalledAndroidApp();
 }
 
 // The installed Android shell shares the browser backend, but isn't a
 // distribution page for the desktop app. Hosted browsers keep the offer.
 export function canOfferDesktopInstall() {
-    return typeof __EVB_ANDROID_SHELL__ === 'undefined' || !__EVB_ANDROID_SHELL__;
+    return !isInstalledAndroidApp();
 }
 
 export async function notifyBrowserWorkspaceMounted() {
-    if (typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__) {
+    if (isInstalledAndroidApp()) {
         await (await import('@app/platform/androidPlatformApi')).markBundleHealthy();
     }
 }

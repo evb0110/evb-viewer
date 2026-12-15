@@ -56,6 +56,7 @@ export default {
         shareCurrentFailed: 'Could not share this PDF.',
     },
     androidShell: {
+        foregroundJobHint: 'Keep EVB Viewer open. Switching apps or locking the screen can interrupt this job.',
         engineChannel: 'Document processing',
         engineNotification: 'Processing document…',
         installRationale: 'Allow EVB Viewer to install updates from this source.',
@@ -1773,6 +1774,8 @@ export default {
         minimizeNote: 'Minimize note',
     },
     mobile: {
+        searchTools: 'Search tools',
+        toolResults: 'Results: {count}',
         pagesAndBookmarks: 'Pages and bookmarks',
         cleanupControls: 'Controls',
         workspace: 'Workspace',

@@ -8,7 +8,19 @@ import { LOCALE_MESSAGES } from '@i18n-app';
 import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
 import PdfOptimizeDialog from '@app/modules/pdf-viewer/components/PdfOptimizeDialog.vue';
 import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
-import type { IPdfOptimizeCandidateResult, IPdfOptimizeInspection, IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
+import type {
+    IPdfOptimizeCandidateResult,
+    IPdfOptimizeInspection,
+    IPdfOptimizeOptions,
+    IPdfOptimizeProgress,
+} from '@contracts/electronApiDocuments';
+import { requireRequestId } from '@contracts/shared';
+
+const isAndroidAppMock = vi.hoisted(() => vi.fn(() => false));
+vi.mock('@app/utils/platform', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@app/utils/platform')>()),
+    isInstalledAndroidApp: isAndroidAppMock,
+}));
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -245,6 +257,7 @@ type TDialogProps = Partial<{
         ineligibleReason: 'signed' | 'encrypted' | 'pdfa' | 'xfa' | null;
     };
     isRunning: boolean;
+    progress: IPdfOptimizeProgress;
     isCancelling: boolean;
     isSaving: boolean;
     notice: {
@@ -288,7 +301,7 @@ function mountDialog(initial: TDialogProps = {}) {
                     isRunning: props.value.isRunning ?? false,
                     isCancelling: props.value.isCancelling ?? false,
                     isSaving: props.value.isSaving ?? false,
-                    progress: null,
+                    progress: props.value.progress ?? null,
                     notice: props.value.notice ?? null,
                     candidate: props.value.candidate ?? null,
                     readySizes: props.value.readySizes ?? null,
@@ -353,9 +366,57 @@ afterEach(() => {
     for (const unmount of [...activeUnmounts]) {
         unmount();
     }
+    isAndroidAppMock.mockReturnValue(false);
 });
 
 describe('PdfOptimizeDialog', () => {
+    it('announces coarse progress, canceling and a reviewable candidate without implying a save', async () => {
+        isAndroidAppMock.mockReturnValue(true);
+        const { host, props } = await openDialog();
+        const status = host.querySelector('[role="status"][aria-live="polite"]')!;
+        const hint = LOCALE_MESSAGES.en.androidShell.foregroundJobHint;
+        expect(status.textContent).toBe('');
+        expect(host.textContent).not.toContain(hint);
+
+        const progress: IPdfOptimizeProgress = {
+            requestId: requireRequestId('optimize-announcement'),
+            preset: 'balancedScanned',
+            phase: 'rendering',
+            processed: 2,
+            total: 24,
+            percent: 24,
+        };
+        props.value = { isRunning: true, progress };
+        await nextTick();
+        expect(status.textContent).toBe('Processing pages... 20%');
+        expect(host.textContent).toContain(hint);
+        expect(status.textContent).not.toContain(hint);
+
+        props.value.progress = { ...progress, phase: 'assembling', percent: 28 };
+        await nextTick();
+        expect(status.textContent).toBe('Processing pages... 20%');
+
+        props.value.isCancelling = true;
+        await nextTick();
+        expect(status.textContent).toBe(LOCALE_MESSAGES.en.optimizePdf.cancelling);
+
+        props.value = { isRunning: true, progress: { ...progress, phase: 'complete', percent: 100 } };
+        await nextTick();
+        expect(status.textContent).toBe('Validating PDF... 90%');
+        expect(byTestId(host, 'optimize-pdf-save-copy')).toBeNull();
+
+        props.value = { candidate: READY_CANDIDATE };
+        await nextTick();
+        expect(status.textContent).toBe('Optimized copy ready');
+        expect(byTestId(host, 'optimize-pdf-save-copy')).not.toBeNull();
+        expect(host.textContent).not.toContain(hint);
+    });
+
+    it('does not show the Android foreground hint in browsers', async () => {
+        const { host } = await openDialog({ isRunning: true });
+        expect(host.textContent).not.toContain(LOCALE_MESSAGES.en.androidShell.foregroundJobHint);
+    });
+
     it('keeps a user-chosen preset when inspection finishes later', async () => {
         const { host, props, events } = await openDialog({
             inspection: { status: 'loading', data: null, ineligibleReason: null },
