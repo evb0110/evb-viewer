@@ -560,4 +560,78 @@ describe('tag release cutter', () => {
             version: '1.2.4',
         });
     });
+
+    it('dispatches release.yml from protected main instead of pushing a direct tag', async () => {
+        const candidateSha = 'f'.repeat(40);
+        const calls: Array<{ command: string; args: string[] }> = [];
+        const stdoutChunks: string[] = [];
+        const originalWrite = process.stdout.write.bind(process.stdout);
+        process.stdout.write = ((chunk: string | Uint8Array) => {
+            stdoutChunks.push(String(chunk));
+            return true;
+        }) as typeof process.stdout.write;
+        try {
+            await main(['patch'], {
+                runCommand: (command, args) => {
+                    calls.push({ command, args });
+                    if (command === 'gh' && args[0] === 'repo') {
+                        return 'evb0110/evb-viewer';
+                    }
+                    return '';
+                },
+                planReleaseFn: () => ({
+                    candidateCiRunId: 108,
+                    candidateCiRunUrl: 'https://github.com/evb0110/evb-viewer/actions/runs/108',
+                    candidateSha,
+                    currentVersion: '0.1.596',
+                    nextVersion: '0.1.597',
+                    tag: 'v0.1.597',
+                }),
+                assertNoReleaseInFlightFn: () => {},
+            });
+        } finally {
+            process.stdout.write = originalWrite;
+        }
+
+        expect(calls).toEqual([
+            {
+                command: 'gh',
+                args: ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'],
+            },
+            {
+                command: 'gh',
+                args: [
+                    'workflow',
+                    'run',
+                    'release.yml',
+                    '--repo',
+                    'evb0110/evb-viewer',
+                    '--ref',
+                    'main',
+                    '-f',
+                    `candidate_sha=${candidateSha}`,
+                    '-f',
+                    'version=0.1.597',
+                ],
+            },
+        ]);
+        expect(stdoutChunks.join('')).toContain(
+            `Dispatched release.yml on main for ${candidateSha} as v0.1.597. Release workflow: https://github.com/evb0110/evb-viewer/actions/workflows/release.yml`,
+        );
+
+        await expect(
+            main(['patch'], {
+                runCommand: () => '',
+                planReleaseFn: () => ({
+                    candidateCiRunId: 108,
+                    candidateCiRunUrl: '',
+                    candidateSha,
+                    currentVersion: '0.1.596',
+                    nextVersion: '0.1.597',
+                    tag: 'v0.1.597',
+                }),
+                assertNoReleaseInFlightFn: () => {},
+            }),
+        ).rejects.toThrow('Could not determine GitHub repository nameWithOwner');
+    });
 });

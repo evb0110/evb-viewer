@@ -457,10 +457,30 @@ export async function main(
         );
         return;
     }
-    runCommand('git', ['push', 'origin', `${plan.candidateSha}:refs/tags/${plan.tag}`]);
     const repo = runCommand('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']);
+    if (!repo) {
+        throw new Error('Could not determine GitHub repository nameWithOwner via `gh repo view`.');
+    }
+    // Dispatch from protected main with candidate_sha + version (matching
+    // .github/workflows/cut-release.yml) so Android release signing stays
+    // eligible and finalize creates the tag only after all packages succeed.
+    runCommand('gh', [
+        'workflow',
+        'run',
+        'release.yml',
+        '--repo',
+        repo,
+        '--ref',
+        'main',
+        '-f',
+        `candidate_sha=${plan.candidateSha}`,
+        '-f',
+        `version=${plan.nextVersion}`,
+    ]);
     const runUrl = `https://github.com/${repo}/actions/workflows/release.yml`;
-    process.stdout.write(`Tagged ${plan.candidateSha} as ${plan.tag}. Release workflow: ${runUrl}\nCI: ${plan.candidateCiRunUrl}\n`);
+    process.stdout.write(
+        `Dispatched release.yml on main for ${plan.candidateSha} as ${plan.tag}. Release workflow: ${runUrl}\nCI: ${plan.candidateCiRunUrl}\n`,
+    );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
