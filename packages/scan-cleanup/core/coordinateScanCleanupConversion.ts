@@ -27,7 +27,7 @@ import {
     readDetectionResultsForPageNumbers,
     withBoundedDetectionFields,
     type TScanCleanupBoundedDetectionRequestFields,
-    type TScanCleanupDocumentCanvas,
+    type IScanCleanupRunQualityPlan,
 } from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
 import {
     collectScanCleanupPageScopeBatch,
@@ -65,12 +65,6 @@ import type {
 } from '@evb/scan-cleanup/core/types';
 
 export type TScanCleanupWarnEvent = (event: TScanCleanupWarningEvent, pageNumber?: number, half?: TScanCleanupOutputHalf) => void;
-
-export interface IScanCleanupCoordinatedQualityPlan {
-    documentCanvas: TScanCleanupDocumentCanvas | null;
-    options: IRunScanCleanupPipelineRequest['options'];
-    losslessRun: boolean;
-}
 
 /** One bounded batch of a run's page scope, with the detection evidence its pages plan against. */
 export interface IScanCleanupConversionBatch extends IScanCleanupPageBatch {
@@ -138,7 +132,7 @@ export interface IScanCleanupCoordinatedConversionContext<
     readonly prepared: TPrepared;
     readonly pageSizeStore: TPageSizeStore;
     readonly rasterSource: TRasterSource;
-    readonly qualityPlan: IScanCleanupCoordinatedQualityPlan;
+    readonly qualityPlan: IScanCleanupRunQualityPlan;
     /** Executes the run's page scope one bounded batch at a time, in page order. */
     readonly forEachBatch: TForEachScanCleanupConversionBatch;
 }
@@ -149,7 +143,6 @@ export interface IScanCleanupGeometryAndProbeResult<
 > {
     pageSizeStore: TPageSizeStore;
     rasterSource: TRasterSource;
-    rasterDetectionAvailable: boolean;
     rasterMaxPixels?: number | undefined;
     onGeometryPage?: ((page: IPdfPageSize) => Promise<void> | void) | undefined;
     afterQualityPlan?: (() => Promise<void> | void) | undefined;
@@ -232,8 +225,7 @@ export async function coordinateScanCleanupConversion<
     log = () => undefined,
     host,
 }: ICoordinateScanCleanupConversionInput<TResult, TExecution, TPageSizeStore, TRasterSource, TPrepared>): Promise<TResult> {
-    let losslessRun = inputRequest.options.preserveOriginalQuality === true;
-    const emitProgress = createScanCleanupProgressReporter(onProgress, () => losslessRun);
+    const emitProgress = createScanCleanupProgressReporter(onProgress, inputRequest.options.preserveOriginalQuality);
     try {
         emitProgress('normalizing', 0, 1, []);
         const { documentPageCount, preparedWarnings, prepared } = await host.prepareSource({
@@ -297,14 +289,13 @@ export async function coordinateScanCleanupConversion<
             prepared,
             signal,
         });
-        let qualityPlan: IScanCleanupCoordinatedQualityPlan;
+        let qualityPlan: IScanCleanupRunQualityPlan;
         try {
             qualityPlan = await planScanCleanupRunQuality({
                 request: inputRequest,
                 documentPageCount,
                 pageSizeStore: probed.pageSizeStore,
                 rasterSource: probed.rasterSource,
-                rasterDetectionAvailable: probed.rasterDetectionAvailable,
                 ...(probed.rasterMaxPixels === undefined ? {} : { rasterMaxPixels: probed.rasterMaxPixels }),
                 signal,
                 warn,
@@ -327,7 +318,6 @@ export async function coordinateScanCleanupConversion<
             throw error;
         }
         await probed.afterQualityPlan?.();
-        losslessRun = qualityPlan.losslessRun;
 
         const context: IScanCleanupCoordinatedConversionContext<TPageSizeStore, TRasterSource, TPrepared> = {
             inputRequest,

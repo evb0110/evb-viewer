@@ -73,7 +73,7 @@ async function readableFileWithExactSize(path: string, expectedSize?: number) {
 /**
  * Extracts reusable MRC layers in batches using range-backed I1 inventory
  * (`inspect-scan-cleanup-pdf`), I2 bounded raw stream copying
- * (`extract-mrc-layer`), and Op 47 exact 72-DPI background decoding
+ * (`extract-mrc-layer`), and Op 48 native 72-DPI background decoding
  * (`render-scan-cleanup-raster`).
  *
  * Pages with incomplete inventory, non-admitted filter/decode cohorts, or
@@ -179,6 +179,7 @@ export async function extractPdfMrcLayersBatch(input: {
                             dpi: 72,
                             renderBox: 'cropBox',
                             includeAnnotations: false,
+                            preferNativeSamples: true,
                             maxPixels: Math.max(1, expectedWidth * expectedHeight),
                         },
                     },

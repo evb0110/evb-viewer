@@ -235,7 +235,7 @@ const inkConsistencySchema = v.looseObject({
 });
 const splitSeamSchema = v.looseObject({ points: pointListSchema(2) });
 const polygonSchema = v.looseObject({ points: pointListSchema(3) });
-const pdfImagePlacementSchema = v.pipe(
+export const SCAN_CLEANUP_PDF_IMAGE_PLACEMENT_SCHEMA = v.pipe(
     v.looseObject({
         xPoints: finite,
         yPoints: finite,
@@ -414,7 +414,7 @@ const outputMetadataShapeSchema = v.looseObject({
     foldClipLeftPx: v.optional(v.message(nonNegativeInteger, 'foldClipLeftPx must be a safe integer >= 0')),
     foldClipRightPx: v.optional(v.message(nonNegativeInteger, 'foldClipRightPx must be a safe integer >= 0')),
     inkLandmarkIntrinsicXPx: v.optional(finite),
-    pdfImagePlacement: v.optional(pdfImagePlacementSchema),
+    pdfImagePlacement: v.optional(SCAN_CLEANUP_PDF_IMAGE_PLACEMENT_SCHEMA),
     sourcePdfPlacement: v.optional(losslessPlacementSchema),
     outputMode: v.optional(v.picklist(SCAN_CLEANUP_OUTPUT_MODES)),
     bilevelWritten: v.optional(v.boolean()),

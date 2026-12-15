@@ -2233,13 +2233,13 @@ fn l7_ocr_clean_parity_scenarios() {
         ExpectedScenario {
             label: "pale-collapse-final",
             page: 0xd8e8_8b9c_f9b8_0a7e,
-            meta: 0xc97e_b1bc_89da_2177,
+            meta: 0xe655_b8bc_d35b_39e0,
             mode: "grayscale",
             skew: false,
             planes: &[
-                (3, 1, 0, 221, 269, 4_517_519_238_511_393_719),
-                (4, 3, 0, 332, 404, 10_105_332_294_526_494_405),
                 (7, 1, 0, 332, 404, 15_000_025_362_420_461_524),
+                // A rescued grayscale page keeps all its samples in the composite.
+                (1, 1, 0, 332, 404, 7_866_027_043_118_663_539),
             ],
         },
     ];

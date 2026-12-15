@@ -13,11 +13,7 @@ import * as v from 'valibot';
 describe('scan cleanup progress reporter', () => {
     it('keeps completed-page progress bounded for a long document', () => {
         const reports: TScanCleanupProgress[] = [];
-        const emit = createScanCleanupProgressReporter(
-            (progress) => reports.push(progress),
-            () => false,
-            { now: () => 0 },
-        );
+        const emit = createScanCleanupProgressReporter((progress) => reports.push(progress), false, { now: () => 0 });
         function* completedPages() {
             for (let pageNumber = 1; pageNumber <= SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES + 1; pageNumber += 1) {
                 yield pageNumber;
@@ -32,20 +28,16 @@ describe('scan cleanup progress reporter', () => {
         expect(v.parse(SCAN_CLEANUP_PROGRESS_SCHEMA, reports[0])).toEqual(reports[0]);
     });
 
-    it('never rewinds when a matched lossless run switches to raster rendering', () => {
+    it('keeps lossless progress monotonic through out-of-order classification reports', () => {
         const reports: TScanCleanupProgress[] = [];
-        let lossless = true;
-        const emit = createScanCleanupProgressReporter(
-            (progress) => reports.push(progress),
-            () => lossless,
-            { now: () => 0 },
-        );
+        const emit = createScanCleanupProgressReporter((progress) => reports.push(progress), true, { now: () => 0 });
 
         emit('rasterizing', 8, 10);
-        lossless = false;
-        emit('rendering', 1, 10);
+        emit('classifying', 4, 10);
+        emit('classifying', 3, 10);
 
-        expect(reports[1]!.percent).toBeGreaterThanOrEqual(reports[0]!.percent);
+        expect(reports[1]!.percent).toBeGreaterThan(reports[0]!.percent);
+        expect(reports[2]!.percent).toBe(reports[1]!.percent);
         expect(reports[0]).toMatchObject({
             stageIndex: 4,
             stageCount: 8,

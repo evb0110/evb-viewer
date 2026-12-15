@@ -208,10 +208,6 @@ impl GridPx {
     fn get(self) -> f64 {
         self.0
     }
-
-    fn as_usize(self) -> usize {
-        self.0 as usize
-    }
 }
 
 impl Add for GridPx {
@@ -583,12 +579,7 @@ pub(crate) fn plan_lossless_page(
         .margins_mm
         .map(crate::MarginsMm::values)
         .unwrap_or([0.0; 4]);
-    // Millimetres are the scan's, as on the raster route: a placeholder
-    // placement measures them at the scan's own resolution.
-    let (raster_width, raster_height) = grid_at_dpi(phys_box_width, phys_box_height, options.dpi);
-    let placement_scale = options
-        .at_scan_resolution(raster_width.as_usize(), raster_height.as_usize())
-        .placement_scale;
+    let placement_scale = options.matched_margin_scale(canvas.width_points, canvas.height_points);
     let requested = margins_mm.map(|millimeters| {
         (millimeters * grid_dpi * placement_scale / 25.4)
             .round()

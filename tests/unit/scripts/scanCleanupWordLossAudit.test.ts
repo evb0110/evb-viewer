@@ -23,7 +23,7 @@ interface ISyntheticRaster {
 type TSyntheticCleanedVariant =
     'attached-fringe' | 'equal' | 'invented' | 'sparse-invented' | 'scaled-islands' | 'scaled-local-shift' | 'thick' | 'unrelated';
 
-function buildRasterPdf(input: ISyntheticRaster | readonly ISyntheticRaster[]) {
+function buildRasterPdf(input: ISyntheticRaster | readonly ISyntheticRaster[], margin = 0) {
     const rasters = Array.isArray(input) ? input : [input];
     const pageObjectStart = 3;
     const contentObjectStart = pageObjectStart + rasters.length;
@@ -33,14 +33,14 @@ function buildRasterPdf(input: ISyntheticRaster | readonly ISyntheticRaster[]) {
     const pageObjects = rasters.map((raster, index) =>
         Buffer.from(
             [
-                `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${String(raster.width)} ${String(raster.height)}]`,
+                `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${String(raster.width + margin * 2)} ${String(raster.height + margin * 2)}]`,
                 `/Resources << /XObject << /Im0 ${String(imageObjectStart + index)} 0 R >> >> /Contents ${String(contentObjectStart + index)} 0 R >>`,
             ].join(' '),
             'ascii',
         ),
     );
     const contentObjects = rasters.map((raster) => {
-        const content = Buffer.from(`q\n${raster.width} 0 0 ${raster.height} 0 0 cm\n/Im0 Do\nQ\n`, 'ascii');
+        const content = Buffer.from(`q\n${raster.width} 0 0 ${raster.height} ${margin} ${margin} cm\n/Im0 Do\nQ\n`, 'ascii');
         return Buffer.concat([
             Buffer.from(`<< /Length ${String(content.length)} >>\nstream\n`, 'ascii'),
             content,
@@ -547,6 +547,7 @@ describe('scan-cleanup invented-ink audit', () => {
             failOn = 'any' as 'any' | 'invented-ink' | 'none' | 'silhouette' | 'text-loss',
             mapped = false,
             nonlinear = null as 'folded' | 'loss' | 'malformed' | 'missing' | 'noninvertible' | 'out-of-bounds' | 'valid' | null,
+            placed = false,
             scale = 1,
             sourceBitsPerComponent = 8,
         } = {},
@@ -561,7 +562,8 @@ describe('scan-cleanup invented-ink audit', () => {
             nonlinear === null
                 ? buildSyntheticCleanedRaster(sourceRaster, variant, scale, cleanedImageMask)
                 : buildNonlinearCleanedRaster(sourceRaster, nonlinear === 'loss');
-        await writeFile(cleaned, buildRasterPdf(cleanedRaster));
+        const margin = placed ? 40 : 0;
+        await writeFile(cleaned, buildRasterPdf(cleanedRaster, margin));
         if (mapped || nonlinear !== null) {
             const renderGeometry =
                 nonlinear === 'missing'
@@ -617,8 +619,8 @@ describe('scan-cleanup invented-ink audit', () => {
                           nonlinear === 'out-of-bounds' ||
                           canonicalGeometry
                         ? {
-                              canvasHeightPx: sourceRaster.height * scale,
-                              canvasWidthPx: sourceRaster.width * scale,
+                              canvasHeightPx: sourceRaster.height * scale + margin * 2,
+                              canvasWidthPx: sourceRaster.width * scale + margin * 2,
                               cropRect: {
                                   heightPx: sourceRaster.height,
                                   widthPx: sourceRaster.width,
@@ -651,8 +653,18 @@ describe('scan-cleanup invented-ink audit', () => {
                               matchedCanvasContentWidthPx: sourceRaster.width * scale,
                               outputHeightPx: sourceRaster.height * scale,
                               outputWidthPx: sourceRaster.width * scale,
-                              placementOffsetXPx: 0,
-                              placementOffsetYPx: 0,
+                              placementOffsetXPx: margin,
+                              placementOffsetYPx: margin,
+                              ...(placed
+                                  ? {
+                                        pdfImagePlacement: {
+                                            xPoints: margin,
+                                            yPoints: margin,
+                                            widthPoints: cleanedRaster.width,
+                                            heightPoints: cleanedRaster.height,
+                                        },
+                                    }
+                                  : {}),
                           }
                         : null;
             const mapping = {
@@ -730,6 +742,36 @@ describe('scan-cleanup invented-ink audit', () => {
             summary: report.summary,
         };
     }
+
+    it.concurrent('compares a placed stencil at its own resolution, excluding PDF paper margins', async () => {
+        const result = await runSyntheticCase('scaled-islands', {
+            canonicalGeometry: true,
+            mapped: true,
+            placed: true,
+            scale: 2,
+        });
+
+        expect(result.page).toMatchObject({
+            alignment: {
+                attemptedScales: ['canonical-geometry(2.000000x2.000000)'],
+                reliable: true,
+            },
+            inventedFlagged: true,
+            inventedCount: 1,
+        });
+        expect(result.exitCode).toBe(1);
+    });
+
+    it.concurrent('compares a placed dewarped plane in image coordinates and still detects missing ink', async () => {
+        const result = await runSyntheticCase('equal', { nonlinear: 'loss', placed: true });
+
+        expect(result.page).toMatchObject({
+            alignment: { reliable: true },
+            lossFlagged: true,
+        });
+        expect(result.page.lostCount).toBeGreaterThan(0);
+        expect(result.exitCode).toBe(1);
+    });
 
     it.concurrent('detects loss through a declared nonlinear grid', async () => {
         const result = await runSyntheticCase('equal', { nonlinear: 'loss' });

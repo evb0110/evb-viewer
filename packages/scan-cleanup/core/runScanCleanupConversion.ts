@@ -11,11 +11,9 @@ import type {
     TNativeScanCleanupProgressV3,
     TScanCleanupProgress,
     TScanCleanupSummary,
-    TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { isAbortError } from '@contracts/isAbortError';
 import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
-import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     decodeNativeScanCleanupOutputMetadataJson,
     decodeNativeScanCleanupPageMetadataJson,
@@ -104,7 +102,6 @@ import {
 import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
 import { PdfPageSizeStore, type IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
 import { buildRunnableNativeScanCleanupManifest } from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
-import { resolveScanCleanupDocumentCanvasRenderDpi } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {
     resolveScanCleanupDocumentGuardrail,
     resolveScanCleanupPipelineMaxPixels,
@@ -121,7 +118,6 @@ import {
     createEmptyScanCleanupSummary,
     createScanCleanupActivePageTracker,
     createScanCleanupSummaryWarningReporter,
-    reportScanCleanupSummaryWarningEvent,
     type TEmitScanCleanupProgress,
 } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import {
@@ -640,7 +636,6 @@ async function estimateStreamingBatchScratchBytes(
     pageSizeStore: IPdfPageSizeStore,
     pageNumbers: TScanCleanupPageScope,
     dpiDetails: TScanCleanupDpiDetails,
-    documentCanvas: TScanCleanupDocumentCanvas | null,
     preserveOriginalQuality: boolean,
     signal: AbortSignal,
 ): Promise<number | null> {
@@ -671,7 +666,7 @@ async function estimateStreamingBatchScratchBytes(
                 plans.push({ renderDpi: DETECTION_DPI, raster: guardrail });
                 continue;
             }
-            const planned = resolveScanCleanupPlannedDpi({
+            const { dpi: renderDpi } = resolveScanCleanupPlannedDpi({
                 sourceDpi: resolveSourceDpi(undefined, documentDpi),
                 // An unresolved Auto page may still synthesize a bilevel layer;
                 // using that larger pixel allowance keeps this estimate safe.
@@ -680,10 +675,6 @@ async function estimateStreamingBatchScratchBytes(
                 maxPixels: resolveScanCleanupPipelineMaxPixels(),
                 guardrail,
             });
-            const renderDpi =
-                planned.dpi < planned.requestedRenderDpi
-                    ? planned.dpi
-                    : resolveScanCleanupDocumentCanvasRenderDpi(planned.dpi, documentCanvas);
             plans.push({
                 renderDpi,
                 raster: guardrail,
@@ -800,7 +791,6 @@ async function runStreamingScanCleanupConversion({
         pageSizeStore,
         pageNumbers,
         dpiDetails,
-        documentCanvas,
         request.options.preserveOriginalQuality === true,
         signal,
     );
@@ -1545,7 +1535,6 @@ export async function runScanCleanupConversion(
                 return {
                     pageSizeStore: openedPageSizeStore,
                     rasterSource: dpiDetails,
-                    rasterDetectionAvailable: hasRasterProbe,
                     rasterMaxPixels: policy.rasterMaxPixels,
                     ...(geometrySidecarHandle === null
                         ? {}
@@ -1577,7 +1566,7 @@ export async function runScanCleanupConversion(
                     qualityPlan,
                     signal: opSignal,
                 } = context;
-                const { documentCanvas, options, losslessRun } = qualityPlan;
+                const { documentCanvas, options } = qualityPlan;
                 let cachedSourceSha256 = inputRequest.provenance?.sourceSha256;
                 let checkpointNativeToolIdentity: Record<string, string> | undefined;
                 let checkpointRasterIdentity: IScanCleanupRasterProducerIdentity | null | undefined;
@@ -1606,7 +1595,7 @@ export async function runScanCleanupConversion(
                             pageScope: pageNumbers,
                             documentPageCount,
                             documentCanvas,
-                            losslessRun,
+                            losslessRun: options.preserveOriginalQuality,
                             rasterMaxPixels: policy.rasterMaxPixels,
                             nativeToolIdentity: checkpointNativeToolIdentity,
                             rasterIdentity: checkpointRasterIdentity,
@@ -2016,16 +2005,6 @@ async function executeScanCleanupBatch({
     const pageCount = pageNumbers.length;
     const requirePublishedRaster = dependencies.requirePublishedRaster ?? requirePublishedRasterFile;
     const warn = createScanCleanupSummaryWarningReporter(summary, log);
-    const warnEvent = (event: TScanCleanupWarningEvent, pageNumber?: number) => {
-        reportScanCleanupSummaryWarningEvent(
-            summary,
-            {
-                event,
-                ...(pageNumber === undefined ? {} : { pageNumber: requirePageNumber(pageNumber) }),
-            },
-            warn,
-        );
-    };
     if (options.preserveOriginalQuality) {
         await runLosslessScanCleanup(
             request,
@@ -2078,13 +2057,11 @@ async function executeScanCleanupBatch({
     const finalPagePlan = await planScanCleanupFinalPages(
         {
             request,
-            documentCanvas,
             rasterSource: dpiDetails,
             pageSizeStore,
             rasterMaxPixels: policy.rasterMaxPixels,
             log,
             signal,
-            warnEvent,
             probeGuardrail: (pageNumber, page) =>
                 probeScanCleanupPopplerPageGuardrail(dependencies.renderPage, {
                     paths,
@@ -2280,6 +2257,7 @@ async function executeScanCleanupBatch({
             }),
             pageMetadataPath: join(scratch, `clean-${plan.pageNumber}-page.json`),
             outputs: [0, 1].map((outputIndex) => ({
+                allowPdfPlacement: true,
                 outputPath: join(scratch, `clean-${plan.pageNumber}-${outputIndex}.png`),
                 metadataPath: join(scratch, `clean-${plan.pageNumber}-${outputIndex}.json`),
                 bilevelOutputPath: join(scratch, `clean-${plan.pageNumber}-${outputIndex}.pbm`),

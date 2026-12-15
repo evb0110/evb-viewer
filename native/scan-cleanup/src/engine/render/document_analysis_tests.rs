@@ -285,9 +285,8 @@ fn artifact_digest(artifact: &AnalysisArtifact) -> Vec<(&'static str, Option<u64
     ]
 }
 
-/// Pinned from the analysis before evidence was read per output leaf: a
-/// single page is one domain that borrows the page planes, so every plane and
-/// the recommendation must stay bit-identical.
+/// A single page is one domain that borrows the page planes. Pin both the
+/// evidence and the foreground choice that preview and export must share.
 #[test]
 fn a_single_page_artifact_is_unchanged() {
     let expected: [Vec<(&str, Option<u64>)>; 3] = [
@@ -309,7 +308,8 @@ fn a_single_page_artifact_is_unchanged() {
             ("faint0", None),
             ("faint1", None),
             ("core", None),
-            ("recommendation", Some(0xbc4a3f8dafaf51b7)),
+            // Auto keeps the smooth text foreground over this photograph.
+            ("recommendation", Some(0x34ed920c556dcf97)),
         ],
         vec![
             ("normalized", Some(0xefdd14c9d7af7e68)),
@@ -380,6 +380,15 @@ fn a_single_page_artifact_is_unchanged() {
             trusted_mrc_background: None,
             timings: &mut PageStageTimings::default(),
         });
+        if photo && output_mode == OutputMode::Auto {
+            assert!(artifact.use_soft_alpha_foreground);
+            assert!(
+                artifact
+                    .output_mode_recommendation
+                    .unwrap()
+                    .prefer_soft_alpha_foreground
+            );
+        }
         assert_eq!(
             artifact_digest(&artifact),
             expected,

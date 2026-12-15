@@ -10,6 +10,7 @@ import { SCAN_CLEANUP_SUMMARY_SCHEMA } from '@contracts/scan-cleanup/ipc';
 import {
     decodeNativeScanCleanupOutputMetadataJson,
     decodeNativeScanCleanupPageMetadataJson,
+    SCAN_CLEANUP_PDF_IMAGE_PLACEMENT_SCHEMA,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
@@ -1735,6 +1736,7 @@ const renderGeometrySchema = v.pipe(
         matchedCanvasIntrinsicOverflowTopPx: v.optional(nonNegativeSafeIntSchema),
         outputHeightPx: positiveSafeIntSchema,
         outputWidthPx: positiveSafeIntSchema,
+        pdfImagePlacement: v.optional(SCAN_CLEANUP_PDF_IMAGE_PLACEMENT_SCHEMA),
         placementOffsetXPx: nonNegativeSafeIntSchema,
         placementOffsetYPx: nonNegativeSafeIntSchema,
         sourceRegion: pixelRectSchema,
@@ -1752,6 +1754,7 @@ const renderGeometrySchema = v.pipe(
         matchedCanvasContentWidthPx: geometry.matchedCanvasContentWidthPx,
         outputHeightPx: geometry.outputHeightPx,
         outputWidthPx: geometry.outputWidthPx,
+        ...(geometry.pdfImagePlacement === undefined ? {} : { pdfImagePlacement: geometry.pdfImagePlacement }),
         placementOffsetXPx: geometry.placementOffsetXPx,
         placementOffsetYPx: geometry.placementOffsetYPx,
         sourceRegion: geometry.sourceRegion,

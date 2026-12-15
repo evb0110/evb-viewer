@@ -314,8 +314,6 @@ export default {
         },
         pageSize: {
             match: 'Igualar o tamanho das páginas',
-            matchLosslessNote:
-                'As páginas cuja resolução difere do documento são reprocessadas, para que todas as páginas compartilhem a mesma grade.',
             ink: 'Seguir conteúdo',
             topLeft: 'Superior esquerdo',
             topCenter: 'Superior central',

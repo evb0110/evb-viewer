@@ -3,7 +3,7 @@ use crate::bw::binary_to_gray;
 use crate::bw::paper_reference;
 use crate::domain::geometry::PageHalf;
 use crate::domain::options::OutputMode;
-use crate::engine::render::{CleanupMetadata, MatchedCanvasPolicy};
+use crate::engine::render::{CleanupMetadata, MatchedCanvasPolicy, PdfImagePlacement};
 use crate::engine::render::{CleanupRaster, CleanupResult, CleanupWarningEvent, WarningExtentUnit};
 use crate::io::png::RgbImage;
 use crate::protocol::manifest_v3::DocumentCanvas;
@@ -12,8 +12,7 @@ use evb_native_support::{NativeError, NativeErrorCode};
 use scan_primitives::parallel::prelude::*;
 use scan_primitives::{BinaryImage, GrayImage};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
-use std::error::Error;
+use std::collections::HashMap;
 
 pub(crate) const FOLD_TAIL_NEAR_PAPER_FLOOR: u8 = 250;
 
@@ -893,6 +892,30 @@ pub(crate) struct CanvasMetadataFacts {
     pub(crate) canvas_overflow: bool,
 }
 
+impl CanvasPlacement {
+    /// The PDF assembler accepts an unclipped rectangle in bottom-left page
+    /// coordinates. Derive it from the same rounded edges as preview and OCR.
+    /// Only the raster materializer can discard a fold or trim an overhang.
+    pub(crate) fn pdf_image_rect(self, canvas: &DocumentCanvas) -> Option<PdfImagePlacement> {
+        if self.materialization_source_offset_left != 0
+            || self.materialization_source_offset_right != 0
+            || self.intrinsic_overflow_top != 0
+            || self.left + self.content_width > canvas.width_px
+            || self.top + self.content_height > canvas.height_px
+        {
+            return None;
+        }
+        let points_x = canvas.width_points / canvas.width_px as f64;
+        let points_y = canvas.height_points / canvas.height_px as f64;
+        Some(PdfImagePlacement {
+            x_points: self.left as f64 * points_x,
+            y_points: (canvas.height_px - self.top - self.content_height) as f64 * points_y,
+            width_points: self.content_width as f64 * points_x,
+            height_points: self.content_height as f64 * points_y,
+        })
+    }
+}
+
 pub(crate) fn canvas_metadata_facts(
     placement: CanvasPlacement,
     canvas: &DocumentCanvas,
@@ -986,13 +1009,12 @@ pub(crate) fn canvas_fit_for(
                 .max(0.0) as usize
         })
     } else {
+        let scale = options.matched_margin_scale(canvas.width_points, canvas.height_points);
         options
             .margins_mm
             .map(crate::MarginsMm::values)
             .unwrap_or([0.0; 4])
-            .map(|millimeters| {
-                (millimeters * canvas.dpi() * options.placement_scale / 25.4).round() as usize
-            })
+            .map(|millimeters| (millimeters * canvas.dpi() * scale / 25.4).round() as usize)
     };
     let margins_unavailable = configured_margins.iter().any(|margin| *margin > 0)
         && (!content_detected || !options.crop_content);
@@ -1272,8 +1294,10 @@ pub(crate) fn plan_canvas_placement_with_shared_fit(
     shared_overflow_plan: Option<&SharedSpreadOverflowPlan>,
     shared_fold_trim: Option<FoldSideTrim>,
 ) -> CanvasPlacement {
-    if shared_overflow_plan.is_none() && output.optical_content_bounds_x.is_none() {
-        return plan_canvas_placement(
+    if shared_overflow_plan.is_none() {
+        // Measured optical bounds are diagnostics. They must not cause the
+        // crop to shift or authorize trimming on a single leaf.
+        let mut placement = plan_canvas_placement(
             CanvasPlacementRequest {
                 width: output.width,
                 height: output.height,
@@ -1290,6 +1314,8 @@ pub(crate) fn plan_canvas_placement_with_shared_fit(
             },
             canvas,
         );
+        placement.optical_content_bounds_x = output.optical_content_bounds_x;
+        return placement;
     }
     let fold_trim = shared_fold_trim.or_else(|| {
         shared_overflow_plan.map(|_| {
@@ -2228,7 +2254,9 @@ pub(crate) fn geometry_output_from_cleanup_result(
         content_detected,
         spread_content_top,
         top_paper_rows,
-        optical_content_bounds_x: optical_content_bounds_x_for_output(output),
+        optical_content_bounds_x: content_detected
+            .then(|| optical_content_bounds_x_for_output(output))
+            .flatten(),
         fold_side_near_paper_run,
         outer_near_paper_edge_runs,
         ink_anchor_x: intrinsic_ink_anchor(
@@ -2534,78 +2562,6 @@ pub(crate) fn canvas_warning_to_protocol(
             right_columns,
         },
     }
-}
-
-/// One output's document-canvas placement: its index, placement and canvas.
-pub(crate) type DocumentCanvasPlacement = (usize, CanvasPlacement, DocumentCanvas);
-
-/// Where each output that a render did not match in memory lands on the
-/// document canvas, as `(output index, placement, canvas)` in the order they
-/// are applied. Outputs at one DPI share one canvas and are planned together.
-pub(crate) fn plan_document_canvas_placements(
-    outputs: &[(&GeometryOutput, bool)],
-    document_canvas: Option<DocumentCanvas>,
-) -> Result<Vec<DocumentCanvasPlacement>, Box<dyn Error>> {
-    let eligible = outputs
-        .iter()
-        .enumerate()
-        .filter(|(_, (output, matched_in_memory))| {
-            output.options.match_page_size && !output.options.ocr_mode && !matched_in_memory
-        })
-        .map(|(index, (output, _))| (index, *output))
-        .collect::<Vec<_>>();
-    if eligible.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(document_canvas) = document_canvas else {
-        return Err(NativeError::new(
-            NativeErrorCode::InvalidRequest,
-            "Matched page size requires a documentCanvas plan; the manifest carried none",
-        )
-        .into());
-    };
-    let mut by_dpi = BTreeMap::<u64, Vec<(usize, &GeometryOutput)>>::new();
-    for (index, output) in eligible {
-        by_dpi
-            .entry(output.options.placement_dpi().to_bits())
-            .or_default()
-            .push((index, output));
-    }
-    let mut planned = Vec::new();
-    for outputs in by_dpi.into_values() {
-        let canvas = matched_canvas_for_options(document_canvas, &outputs[0].1.options)?;
-        let geometry_outputs = outputs
-            .iter()
-            .map(|(_, output)| (*output).clone())
-            .collect::<Vec<_>>();
-        let placements = plan_canvas_placements(&geometry_outputs, &canvas);
-        planned.extend(
-            outputs
-                .into_iter()
-                .zip(placements)
-                .map(|((index, _), placement)| (index, placement, canvas)),
-        );
-    }
-    Ok(planned)
-}
-
-/// Rewrites one published output's metadata JSON for its document-canvas
-/// placement. The CLI reads the bytes back from the metadata file it wrote;
-/// the browser engine holds the same bytes in memory.
-pub(crate) fn place_metadata_on_document_canvas(
-    metadata_json: &[u8],
-    output: &GeometryOutput,
-    placement: CanvasPlacement,
-    canvas: &DocumentCanvas,
-) -> Result<Vec<u8>, Box<dyn Error>> {
-    validate_canvas_for_options(canvas.width_px, canvas.height_px, &output.options)?;
-    let mut metadata: CleanupMetadata = serde_json::from_slice(metadata_json)?;
-    metadata.intrinsic_raster_width.get_or_insert(output.width);
-    metadata
-        .intrinsic_raster_height
-        .get_or_insert(output.height);
-    apply_canvas_metadata(&mut metadata, placement, canvas);
-    Ok(serde_json::to_vec(&metadata)?)
 }
 
 pub(crate) fn aspect_ratio_matches(

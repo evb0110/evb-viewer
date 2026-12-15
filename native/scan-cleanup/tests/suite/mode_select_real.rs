@@ -182,12 +182,17 @@ fn blur_gray(source: &GrayImage, kernel: &[u32]) -> GrayImage {
 #[test]
 fn auto_preserves_soft_hairlines_even_when_the_letters_are_tall() {
     for stem in [2, 3] {
-        assert_soft_crossbar_preserved(stem);
+        for dpi in [
+            150.0, 180.0, 200.0, 300.0, 400.0, 420.0, 600.0, 800.0, 1200.0,
+        ] {
+            assert_soft_crossbar_preserved(stem, dpi);
+        }
     }
 }
 
-fn assert_soft_crossbar_preserved(stem: usize) {
-    // A 150 dpi letter. The thin crossbars are only partly covered by ink.
+fn assert_soft_crossbar_preserved(stem: usize, dpi: f64) {
+    // Identical ink with different PDF page sizes. The thin crossbars are
+    // only partly covered even when analysis sees a reduced thumbnail.
     let mut page = GrayImage::new(640, 800, 255);
     for line in 0..24 {
         for glyph in 0..32 {
@@ -207,7 +212,7 @@ fn assert_soft_crossbar_preserved(stem: usize) {
     }
     let source = blur_gray(&page, &[1, 4, 1]);
     let options = CleanupOptions {
-        dpi: 150.0,
+        dpi,
         output_mode: OutputMode::Auto,
         ..CleanupOptions::default()
     };
@@ -224,7 +229,7 @@ fn assert_soft_crossbar_preserved(stem: usize) {
         .get(crossbar.x.floor() as usize, crossbar.y.floor() as usize);
     assert!(
         (32..224).contains(&tone),
-        "lost soft crossbar ({tone}): {:?}",
+        "lost soft crossbar ({tone}) at {dpi} dpi, {stem} px stem: {:?}",
         cleaned.output_mode_recommendation
     );
 }
@@ -721,9 +726,14 @@ fn a_book_fore_edge_strip_does_not_make_a_text_page_color() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/leaf-edge/prym-p00063-fore-edge-150dpi.png");
     let decoded = decode_image(&fs::read(path).unwrap(), 10_000_000, 3_000).unwrap();
-    // The fixture is a 150 dpi analysis of a ~420 dpi book. Its original
-    // strokes support a stencil, but the thumbnail alone does not.
-    for (source_dpi, expected) in [(420.0, OutputMode::Bw), (150.0, OutputMode::Grayscale)] {
+    // The same soft edges can stand for quite different stroke widths.
+    // The original ~420 dpi book supports a stencil. At 2x the analysis
+    // grid, the sampled stroke is still narrower than the print floor.
+    for (source_dpi, expected) in [
+        (420.0, OutputMode::Bw),
+        (300.0, OutputMode::Grayscale),
+        (150.0, OutputMode::Grayscale),
+    ] {
         let result = analyze_page_with_color_and_document_prior(
             &decoded.gray,
             Some(&decoded.rgb),

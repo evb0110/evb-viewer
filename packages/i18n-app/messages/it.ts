@@ -314,8 +314,6 @@ export default {
         },
         pageSize: {
             match: 'Uniforma le dimensioni delle pagine',
-            matchLosslessNote:
-                'Le pagine con una risoluzione diversa da quella del documento vengono rigenerate, così ogni pagina condivide la stessa griglia.',
             ink: 'Segui contenuto',
             topLeft: 'In alto a sinistra',
             topCenter: 'In alto al centro',

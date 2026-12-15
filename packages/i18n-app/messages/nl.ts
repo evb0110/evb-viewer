@@ -314,8 +314,6 @@ export default {
         },
         pageSize: {
             match: 'Paginaformaten gelijkmaken',
-            matchLosslessNote:
-                "Pagina's met een andere resolutie dan het document worden opnieuw gerenderd, zodat elke uitvoerpagina hetzelfde raster deelt.",
             ink: 'Volg inhoud',
             topLeft: 'Linksboven',
             topCenter: 'Boven midden',

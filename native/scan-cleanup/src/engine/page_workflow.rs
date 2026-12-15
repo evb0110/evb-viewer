@@ -130,7 +130,6 @@ pub(crate) struct PageResultMetadata {
 }
 
 pub(crate) const MAX_DETAIL_METADATA_BYTES: usize = 16 * 1024 * 1024;
-const SOFT_FOREGROUND_MAX_DPI: f64 = 300.0;
 type DecodedPageInputs = (Option<Arc<raster::DecodedRaster>>, Option<Arc<GrayImage>>);
 
 /// The rasters a page render reads, by the role each plays.
@@ -898,6 +897,11 @@ impl BackgroundFile {}
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct OutputPlanes {
+    // The destination can put the intrinsic raster at a PDF rectangle.
+    // Standalone raster consumers still need the materialized canvas.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) allow_pdf_placement: bool,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) bilevel: bool,
@@ -994,8 +998,6 @@ pub(crate) trait PlaneSink {
 pub(crate) struct FinishedPage {
     pub(crate) outputs: Vec<FinishedOutput>,
     pub(crate) metadata: PageResultMetadata,
-    /// The options the page was cleaned with, at its scan resolution.
-    pub(crate) options: CleanupOptions,
 }
 
 pub(crate) struct FinishedOutput {
@@ -1003,7 +1005,6 @@ pub(crate) struct FinishedOutput {
     planes: OutputPlanes,
     final_render: bool,
     layers: Option<LayerPlan>,
-    matched_in_memory: bool,
 }
 
 /// How a final output's separable layers are published.
@@ -1012,8 +1013,6 @@ struct LayerPlan {
     background_width: usize,
     background_height: usize,
     background_dpi: f64,
-    /// The soft foreground's published size when it is smaller than the page.
-    foreground_alpha_size: Option<(usize, usize)>,
     foreground_kind: LayeredForegroundKind,
     foreground_dpi: Option<f64>,
 }
@@ -1054,16 +1053,11 @@ impl LayerPlan {
         }
     }
 
-    fn foreground_plane<'a>(&self, layers: &'a MixedLayers) -> OutputPlane<'a> {
+    fn foreground_plane(layers: &MixedLayers) -> OutputPlane<'_> {
         match &layers.foreground_alpha {
             Some(alpha) => OutputPlane {
                 role: PlaneRole::ForegroundAlpha,
-                pixels: PlanePixels::Gray(match self.foreground_alpha_size {
-                    Some((width, height)) => {
-                        Cow::Owned(alpha.downscale_to_dimensions(width, height))
-                    }
-                    None => Cow::Borrowed(alpha),
-                }),
+                pixels: PlanePixels::Gray(Cow::Borrowed(alpha)),
                 file: PlaneFile::Pgm,
             },
             None => OutputPlane {
@@ -1092,40 +1086,19 @@ pub(crate) fn finish_page(
         options,
     } = rendered;
     debug_assert_eq!(outputs.len(), planes.len());
-    let matched_canvas = if final_render && options.match_page_size && !options.ocr_mode {
+    // Measure ownership once, before any plane has moved to the canvas.
+    // Preview uses this same placement but keeps its intrinsic raster.
+    let matched_placements = if options.match_page_size && !options.ocr_mode {
         let canvas = document_canvas
             .ok_or_else(|| invalid("Matched page size requires a documentCanvas plan"))?;
-        // PDF page matching is a physical-points contract. Each page keeps
-        // the DPI at which it was actually cleaned.
-        Some(matched_canvas_for_options(canvas, &options)?)
-    } else {
-        None
-    };
-    let matched_placements = if let Some(canvas) = matched_canvas {
-        let mut saved_optical_bounds = Vec::with_capacity(outputs.len());
+        let canvas = matched_canvas_for_options(canvas, &options)?;
         let geometry_outputs = outputs
             .iter()
-            .map(|output| {
-                let mut geometry = geometry_output_from_cleanup_result(output, &options);
-                saved_optical_bounds.push(
-                    output
-                        .metadata
-                        .content_box
-                        .is_some()
-                        .then_some(geometry.optical_content_bounds_x)
-                        .flatten(),
-                );
-                geometry.optical_content_bounds_x = PLACEMENT_CENTERING_BOUNDS_X;
-                geometry
-            })
+            .map(|output| geometry_output_from_cleanup_result(output, &options))
             .collect::<Vec<_>>();
         plan_canvas_placements(&geometry_outputs, &canvas)
             .into_iter()
-            .zip(saved_optical_bounds)
-            .map(|(mut placement, optical_bounds)| {
-                placement.optical_content_bounds_x = optical_bounds;
-                Some((placement, canvas))
-            })
+            .map(|placement| Some((placement, canvas)))
             .collect::<Vec<_>>()
     } else {
         vec![None; outputs.len()]
@@ -1134,41 +1107,44 @@ pub(crate) fn finish_page(
     for ((mut output, planes), matched_placement) in
         outputs.drain(..).zip(planes).zip(matched_placements)
     {
-        let layer_destinations_available = final_render
-            && output.mixed_layers.as_ref().is_some_and(|layers| {
-                planes.background.is_some()
-                    && if layers.foreground_alpha.is_some() {
-                        planes.foreground_alpha
-                    } else {
-                        planes.foreground_mask
-                    }
-            });
+        if !planes.foreground_alpha
+            && output
+                .mixed_layers
+                .as_ref()
+                .is_some_and(|layers| layers.foreground_alpha.is_some())
+        {
+            // A mask-only destination can still carry the exact soft composite.
+            restore_mixed_composite_from_layers(&mut output);
+            output.mixed_layers = None;
+        }
         if let Some((placement, canvas)) = matched_placement {
             apply_canvas_metadata(&mut output.metadata, placement, &canvas);
-            match_picture_mask_in_memory(&mut output, placement, &canvas);
-            match_tone_preservation_alpha_in_memory(&mut output, placement, &canvas);
-            let spread_mixed = classification == LayoutClassification::TwoPageSpread
-                && output.mixed_layers.is_some();
-            if spread_mixed {
-                // The shared spread anchor is native canvas geometry. A
-                // compact layered manifest has no placement matrix; its
-                // WASM/img2pdf assembler scales the background and mask
-                // independently and can therefore reintroduce each leaf's
-                // intrinsic crop headroom. The composite was restored before
-                // planning, so materialize that exact source on the native
-                // canvas. Single-page mixed output keeps its layered
-                // representation.
-                match_primary_raster_in_memory(&mut output, placement, &canvas);
+        }
+        if let Some((placement, canvas)) = matched_placement.filter(|_| final_render) {
+            if classification == LayoutClassification::TwoPageSpread {
+                // Spread anchors use the composite restored before planning.
                 output.mixed_layers = None;
-            } else if layer_destinations_available {
-                // Layered and bilevel publication still materializes the
-                // document canvas, so its intrinsic output is the placed
-                // content rectangle on that grid.
-                output.metadata.output_width = placement.content_width;
-                output.metadata.output_height = placement.content_height;
-                match_layers_in_memory(&mut output, &options, placement, &canvas);
-            } else {
-                match_primary_raster_in_memory(&mut output, placement, &canvas);
+            }
+            // Place the finished samples once, including packed B&W and the
+            // two planes of a fresh mixed page. The source-MRC foreground
+            // already has its own affine matrix over a full-page background.
+            let source_mrc = output
+                .mixed_layers
+                .as_ref()
+                .is_some_and(|layers| layers.source_mrc);
+            if planes.allow_pdf_placement && !source_mrc {
+                output.metadata.pdf_image_placement = placement.pdf_image_rect(&canvas);
+            }
+            if output.metadata.pdf_image_placement.is_none() {
+                match_picture_mask_in_memory(&mut output, placement, &canvas);
+                match_tone_preservation_alpha_in_memory(&mut output, placement, &canvas);
+                if planes.background.is_some() && output.mixed_layers.is_some() {
+                    output.metadata.output_width = placement.content_width;
+                    output.metadata.output_height = placement.content_height;
+                    match_layers_in_memory(&mut output, &options, placement, &canvas);
+                } else {
+                    match_primary_raster_in_memory(&mut output, placement, &canvas);
+                }
             }
         }
         let layers = match (
@@ -1196,46 +1172,34 @@ pub(crate) fn finish_page(
                     .is_some_and(|mask| mask.count_black() > 0)
                     && !layers.source_mrc;
                 let background_dpi = layered_background_dpi(&options, confirmed_picture);
-                let (target_width, target_height) =
-                    if let Some((_, canvas)) = matched_placement.as_ref() {
-                        background_canvas_dimensions(canvas, background_dpi)
-                    } else {
-                        (
-                            ((layers.foreground_mask.width() as f64 * background_dpi
-                                / options.placement_dpi())
-                            .round() as usize)
-                                .max(1),
-                            ((layers.foreground_mask.height() as f64 * background_dpi
-                                / options.placement_dpi())
-                            .round() as usize)
-                                .max(1),
-                        )
-                    };
+                let (target_width, target_height) = if let Some((_, canvas)) = matched_placement
+                    .as_ref()
+                    .filter(|_| output.metadata.pdf_image_placement.is_none())
+                {
+                    background_canvas_dimensions(canvas, background_dpi)
+                } else {
+                    (
+                        ((layers.foreground_mask.width() as f64 * background_dpi
+                            / options.placement_dpi())
+                        .round() as usize)
+                            .max(1),
+                        ((layers.foreground_mask.height() as f64 * background_dpi
+                            / options.placement_dpi())
+                        .round() as usize)
+                            .max(1),
+                    )
+                };
                 let (background_width, background_height) = background_dimensions_to_publish(
                     layers.background.width(),
                     layers.background.height(),
                     target_width,
                     target_height,
                 );
-                let foreground_alpha_size = layers.foreground_alpha.as_ref().and_then(|alpha| {
-                    let foreground_dpi = layered_foreground_dpi(&options);
-                    (foreground_dpi < options.placement_dpi()).then(|| {
-                        (
-                            ((alpha.width() as f64 * foreground_dpi / options.placement_dpi())
-                                .round() as usize)
-                                .max(1),
-                            ((alpha.height() as f64 * foreground_dpi / options.placement_dpi())
-                                .round() as usize)
-                                .max(1),
-                        )
-                    })
-                });
                 Some(LayerPlan {
                     background_file,
                     background_width,
                     background_height,
                     background_dpi,
-                    foreground_alpha_size,
                     foreground_kind: if layers.source_mrc {
                         LayeredForegroundKind::SourceMrc
                     } else if layers.foreground_alpha.is_some() {
@@ -1243,18 +1207,10 @@ pub(crate) fn finish_page(
                     } else {
                         LayeredForegroundKind::Stencil
                     },
-                    foreground_dpi: if layers.source_mrc {
-                        // The published selection mask remains on the
-                        // rendered page grid. The original JP2's own DPI is
-                        // retained later by the PDF affine matrix and is not
-                        // this raster's metadata.
-                        Some(options.placement_dpi())
-                    } else {
-                        layers
-                            .foreground_alpha
-                            .is_some()
-                            .then(|| layered_foreground_dpi(&options))
-                    },
+                    // Both the selection mask and soft text coverage live on
+                    // the ink grid. Only the background may be subsampled.
+                    foreground_dpi: (layers.source_mrc || layers.foreground_alpha.is_some())
+                        .then(|| options.placement_dpi()),
                 })
             }
             _ => None,
@@ -1264,21 +1220,15 @@ pub(crate) fn finish_page(
             planes,
             final_render,
             layers,
-            matched_in_memory: matched_placement.is_some(),
         });
     }
     Ok(FinishedPage {
         outputs: finished,
         metadata,
-        options,
     })
 }
 
 impl FinishedOutput {
-    pub(crate) fn matched_in_memory(&self) -> bool {
-        self.matched_in_memory
-    }
-
     /// Publishes this output's planes in the CLI's order and records them in
     /// its metadata. A bilevel or layered plane that cannot be published falls
     /// back to the composite with a warning; any other failure is the page's.
@@ -1312,7 +1262,6 @@ impl FinishedOutput {
                 .mixed_layers
                 .as_ref()
                 .expect("a layer plan is made only for an output with layers");
-            // The role alone, since producing the plane downsamples the foreground.
             let foreground_role = if layers.foreground_alpha.is_some() {
                 PlaneRole::ForegroundAlpha
             } else {
@@ -1320,7 +1269,7 @@ impl FinishedOutput {
             };
             let published = sink
                 .publish(&plan.background_plane(layers))
-                .and_then(|()| sink.publish(&plan.foreground_plane(layers)));
+                .and_then(|()| sink.publish(&LayerPlan::foreground_plane(layers)));
             match published {
                 Ok(()) => {
                     result.metadata.layered_written = true;
@@ -1376,99 +1325,6 @@ impl FinishedOutput {
             .map_err(io)?;
         }
         Ok(())
-    }
-
-    /// The facts document-canvas planning reads off this published output.
-    pub(crate) fn geometry(
-        &self,
-        options: &CleanupOptions,
-        source_page_index: usize,
-        document_canvas: Option<DocumentCanvas>,
-    ) -> GeometryOutput {
-        let output = &self.result;
-        let (paper_width, paper_height) = matched_output_paper_dimensions_for(
-            output.metadata.input_width,
-            output.metadata.input_height,
-            output.metadata.rotation,
-            output.metadata.half,
-        );
-        let optical_content_bounds_x = output
-            .metadata
-            .content_box
-            .is_some()
-            .then(|| optical_content_bounds_x_for_output(output))
-            .flatten();
-        let mut paper_edge_runs = None;
-        let fold_side_near_paper_run =
-            if self.matched_in_memory || !options.match_page_size || options.ocr_mode {
-                0
-            } else if let Some(canvas) = document_canvas {
-                let fit = canvas_fit_for(
-                    output.image.width(),
-                    output.image.height(),
-                    paper_width,
-                    paper_height,
-                    output.metadata.content_box.is_some(),
-                    options,
-                    &canvas,
-                );
-                if horizontal_overflow_requires_fold_scan(
-                    output.image.width(),
-                    output.metadata.half,
-                    fit,
-                ) {
-                    paper_edge_runs
-                        .get_or_insert_with(|| paper_edge_runs_for_output(output))
-                        .0
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
-        let outer_near_paper_edge_runs = if !self.matched_in_memory
-            && options.match_page_size
-            && !options.ocr_mode
-            && optical_content_bounds_x.is_some()
-        {
-            paper_edge_runs
-                .get_or_insert_with(|| paper_edge_runs_for_output(output))
-                .1
-        } else {
-            NearPaperEdgeRuns::default()
-        };
-        let content_detected = output.metadata.content_box.is_some();
-        let spread_content_top = spread_content_top_for_output(output);
-        let top_paper_rows = if !self.matched_in_memory
-            && options.match_page_size
-            && !options.ocr_mode
-            && content_detected
-            && spread_content_top.is_some()
-        {
-            top_paper_rows_for_output(output)
-        } else {
-            0
-        };
-        GeometryOutput {
-            options: options.clone(),
-            source_page_index,
-            half: output.metadata.half,
-            width: output.image.width(),
-            height: output.image.height(),
-            paper_width,
-            paper_height,
-            content_detected,
-            spread_content_top,
-            top_paper_rows,
-            optical_content_bounds_x,
-            fold_side_near_paper_run,
-            outer_near_paper_edge_runs,
-            ink_anchor_x: crate::engine::output_geometry::intrinsic_ink_anchor(
-                options,
-                output.metadata.half,
-                output.metadata.ink_landmark_intrinsic_x,
-            ),
-        }
     }
 }
 
@@ -1615,16 +1471,6 @@ fn report_in_placement_units(metadata: &mut CleanupMetadata, options: &CleanupOp
             *requested_dpi_thousandths = quantize_decimal(metadata.requested_render_dpi, 3);
         }
     }
-}
-
-/// The soft foreground's resolution in placement units, capped at a physical
-/// resolution.
-pub(crate) fn layered_foreground_dpi(options: &CleanupOptions) -> f64 {
-    options
-        .source_dpi()
-        .min(options.dpi)
-        .min(SOFT_FOREGROUND_MAX_DPI)
-        / options.placement_scale
 }
 
 pub(crate) fn normalize_trusted_foreground_selection(
@@ -1945,7 +1791,6 @@ mod moved_tests {
             background_width: 2,
             background_height: 1,
             background_dpi: 300.0,
-            foreground_alpha_size: None,
             foreground_kind: LayeredForegroundKind::Stencil,
             foreground_dpi: None,
         };
@@ -1970,7 +1815,6 @@ mod moved_tests {
             background_width: 2,
             background_height: 1,
             background_dpi: 300.0,
-            foreground_alpha_size: None,
             foreground_kind: LayeredForegroundKind::Stencil,
             foreground_dpi: None,
         };

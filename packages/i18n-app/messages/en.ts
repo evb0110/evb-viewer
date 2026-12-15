@@ -999,7 +999,6 @@ export default {
         },
         pageSize: {
             match: 'Match page sizes',
-            matchLosslessNote: 'Pages whose resolution differs from the document are re-rendered, so every output page shares one grid.',
             ink: 'Follow ink',
             topLeft: 'Top left',
             topCenter: 'Top center',

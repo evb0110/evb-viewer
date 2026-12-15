@@ -91,6 +91,9 @@ use std::{
     },
 };
 
+#[path = "render/affine_cubic.rs"]
+mod affine_cubic;
+use affine_cubic::{render_affine_gray_bicubic, CubicSampler};
 #[path = "render/blankness_policy.rs"]
 mod blankness_policy;
 #[path = "render/document_analysis.rs"]
@@ -307,9 +310,9 @@ pub struct CleanupMetadata {
     pub matched_canvas_target_width_points: Option<f64>,
     #[serde(default, rename = "matchedCanvasTargetHeightPoints")]
     pub matched_canvas_target_height_points: Option<f64>,
-    /// Size the intrinsic raster takes on the matched canvas. A final run has
-    /// already resampled its raster to it; a preview reports it so the renderer
-    /// presents the page at the document's scale without a second render.
+    /// Display size on the matched canvas, in canvas pixels. Previews and
+    /// PDF image placements can retain a different intrinsic sample grid.
+    /// Use the raster dimensions to read the actual stored samples.
     #[serde(default, rename = "matchedCanvasContentWidthPx")]
     pub matched_canvas_content_width: Option<usize>,
     #[serde(default, rename = "matchedCanvasContentHeightPx")]
@@ -365,8 +368,6 @@ pub struct CleanupMetadata {
         skip_serializing_if = "is_zero_usize"
     )]
     pub fold_clip_right: usize,
-    /// Physical PDF rectangle for a source-grid continuous-tone raster. When
-    /// absent, assemblers retain the legacy behavior of covering the MediaBox.
     /// The horizontal Ink landmark projected through this output's render
     /// plan, in intrinsic raster pixels. Present only with a horizontal
     /// anchor whose source point lands on this output.
@@ -377,6 +378,8 @@ pub struct CleanupMetadata {
     )]
     #[cfg_attr(test, ts(optional))]
     pub ink_landmark_intrinsic_x: Option<f64>,
+    // Physical PDF rectangle shared by the intrinsic image planes. When
+    // absent, the raster or layer pair covers the entire MediaBox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_image_placement: Option<PdfImagePlacement>,
     /// How the compact source page is placed when it is kept instead of this
@@ -2282,7 +2285,7 @@ struct PreparedRenderPlanesInput<'a, 'b> {
     output_mode_recommendation: Option<&'b OutputModeRecommendation>,
     options: &'b CleanupOptions,
     skip_color_normalization: bool,
-    preserve_raw_color_for_auto_color_leaf: bool,
+    preserve_raw_color: bool,
     rotated_source: Cow<'a, GrayImage>,
     trusted_foreground_mask: Option<&'b BinaryImage>,
     timings: &'b mut PageStageTimings,
@@ -2302,7 +2305,7 @@ fn prepare_render_planes<'a, 'b>(
         output_mode_recommendation,
         options,
         skip_color_normalization,
-        preserve_raw_color_for_auto_color_leaf,
+        preserve_raw_color,
         rotated_source,
         trusted_foreground_mask,
         timings,
@@ -2380,7 +2383,7 @@ fn prepare_render_planes<'a, 'b>(
     let trusted_foreground_mask =
         trusted_foreground_mask.map(|mask| rotate_binary_orthogonal(mask, options.rotation));
     let normalize_color = options.normalize_illumination && !skip_color_normalization;
-    let raw_rotated_color = if preserve_raw_color_for_auto_color_leaf && normalize_color {
+    let raw_rotated_color = if preserve_raw_color && normalize_color {
         rotated_color_source
             .as_ref()
             .map(|rotated| rotated.as_ref().clone())
@@ -2461,6 +2464,22 @@ fn prepare_render_planes<'a, 'b>(
         picture_mask: picture_mask.take(),
         trusted_foreground_mask,
     }
+}
+
+// Only an explicit Color request may apply the user's paper normalization
+// to RGB. Color selected by Auto or by an unsafe Mixed separation keeps
+// source tones, independently for each half of a spread.
+fn all_leaves_keep_source_color(
+    requested: OutputMode,
+    resolved: ResolvedOutputMode,
+    leaves: &[ResolvedOutputMode],
+) -> bool {
+    requested != OutputMode::Color
+        && if leaves.is_empty() {
+            resolved == ResolvedOutputMode::Color
+        } else {
+            leaves.iter().all(|mode| *mode == ResolvedOutputMode::Color)
+        }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2590,32 +2609,24 @@ fn prepare_page<'a>(
         leaf_resolved_output_modes,
         ..
     } = prepared_analysis;
-    // Auto Color is an explicit semantic abstention from paper cleanup: the
-    // page is continuous-tone/color content, not paper plus ink. Keeping
-    // illumination normalization enabled here made preview invent a visual
-    // change while the compact PDF assembler correctly wanted to preserve the
-    // source objects. Explicit Color remains user-controlled and may normalize.
-    let all_leaves_color = if leaf_resolved_output_modes.is_empty() {
-        resolved_output_mode == ResolvedOutputMode::Color
-    } else {
-        leaf_resolved_output_modes
-            .iter()
-            .all(|mode| *mode == ResolvedOutputMode::Color)
-    };
-    let any_auto_color_leaf = options.output_mode == OutputMode::Auto
+    let all_source_color = all_leaves_keep_source_color(
+        options.output_mode,
+        resolved_output_mode,
+        &leaf_resolved_output_modes,
+    );
+    let any_source_color = options.output_mode != OutputMode::Color
         && leaf_resolved_output_modes.contains(&ResolvedOutputMode::Color);
     let any_mixed_leaf = leaf_resolved_output_modes.contains(&ResolvedOutputMode::Mixed);
-    let auto_resolved_color = options.output_mode == OutputMode::Auto && all_leaves_color;
-    let skip_color_normalization = auto_resolved_color || (any_auto_color_leaf && !any_mixed_leaf);
-    let preserve_raw_color_for_auto_color_leaf = any_auto_color_leaf && any_mixed_leaf;
+    let skip_color_normalization = all_source_color || (any_source_color && !any_mixed_leaf);
+    let preserve_raw_color = any_source_color && any_mixed_leaf;
     let mut resolved_options;
     let options =
-        if resolved_output_mode.as_output_mode() == options.output_mode && !auto_resolved_color {
+        if resolved_output_mode.as_output_mode() == options.output_mode && !all_source_color {
             options
         } else {
             resolved_options = options.clone();
             resolved_options.output_mode = resolved_output_mode.as_output_mode();
-            if auto_resolved_color {
+            if all_source_color {
                 resolved_options.normalize_illumination = false;
             }
             &resolved_options
@@ -2655,7 +2666,7 @@ fn prepare_page<'a>(
         output_mode_recommendation: output_mode_recommendation.as_ref(),
         options,
         skip_color_normalization,
-        preserve_raw_color_for_auto_color_leaf,
+        preserve_raw_color,
         rotated_source,
         trusted_foreground_mask,
         timings,
@@ -4701,6 +4712,9 @@ fn crop_canonical_routing_input<'a>(
 enum SourceContentSupport<'a> {
     Rectilinear {
         image: &'a GrayImage,
+        /// Pixels in this probe per original scan pixel. The document
+        /// planner may only have a reduced raster available.
+        sample_scale: f64,
         to_source: Affine,
         /// Optional shared acquisition-edge verdict mask in analysis space
         /// paired with `(scale_x, scale_y)` mapping source pixels to the mask.
@@ -4732,6 +4746,7 @@ fn map_analysis_rect_to_source_support(
     let has_support = |bounds: Rect| {
         let SourceContentSupport::Rectilinear {
             image,
+            sample_scale,
             to_source,
             acquisition_excluded,
         } = source_support
@@ -4741,7 +4756,13 @@ fn map_analysis_rect_to_source_support(
         source_rect_has_ink_support(
             image,
             transform_rect_bounds(bounds, to_source),
-            *ink_threshold.get_or_init(|| paper_reference(image).saturating_sub(16)),
+            *ink_threshold.get_or_init(|| {
+                // Averaging across rows dilutes a one-row stroke by the
+                // linear reduction factor. Keep the native contrast floor
+                // on full-size probes and the same half-sample reach.
+                let contrast = (16.0 * sample_scale).ceil().clamp(1.0, 16.0) as u8;
+                paper_reference(image).saturating_sub(contrast)
+            }),
             acquisition_excluded,
         )
     };
@@ -4930,120 +4951,6 @@ use region_rendering::source_gray::{
     render_affine_gray, sample_bilinear_rgb_white, sample_bilinear_white,
 };
 
-/// Catmull-Rom (`a = -0.5`) weights for the four taps around a sample whose
-/// fractional offset past its second tap is `t`.
-fn catmull_rom_weights(t: f32) -> [f32; 4] {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    [
-        0.5 * (-t3 + 2.0 * t2 - t),
-        0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
-        0.5 * (-3.0 * t3 + 4.0 * t2 + t),
-        0.5 * (t3 - t2),
-    ]
-}
-
-/// Enlarges `source` onto an output grid finer than its own with a separable
-/// Catmull-Rom kernel. `inverse` maps output edge coordinates to source edge
-/// coordinates, as for [`render_affine_gray`]; each output pixel samples at its
-/// centre. Taps stay inside the leaf's source rectangle `leaf`, so a leaf never
-/// reads its sibling across a split gutter, and taps past the raster read white
-/// paper as every other sampler does.
-fn render_affine_gray_bicubic(
-    source: &GrayImage,
-    width: usize,
-    height: usize,
-    inverse: Affine,
-    leaf: Rect,
-    outside_fill: u8,
-) -> GrayImage {
-    let mut output = GrayImage::new(width, height, outside_fill);
-    let (source_width, source_height) = (source.width() as isize, source.height() as isize);
-    if source_width == 0 || source_height == 0 || width == 0 {
-        return output;
-    }
-    let leaf_span = |start: f64, end: f64, limit: isize| {
-        let first = (start.floor() as isize).clamp(0, limit - 1);
-        let last = ((end.ceil() as isize) - 1).clamp(first, limit - 1);
-        (first, last)
-    };
-    let (leaf_left, leaf_right) = leaf_span(leaf.x, leaf.right(), source_width);
-    let (leaf_top, leaf_bottom) = leaf_span(leaf.y, leaf.bottom(), source_height);
-    // A tap past the raster is paper; a tap inside the raster but past the
-    // leaf repeats the leaf's own edge sample.
-    let tap = |index: isize, first: isize, last: isize, limit: isize| {
-        (index >= 0 && index < limit).then(|| index.clamp(first, last) as usize)
-    };
-    let matrix = inverse.matrix;
-    let source_data = source.data();
-    let stride = source.stride();
-    output
-        .data_mut()
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let center_y = y as f64 + 0.5;
-            for (x, target) in row.iter_mut().enumerate() {
-                let center_x = x as f64 + 0.5;
-                let position_x =
-                    matrix[0][0] * center_x + matrix[0][1] * center_y + matrix[0][2] - 0.5;
-                let position_y =
-                    matrix[1][0] * center_x + matrix[1][1] * center_y + matrix[1][2] - 0.5;
-                if !position_x.is_finite() || !position_y.is_finite() {
-                    continue;
-                }
-                let base_x = position_x.floor();
-                let base_y = position_y.floor();
-                let weights_x = catmull_rom_weights((position_x - base_x) as f32);
-                let weights_y = catmull_rom_weights((position_y - base_y) as f32);
-                let first_x = base_x as isize - 1;
-                let first_y = base_y as isize - 1;
-                let interior = first_x >= leaf_left
-                    && first_x + 3 <= leaf_right
-                    && first_y >= leaf_top
-                    && first_y + 3 <= leaf_bottom;
-                let mut value = 0.0f32;
-                if interior {
-                    let origin = first_y as usize * stride + first_x as usize;
-                    for (line, weight_y) in weights_y.iter().enumerate() {
-                        let taps = &source_data[origin + line * stride..origin + line * stride + 4];
-                        let horizontal = weights_x[0] * f32::from(taps[0])
-                            + weights_x[1] * f32::from(taps[1])
-                            + weights_x[2] * f32::from(taps[2])
-                            + weights_x[3] * f32::from(taps[3]);
-                        value += weight_y * horizontal;
-                    }
-                } else {
-                    for (line, weight_y) in weights_y.iter().enumerate() {
-                        let row_index = tap(
-                            first_y + line as isize,
-                            leaf_top,
-                            leaf_bottom,
-                            source_height,
-                        );
-                        let mut horizontal = 0.0f32;
-                        for (column, weight_x) in weights_x.iter().enumerate() {
-                            let column_index = tap(
-                                first_x + column as isize,
-                                leaf_left,
-                                leaf_right,
-                                source_width,
-                            );
-                            let sample = match (column_index, row_index) {
-                                (Some(column), Some(row)) => source_data[row * stride + column],
-                                _ => outside_fill,
-                            };
-                            horizontal += weight_x * f32::from(sample);
-                        }
-                        value += weight_y * horizontal;
-                    }
-                }
-                *target = (value + 0.5).clamp(0.0, 255.0) as u8;
-            }
-        });
-    output
-}
-
 fn integer_translation(transform: Affine) -> Option<(isize, isize)> {
     let matrix = transform.matrix;
     let linear_is_identity = (matrix[0][0] - 1.0).abs() <= 1e-12
@@ -5056,15 +4963,19 @@ fn integer_translation(transform: Affine) -> Option<(isize, isize)> {
         .then_some((tx as isize, ty as isize))
 }
 
+fn needs_minification_filter(inverse: Affine) -> bool {
+    let x_footprint = inverse.matrix[0][0].hypot(inverse.matrix[1][0]);
+    let y_footprint = inverse.matrix[0][1].hypot(inverse.matrix[1][1]);
+    x_footprint.max(y_footprint) > 1.25
+}
+
 const MAX_SAMPLE_OFFSETS: usize = 4;
 
 fn adaptive_sample_offsets(inverse: Affine) -> &'static [(f64, f64)] {
     const CENTER: &[(f64, f64)] = &[(0.5, 0.5)];
     const TWO_BY_TWO: &[(f64, f64)] = &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
-    let x_footprint = inverse.matrix[0][0].hypot(inverse.matrix[1][0]);
-    let y_footprint = inverse.matrix[0][1].hypot(inverse.matrix[1][1]);
     let mixes_axes = inverse.matrix[0][1].abs() > 1e-12 || inverse.matrix[1][0].abs() > 1e-12;
-    if mixes_axes || x_footprint.max(y_footprint) > 1.25 {
+    if mixes_axes || needs_minification_filter(inverse) {
         TWO_BY_TWO
     } else {
         CENTER
