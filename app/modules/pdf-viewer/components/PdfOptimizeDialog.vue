@@ -19,6 +19,13 @@
                 class="optimize-dialog-body"
                 data-testid="optimize-pdf-dialog"
             >
+                <span
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    >{{ progressAnnouncement }}</span
+                >
                 <div
                     class="optimize-summary"
                     data-testid="optimize-pdf-summary"
@@ -387,7 +394,10 @@
                         class="optimize-progress"
                         data-testid="optimize-pdf-progress"
                     >
-                        <div class="app-inspector-note optimize-progress-header">
+                        <div
+                            class="app-inspector-note optimize-progress-header"
+                            aria-hidden="true"
+                        >
                             <span>
                                 {{ progressStatus }}
                                 <span
@@ -398,7 +408,16 @@
                             </span>
                             <span class="tabular-nums">{{ progressPercentLabel }}</span>
                         </div>
-                        <AppProgressBar :value="progressPercent" />
+                        <AppProgressBar
+                            :value="progressPercent"
+                            :aria-label="t('optimizePdf.title')"
+                        />
+                        <p
+                            v-if="isInstalledAndroidApp()"
+                            class="app-inspector-note"
+                        >
+                            {{ t('androidShell.foregroundJobHint') }}
+                        </p>
                     </div>
                 </template>
 
@@ -527,6 +546,7 @@ import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdf
 import PdfOptimizePreviewCompare from '@app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
 import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
 import { formatBytes } from '@app/utils/formatters';
+import { isInstalledAndroidApp } from '@app/utils/platform';
 import {
     PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS,
     type IPdfOptimizeCandidateResult,
@@ -1225,8 +1245,10 @@ const phaseClock = useStageElapsedClock(
     () => (isRunning ? (progress?.phase ?? 'preparing') : null),
     new Set<IPdfOptimizeProgress['phase']>(['preparing', 'compressingImages', 'optimizing', 'validating']),
 );
-const progressPercent = computed(() => progress?.percent ?? 0);
-const progressPercentLabel = computed(() => `${Math.max(0, Math.min(100, progressPercent.value))}%`);
+// The engine's last progress event can precede candidate validation and adoption.
+const progressPercent = computed(() => Math.max(0, Math.min(99, progress?.percent ?? 0)));
+const percentFormat = computed(() => new Intl.NumberFormat(locale.value, { style: 'percent' }));
+const progressPercentLabel = computed(() => percentFormat.value.format(progressPercent.value / 100));
 const progressStatus = computed(() => {
     if (isCancelling) {
         return t('optimizePdf.cancelling');
@@ -1243,10 +1265,26 @@ const progressStatus = computed(() => {
         case 'optimizing':
             return t('optimizePdf.progress.optimizing');
         case 'validating':
-            return t('optimizePdf.progress.validating');
         case 'complete':
-            return t('optimizePdf.progress.complete');
+            return t('optimizePdf.progress.validating');
     }
+});
+const progressAnnouncement = computed(() => {
+    if (candidate) {
+        return t('optimizePdf.ready.title');
+    }
+    if (!isRunning) {
+        return '';
+    }
+    if (isCancelling) {
+        return progressStatus.value;
+    }
+    // Rendering and assembling interleave on every page. Announce their shared
+    // stage and coarse progress, without reading out the ticking clock.
+    const stage =
+        progress?.phase === 'rendering' || progress?.phase === 'assembling' ? t('pageOps.operationInProgress') : progressStatus.value;
+    const decile = Math.floor(progressPercent.value / 10);
+    return decile === 0 ? stage : `${stage} ${percentFormat.value.format(decile / 10)}`;
 });
 
 function handleSubmit() {

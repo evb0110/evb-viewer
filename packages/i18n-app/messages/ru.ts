@@ -58,6 +58,7 @@ export default {
         shareCurrentFailed: 'Не удалось поделиться этим PDF-файлом.',
     },
     androidShell: {
+        foregroundJobHint: 'Не сворачивайте EVB Viewer и не блокируйте экран, пока идёт обработка: она может прерваться.',
         engineChannel: 'Обработка документов',
         engineNotification: 'Обработка документа…',
         installRationale: 'Разрешите EVB Viewer устанавливать обновления из этого источника.',
@@ -1831,6 +1832,8 @@ export default {
         minimizeNote: 'Свернуть заметку',
     },
     mobile: {
+        searchTools: 'Поиск команд',
+        toolResults: 'Найдено: {count}',
         pagesAndBookmarks: 'Страницы и закладки',
         cleanupControls: 'Управление',
         workspace: 'Рабочая область',

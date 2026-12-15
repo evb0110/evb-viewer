@@ -615,6 +615,7 @@ export default {
         shareCurrentFailed: 'Impossible de partager ce PDF.',
     },
     androidShell: {
+        foregroundJobHint: 'Gardez EVB Viewer ouvert. Changer d’application ou verrouiller l’écran peut interrompre le traitement.',
         engineChannel: 'Traitement des documents',
         engineNotification: 'Traitement du document…',
         installRationale: 'Autorisez EVB Viewer à installer les mises à jour depuis cette source.',
@@ -1805,6 +1806,8 @@ export default {
         minimizeNote: 'Réduire la note',
     },
     mobile: {
+        searchTools: 'Chercher un outil',
+        toolResults: 'Résultats : {count}',
         pagesAndBookmarks: 'Pages et signets',
         cleanupControls: 'Commandes',
         workspace: 'Espace de travail',

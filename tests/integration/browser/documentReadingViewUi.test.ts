@@ -1184,6 +1184,7 @@ it.each([
         expect(await page.locator('.tab-bar').first().isVisible()).toBe(false);
         await page.getByRole('button', { name: 'Menu', exact: true }).click();
         await page.getByRole('menuitem', { name: 'Settings', exact: true }).waitFor();
+        expect(await page.getByRole('menuitem', { name: 'Updates', exact: true }).count()).toBe(0);
         expect(await page.getByRole('menuitem', { name: 'Save', exact: true }).count()).toBe(0);
         await page.keyboard.press('Escape');
         await page.getByRole('menu').waitFor({ state: 'hidden' });
@@ -1348,7 +1349,7 @@ it.each([
             await fitWidth.waitFor({ state: 'hidden' });
 
             await page.getByRole('button', { name: 'More tools' }).click();
-            await page.getByRole('menuitem', { name: 'Text Review' }).click();
+            await page.getByRole('menuitemcheckbox', { name: 'Text Review' }).click();
             await page.locator('.review').waitFor();
             await page.getByRole('radio', { name: 'Page', exact: true }).click();
             await reader.waitFor();
@@ -1416,6 +1417,17 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
                 })),
             );
         const labelDetails = await readLabels();
+        const searchTools = page.getByRole('textbox', { name: 'Search tools', exact: true });
+        expect((await searchTools.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        await searchTools.fill('view zoom in');
+        const zoom = page.getByRole('menuitem', { name: 'Zoom In', exact: true });
+        await zoom.waitFor();
+        expect(await page.getByRole('menuitem', { name: 'OCR', exact: true }).count()).toBe(0);
+        await searchTools.press('Enter');
+        await expect.poll(() => zoom.evaluate((button) => button === document.activeElement)).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect.poll(() => searchTools.inputValue()).toBe('');
+        await page.getByRole('menuitem', { name: 'OCR', exact: true }).waitFor();
         // Edit and Pages are pages of their own on a phone; Back returns to the tools.
         for (const section of ['Edit', 'Pages']) {
             await page.getByRole('menuitem', { name: section, exact: true }).tap();
@@ -1423,6 +1435,8 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
             labelDetails.push(...(await readLabels()));
             await page.getByRole('button', { name: 'Back', exact: true }).tap();
             await page.getByRole('dialog', { name: 'More tools', exact: true }).waitFor();
+            const trigger = page.getByRole('menuitem', { name: section, exact: true });
+            await expect.poll(() => trigger.evaluate((button) => button === document.activeElement)).toBe(true);
         }
         for (const text of ['Paste Image from Clipboard', 'Rotate Clockwise', 'Rotate Counterclockwise']) {
             expect(labelDetails.some((label) => label.text === text)).toBe(true);

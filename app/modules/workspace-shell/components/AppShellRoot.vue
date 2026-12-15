@@ -77,7 +77,7 @@
                     @activate-tab="activateTab"
                     @close-tab="handleCloseTab"
                     @new-tab="activePaneId && createTabInPane(activePaneId)"
-                    @open-settings="openSettingsPage"
+                    :compact-app-commands="compactAppCommands"
                     @combine-files="openCombinePage"
                     @convert-to-pdf="windowMenuListeners['convert-to-pdf']"
                 />
@@ -131,6 +131,7 @@
                     v-model:open="shellToolbarOverflowMenuOpen"
                     v-model:equalize-page-widths="equalizePageWidths"
                     :document-info="shellToolbarSnapshot"
+                    :compact-app-commands="compactAppCommands"
                     @open-annotate="activeWorkspace?.openCompactAnnotationTools?.()"
                     :collapse-tier="shellToolbarCollapseTier"
                     :navigation-history-collapsed="shellToolbarNavigationHistoryCollapsed"
@@ -349,6 +350,7 @@ import { useTabsShellBindings } from '@app/modules/workspace-shell/composables/u
 import { useAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
 import { useAssistantPanelResize } from '@app/modules/workspace-shell/composables/useAssistantPanelResize';
 import { useAssistantChatScope } from '@app/modules/workspace-shell/composables/useAssistantChatScope';
+import type { IBrowserMenuCommandItem } from '@app/composables/useBrowserMenuItems';
 import { provideAppUpdates } from '@app/composables/useAppUpdates';
 import { provideAssistantPanel } from '@app/composables/useAssistantPanel';
 import { provideAssistantTabStore } from '@app/composables/useAssistantTabStore';
@@ -377,7 +379,7 @@ import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs
 import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
 import type { ICompactTabGroup, ITab } from '@app/types/tabs';
 import { defaultWindow, useDocumentVisibility, useMutationObserver } from '@vueuse/core';
-import { isElectronRoutePath } from '@app/utils/platform';
+import { isElectronRoutePath, usesSystemUpdateInstaller } from '@app/utils/platform';
 import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
@@ -1163,6 +1165,31 @@ const { openCombinePage, openSettingsPage } = useAppShellToolPages({
     getTabStartSection: (tabId) => startPresentationByTabId.value[tabId]?.section ?? 'recent',
     setTabStartSection,
 });
+
+// Opening Updates is navigation, never a check, download or installation.
+// Reuse the Settings tab and its update owner, including an existing transfer.
+function openUpdatesPage() {
+    const tabId = openSettingsPage();
+    saveTabSettingsPresentation(tabId, {
+        openDisclosures: startPresentationByTabId.value[tabId]?.settings?.openDisclosures ?? [],
+        scrollTop: 0,
+        focusUpdates: true,
+    });
+}
+
+const compactAppCommands = computed<IBrowserMenuCommandItem[]>(() => {
+    const commands: IBrowserMenuCommandItem[] = [{ label: t('toolbar.settings'), icon: 'i-ph-gear', onSelect: openSettingsPage }];
+    if (usesSystemUpdateInstaller() && isUpdateSupported.value) {
+        commands.push({
+            label: t('settings.updates'),
+            searchText: t('settings.checkForUpdates'),
+            icon: 'i-ph-arrows-clockwise',
+            onSelect: openUpdatesPage,
+        });
+    }
+    return commands;
+});
+
 const {
     tabContextAvailabilityByPane,
     splitEditorEmpty,

@@ -17,7 +17,9 @@ export interface IBrowserMenuCommandItem {
     type?: 'checkbox';
     checked?: boolean;
     class?: string;
-    isSubmenuTrigger?: boolean;
+    submenuId?: string;
+    searchText?: string;
+    isCurrent?: boolean;
     compactTab?: { paneId: string; tabId: string };
     onSelect: (event?: Event) => void;
 }

@@ -77,6 +77,19 @@ describe('useAppShellToolPages', () => {
         expect(shell.sections.value['new-1']).toBe('settings');
     });
 
+    it('targets the existing Settings tab for a deep link without interrupting other work', () => {
+        const shell = createShell({
+            tabIds: ['doc', 'combine', 'prefs'],
+            activeTabId: 'doc',
+            documents: ['doc'],
+            sections: { combine: 'combine', prefs: 'settings' },
+        });
+        expect(shell.pages.openSettingsPage()).toBe('prefs');
+        expect(shell.activeTabId.value).toBe('prefs');
+        expect(shell.tabs.value).toHaveLength(3);
+        expect(shell.sections.value.combine).toBe('combine');
+    });
+
     it('opens Combine in another tab instead of replacing a Start tab that shows Settings', () => {
         const shell = createShell({ tabIds: ['settings', 'recent'], activeTabId: 'settings', sections: { settings: 'settings' } });
 

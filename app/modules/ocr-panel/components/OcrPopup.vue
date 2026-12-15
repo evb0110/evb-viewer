@@ -503,6 +503,13 @@
                         </AppTooltip>
                     </div>
                 </div>
+
+                <p
+                    v-if="isInstalledAndroidApp() && (viewState === 'running' || viewState === 'applying')"
+                    class="app-inspector-note"
+                >
+                    {{ t('androidShell.foregroundJobHint') }}
+                </p>
             </div>
         </template>
 
@@ -591,6 +598,7 @@ import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { I18nT } from 'vue-i18n';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { OCR_LANGUAGE_NAME_KEYS } from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
+import { isInstalledAndroidApp } from '@app/utils/platform';
 
 const { t } = useTypedI18n();
 const { isCompactViewport } = useCompactViewport();

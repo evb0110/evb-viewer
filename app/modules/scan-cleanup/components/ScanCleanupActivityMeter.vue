@@ -104,6 +104,12 @@
                     >
                         {{ formatScanCleanupEta(activity.etaSeconds, t) }}
                     </p>
+                    <p
+                        v-if="activity.run && !activity.queuedRun && isInstalledAndroidApp()"
+                        class="app-inspector-note"
+                    >
+                        {{ t('androidShell.foregroundJobHint') }}
+                    </p>
                     <ol class="scan-cleanup-activity-steps">
                         <li
                             v-for="step in steps"
@@ -158,6 +164,7 @@
 import { useIntervalFn, useNow } from '@vueuse/core';
 import { resolveComponent } from 'vue';
 import { useBackDismissal } from '@app/composables/androidBackStack';
+import { isInstalledAndroidApp } from '@app/utils/platform';
 import ScanCleanupStableWidthText from '@app/modules/scan-cleanup/components/ScanCleanupStableWidthText.vue';
 import type { IScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import {

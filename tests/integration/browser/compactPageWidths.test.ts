@@ -30,17 +30,22 @@ it('equalizes mixed-width pages from the compact View menu and shares the deskto
             await page.getByRole('menuitem', { name: 'View', exact: true }).tap();
             await page.getByRole('dialog', { name: 'View', exact: true }).waitFor();
         };
-        const toggle = page.getByRole('menuitem', { name: 'Equalize page widths', exact: true });
+        const toggle = page.getByRole('menuitemcheckbox', { name: 'Equalize page widths', exact: true });
         await openView();
+        expect(await toggle.getAttribute('aria-checked')).toBe('false');
         await toggle.tap({ timeout: 5_000 });
         await expect.poll(ratio).toBeCloseTo(1, 2);
         await openView();
         await toggle.locator('.overflow-menu-check').waitFor();
+        expect(await toggle.getAttribute('aria-checked')).toBe('true');
         await toggle.tap();
         await expect.poll(ratio).toBeCloseTo(2, 1);
 
-        await openView();
+        await page.getByRole('button', { name: 'More tools' }).tap();
+        const search = page.getByRole('textbox', { name: 'Search tools' });
+        await search.fill('equalize');
         await toggle.tap();
+        await expect.poll(ratio).toBeCloseTo(1, 2);
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.locator('.zoom-controls-display').click();
         const desktopToggle = page.getByRole('button', { name: 'Equalize page widths', exact: true });

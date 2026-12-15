@@ -625,6 +625,7 @@ export default {
         shareCurrentFailed: 'Die PDF-Datei konnte nicht geteilt werden.',
     },
     androidShell: {
+        foregroundJobHint: 'Lassen Sie EVB Viewer geöffnet. App-Wechsel oder Bildschirmsperre können die Verarbeitung unterbrechen.',
         engineChannel: 'Dokumentverarbeitung',
         engineNotification: 'Dokument wird verarbeitet…',
         installRationale: 'Erlauben Sie EVB Viewer, Updates aus dieser Quelle zu installieren.',
@@ -1813,6 +1814,8 @@ export default {
         minimizeNote: 'Notiz minimieren',
     },
     mobile: {
+        searchTools: 'Werkzeuge suchen',
+        toolResults: 'Treffer: {count}',
         pagesAndBookmarks: 'Seiten und Lesezeichen',
         cleanupControls: 'Steuerung',
         workspace: 'Arbeitsbereich',
