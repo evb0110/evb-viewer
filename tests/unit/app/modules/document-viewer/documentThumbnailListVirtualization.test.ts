@@ -3,13 +3,17 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
 import {
     createDocumentThumbnailSourceHarness,
+    documentThumbnailRow,
     installDocumentThumbnailListEnvironment,
     mountDocumentThumbnailList,
     restoreDocumentThumbnailListEnvironment,
     settleDocumentThumbnailList,
+    triggerDocumentThumbnailResize,
 } from '@tests/helpers/document-viewer/documentThumbnailListHarness';
+import { DOCUMENT_THUMBNAIL_AUTO_FOLLOW_COOLDOWN_MS } from '@app/modules/document-viewer/thumbnails/documentThumbnailViewport';
 
 import * as performanceProfileModule from '@app/utils/performanceProfile';
 import { documentViewportScrollActivity } from '@app/modules/document-viewer/public';
@@ -117,24 +121,106 @@ describe('DocumentThumbnailList virtualization', () => {
         mounted.unmount();
     });
 
-    it('defers thumbnail rasterization while main viewport scroll motion is active', async () => {
+    it('defers thumbnail rasterization while main viewport scroll motion is active while still following currentPage live', async () => {
         const viewport = document.createElement('div');
         document.body.append(viewport);
         documentViewportScrollActivity.reset();
-        documentViewportScrollActivity.markMotion(viewport);
         const harness = createDocumentThumbnailSourceHarness(200, '/scroll-defer.pdf');
         const mounted = mountDocumentThumbnailList(harness.source);
         try {
+            await settleDocumentThumbnailList();
+            const initialCalls = harness.renderCalls.length;
+
+            documentViewportScrollActivity.markMotion(viewport);
+            mounted.setCurrentPage(40);
             await vi.advanceTimersByTimeAsync(50);
-            expect(harness.renderCalls).toEqual([]);
+
+            // Follow updates scroll position immediately so previews stay synchronized with main scroll,
+            // while rasterization stays paused until main scroll settles.
+            const rail = mounted.host.querySelector<HTMLElement>('[data-document-thumbnail-rail]')!;
+            expect(rail.scrollTop).toBeGreaterThan(0);
+            expect(harness.renderCalls.length).toBe(initialCalls);
 
             documentViewportScrollActivity.flushSettled(viewport);
             await settleDocumentThumbnailList();
-            expect(harness.renderCalls.length).toBeGreaterThan(0);
+            expect(harness.renderCalls.length).toBeGreaterThan(initialCalls);
         } finally {
             documentViewportScrollActivity.reset();
             mounted.unmount();
             viewport.remove();
         }
+    });
+
+    it('updates row geometry live during resize drag without re-rendering or flashing placeholders, then reconciles once on release', async () => {
+        const harness = createDocumentThumbnailSourceHarness(20, '/resize-live.pdf');
+        const mounted = mountDocumentThumbnailList(harness.source);
+        await settleDocumentThumbnailList();
+        const initialCalls = harness.renderCalls.length;
+        const row1Before = documentThumbnailRow(mounted.host, 1)!;
+        const heightBefore = Number.parseFloat(row1Before.style.height);
+        const canvasBefore = row1Before.querySelector('canvas');
+        expect(canvasBefore).not.toBeNull();
+
+        mounted.setResizing(true);
+        await nextTick();
+        const styleSpy = vi.spyOn(window, 'getComputedStyle');
+        triggerDocumentThumbnailResize(mounted.host, 420);
+        await vi.advanceTimersByTimeAsync(20);
+
+        const row1Wide = documentThumbnailRow(mounted.host, 1)!;
+        const heightWide = Number.parseFloat(row1Wide.style.height);
+        expect(heightWide).toBeGreaterThan(heightBefore);
+        // Existing canvas stays visible while widened during drag (zero placeholder flash).
+        expect(row1Wide.querySelector('canvas')).toBe(canvasBefore);
+        expect(row1Wide.querySelector('.document-thumbnail-list__placeholder')).toBeNull();
+        // Rasterization stays paused during drag, and cached insets avoid per-frame getComputedStyle.
+        expect(harness.renderCalls.length).toBe(initialCalls);
+        expect(styleSpy).not.toHaveBeenCalled();
+
+        // Narrowing immediately shrinks row height/stride so no stale vertical gap remains.
+        triggerDocumentThumbnailResize(mounted.host, 160);
+        await vi.advanceTimersByTimeAsync(20);
+        const heightNarrow = Number.parseFloat(documentThumbnailRow(mounted.host, 1)!.style.height);
+        expect(heightNarrow).toBeLessThan(heightBefore);
+        expect(harness.renderCalls.length).toBe(initialCalls);
+
+        // Releasing after widening reconciles once at the final wider width.
+        triggerDocumentThumbnailResize(mounted.host, 420);
+        await vi.advanceTimersByTimeAsync(20);
+        mounted.setResizing(false);
+        await settleDocumentThumbnailList();
+        expect(harness.renderCalls.length).toBeGreaterThan(initialCalls);
+        expect(harness.renderRequests.at(-1)?.widthPx).toBeGreaterThan(220);
+
+        styleSpy.mockRestore();
+        mounted.unmount();
+    });
+
+    it('ignores synthetic clamp scroll events for cooldown and catches up after a real manual cooldown expires', async () => {
+        const harness = createDocumentThumbnailSourceHarness(120, '/follow-sync.pdf');
+        const mounted = mountDocumentThumbnailList(harness.source);
+        await settleDocumentThumbnailList();
+        const rail = mounted.host.querySelector<HTMLElement>('[data-document-thumbnail-rail]')!;
+
+        // A bare scroll event (such as browser scrollTop clamping) does not suppress follow.
+        rail.scrollTop = 50;
+        rail.dispatchEvent(new Event('scroll'));
+        mounted.setCurrentPage(30);
+        await settleDocumentThumbnailList();
+        const page30ScrollTop = rail.scrollTop;
+        expect(page30ScrollTop).toBeGreaterThan(500);
+
+        // A genuine pointerdown starts the manual cooldown, suppressing immediate follow,
+        // then catches up automatically when the cooldown expires if currentPage moved.
+        rail.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        mounted.setCurrentPage(60);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(rail.scrollTop).toBe(page30ScrollTop);
+
+        await vi.advanceTimersByTimeAsync(DOCUMENT_THUMBNAIL_AUTO_FOLLOW_COOLDOWN_MS);
+        await settleDocumentThumbnailList();
+        expect(rail.scrollTop).toBeGreaterThan(page30ScrollTop + 500);
+
+        mounted.unmount();
     });
 });

@@ -80,4 +80,40 @@ describe('DocumentThumbnailList row surface precedence', () => {
         expect(failed?.hasAttribute('data-thumbnail-render-error')).toBe(true);
         expect(failed?.getAttribute('aria-label')).toBe('documentSourceSidebar.goToPageRenderFailed');
     });
+
+    it('keeps a smaller committed raster mounted without placeholder flash when rasterWidth grows, while capping provider-capped surfaces at native density', () => {
+        showRow(1);
+        showRow(2);
+        const canvas1 = document.createElement('canvas');
+        controller.states.set(1, {
+            pageNumber: 1,
+            widthPx: 128,
+            heightPx: 180,
+            requestWidthPx: 128,
+            revision: '',
+            surface: canvas1,
+        });
+        const canvas2 = document.createElement('canvas');
+        controller.states.set(2, {
+            pageNumber: 2,
+            widthPx: 100,
+            heightPx: 140,
+            requestWidthPx: 192,
+            revision: '',
+            surface: canvas2,
+        });
+
+        const { host } = mountDocumentThumbnailList(null);
+
+        const row1 = documentThumbnailRow(host, 1)!;
+        expect(row1.querySelector('canvas')).toBe(canvas1);
+        expect(row1.querySelector('.document-thumbnail-list__placeholder')).toBeNull();
+        const host1 = row1.querySelector<HTMLElement>('.document-thumbnail-list__canvas-host')!;
+        expect(host1.style.maxWidth).toBe('100%');
+
+        const row2 = documentThumbnailRow(host, 2)!;
+        expect(row2.querySelector('canvas')).toBe(canvas2);
+        const host2 = row2.querySelector<HTMLElement>('.document-thumbnail-list__canvas-host')!;
+        expect(host2.style.maxWidth).toBe('min(100%, 100px)');
+    });
 });

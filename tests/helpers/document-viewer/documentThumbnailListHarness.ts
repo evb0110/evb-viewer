@@ -52,6 +52,7 @@ interface IMountedDocumentThumbnailList {
     setDeferSlotShapeSampling: (defer: boolean) => void;
     setItemMetricsKey: (key: unknown) => void;
     setActive: (active: boolean) => void;
+    setResizing: (resizing: boolean) => void;
     setSource: (source: IDocumentPageSource | null) => void;
     unmount: () => void;
 }
@@ -72,10 +73,69 @@ const ICON_STUB = defineComponent({
     setup: (props) => () => h('span', { 'data-icon': props.name }),
 });
 
+const resizeObserverCallbacks = new Map<Element, Set<ResizeObserverCallback>>();
+
 class ResizeObserverStub implements ResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    private readonly callback: ResizeObserverCallback;
+    private readonly targets = new Set<Element>();
+
+    constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+    }
+
+    observe(target: Element) {
+        this.targets.add(target);
+        let callbacks = resizeObserverCallbacks.get(target);
+        if (!callbacks) {
+            callbacks = new Set();
+            resizeObserverCallbacks.set(target, callbacks);
+        }
+        callbacks.add(this.callback);
+    }
+
+    unobserve(target: Element) {
+        this.targets.delete(target);
+        resizeObserverCallbacks.get(target)?.delete(this.callback);
+    }
+
+    disconnect() {
+        for (const target of this.targets) {
+            resizeObserverCallbacks.get(target)?.delete(this.callback);
+        }
+        this.targets.clear();
+    }
+}
+
+export function triggerDocumentThumbnailResize(host: HTMLElement, width: number, height = 600) {
+    const rail = host.querySelector<HTMLElement>('[data-document-thumbnail-rail]');
+    if (!rail) {
+        throw new Error('thumbnail rail is not mounted');
+    }
+    vi.spyOn(rail, 'clientWidth', 'get').mockReturnValue(width);
+    vi.spyOn(rail, 'clientHeight', 'get').mockReturnValue(height);
+    const entry = {
+        target: rail,
+        contentBoxSize: [{ inlineSize: width, blockSize: height }],
+        borderBoxSize: [{ inlineSize: width, blockSize: height }],
+        devicePixelContentBoxSize: [{ inlineSize: width, blockSize: height }],
+        contentRect: {
+            width,
+            height,
+            top: 0,
+            left: 0,
+            right: width,
+            bottom: height,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        },
+    } as unknown as ResizeObserverEntry;
+    const callbacks = resizeObserverCallbacks.get(rail);
+    if (callbacks) {
+        for (const callback of callbacks) {
+            callback([entry], new ResizeObserverStub(callback));
+        }
+    }
 }
 
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -163,6 +223,7 @@ export function restoreDocumentThumbnailListEnvironment() {
     globalThis.requestAnimationFrame = originalRequestAnimationFrame;
     globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
     vi.restoreAllMocks();
+    resizeObserverCallbacks.clear();
     document.body.innerHTML = '';
 }
 
@@ -288,6 +349,7 @@ export function mountDocumentThumbnailList(
 ): IMountedDocumentThumbnailList {
     const activeSource = ref<IDocumentPageSource | null>(source);
     const active = ref(isActive);
+    const resizing = ref(false);
     const currentPage = ref(1);
     const deferSlotShapeSampling = ref(deferSlotShapeSamplingInitial);
     const itemMetricsKey = ref<unknown>();
@@ -302,6 +364,7 @@ export function mountDocumentThumbnailList(
                 currentPage: currentPage.value,
                 deferSlotShapeSampling: deferSlotShapeSampling.value,
                 isActive: active.value,
+                isResizing: resizing.value,
                 itemMetricsKey: itemMetricsKey.value,
                 ...(pageRevision === undefined ? {} : { pageRevision }),
                 ...(documentPage === undefined ? {} : { documentPage }),
@@ -334,6 +397,9 @@ export function mountDocumentThumbnailList(
         },
         setActive: (nextActive: boolean) => {
             active.value = nextActive;
+        },
+        setResizing: (nextResizing: boolean) => {
+            resizing.value = nextResizing;
         },
         setSource: (next: IDocumentPageSource | null) => {
             activeSource.value = next;
