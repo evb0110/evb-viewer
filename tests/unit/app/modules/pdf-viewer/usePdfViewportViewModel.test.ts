@@ -516,4 +516,119 @@ describe('usePdfViewportViewModel', () => {
             scope.stop();
         }
     });
+
+    it('evaluates isActiveSpreadHorizontalScrollLocked on visibleRange changes without mid-render DOM layout reads', async () => {
+        const scope = effectScope();
+        const writePort = createTestPdfViewportWritePort();
+        const container = document.createElement('div');
+        let clientWidthReads = 0;
+        let clientHeightReads = 0;
+        let scrollTopReads = 0;
+        let scrollWidthReads = 0;
+        let currentClientWidth = 700;
+        let currentClientHeight = 800;
+        Object.defineProperty(container, 'clientWidth', {
+            configurable: true,
+            get: () => {
+                clientWidthReads += 1;
+                return currentClientWidth;
+            },
+        });
+        Object.defineProperty(container, 'clientHeight', {
+            configurable: true,
+            get: () => {
+                clientHeightReads += 1;
+                return currentClientHeight;
+            },
+        });
+        Object.defineProperty(container, 'scrollTop', {
+            configurable: true,
+            get: () => {
+                scrollTopReads += 1;
+                return 0;
+            },
+        });
+        Object.defineProperty(container, 'scrollWidth', {
+            configurable: true,
+            get: () => {
+                scrollWidthReads += 1;
+                return 1_100;
+            },
+        });
+
+        const visibleRange = ref({ start: 1, end: 1 });
+        const currentPage = ref(1);
+        const isResizing = ref(false);
+        const viewModel = scope.run(() =>
+            usePdfViewportViewModel({
+                performancePolicy,
+                isActive: computed(() => true),
+                isResizing: computed(() => isResizing.value),
+                viewportWritePort: writePort.port,
+                viewerContainer: ref(container),
+                bufferPages: computed(() => 2),
+                viewMode: computed(() => 'single' as const),
+                numPages: ref(3),
+                currentPage,
+                continuousScroll: computed(() => true),
+                basePageWidth: ref(500),
+                basePageHeight: ref(800),
+                pageMetrics: ref([
+                    { width: 500, height: 800 },
+                    { width: 900, height: 800 },
+                    { width: 500, height: 800 },
+                ]),
+                pageMetricsVersion: ref(0),
+                doesFitHeightSpreadFitWidth: () => false,
+                effectiveScale: ref(1),
+                scaledMargin: ref(20),
+                visibleRange,
+                navigationAnchorPage: computed(() => null),
+                physicalScrollOrigin: ref(0),
+                scaleContainerStyle: computed(() => ({})),
+                selectionMarkupStyle: computed(() => null),
+                classState: {
+                    isDragging: ref(false),
+                    isViewerPanDragModeActive: computed(() => false),
+                    isSelectionMarkupToolActive: computed(() => false),
+                    isPlacementToolActive: computed(() => false),
+                    isTextSelectionModeActive: computed(() => false),
+                    fitMode: computed(() => 'width' as const),
+                    zoomMode: computed(() => 'custom' as const),
+                },
+            }),
+        )!;
+        try {
+            // Seed ResizeObserver cache once, then reset read counters.
+            ResizeObserverDouble.instances[0]!.trigger();
+            expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
+            clientWidthReads = 0;
+            clientHeightReads = 0;
+            scrollTopReads = 0;
+            scrollWidthReads = 0;
+
+            // Scrolling onto wide page 2 recomputes lock state using cached box + reactive visibleRange only.
+            visibleRange.value = { start: 2, end: 2 };
+            currentPage.value = 2;
+            expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(false);
+            expect(clientWidthReads).toBe(0);
+            expect(clientHeightReads).toBe(0);
+            expect(scrollTopReads).toBe(0);
+            expect(scrollWidthReads).toBe(0);
+
+            // ResizeObserver refreshes cached box even while isResizing is true.
+            isResizing.value = true;
+            await nextTick();
+            currentClientWidth = 1_000;
+            currentClientHeight = 900;
+            ResizeObserverDouble.instances[0]!.trigger();
+            expect(clientWidthReads).toBe(1);
+            expect(clientHeightReads).toBe(1);
+            isResizing.value = false;
+            await nextTick();
+            expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
+        } finally {
+            scope.stop();
+        }
+    });
 });

@@ -72,6 +72,39 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     const equalizePageWidths = options.equalizePageWidths ?? computed(() => false);
     const fitWidthHorizontalScrollLocked = ref(false);
     const viewportDimensionVersion = ref(0);
+    let cachedViewportBox: {
+        container: HTMLElement;
+        clientWidth: number;
+        clientHeight: number;
+    } | null = null;
+
+    function refreshCachedViewportBox(container: HTMLElement | null) {
+        if (!container) {
+            cachedViewportBox = null;
+            return;
+        }
+        cachedViewportBox = {
+            container,
+            clientWidth: container.clientWidth,
+            clientHeight: container.clientHeight,
+        };
+    }
+
+    function readCachedViewportWidth(container: HTMLElement) {
+        if (cachedViewportBox?.container === container && cachedViewportBox.clientWidth > 0) {
+            return cachedViewportBox.clientWidth;
+        }
+        refreshCachedViewportBox(container);
+        return cachedViewportBox?.clientWidth ?? 0;
+    }
+
+    function readCachedViewportHeight(container: HTMLElement) {
+        if (cachedViewportBox?.container === container && cachedViewportBox.clientHeight > 0) {
+            return cachedViewportBox.clientHeight;
+        }
+        refreshCachedViewportBox(container);
+        return cachedViewportBox?.clientHeight ?? 0;
+    }
     let lastHorizontalClampCache: {
         container: HTMLElement;
         key: string;
@@ -133,15 +166,20 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     };
 
     useResizeObserver(options.viewerContainer, () => {
+        refreshCachedViewportBox(options.viewerContainer.value);
         if (options.isResizing?.value) {
             return;
         }
         viewportDimensionVersion.value += 1;
         lastHorizontalClampCache = null;
     });
+    watch(options.viewerContainer, (container) => {
+        refreshCachedViewportBox(container);
+    });
     if (options.isResizing) {
         watch(options.isResizing, (resizing, wasResizing) => {
             if (wasResizing && !resizing) {
+                refreshCachedViewportBox(options.viewerContainer.value);
                 viewportDimensionVersion.value += 1;
                 lastHorizontalClampCache = null;
             }
@@ -190,7 +228,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         return layoutScale;
     }
 
-    function spreadMetrics(container: HTMLElement) {
+    function spreadMetrics(container: HTMLElement, viewportWidth?: number) {
         const layout = virtualization.pageLayout.value;
         return {
             container,
@@ -202,6 +240,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             effectiveScale: options.effectiveScale.value,
             getScaleForPage: getSpreadMetricScale,
             scaledMargin: options.scaledMargin.value,
+            viewportWidth,
             dimensionRoundStep: layout?.dimensionRoundStep,
         };
     }
@@ -211,11 +250,39 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         const container = options.viewerContainer.value;
         const currentPage = parsePageNumber(options.currentPage.value, options.numPages.value);
         return container && currentPage !== null
-            ? getCurrentSpreadRenderedBoundsFromMetrics({ ...spreadMetrics(container), currentPage })
+            ? getCurrentSpreadRenderedBoundsFromMetrics({
+                  ...spreadMetrics(container, readCachedViewportWidth(container)),
+                  currentPage,
+              })
             : null;
     });
 
-    function resolveVisibleContinuousSpreadBounds(container: HTMLElement, currentPage: TPageNumber) {
+    interface ILiveContinuousViewportSnapshot {
+        readonly docTop: number;
+        readonly viewportHeight: number;
+        readonly viewportWidth: number;
+    }
+
+    function readLiveContinuousViewportSnapshot(container: HTMLElement): ILiveContinuousViewportSnapshot {
+        const viewportWidth = container.clientWidth;
+        const viewportHeight = container.clientHeight;
+        cachedViewportBox = {
+            container,
+            clientWidth: viewportWidth,
+            clientHeight: viewportHeight,
+        };
+        return {
+            docTop: options.physicalScrollOrigin.value + container.scrollTop,
+            viewportHeight,
+            viewportWidth,
+        };
+    }
+
+    function resolveVisibleContinuousSpreadBounds(
+        container: HTMLElement,
+        currentPage: TPageNumber,
+        viewport: { readonly viewportWidth: number; readonly liveSlice?: { readonly docTop: number; readonly viewportHeight: number } },
+    ) {
         const layout = virtualization.pageLayout.value;
         const margin = options.scaledMargin.value;
         const trackWidth = virtualScrollWidth.value;
@@ -224,14 +291,14 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         if (!layout || !options.continuousScroll.value || options.numPages.value <= 0) {
             return renderedSpreadBounds.value
                 ? {
-                      left: Math.max(margin, (Math.max(container.clientWidth, trackWidth) - renderedSpreadBounds.value.width) / 2),
+                      left: Math.max(margin, (Math.max(viewport.viewportWidth, trackWidth) - renderedSpreadBounds.value.width) / 2),
                       width: renderedSpreadBounds.value.width,
                       outerWidth: renderedSpreadBounds.value.width + margin * 2,
                   }
                 : null;
         }
         let widest: { left: number; width: number; outerWidth: number } | null = null;
-        const metrics = spreadMetrics(container);
+        const metrics = spreadMetrics(container, viewport.viewportWidth);
         const visitedRows = new Set<number>();
         const inspectPage = (pageNumber: number) => {
             const normalized = requirePageNumber(pageNumber, options.numPages.value);
@@ -253,11 +320,11 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             }
         };
         const rowCount = layout.base.rowStartPages.length;
-        if (container.clientHeight > 0 && rowCount > 0) {
+        if (viewport.liveSlice && viewport.liveSlice.viewportHeight > 0 && rowCount > 0) {
             // Compute intersecting rows from live scrollTop so scroll-time clamping
             // reflects rows currently in view before visibleRange is refreshed.
-            const docTop = options.physicalScrollOrigin.value + container.scrollTop;
-            const docBottom = docTop + container.clientHeight;
+            const { docTop, viewportHeight } = viewport.liveSlice;
+            const docBottom = docTop + viewportHeight;
             let low = 0;
             let high = rowCount;
             while (low < high) {
@@ -290,8 +357,12 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         return widest;
     }
 
-    function resolveVisibleContinuousOuterWidth(container: HTMLElement, currentPage: TPageNumber) {
-        return resolveVisibleContinuousSpreadBounds(container, currentPage)?.outerWidth ?? 0;
+    function resolveVisibleContinuousOuterWidth(
+        container: HTMLElement,
+        currentPage: TPageNumber,
+        viewport: { readonly viewportWidth: number; readonly liveSlice?: { readonly docTop: number; readonly viewportHeight: number } },
+    ) {
+        return resolveVisibleContinuousSpreadBounds(container, currentPage, viewport)?.outerWidth ?? 0;
     }
 
     // Output 3 (§5.2): one horizontal content extent shared with pdfViewportGeometry.
@@ -300,7 +371,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         const container = options.viewerContainer.value;
         const layout = virtualization.pageLayout.value;
         if (options.continuousScroll.value && layout && container) {
-            return getLayoutContentWidth(layout, container.clientWidth, options.scaledMargin.value);
+            return getLayoutContentWidth(layout, readCachedViewportWidth(container), options.scaledMargin.value);
         }
         return (renderedSpreadBounds.value?.width ?? 0) + options.scaledMargin.value * 2;
     });
@@ -310,7 +381,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     const scrollEndGutter = computed(() => {
         void viewportDimensionVersion.value;
         const container = options.viewerContainer.value;
-        if (!container?.clientLeft || virtualScrollWidth.value <= container.clientWidth) {
+        if (!container?.clientLeft || virtualScrollWidth.value <= readCachedViewportWidth(container)) {
             return 0;
         }
         const layout = virtualization.pageLayout.value;
@@ -319,15 +390,17 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             !layout || row === undefined
                 ? virtualization.virtualScrollHeight.value
                 : getLayoutRowHeight(layout, row) + layout.paddingTop + layout.paddingBottom;
-        return container.clientLeft * (Math.round(height) > container.clientHeight ? 1 : 2);
+        return container.clientLeft * (Math.round(height) > readCachedViewportHeight(container) ? 1 : 2);
     });
+
+    const scrollTrackExtent = computed(() => virtualScrollWidth.value + scrollEndGutter.value);
 
     const containerStyle = computed(() => ({
         ...options.scaleContainerStyle.value,
         ...(options.selectionMarkupStyle.value ?? {}),
         '--pdf-virtual-scroll-height': `${virtualization.virtualScrollHeight.value}px`,
         '--pdf-virtual-scroll-width': `${virtualScrollWidth.value}px`,
-        '--pdf-scroll-extent': `${virtualScrollWidth.value + scrollEndGutter.value}px`,
+        '--pdf-scroll-extent': `${scrollTrackExtent.value}px`,
     }));
 
     // Output 1 (§5.2): classic horizontal scrollbar height reservation (decided
@@ -360,17 +433,17 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         if (zoomMode === 'fit-height' && reserveFitHeightHorizontalScrollbar.value) {
             return false;
         }
+        const viewportWidth = readCachedViewportWidth(container);
         if (options.continuousScroll.value && virtualization.pageLayout.value) {
             const outerWidth =
                 zoomMode === 'custom'
-                    ? resolveVisibleContinuousOuterWidth(container, currentPage)
-                    : Math.max(virtualScrollWidth.value, resolveVisibleContinuousOuterWidth(container, currentPage));
-            return outerWidth <= container.clientWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX;
+                    ? resolveVisibleContinuousOuterWidth(container, currentPage, { viewportWidth })
+                    : Math.max(virtualScrollWidth.value, resolveVisibleContinuousOuterWidth(container, currentPage, { viewportWidth }));
+            return outerWidth <= viewportWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX;
         }
         return renderedSpreadBounds.value
-            ? renderedSpreadBounds.value.width + options.scaledMargin.value * 2 <=
-                  container.clientWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX
-            : container.scrollWidth <= container.clientWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX;
+            ? renderedSpreadBounds.value.width + options.scaledMargin.value * 2 <= viewportWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX
+            : container.scrollWidth <= viewportWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX;
     });
 
     const isHorizontalScrollLocked = computed(() => fitWidthHorizontalScrollLocked.value || isActiveSpreadHorizontalScrollLocked.value);
@@ -419,14 +492,18 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             fitWidthHorizontalScrollLocked.value = false;
             return null;
         }
-        const visibleBounds = resolveVisibleContinuousSpreadBounds(container, currentPage);
+        const liveViewport = readLiveContinuousViewportSnapshot(container);
+        const visibleBounds = resolveVisibleContinuousSpreadBounds(container, currentPage, {
+            viewportWidth: liveViewport.viewportWidth,
+            liveSlice: liveViewport,
+        });
         if (!visibleBounds) {
             fitWidthHorizontalScrollLocked.value = false;
             return null;
         }
         const scrollClamp = resolvePageBoundedHorizontalScroll({
             scrollLeft: container.scrollLeft,
-            viewportWidth: container.clientWidth,
+            viewportWidth: liveViewport.viewportWidth,
             pageLeft: visibleBounds.left,
             pageWidth: visibleBounds.width,
             margin: options.scaledMargin.value,
@@ -448,13 +525,19 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     function resolveHorizontalScrollClampForActiveSpread() {
         const container = options.viewerContainer.value;
         const currentPage = parsePageNumber(options.currentPage.value, options.numPages.value);
+        const liveViewport = container ? readLiveContinuousViewportSnapshot(container) : null;
         // A narrow indicator row cannot lock pan while a wider row is visible.
         if (
             !container ||
+            !liveViewport ||
             options.classState.fitMode.value !== 'width' ||
             currentPage === null ||
             (options.continuousScroll.value &&
-                resolveVisibleContinuousOuterWidth(container, currentPage) > container.clientWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX)
+                resolveVisibleContinuousOuterWidth(container, currentPage, {
+                    viewportWidth: liveViewport.viewportWidth,
+                    liveSlice: liveViewport,
+                }) >
+                    liveViewport.viewportWidth + HORIZONTAL_SCROLL_CLAMP_EPSILON_PX)
         ) {
             fitWidthHorizontalScrollLocked.value = false;
             invalidateHorizontalClampCache();
@@ -583,6 +666,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     return {
         ...virtualization,
         containerStyle,
+        scrollTrackExtent,
         viewerClass,
         isActiveSpreadHorizontalScrollLocked,
         isHorizontalScrollLocked,

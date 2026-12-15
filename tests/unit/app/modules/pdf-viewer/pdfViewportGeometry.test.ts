@@ -465,4 +465,45 @@ describe.each([
         expect(getLayoutPhysicalScrollSegment(layout, firstOrigin)?.firstPage).toBe(1);
         expect(resolveLayoutPhysicalScrollOrigin(layout, 0, viewportHeight, firstOrigin)).toBe(0);
     });
+
+    it('matches scrollWidth visibility when trackExtentPx is supplied without reading container.scrollWidth', () => {
+        const mixedPages = [
+            { width: 400, height: 800 },
+            { width: 1_200, height: 800 },
+            { width: 600, height: 800 },
+        ];
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: mixedPages,
+            totalPages: mixedPages.length,
+            viewMode: 'single',
+            scale: 1,
+            gap: 20,
+            paddingTop: 20,
+            paddingBottom: 20,
+        });
+        if (!layout) {
+            throw new Error('Expected mixed-width page layout');
+        }
+        const computedTrackExtent = Math.max(800, 1_200 + 40);
+        let scrollWidthReads = 0;
+        const container = {
+            clientHeight: 800,
+            clientWidth: 800,
+            scrollTop: 820,
+            scrollLeft: 220,
+            get scrollWidth() {
+                scrollWidthReads += 1;
+                return computedTrackExtent;
+            },
+        } as unknown as HTMLElement;
+
+        const withTrackExtent = getViewportVisibilityFromLayout(container, mixedPages.length, layout, 0, {
+            trackExtentPx: computedTrackExtent,
+        });
+        expect(scrollWidthReads).toBe(0);
+
+        const withDomScrollWidth = getViewportVisibilityFromLayout(container, mixedPages.length, layout, 0);
+        expect(scrollWidthReads).toBe(1);
+        expect(withTrackExtent).toEqual(withDomScrollWidth);
+    });
 });
