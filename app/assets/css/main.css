@@ -1695,6 +1695,11 @@ textarea,
 /* Compact and touch browser dialogs share accessible controls and wrapping. */
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) {
+    /* Keep background notifications behind an open modal. */
+    html[data-shell-runtime='browser'] body:has([role='dialog'][data-state='open']) {
+        --app-z-toast: auto;
+    }
+
     @media (forced-colors: none) {
         html[data-shell-runtime='browser'] :is(.app-segmented, .app-choice--table) {
             --app-field-border: var(--ui-text-dimmed);

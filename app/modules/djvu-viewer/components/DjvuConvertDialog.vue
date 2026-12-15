@@ -613,10 +613,6 @@ function handleConvert() {
     margin-top: var(--app-space-3xs);
 }
 
-.convert-preset-note {
-    color: var(--ui-text-dimmed);
-}
-
 .convert-advanced {
     padding-top: var(--app-space-md);
 }
