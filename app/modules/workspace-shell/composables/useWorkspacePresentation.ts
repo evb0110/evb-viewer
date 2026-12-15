@@ -1,4 +1,5 @@
 import { whenever } from '@vueuse/core';
+import type { TSharePdfState } from '@app/types/workspaceExpose';
 import { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/public';
 import { isDocumentOpenEmptySurfaceTransition, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
@@ -70,7 +71,7 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
     );
     const isOpeningDocumentForDisplay = computed(() => isOpeningForToolbar.value || initialVisualPending.value);
     const toolbarDocumentBusyForDisplay = computed(() => toolbarDocumentBusy.value || initialVisualPending.value);
-    // Repairing and optimizing both need a settled, idle PDF.
+    // Operations that take a snapshot of the current PDF must wait for edits and OCR.
     const isPdfIdle = computed(
         () =>
             file.hasPdf.value &&
@@ -85,6 +86,17 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         () => isPdfIdle.value && capabilities.value?.optimizePdf === true && typeof file.optimizeWorkingCopyAsCopy === 'function',
     );
     const documentMetadataReady = computed(() => toolbarHasPdf.value && view.totalPages.value > 0 && !isOpeningDocumentForDisplay.value);
+    const sharePdfState = computed<TSharePdfState | undefined>(() => {
+        if (!capabilities.value?.pdfDocument || file.isDjvuMode.value || !save.sharePdfAvailable.value || hasOpenError.value) {
+            return undefined;
+        }
+        if (save.isSharingPdf.value) {
+            return 'sharing';
+        }
+        return isPdfIdle.value && documentMetadataReady.value && !viewContext.pageOps.isPageOperationInProgress.value
+            ? 'ready'
+            : 'disabled';
+    });
     const { pageLabelState } = document.metadata;
     const toolbarPageLabels = computed<TDocumentPageLabelLookup>(() => {
         if (!documentMetadataReady.value) {
@@ -163,6 +175,7 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         toolbarDocumentBusyForDisplay,
         canRepairSave,
         canOptimizePdf,
+        sharePdfState,
         documentMetadataReady,
         toolbarPageLabels,
         toolbarControlsDisabled,

@@ -13,7 +13,7 @@ import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
 import { displayProcessedCount, formatEtaDuration } from '@app/utils/progressFormatting';
 
 export type TDocumentActivityKind =
-    'ocr' | 'djvu-convert' | 'page-op' | 'raster-export' | 'docx-export' | 'print-prep' | 'optimize' | 'scan-cleanup';
+    'ocr' | 'djvu-convert' | 'page-op' | 'raster-export' | 'docx-export' | 'share-pdf' | 'print-prep' | 'optimize' | 'scan-cleanup';
 
 /**
  * One job running on a document, as its owner describes it. The list is a
@@ -76,6 +76,7 @@ const LEASE_KIND_TO_ACTIVITY_KIND: Partial<Record<TDocumentOperationKind, TDocum
     'page-operation': 'page-op',
     'raster-export': 'raster-export',
     'docx-export': 'docx-export',
+    'share-pdf': 'share-pdf',
     'ocr-apply': 'ocr',
     'print-materialize': 'print-prep',
     'optimize-pdf': 'optimize',
@@ -95,6 +96,8 @@ function describeOperationLeaseKind(kind: TDocumentOperationKind, t: TTranslateF
             return t('activity.operationHistory');
         case 'docx-export':
             return t('export.statusDocx');
+        case 'share-pdf':
+            return t('localPdf.preparingShare');
         case 'print-materialize':
             return t('print.preparing');
         case 'ocr-apply':
@@ -369,6 +372,24 @@ export function describeRasterExportActivity(
         detail: runningExport.canceling ? t('export.canceling') : progress,
         percent: percent ?? null,
         ...(runningExport.canceling ? {} : { cancel }),
+        surface: 'chip',
+    };
+}
+
+/** Preparation can be cancelled until the native verifier takes over the staged file. */
+export function describeSharePdfActivity(
+    isSharingPdf: boolean,
+    cancel: (() => void) | undefined,
+    t: TTranslateFn,
+): IDocumentActivity | null {
+    if (!isSharingPdf) {
+        return null;
+    }
+    return {
+        id: 'share-pdf',
+        kind: 'share-pdf',
+        label: t('localPdf.preparingShare'),
+        ...(cancel ? { cancel } : {}),
         surface: 'chip',
     };
 }

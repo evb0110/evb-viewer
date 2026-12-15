@@ -51,6 +51,7 @@ export interface IWorkspaceExposeOwners extends Pick<
     scanCleanupDisabled: Readonly<Ref<boolean>>;
     canRepairSave: Readonly<Ref<boolean>>;
     canOptimizePdf: Readonly<Ref<boolean>>;
+    sharePdfState: Readonly<Ref<IWorkspaceToolbarSnapshot['sharePdfState']>>;
     canExportDocx: Readonly<Ref<boolean>>;
     viewerCapabilities: Readonly<Ref<IWorkspaceViewerCapabilities>>;
 }
@@ -118,6 +119,7 @@ export function createWorkspaceExpose(
             fileSizeLabel: owners.statusBar.statusFileSizeLabel.value,
             saveDotState: owners.statusBar.statusSaveDotState.value,
             localPdfSaveKey: localPdfSaveKey(file.originalPath.value, file.workingCopyPath.value),
+            sharePdfState: owners.sharePdfState.value,
             saveDotAriaLabel: owners.statusBar.statusSaveDotAriaLabel.value,
             annotationTool: viewContext.annotationTool.value,
             compactSearchOpen: viewContext.isCompactSearchOpen.value,
@@ -230,6 +232,11 @@ export function createWorkspaceExpose(
     return {
         hasPdf: file.hasPdf,
         handleSaveAs: () => (document.isMoving.value ? Promise.resolve(false) : owners.handleSaveAs()),
+        handleSharePdf: async () => {
+            if (viewContext.isActive.value && owners.sharePdfState.value === 'ready') {
+                await save.handleSharePdf();
+            }
+        },
         handlePrint: print.handlePrint,
         handlePrintCurrentPage: () => {
             void print.handlePrintCurrentPage();
@@ -308,6 +315,7 @@ export function createWorkspaceExpose(
         getWorkspaceDocumentRefs: () => ({
             sourceRef: document.file.originalPath.value,
             workingCopyRef: document.file.workingCopyPath.value,
+            wasEncrypted: document.file.wasEncrypted.value,
             requiresSaveAsOnFirstSave: document.file.requiresSaveAsOnFirstSave.value,
         }),
         captureCanonicalAnnotationRecovery: document.recovery.capture,

@@ -483,6 +483,7 @@ onMounted(() => emit('ready'));
 // preview rendering pauses when this workspace is hidden off-screen.
 const workspaceActive = computed(() => sourcePath !== null && (active ?? toolbarActive));
 const previewPane = useTemplateRef<{
+    isDragging: () => boolean;
     scheduleDetailRequest: () => void;
     focusContentBox: (half: TScanCleanupOutputHalf) => Promise<void>;
 }>('previewPane');
@@ -492,6 +493,7 @@ const workspaceSession = useScanCleanupWorkspaceSession({
     // of queueing IPC against a working copy the main process has already
     // retired. Switching tabs pauses that work without changing identity.
     active: () => workspaceActive.value,
+    holdSameKeyRebuild: () => previewPane.value?.isDragging() === true,
     sourcePath: () => sourcePath,
     documentKey: () => documentKey,
     documentSessionKey: () => documentSessionKey,

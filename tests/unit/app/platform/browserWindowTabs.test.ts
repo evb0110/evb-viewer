@@ -1870,6 +1870,7 @@ describe('browser recovery diagnostics', () => {
         expect(recovered!.tabs).toHaveLength(1);
         const recoveredTab = recovered!.tabs[0]!;
         expect(recoveredTab.requiresSaveAsOnFirstSave).toBe(true);
+        expect(recoveredTab.wasEncrypted).toBeUndefined();
         expect(recoveredTab.workingCopyRef).not.toBeNull();
         expect(getBrowserProtectedSignedOriginal(recoveredTab.workingCopyRef!)).not.toBeNull();
 

@@ -14,6 +14,10 @@ function mountPresentation() {
         isMutationLocked: ref(false),
         ocrActive: ref(false),
         isConverting: ref(false),
+        sharePdfAvailable: ref(false),
+        isSharingPdf: ref(false),
+        isDjvuMode: ref(false),
+        isPageOperationInProgress: ref(false),
     };
     const nuxtState = new Map<string, unknown>();
     vi.stubGlobal('useState', (key: string, initialValue?: () => unknown) => {
@@ -27,6 +31,7 @@ function mountPresentation() {
             initFromStorage: vi.fn(),
             djvuOpeningPath: ref(null),
             hasPdf: ref(true),
+            isDjvuMode: owners.isDjvuMode,
             conversionState: ref({
                 get isConverting() {
                     return owners.isConverting.value;
@@ -39,7 +44,7 @@ function mountPresentation() {
             workingCopyPath: ref('/tmp/presented.pdf'),
             originalPath: ref('/tmp/presented.pdf'),
         },
-        save: { isAnySaving: ref(false) },
+        save: { isAnySaving: ref(false), sharePdfAvailable: owners.sharePdfAvailable, isSharingPdf: owners.isSharingPdf },
         history: { isHistoryBusy: ref(false) },
         isOpeningDocument: ref(false),
         isMoving: ref(false),
@@ -49,6 +54,7 @@ function mountPresentation() {
         viewerCapabilities: ref({
             ...createDefaultWorkspaceViewerCapabilities(),
             sidebar: true,
+            pdfDocument: true,
             repairSave: true,
             optimizePdf: true,
         }),
@@ -58,6 +64,7 @@ function mountPresentation() {
     const viewContext = cast<TDocumentViewContext>({
         tabId: 'presented',
         openSurface: createDocumentOpenSurfaceSession(),
+        pageOps: { isPageOperationInProgress: owners.isPageOperationInProgress },
         view: { isLoading: ref(false), showSidebar: ref(true), totalPages: ref(3), currentPage: ref(1) },
         search: { cleanupSidebarResizeListeners: vi.fn() },
     });
@@ -80,6 +87,26 @@ function mountPresentation() {
 }
 
 describe('workspace presentation under the mutation lock', () => {
+    it('offers Share PDF only for supported PDFs and waits for OCR, page changes and pending shares', () => {
+        const { presentation, owners } = mountPresentation();
+        const { sharePdfState } = presentation;
+        expect(sharePdfState.value).toBeUndefined();
+        owners.sharePdfAvailable.value = true;
+        expect(sharePdfState.value).toBe('ready');
+        owners.isMutationLocked.value = true;
+        expect(sharePdfState.value).toBe('disabled');
+        owners.isMutationLocked.value = false;
+        owners.isPageOperationInProgress.value = true;
+        expect(sharePdfState.value).toBe('disabled');
+        owners.isPageOperationInProgress.value = false;
+        owners.isSharingPdf.value = true;
+        expect(sharePdfState.value).toBe('sharing');
+        owners.isSharingPdf.value = false;
+        expect(sharePdfState.value).toBe('ready');
+        owners.isDjvuMode.value = true;
+        expect(sharePdfState.value).toBeUndefined();
+    });
+
     it('keeps reading controls live while OCR holds the document, and turns off commits and new jobs', () => {
         const { presentation, owners } = mountPresentation();
         expect(presentation.canRepairSave.value).toBe(true);

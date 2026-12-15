@@ -14,9 +14,25 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private const val RECEIPT_TTL_MS = 5 * 60_000L
+private const val PDF_MIME = "application/pdf"
 
 internal fun safeName(name: String): String =
-    name.replace(Regex("""[\p{Cntrl}/\\]"""), "_").trim().takeLast(180).takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "document"
+    name.replace(Regex("""[\p{Cntrl}/\\]"""), "_").trim().takeLast(180).dropWhile(Char::isLowSurrogate)
+        .takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "document"
+
+// Some senders have only a title and a generic stream. Prefer a specific provider
+// type, but allow the PDF intent type to supply the missing extension below.
+internal fun sourceMime(provider: String?, intent: String?): String =
+    if (intent == PDF_MIME && (provider.isNullOrBlank() || provider == "application/octet-stream")) intent
+    else provider ?: "application/octet-stream"
+
+internal fun sourceName(title: String, mime: String, fromIntent: Boolean): String {
+    val name = safeName(title)
+    // A provider's display name can be a title with dots, not a filename.
+    return if (fromIntent && mime == PDF_MIME && !name.endsWith(".pdf", ignoreCase = true)) {
+        safeName("$name.pdf")
+    } else name
+}
 
 internal class DocumentSources(private val resolver: ContentResolver) {
     private data class Source(val uri: Uri, val size: Long, val expiresAt: Long = Long.MAX_VALUE)
@@ -28,9 +44,9 @@ internal class DocumentSources(private val resolver: ContentResolver) {
         null
     }
 
-    fun register(uri: Uri, route: String, verifiedCopy: OutputSpec? = null): JSObject {
+    fun register(uri: Uri, route: String, verifiedCopy: OutputSpec? = null, intentMime: String? = null): JSObject {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-        val mime = verifiedCopy?.mime ?: resolver.getType(uri) ?: "application/octet-stream"
+        val mime = verifiedCopy?.mime ?: sourceMime(resolver.getType(uri), intentMime)
         var name = ""
         var size = 0L
         var modified = 0L
@@ -47,7 +63,7 @@ internal class DocumentSources(private val resolver: ContentResolver) {
             require(name == safeName(name))
             size = verifiedCopy.size
         } else {
-            name = safeName(name)
+            name = sourceName(name, mime, fromIntent = route == "intent")
         }
         if (verifiedCopy == null && !name.contains('.')) {
             val extension = if (mime.contains("djvu")) "djvu" else android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)

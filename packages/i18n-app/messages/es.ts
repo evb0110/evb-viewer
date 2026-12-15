@@ -583,6 +583,8 @@ export default {
         more: 'Acciones para {name}',
         exportSaved: 'Exportar copia guardada',
         shareSaved: 'Compartir copia guardada',
+        shareCurrent: 'Compartir PDF',
+        preparingShare: 'Preparando el PDF…',
         delete: 'Eliminar',
         deleteTitle: '¿Eliminar de EVB?',
         deleteDescription:
@@ -593,6 +595,7 @@ export default {
         closeFirst: 'Cierra este PDF en todas las pestañas antes de eliminarlo.',
         exportFailed: 'No se pudo exportar la copia guardada.',
         shareFailed: 'No se pudo compartir la copia guardada.',
+        shareCurrentFailed: 'No se pudo compartir este PDF.',
     },
     androidShell: {
         engineChannel: 'Procesamiento de documentos',

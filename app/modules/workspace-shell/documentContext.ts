@@ -25,9 +25,10 @@ import { useWorkspaceAnnotationSession } from '@app/modules/workspace-shell/comp
 import { prepareDocumentViewsForHistorySwap } from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
 import { usePageOpsHandlers } from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
 import { useWorkspaceSplitPayload } from '@app/modules/workspace-shell/composables/useWorkspaceSplitPayload';
-import { getDocumentFilesCapability, getDocumentPdfCapability } from '@app/utils/platformDocuments';
+import { getDocumentFilesCapability, getDocumentPdfCapability, getDocumentPdfSharer } from '@app/utils/platformDocuments';
 import { useDocxExport } from '@app/composables/useDocxExport';
 import { useWorkspacePrint } from '@app/modules/workspace-shell/composables/useWorkspacePrint';
+import { useWorkspacePdfShare } from '@app/modules/workspace-shell/composables/useWorkspacePdfShare';
 import { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { createPrintableSourceDataResolver } from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
@@ -58,6 +59,7 @@ import {
     describeOcrActivity,
     describeOptimizeActivity,
     describePrintPreparationActivity,
+    describeSharePdfActivity,
     describeRasterExportActivity,
     describeScanCleanupActivity,
     usePageOperationActivity,
@@ -68,7 +70,7 @@ import {
  * Jobs that hold the document's lease for their whole run, so a commit queued behind them would wait out the job.
  * A raster export holds it only while it pins the revision it renders.
  */
-const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['docx-export']);
+const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentOperationKind>(['docx-export', 'share-pdf']);
 
 /**
  * One document's context: the controller, the working copy and its
@@ -90,6 +92,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
     const pendingDocumentPath = computed(() => openingTransaction.value?.target?.originalPath ?? null);
     const pendingDjvuDocumentOpen = computed(() => openingTransaction.value?.target?.isDjvu === true);
     const views = createDocumentViews(controller);
+    const activeView = computed(() => [...views.viewPorts.value.values()].find((port) => port.isActive.value));
     const pdfViewerRef = views.pdfViewer;
     const pdfDocument = views.presentedPdfDocument;
     const totalPages = views.reportedPageCount;
@@ -270,7 +273,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 workingCopyPath: file.workingCopyPath,
                 originalPath: file.originalPath,
                 revisionToken: file.documentRevisionToken,
-                wasEncrypted: file.wasEncrypted,
+                wasEncrypted: computed(() => file.wasEncrypted.value === true),
             },
             unencryptedSaveNotice: {
                 request: unencryptedSaveNotice.requestUnencryptedSaveNotice,
@@ -406,8 +409,41 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             await flushScanCleanupPreferencesStore();
         },
     });
+    const printableSource = createPrintableSourceDataResolver({
+        hasPendingUnsavedChanges,
+        pdfViewerRef,
+        save: saveService,
+        workingCopyPath: file.workingCopyPath,
+        originalPath: file.originalPath,
+        documentRevisionToken: file.documentRevisionToken,
+        runWithDocumentOperationLease: runExclusive,
+    });
     const save = {
         ...saveService,
+        ...useWorkspacePdfShare({
+            share: getDocumentPdfSharer(),
+            activeTabId: computed(() => activeView.value?.tabId),
+            fileName: file.fileName,
+            workingCopyPath: file.workingCopyPath,
+            wasEncrypted: file.wasEncrypted,
+            prepareDrafts: async () => {
+                await pdfDocumentAnnotations.commitPendingDraftsForSave({ joinRead: true });
+                await recovery.commitDrafts('reported');
+                return annotations.persistAllAnnotationNotes();
+            },
+            hasAnnotationDrafts: () => annotations.getAnnotationNoteDraftsChangeSignature().length > 0,
+            runWithDocumentOperationLease: runExclusive,
+            readMutationFrontier: controller.readMutationFrontier,
+            createPrintableSourceBlob: printableSource.createPrintableSourceBlob,
+            reportFailure: (cause) =>
+                presentFailureToast({
+                    ...captureFailureForPresentation({
+                        code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
+                        local: { source: 'workspace', message: 'Failed to share PDF', cause },
+                    }),
+                    title: t('localPdf.shareCurrentFailed'),
+                }),
+        }),
         canSave: computed(() => !isMoving.value && saveService.canSave.value),
         isSaving,
         isSavingAs,
@@ -521,15 +557,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         resetSearchCache: resetSearchCaches,
         runWithDocumentOperationLease: (kind, operation) => runAfterDrafts(kind, () => metadata.runWithPreservedMetadataReload(operation)),
     });
-    const printableSource = createPrintableSourceDataResolver({
-        hasPendingUnsavedChanges,
-        pdfViewerRef,
-        save: saveService,
-        workingCopyPath: file.workingCopyPath,
-        originalPath: file.originalPath,
-        documentRevisionToken: file.documentRevisionToken,
-        runWithDocumentOperationLease: runExclusive,
-    });
     const print = useWorkspacePrint({
         totalPages,
         sourcePdf: file.pdfSrc,
@@ -584,7 +611,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         documentAnnotations: pdfDocumentAnnotations,
         totalPages,
         // The OCR panel opens in the toolbar of the active tab.
-        ocrCurrentPage: () => [...views.viewPorts.value.values()].find((port) => port.isActive.value)?.view.currentPage.value ?? 1,
+        ocrCurrentPage: () => activeView.value?.view.currentPage.value ?? 1,
         views,
         pdfSrc: file.pdfSrc,
         workingCopyPath: file.workingCopyPath,
@@ -632,6 +659,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             describeRasterExportActivity(exportWorkflow.runningExport.value, exportWorkflow.cancelExport, t),
             describeDocxExportActivity(docx.isExportingDocx.value, cancelDocxExport, t),
             describePrintPreparationActivity(print.isPrintPreparationShown.value, print.cancelPrintPreparation, t),
+            describeSharePdfActivity(save.isSharingPdf.value, save.canCancelSharePdf.value ? save.cancelSharePdf : undefined, t),
             describeScanCleanupActivity(file.workingCopyPath.value, totalPages.value, t),
             describeOptimizeActivity(save.optimizeDialog, t),
             describeDjvuConversionActivity(file.conversionState.value, () => void file.handleDjvuCancel(), t),

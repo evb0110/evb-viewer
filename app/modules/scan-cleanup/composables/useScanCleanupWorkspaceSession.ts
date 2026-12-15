@@ -25,6 +25,7 @@ import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/p
 
 interface IUseScanCleanupWorkspaceSessionOptions {
     active: () => boolean;
+    holdSameKeyRebuild?: () => boolean;
     sourcePath: () => TDocumentRef | null;
     documentKey: () => string | null;
     /** The logical document: a restore keeps it, an open of another document does not. */
@@ -146,6 +147,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
     );
     previewResult = useScanCleanupPreviewSession({
         active: options.active,
+        holdSameKeyRebuild: options.holdSameKeyRebuild,
         authoritativeLayoutByPage: detection.authoritativeLayoutByPage,
         documentCanvasSignature: detection.documentCanvasSignature,
         getPreviewPageEvidence: detection.getPreviewPageEvidence,

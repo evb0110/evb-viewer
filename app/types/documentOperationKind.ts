@@ -6,6 +6,7 @@ export type TDocumentOperationKind =
     | 'page-operation'
     | 'history'
     | 'docx-export'
+    | 'share-pdf'
     | 'print-materialize'
     | 'ocr-apply'
     | 'raster-export'

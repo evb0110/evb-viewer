@@ -18,6 +18,16 @@ import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 
+// Cache filename components are limited to 255 UTF-8 bytes, not 255 characters.
+// Keep the extension and skip a partial leading code point when shortening a title.
+internal fun cacheFileName(name: String): String {
+    val bytes = name.encodeToByteArray()
+    if (bytes.size <= 255) return name
+    var start = bytes.size - 255
+    while ((bytes[start].toInt() and 0xc0) == 0x80) start++
+    return bytes.decodeToString(start)
+}
+
 internal data class OutputSpec(val name: String, val mime: String, val purpose: String, val size: Long) {
     companion object {
         fun from(call: PluginCall): OutputSpec {
@@ -48,6 +58,7 @@ internal class DocumentOutputs(
         fun abort() {
             runCatching { output.close() }
             file?.delete()
+            file?.parentFile?.delete()
         }
     }
 
@@ -92,7 +103,7 @@ internal class DocumentOutputs(
                 val id = UUID.randomUUID().toString()
                 val file = if (uri == null) {
                     val dir = if (spec.purpose == "share") "document-shares" else "document-print"
-                    File(activity.cacheDir, "$dir/$id").also { check(it.mkdirs()) }.resolve(spec.name)
+                    File(activity.cacheDir, "$dir/$id").also { check(it.mkdirs()) }.resolve(cacheFileName(spec.name))
                 } else null
                 val output = if (uri == null) requireNotNull(file).outputStream() else {
                     // CREATE_DOCUMENT only. Never request "w", "wt" or "rwt": providers can
@@ -158,7 +169,11 @@ internal class DocumentOutputs(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            activity.startActivity(Intent.createChooser(send, null))
+            // We accept external shares but never reimport our own FileProvider URIs.
+            val chooser = Intent.createChooser(send, null).apply {
+                putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(activity.componentName))
+            }
+            activity.startActivity(chooser)
         }
     }
 
