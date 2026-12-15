@@ -1048,17 +1048,22 @@ const pageOpsWorkerPool = createDesktopWasmWorkerPool<IPageOpsTask, unknown>({
         }
         const { affinityKey } = task;
         const warmDocument = affinityKey === undefined ? undefined : lanes.find((lane) => lane.affinityKeys.has(affinityKey));
+        // A small metadata job can retire a drawing worker if its heap
+        // exceeds the enclosing job's budget. Use an idle spare instead.
+        const spare = warmDocument && !lastTileByLane.has(warmDocument) ? warmDocument : lanes.find((lane) => !lastTileByLane.has(lane));
         if (task.request.kind !== 'decodePageImage' || !('matrix' in task.request.request)) {
-            return warmDocument;
+            return warmDocument ?? spare;
         }
         const { inputPath, request } = task.request;
+        // A document read may have visited the worker holding another
+        // drawing. Keep both preparations when a spare is available.
         return (
             lanes.find((lane) => {
                 const last = lastTileByLane.get(lane);
                 return last?.inputPath === inputPath && last.pageNumber === request.pageNumber;
             }) ??
-            warmDocument ??
-            lanes.find((lane) => !lastTileByLane.has(lane))
+            spare ??
+            warmDocument
         );
     },
     isLaneBound: (task) => task.sessionKey !== undefined || task.closeSessionKey !== undefined,

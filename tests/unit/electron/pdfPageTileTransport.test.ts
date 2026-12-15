@@ -832,6 +832,46 @@ describe('desktop PageOps worker & client tile transport', () => {
         expect(second.messages).toHaveLength(2);
     });
 
+    it('keeps both drawings prepared when metadata and an earlier image read also match an idle worker', async () => {
+        const held = Promise.withResolvers<() => void>();
+        const reply = (message: ICapturedWireMessage, emit: (value: Record<string, unknown>) => void) => {
+            const kind = message.request?.kind;
+            emit({ id: message.id, kind, ok: true, data: kind === 'decodePageImage' ? { pixels: SAMPLE_RGBA_BYTES } : {} });
+        };
+        const spare = createFakeWorkerLane((message, emit) => {
+            if (spare.messages.length === 1) {
+                held.resolve(() => reply(message, emit));
+            } else {
+                reply(message, emit);
+            }
+        });
+        const drawing = createFakeWorkerLane(reply);
+        setDesktopWasmOpenLaneForTests((family, start) => (spare.starts.length ? drawing : spare).openLane(family, start));
+        const other = join(tempDir, 'other.pdf');
+        const paint = (source: string, request: TPdfPageImageRequest = SAMPLE_TILE_REQUEST) =>
+            runDesktopPageOpsWasm(WORKER_PAGE_OPS_WASM_PATH, { kind: 'decodePageImage', inputPath: source, request });
+        const catalog = () => runDesktopPageOpsWasm(WORKER_PAGE_OPS_WASM_PATH, { kind: 'readCatalog', inputPath: other });
+        const pending = catalog();
+        const finish = await held.promise;
+        // The first worker is busy. The second has read both files but only
+        // prepared the first drawing. It is first in idle order after finish.
+        await paint(other, SAMPLE_IMAGE_REQUEST);
+        await paint(inputPath);
+        finish();
+        await pending;
+        await catalog();
+        await paint(other);
+        await paint(inputPath);
+        await paint(other);
+        const drawingSources = (lane: typeof spare) =>
+            lane.messages.flatMap(({ request }) =>
+                request?.kind === 'decodePageImage' && 'matrix' in request.request ? [request.inputPath] : [],
+            );
+        expect(drawingSources(drawing)).toEqual([inputPath, inputPath]);
+        expect(drawingSources(spare)).toEqual([other, other]);
+        expect(drawing.messages.some(({ request }) => request?.kind === 'readCatalog')).toBe(false);
+    });
+
     it('lazily loads evb-pdf-tile.wasm on first tile request (not on op53), caches it across renders, and returns RGBA in memory without disk staging', async () => {
         // First run an op53 image request through the real worker: tile loader must NOT be called.
         mocks.workerRunFileRequest = (_frame, io) => {
