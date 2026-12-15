@@ -31,6 +31,7 @@
                 :settings="settings"
                 :locale-items="localeItems"
                 :selected-flag-icon="selectedFlagIcon"
+                :show-windows-scale-help="isDesktopRuntime && hostSnapshot.platform === 'win32'"
                 @update:author-name="updateSettingSafely('authorName', $event)"
                 @update:suppress-unencrypted-save-notice="updateSettingSafely('suppressUnencryptedSaveNotice', $event)"
                 @update:theme="applyTheme"
@@ -144,6 +145,7 @@ import type { IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import { useFailureToast } from '@app/composables/useFailureToast';
+import { useUiScale } from '@app/composables/useUiScale';
 import { LOCALE_DEFINITIONS } from '@i18n-core';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { createDisposalFlag } from '@app/utils/createDisposalFlag';
@@ -174,6 +176,7 @@ function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
 }
 
 const { isDesktopRuntime } = useRuntimeEnvironment();
+const { hostSnapshot } = useUiScale();
 const appVersion = resolveRendererAppVersion();
 const LOCALE_FLAGS = {
     en: 'i-circle-flags-gb',

@@ -1169,6 +1169,7 @@ it.each([
         await page.getByRole('menuitem', { name: 'Settings', exact: true }).waitFor();
         expect(await page.getByRole('menuitem', { name: 'Save', exact: true }).count()).toBe(0);
         await page.keyboard.press('Escape');
+        await page.getByRole('menu').waitFor({ state: 'hidden' });
 
         const moreTools = page.getByRole('button', { name: 'More tools' });
         await moreTools.focus();
@@ -1430,13 +1431,12 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         const page = await context.newPage();
         await page.setViewportSize({ width: 412, height: 820 });
         await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
-        await waitForOpenFileReady(page);
         await page.getByRole('button', { name: 'Open File', exact: true }).first().waitFor();
         const start = page.locator('.start-shell:visible');
         await start.waitFor();
         await page.screenshot({ path: '.devkit/folded-start.png' });
         expect(await start.count()).toBe(1);
-        expect(await page.getByRole('main').count()).toBe(1);
+        await expect.poll(() => page.getByRole('main').count()).toBe(1);
         expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
             48,
         );

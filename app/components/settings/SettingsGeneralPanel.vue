@@ -60,7 +60,7 @@
 
         <SettingsFormField
             :label="t('settings.uiScale')"
-            :help="t('settings.uiScaleDescription')"
+            v-bind="showWindowsScaleHelp ? { help: t('settings.uiScaleDescription') } : {}"
         >
             <URadioGroup
                 class="settings-choice-group settings-scale-options"
@@ -103,6 +103,7 @@ defineProps<{
     settings: ISettingsData;
     localeItems: ILocaleItem[];
     selectedFlagIcon: string;
+    showWindowsScaleHelp?: boolean;
 }>();
 
 const emit = defineEmits<{

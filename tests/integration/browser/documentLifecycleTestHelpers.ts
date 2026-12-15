@@ -108,6 +108,7 @@ export async function expectTouchButtonRows(buttons: Locator, count: number) {
     for (const a of boxes) {
         for (const b of boxes) {
             if (a.x < b.x && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)) {
+                expect(a.x + a.width).toBeLessThanOrEqual(b.x + 1);
                 expect(Math.abs(a.top - b.top)).toBeLessThanOrEqual(1);
                 expect(Math.abs(a.bottom - b.bottom)).toBeLessThanOrEqual(1);
             }

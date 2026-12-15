@@ -158,7 +158,7 @@
 
                     <div
                         class="app-inspector-row scan-cleanup-row"
-                        :class="{ 'is-stacked': isMultiPageTab }"
+                        :class="{ 'is-stacked': isMultiPageTab || compact }"
                         data-settings-field="rotation"
                     >
                         <ScanCleanupSettingLabel
@@ -1409,6 +1409,22 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 
 /* A checkbox is optically centred on its label's first line, so a label
    that wraps hangs under its own text rather than under the box. */
+.scan-cleanup-check {
+    @include app.compact-browser {
+        position: relative;
+        align-items: center;
+
+        /* Extend the checkbox hit area into the empty leading part of the row. */
+        :deep([role='checkbox']::before) {
+            position: absolute;
+            inset-block: 0;
+            inset-inline-start: 0;
+            inline-size: var(--app-compact-touch-target);
+            content: '';
+        }
+    }
+}
+
 .scan-cleanup-check :deep([data-slot='container']) {
     height: var(--app-line-height-control);
 }
@@ -1441,6 +1457,10 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     min-width: 0;
     align-items: flex-start;
     gap: var(--app-space-sm);
+
+    @include app.compact-browser {
+        align-items: baseline;
+    }
 }
 
 .scan-cleanup-footnote-icon {

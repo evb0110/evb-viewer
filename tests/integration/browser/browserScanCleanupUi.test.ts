@@ -523,7 +523,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await page.getByRole('menuitem', { name: 'Scan cleanup' }).tap();
                 const surface = page.locator('.scan-cleanup-surface');
                 await surface.waitFor();
-                const zoom = surface.locator('.preview-zoom-button').first();
+                const zoom = surface.getByRole('button', { name: 'Zoom in', exact: true });
                 const comparison = surface.locator('.preview-comparison-control button').first();
                 for (const button of [zoom, comparison]) {
                     await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
@@ -568,6 +568,44 @@ describe('browser Scan Cleanup workspace', () => {
                 if ((await disclosure.getAttribute('open')) !== null) {
                     await details.tap();
                 }
+                const rotation = controls.getByRole('radiogroup', { name: 'Rotation', exact: true });
+                for (const viewport of [
+                    { width: 320, height: 720 },
+                    { width: 390, height: 844 },
+                    { width: 360, height: 786 },
+                    { width: 412, height: 915 },
+                ]) {
+                    await page.setViewportSize(viewport);
+                    await expectTouchButtonRows(rotation.getByRole('radio'), 4);
+                }
+                const rotate270 = rotation.getByRole('radio', { name: '270°', exact: true });
+                await rotate270.scrollIntoViewIfNeeded();
+                const rotationBox = await rotate270.boundingBox();
+                if (!rotationBox) {
+                    throw new Error('Rotation button has no bounding box');
+                }
+                await page.touchscreen.tap(rotationBox.x + rotationBox.width - 2, rotationBox.y + rotationBox.height / 2);
+                await expect.poll(() => rotate270.getAttribute('aria-checked')).toBe('true');
+                const rotate0 = rotation.getByRole('radio', { name: '0°', exact: true });
+                await rotate0.tap();
+                await expect.poll(() => rotate0.getAttribute('aria-checked')).toBe('true');
+                const skipBlank = page.getByRole('checkbox', { name: 'Skip blank pages', exact: true });
+                const skipRow = controls.locator('.scan-cleanup-check').filter({ has: skipBlank });
+                await skipRow.scrollIntoViewIfNeeded();
+                const rowBox = await skipRow.boundingBox();
+                const checkboxBox = await skipBlank.boundingBox();
+                if (!rowBox || !checkboxBox) {
+                    throw new Error('Checkbox row has no bounding box');
+                }
+                const tapX = rowBox.x + 2;
+                const tapY = rowBox.y + 2;
+                expect(rowBox.height).toBeGreaterThanOrEqual(48);
+                expect(Math.abs(rowBox.y + rowBox.height / 2 - checkboxBox.y - checkboxBox.height / 2)).toBeLessThanOrEqual(1);
+                const checked = await skipBlank.getAttribute('aria-checked');
+                await page.touchscreen.tap(tapX, tapY);
+                await expect.poll(() => skipBlank.getAttribute('aria-checked')).not.toBe(checked);
+                await page.touchscreen.tap(tapX, tapY);
+                await expect.poll(() => skipBlank.getAttribute('aria-checked')).toBe(checked);
                 const output = controls.getByRole('combobox', { name: 'Output', exact: true });
                 await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await output.tap();
@@ -578,7 +616,9 @@ describe('browser Scan Cleanup workspace', () => {
                 expect(await output.innerText()).toContain('Auto per page');
                 await controls.getByRole('button', { name: 'Close', exact: true }).tap();
                 await controls.waitFor({ state: 'hidden' });
-                expect(await zoom.isEnabled()).toBe(true);
+                await expect.poll(() => zoom.isEnabled()).toBe(true);
+                await zoom.tap();
+                await expect.poll(() => surface.getByRole('button', { name: 'Zoom out', exact: true }).isEnabled()).toBe(true);
                 expect(await zoom.evaluate((element) => element.closest('[inert], [aria-hidden="true"]') === null)).toBe(true);
                 await page.setViewportSize({ width: 360, height: 786 });
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();

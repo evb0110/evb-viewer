@@ -1005,16 +1005,20 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel) {
         inline-size: min(20rem, var(--app-floating-panel-viewport-width));
         max-block-size: var(--reka-dropdown-menu-content-available-height);
-        overflow-y: auto;
+        overflow: hidden;
     }
 
+    /* Keep the menu surface separate from its scrolling viewport on Android. */
     :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel > [data-slot='viewport']) {
-        flex: none;
-        overflow: visible;
+        min-block-size: 0;
+        overscroll-behavior: contain;
+        background: var(--app-toolbar-menu-popover-bg);
     }
 
     :global(html[data-shell-runtime='browser'] .overflow-menu .overflow-menu-label) {
         overflow: visible;
+        hyphens: auto;
+        overflow-wrap: anywhere;
         white-space: normal;
         text-overflow: clip;
         line-height: var(--app-line-height-text);
