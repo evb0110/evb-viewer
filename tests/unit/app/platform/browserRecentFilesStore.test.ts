@@ -257,4 +257,36 @@ describe('BrowserRecentFilesStore', () => {
         expect(await getBrowserDjvuComponentGroup('copy-handle')).not.toBeNull();
         expect(await getBrowserDjvuComponentGroup('copy-other-size')).not.toBeNull();
     });
+
+    it('resumes a fresh copy of an unchanged file where its replaced Recent entry was left, but not a changed one', async () => {
+        const store = new BrowserRecentFilesStore();
+        vi.spyOn(fileHandleStore, 'keys').mockResolvedValue([]);
+        const fromRecent = createBrowserDocumentRef('book.pdf', 'android-open-1');
+        const fromFiles = createBrowserDocumentRef('book.pdf', 'android-open-2');
+        const edited = createBrowserDocumentRef('book.pdf', 'android-open-3');
+        const witness = 'content-v2:' + 'b'.repeat(64);
+        const view = {
+            currentPage: 10,
+            pageCount: 10,
+            zoom: 1,
+            zoomMode: 'fit-width' as const,
+            viewMode: 'single' as const,
+            continuousScroll: true,
+            viewRotation: 0 as const,
+        };
+
+        await store.touch(fromRecent, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
+        await store.rememberReadingView(fromRecent, witness, view);
+        await store.touch(fromFiles, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
+
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([fromFiles]);
+        expect(store.readReadingView(fromFiles, witness)).toEqual(view);
+        // Same name and size with different bytes does not inherit the position.
+        await store.touch(edited, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
+        expect(store.readReadingView(edited, 'content-v2:' + 'c'.repeat(64))).toBeNull();
+        // Clearing Recent forgets the position for every later copy.
+        await store.clear();
+        await store.touch(fromRecent, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
+        expect(store.readReadingView(fromRecent, witness)).toBeNull();
+    });
 });

@@ -9,11 +9,13 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { downloadDestination, handleDestination } from '@app/platform/browser/browserPublication';
 import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapter';
+import { onDocumentNotice, type TDocumentNotice } from '@app/utils/managedDocuments';
 
 const shell = vi.hoisted(() => ({
     beginDocument: vi.fn(),
     finishDocument: vi.fn(),
     takeDocumentIntent: vi.fn(),
+    takeDocumentNotice: vi.fn(),
     pickDocuments: vi.fn(),
 }));
 vi.mock('@app/platform/android/bridge', () => ({ evbShell: shell }));
@@ -175,5 +177,66 @@ describe('Android SAF publication', () => {
             stop();
             create.mockRestore();
         }
+    });
+});
+
+describe('Android document handoffs that cannot finish', () => {
+    const intentFile = (id: string, name: string, mime: string) => ({ id, name, mime, size: 3, persisted: false, modified: 0 });
+    let notices: TDocumentNotice[];
+    let stopNotices: () => void;
+    beforeEach(() => {
+        notices = [];
+        stopNotices = onDocumentNotice((notice) => notices.push(notice));
+        shell.takeDocumentNotice.mockResolvedValue({});
+        shell.takeDocumentIntent.mockResolvedValue({ files: [] });
+    });
+    afterEach(() => {
+        stopNotices();
+        localStorage.clear();
+        vi.resetAllMocks();
+        Reflect.deleteProperty(window, 'EvbDocumentOutput');
+    });
+
+    it('names a shared file EVB cannot open and opens nothing until the reader asks for the rest', async () => {
+        shell.takeDocumentIntent
+            .mockResolvedValueOnce({ files: [intentFile('a', 'photo.heic', 'image/heic'), intentFile('b', 'photo.png', 'image/png')] })
+            .mockResolvedValue({ files: [] });
+        installAndroidDocuments();
+        const receive = vi.fn();
+        const stop = getExternalDocuments()!.subscribe(receive);
+        await vi.waitFor(() => expect(notices).toHaveLength(1));
+        stop();
+        expect(notices[0]).toMatchObject({ kind: 'unsupported', names: ['photo.heic'], supportedCount: 1 });
+        expect(notices[0]!.kind === 'unsupported' && typeof notices[0]!.openSupported).toBe('function');
+        expect(receive).not.toHaveBeenCalled();
+    });
+
+    it('explains a Save As interrupted by the previous process and offers to save the same document again', async () => {
+        const source = createBrowserDocumentRef('book.pdf', 'saved-source');
+        localStorage.setItem('evb-viewer:android:pending-save-as', JSON.stringify({ name: 'book copy.pdf', source }));
+        shell.takeDocumentNotice
+            .mockResolvedValueOnce({ notice: { kind: 'save-interrupted', name: 'book copy.pdf' } })
+            .mockResolvedValue({});
+        installAndroidDocuments();
+        const stop = getExternalDocuments()!.subscribe(vi.fn());
+        await vi.waitFor(() => expect(notices).toHaveLength(1));
+        stop();
+        expect(notices[0]).toMatchObject({ kind: 'save-interrupted', name: 'book copy.pdf' });
+        expect(notices[0]!.kind === 'save-interrupted' && typeof notices[0]!.retry).toBe('function');
+        expect(localStorage.getItem('evb-viewer:android:pending-save-as')).toBeNull();
+    });
+
+    it('remembers the document being saved only while the destination picker is open', async () => {
+        installAndroidDocuments();
+        channel(() => undefined);
+        const source = createBrowserDocumentRef('book.pdf', 'saved-source');
+        let pendingDuringPicker: string | null = null;
+        shell.beginDocument.mockImplementation(async () => {
+            pendingDuringPicker = localStorage.getItem('evb-viewer:android:pending-save-as');
+            return { id: '' };
+        });
+        await expect(getExternalDocuments()!.exportPdf!('book copy.pdf', new Blob(['%PDF']), undefined, source)).rejects.toThrow();
+        expect(JSON.parse(pendingDuringPicker!)).toEqual({ name: 'book copy.pdf', source });
+        expect(localStorage.getItem('evb-viewer:android:pending-save-as')).toBeNull();
     });
 });

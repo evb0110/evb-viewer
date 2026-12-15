@@ -1,7 +1,10 @@
 import { isAbortError } from '@contracts/isAbortError';
 import { managedPdfSource } from '@app/platform/browser/browserDocumentRefs';
 import { blobContentWitness } from '@app/platform/browser/browserStorePort';
-import { installManagedDocuments, reportSavedPdf } from '@app/utils/managedDocuments';
+import { installManagedDocuments, reportDocumentNotice, reportSavedPdf } from '@app/utils/managedDocuments';
+import { dispatchBrowserMenuEvent, onBrowserMenuDocumentStateChange } from '@app/platform/browserMenuBar';
+import { readLocalStorageItem, safeSetLocalStorageItem, safeRemoveLocalStorageItem } from '@app/utils/localStorage';
+import * as v from 'valibot';
 import {
     importManagedPdf,
     listManagedPdfs,
@@ -13,7 +16,7 @@ import {
 } from './androidManagedPdfs';
 import { contentOf, sameWitness } from '@document-store/contentWitness';
 import type { IPublicationPort } from '@document-store/documentDirectory';
-import type { TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { evbShell } from '@app/platform/android/bridge';
 import { blobChunks, sendDocument } from '@app/platform/android/androidDocumentTransport';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
@@ -136,14 +139,91 @@ function offerCopy(file: TSource | undefined, witness: string) {
     });
 }
 
-async function exportPdf(name: string, blob: Blob, signal?: AbortSignal) {
+// Save As outlives this page while Android's destination picker is in front: Android may
+// reclaim EVB and deliver the new, still empty destination to a fresh process. Remember
+// which document was being saved so that process can explain it and offer Save As again.
+const PENDING_SAVE_KEY = 'evb-viewer:android:pending-save-as';
+const PENDING_SAVE_SCHEMA = v.object({ name: v.pipe(v.string(), v.nonEmpty()), source: v.optional(v.string()) });
+
+function takePendingSave() {
+    const stored = readLocalStorageItem(PENDING_SAVE_KEY);
+    safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
+    if (stored.status !== 'present') {
+        return null;
+    }
+    try {
+        const parsed = v.safeParse(PENDING_SAVE_SCHEMA, JSON.parse(stored.value));
+        return parsed.success ? parsed.output : null;
+    } catch {
+        return null;
+    }
+}
+
+async function exportPdf(name: string, blob: Blob, signal?: AbortSignal, source?: TDocumentRef) {
     const witness = await blobContentWitness(blob);
     let actualName: string | undefined;
-    await sendDocument('save', name, 'application/pdf', blob.size, blobChunks(blob), signal, undefined, (file) => {
-        actualName = file?.name;
-        offerCopy(file, witness);
-    });
+    safeSetLocalStorageItem(PENDING_SAVE_KEY, JSON.stringify({ name, ...(source ? { source } : {}) }));
+    try {
+        await sendDocument('save', name, 'application/pdf', blob.size, blobChunks(blob), signal, undefined, (file) => {
+            actualName = file?.name;
+            offerCopy(file, witness);
+        });
+    } finally {
+        safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
+    }
     return actualName;
+}
+
+/** Reopens `source` and starts Save As on it once it is the active document. */
+async function retrySaveAs(source: TDocumentRef) {
+    if (!(await browserDocumentStore.exists(source))) {
+        throw new Error('The document to save is no longer stored');
+    }
+    await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+            stop();
+            reject(new Error('The document did not reopen'));
+        }, 60_000);
+        const stop = onBrowserMenuDocumentStateChange((state) => {
+            if (state?.hasDocument && state.canSaveAs !== false) {
+                window.clearTimeout(timeout);
+                stop();
+                resolve();
+            }
+        });
+        try {
+            openPdf(source);
+        } catch (error) {
+            window.clearTimeout(timeout);
+            stop();
+            reject(error);
+        }
+    });
+    dispatchBrowserMenuEvent('onMenuSaveAs');
+}
+
+async function drainNotices(pendingSave: ReturnType<typeof takePendingSave>) {
+    try {
+        for (;;) {
+            const { notice } = await evbShell.takeDocumentNotice();
+            if (!notice) {
+                return;
+            }
+            if (notice.kind === 'save-interrupted') {
+                // Never write to, replace or remove the uncertain destination.
+                const source = pendingSave?.source ? parseDocumentRef(pendingSave.source) : null;
+                reportDocumentNotice({
+                    kind: 'save-interrupted',
+                    name: notice.name,
+                    ...(source ? { retry: () => retrySaveAs(source) } : {}),
+                });
+            } else {
+                reportDocumentNotice(notice);
+            }
+        }
+    } catch (error) {
+        BrowserLogger.warn('documents', 'Android document notices are unavailable', { error });
+    }
 }
 
 function subscribe(receive: (refs: TDocumentRef[]) => void) {
@@ -168,21 +248,43 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
                         continue;
                     }
                     pending = true;
-                    const refs = await importSources(files, 'intent');
-                    if (active) {
-                        receive(refs);
-                    } else {
-                        await Promise.all(refs.map((ref) => browserDocumentStore.remove(ref)));
+                    const { isSupportedBrowserOpenFileName } = await import('@app/platform/browser-api/public');
+                    const supported = files.filter((file) => isSupportedBrowserOpenFileName(file.name));
+                    if (supported.length < files.length) {
+                        // One unreadable format must not cancel the share silently. Name what cannot
+                        // open and let the reader open the rest, in the order they were shared.
+                        reportDocumentNotice({
+                            kind: 'unsupported',
+                            names: files.filter((file) => !supported.includes(file)).map((file) => file.name),
+                            supportedCount: supported.length,
+                            ...(supported.length ? { openSupported: () => importAndOpen(supported, 'intent') } : {}),
+                        });
+                        continue;
                     }
+                    await importAndOpen(files, 'intent');
                 } catch (error) {
                     BrowserLogger.warn('documents', 'Android document import failed', { error });
+                    reportDocumentNotice({ kind: 'unreadable' });
                 }
             }
         } finally {
             draining = false;
         }
     }
-    const wake = () => void drain();
+    async function importAndOpen(sources: TSource[], route: 'intent' | 'saf') {
+        const refs = await importSources(sources, route);
+        if (active) {
+            receive(refs);
+        } else {
+            await Promise.all(refs.map((ref) => browserDocumentStore.remove(ref)));
+        }
+    }
+    // Read once per page: a save still pending at load was interrupted by the previous process.
+    const pendingSave = takePendingSave();
+    const wake = () => {
+        void drain();
+        void drainNotices(pendingSave);
+    };
     window.addEventListener('evb-document-intent', wake);
     wake();
     return () => {
@@ -247,7 +349,7 @@ export function installAndroidDocuments() {
         requireDurableStorage: true,
         subscribe,
         async pickSources(accept) {
-            const { files } = await evbShell.pickDocuments({ accept, multiple: true });
+            const { files } = await evbShell.pickDocuments({ accept, multiple: true, purpose: 'open' });
             return importSources(files, 'saf');
         },
         async pickFiles(accept, multiple) {

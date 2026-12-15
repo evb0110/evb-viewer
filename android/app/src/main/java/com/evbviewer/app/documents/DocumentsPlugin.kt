@@ -15,6 +15,9 @@ abstract class DocumentsPlugin : Plugin() {
     fun takeDocumentIntent(call: PluginCall) = activity.runOnUiThread { documents.takeIntent(call) }
 
     @PluginMethod
+    fun takeDocumentNotice(call: PluginCall) = activity.runOnUiThread { documents.takeNotice(call) }
+
+    @PluginMethod
     fun beginDocument(call: PluginCall) = activity.runOnUiThread { documents.begin(call) }
 
     @PluginMethod

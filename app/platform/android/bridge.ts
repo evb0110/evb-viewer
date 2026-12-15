@@ -23,6 +23,7 @@ async function invoke<TName extends keyof TMethods>(
 export const evbShell = {
     pickDocuments: (input: v.InferInput<TMethods['pickDocuments']['input']>) => invoke('pickDocuments', input),
     takeDocumentIntent: (input: v.InferInput<TMethods['takeDocumentIntent']['input']>) => invoke('takeDocumentIntent', input),
+    takeDocumentNotice: () => invoke('takeDocumentNotice', {}),
     beginDocument: (input: v.InferInput<TMethods['beginDocument']['input']>) => invoke('beginDocument', input),
     finishDocument: (input: v.InferInput<TMethods['finishDocument']['input']>) => invoke('finishDocument', input),
     async markBundleHealthy() {

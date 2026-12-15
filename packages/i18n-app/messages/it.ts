@@ -569,6 +569,21 @@ export default {
         installDesktop: 'Installa l’app desktop',
         dismissInstallDesktop: 'Nascondi il suggerimento per installare l’app desktop',
     },
+    externalDocuments: {
+        unsupportedTitle: 'Impossibile aprire {names}',
+        unsupportedDescription: 'EVB Viewer apre file PDF, DjVu e immagini comuni come PNG, JPEG e TIFF.',
+        openSupported: plural({
+            one: 'Apri {count} file supportato',
+            other: 'Apri {count} file supportati',
+        }),
+        unreadable: 'Impossibile leggere i file condivisi. Condividili di nuovo.',
+        pickInterruptedTitle: 'Il file non è arrivato',
+        pickInterruptedDescription: 'Android ha chiuso EVB Viewer mentre il selettore di file era aperto. Scegli di nuovo il file.',
+        saveInterruptedTitle: 'Salva con nome non è stato completato',
+        saveInterruptedDescription:
+            'Android ha chiuso EVB Viewer prima che “{name}” venisse scritto, quindi il file potrebbe essere vuoto. Il documento non è stato modificato.',
+        retryFailed: 'Impossibile riaprire il documento. Aprilo da File recenti e scegli di nuovo Salva con nome.',
+    },
     localPdf: {
         saveCopy: 'Salva una copia',
         saveSearchable: 'Salva una copia con testo ricercabile',

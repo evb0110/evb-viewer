@@ -1,7 +1,7 @@
 import { appUpdateStatusSchema } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
-export const ANDROID_BRIDGE_ABI_VERSION = 4;
+export const ANDROID_BRIDGE_ABI_VERSION = 5;
 export const ANDROID_MIN_WEBVIEW_MAJOR = 124;
 
 const empty = v.strictObject({});
@@ -28,10 +28,24 @@ export const ANDROID_BRIDGE_METHODS = {
         output: empty,
     },
     pickDocuments: {
-        input: v.strictObject({ multiple: v.boolean(), accept: v.string() }),
+        // `open` picks are documents to open: if Android reclaims EVB while the picker is up,
+        // the shell delivers them once after restart. Other picks ask the reader to choose again.
+        input: v.strictObject({ multiple: v.boolean(), accept: v.string(), purpose: v.optional(v.picklist(['open'])) }),
         output: documents,
     },
     takeDocumentIntent: { input: empty, output: documents },
+    // A picker result that arrived after Android recreated EVB and could not be resumed.
+    takeDocumentNotice: {
+        input: empty,
+        output: v.strictObject({
+            notice: v.optional(
+                v.variant('kind', [
+                    v.strictObject({ kind: v.literal('pick-interrupted') }),
+                    v.strictObject({ kind: v.literal('save-interrupted'), name }),
+                ]),
+            ),
+        }),
+    },
     beginDocument: {
         input: v.strictObject({ name, mime, purpose: v.picklist(['save', 'print', 'share']), size }),
         output: v.strictObject({ id: v.pipe(v.string(), v.maxLength(256)) }),

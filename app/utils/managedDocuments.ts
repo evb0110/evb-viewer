@@ -51,6 +51,37 @@ export function reportSavedPdf(file: ISavedPdf) {
     }
 }
 
+/** What a host could not do with documents handed to it, for the shell to tell the reader. */
+export type TDocumentNotice =
+    /** Some shared files have a format EVB cannot open; the rest can be opened on request. */
+    | { kind: 'unsupported'; names: string[]; supportedCount: number; openSupported?: () => Promise<void> }
+    /** The shared files could not be read. */
+    | { kind: 'unreadable' }
+    /** The system closed EVB while a file picker was open, so the chosen files never arrived. */
+    | { kind: 'pick-interrupted' }
+    /** The system closed EVB after Save As created `name` but before anything was written to it. */
+    | { kind: 'save-interrupted'; name: string; retry?: () => Promise<void> };
+
+const noticeListeners = new Set<(notice: TDocumentNotice) => void>();
+
+export function onDocumentNotice(listener: (notice: TDocumentNotice) => void) {
+    noticeListeners.add(listener);
+    return () => noticeListeners.delete(listener);
+}
+
+export function reportDocumentNotice(notice: TDocumentNotice) {
+    if (!noticeListeners.size) {
+        BrowserLogger.warn('documents', 'No shell is listening for a document notice', { kind: notice.kind });
+    }
+    for (const listener of noticeListeners) {
+        try {
+            listener(notice);
+        } catch (error) {
+            BrowserLogger.warn('documents', 'Could not display a document notice', { error });
+        }
+    }
+}
+
 const searchableCopies = shallowReactive(new Set<TDocumentRef>());
 
 export function markSearchablePdf(ref: TDocumentRef, searchable: boolean) {

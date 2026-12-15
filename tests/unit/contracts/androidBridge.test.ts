@@ -41,8 +41,9 @@ describe('EvbShell ABI', () => {
     });
     const started = { started: true };
     const samples = {
-        pickDocuments: [{ multiple: true, accept: 'application/pdf' }, { files }],
+        pickDocuments: [{ multiple: true, accept: 'application/pdf', purpose: 'open' }, { files }],
         takeDocumentIntent: [{}, { files }],
+        takeDocumentNotice: [{}, { notice: { kind: 'save-interrupted', name: 'book copy.pdf' } }],
         beginDocument: [{ name: 'book.pdf', mime: 'application/pdf', size: 300, purpose: 'save' }, { id: '' }],
         finishDocument: [{ id: 'doc', abort: false }, { ok: true }],
         openExternal: [{ url: 'https://example.org/' }, {}],
