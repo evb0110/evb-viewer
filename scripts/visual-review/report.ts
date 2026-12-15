@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { partition } from 'es-toolkit/array';
 import { escape } from 'es-toolkit/string';
 import type { TBaseline, TReviewRow, TRuntime } from './compare';
 import { writeSheets } from './sheets';
@@ -49,8 +50,12 @@ function galleryCard(row: TReviewRow) {
 
 function gallery(run: IRun, sheets: Awaited<ReturnType<typeof writeSheets>>, summary: string) {
     const { runtime, checkout, captures } = run;
-    const priority = captures.filter((row) => row.error || row.notes.length || (row.comparison && row.comparison.status !== 'identical'));
-    const links = priority.map((row) => `<a href="#${row.id}">${row.id}</a>`).join(' ');
+    const flagged = captures.filter((row) => row.error || row.notes.length || (row.comparison && row.comparison.status !== 'identical'));
+    const [subtle, priority] = partition(
+        flagged,
+        (row) => !row.notes.length && row.comparison?.status === 'changed' && row.comparison.maxDelta === 1,
+    );
+    const links = (rows: TReviewRow[]) => rows.map((row) => `<a href="#${row.id}">${row.id}</a>`).join(' ');
     return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EVB Viewer · Visual review</title>
 <style>
@@ -67,7 +72,8 @@ pre{white-space:pre-wrap;background:#fff2dc;color:#773809;padding:10px}code{font
 <p>Chromium ${runtime.chromium} · ${runtime.host} · ${runtime.server} · checkout ${checkout.revision.slice(0, 12)}${checkout.dirty ? ' (modified)' : ''}
  · <a href="manifest.json">Manifest</a></p>
 <p>Check the sheets first, then open individual images at full size. Capture status and automated hints leave the visual judgment to you.</p></header>
-${links ? `<h2>Inspect first</h2><nav>${links}</nav>` : ''}
+${priority.length ? `<h2>Inspect first</h2><nav>${links(priority)}</nav>` : ''}
+${subtle.length ? `<details><summary>Only 1/255 channel differences (${subtle.length})</summary><nav>${links(subtle)}</nav></details>` : ''}
 <h2>Contact sheets</h2><nav>${sheets.map((sheet) => `<a href="${sheet.file}">${sheet.file.slice(7)}</a>`).join('')}</nav>
 <h2>Captures</h2><main>${captures.map(galleryCard).join('\n')}</main></body></html>`;
 }

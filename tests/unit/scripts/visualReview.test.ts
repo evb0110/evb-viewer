@@ -101,6 +101,33 @@ describe('visual review', () => {
         expect(await compareCapture(baseline, runtime, out, row)).toMatchObject({ status: 'unavailable' });
     });
 
+    it('separates one-level pixel differences without losing the comparison or demoting a layout warning', async () => {
+        const out = await folder();
+        const captures = rows(['--states=start,settings,reader']);
+        for (const row of captures) {
+            if (!row.image) {
+                throw new Error('Missing capture');
+            }
+            const image = `before/${row.id}.png`;
+            const maxDelta = row.state === 'reader' ? 100 : 1;
+            await writeFile(join(out, image), screenshot(maxDelta));
+            await writeFile(join(out, row.image), screenshot(0));
+            row.comparison = { status: 'changed', image, pixels: 1, maxDelta, bounds: { left: 1, top: 1, right: 1, bottom: 1 } };
+            if (row.state === 'settings') {
+                row.notes.push('Label clipped');
+            }
+        }
+        const result = await writeReview(out, { runtime, checkout, baseline: { runtime, checkout }, captures });
+        expect(result.summary).toContain('3 changed');
+        const html = await readFile(join(out, 'index.html'), 'utf8');
+        const priority = html.slice(html.indexOf('Inspect first'), html.indexOf('</nav>'));
+        expect(priority).toContain('settings--wide--en');
+        expect(priority).toContain('reader--wide--en');
+        expect(priority).not.toContain('start--wide--en');
+        expect(html).toContain('Only 1/255 channel differences (1)');
+        expect(html).toContain('href="before/start--wide--en.png"');
+    });
+
     it('keeps failed cells distinct in a portable, escaped report and emits a real PNG sheet', async () => {
         const out = await folder();
         const [ok, other] = rows(['--states=start,settings']);

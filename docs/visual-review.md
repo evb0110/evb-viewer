@@ -77,7 +77,9 @@ pnpm run visual:review --prebuilt --states=print,crop --profiles=wide,contrast -
 The gallery pairs changed originals with the new screenshots. The manifest
 reports the exact changed pixel count, largest channel difference and inclusive
 pixel bounds from the top left. Small rasterization differences can occur even
-on the same machine. Pixel changes alone do not fail the command.
+on the same machine. The gallery groups differences of just 1/255 separately
+unless the capture also has a warning. These still count as changed images.
+Pixel changes alone do not fail the command.
 
 The command exits nonzero if a capture fails or a requested comparison cannot
 be made. It checks matching IDs, baseline hashes, platform and architecture,
