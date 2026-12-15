@@ -4,7 +4,7 @@ import type {
     TPreparedPdfOptimizeCandidateSave,
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
-import { isPdfOptimizePreset, PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA } from '@contracts/electronApiDocuments';
+import { PDF_OPTIMIZE_PRESET_SCHEMA, PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA } from '@contracts/electronApiDocuments';
 import { captureOptimizeDraftSampleArgs, cancelRequestArgs } from '@contracts/documentsPlatformFeatureSchemas';
 import type { TRequestId } from '@contracts/shared';
 import { getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
@@ -49,22 +49,33 @@ function pickOptimizeTarget(nameFrom: string) {
     });
 }
 
+const BROWSER_OPTIMIZE_ENVELOPE_SCHEMA = v.object({
+    preset: PDF_OPTIMIZE_PRESET_SCHEMA,
+    settings: v.optional(v.unknown()),
+    removePdfa: v.optional(v.boolean()),
+});
+
 /** The preset and the reader's overrides, checked for kind; the optimizer bounds them. */
 function readOptimizeOptions(options: unknown): IPdfOptimizeOptions {
-    const request = options as Partial<IPdfOptimizeOptions> | undefined;
-    if (!isPdfOptimizePreset(request?.preset)) {
+    const parsed = v.safeParse(BROWSER_OPTIMIZE_ENVELOPE_SCHEMA, options);
+    if (!parsed.success) {
         throw new Error('Invalid PDF optimize options');
     }
-    if (request.settings === undefined) {
-        return { preset: request.preset };
+    const { preset, settings, removePdfa } = parsed.output;
+    const base: IPdfOptimizeOptions = {
+        preset,
+        ...(removePdfa === true ? { removePdfa: true } : {}),
+    };
+    if (settings === undefined) {
+        return base;
     }
-    const settings = v.safeParse(PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA, request.settings);
-    if (!settings.success) {
+    const parsedSettings = v.safeParse(PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA, settings);
+    if (!parsedSettings.success) {
         throw new Error('Invalid PDF optimize settings');
     }
     return {
-        preset: request.preset,
-        settings: settings.output,
+        ...base,
+        settings: parsedSettings.output,
     };
 }
 

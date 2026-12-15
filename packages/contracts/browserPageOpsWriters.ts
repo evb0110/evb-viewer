@@ -95,6 +95,8 @@ export const RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA = v.strictObject({
     imageScale: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0.25), v.maxValue(1))),
     /** Remove pages' `/Thumb` thumbnails. */
     stripThumbnails: v.optional(v.boolean()),
+    /** Remove PDF/A identification claims from catalog `/Metadata` XMP. */
+    stripPdfa: v.optional(v.boolean()),
 });
 export type IRecompressImagesInstructions = v.InferOutput<typeof RECOMPRESS_IMAGES_INSTRUCTIONS_SCHEMA>;
 

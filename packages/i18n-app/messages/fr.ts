@@ -1607,8 +1607,13 @@ export default {
             title: 'Ce PDF ne peut pas être optimisé',
             signed: 'Il est signé numériquement. Le réécrire invaliderait la signature.',
             encrypted: 'Il est chiffré. Le réécrire supprimerait sa protection.',
-            pdfa: 'C’est une archive PDF/A. Le réécrire romprait sa conformité.',
             xfa: 'Il contient un formulaire XFA, qu’une réécriture endommagerait.',
+        },
+        pdfa: {
+            title: 'La conformité {level} sera supprimée',
+            description:
+                'L’optimisation réécrit ce PDF et supprime sa conformité {level} dans la copie. Le fichier d’origine reste inchangé.',
+            acceptLabel: 'Supprimer la conformité PDF/A de la copie optimisée',
         },
         progress: {
             preparing: 'Préparation...',
@@ -1697,6 +1702,7 @@ export default {
                 other: '{count} vignettes supprimées',
             }),
             linearized: 'Linéarisé',
+            pdfaRemoved: 'PDF/A supprimé',
             inspectSample: 'Inspecter une page d’exemple',
             comparePresets: 'Comparer les préréglages',
             minimalLossyTitle: 'Aucune image n’a été recompressée',

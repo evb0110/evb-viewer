@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
     PDFDocument,
+    PDFName,
     StandardFonts,
 } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -409,4 +410,60 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
             expect(await readFile(inputPath)).toEqual(input);
         },
     );
+
+    it('refuses PDF/A without opt-in and strips PDF/A conformance while preserving other XMP metadata when removePdfa is true', async () => {
+        const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
+        const { analyzePdfConformanceFile } = await import('@electron/features/documents/main/pdfConformance');
+        const { scanPdfMarkerEvidence } = await import('@pdf-core/pdfConformanceHelpers');
+
+        const pdf = await PDFDocument.load(mixedScanPhotoPdf);
+        const xmp = new TextEncoder().encode(
+            '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>' +
+                '<x:xmpmeta xmlns:x="adobe:ns:meta/">' +
+                '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+                '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+                '<dc:title>Archive Scan</dc:title>' +
+                '</rdf:Description>' +
+                '<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">' +
+                '<pdfaid:part>3</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>' +
+                '</rdf:Description>' +
+                '</rdf:RDF></x:xmpmeta><?xpacket end="w"?>',
+        );
+        const metadataStream = pdf.context.stream(xmp, {
+            Type: 'Metadata',
+            Subtype: 'XML',
+        });
+        pdf.catalog.set(PDFName.of('Metadata'), pdf.context.register(metadataStream));
+
+        const inputPath = join(state.tempRoot, 'pdfa-archive.pdf');
+        const outputPath = join(state.tempRoot, 'pdfa-archive-optimized.pdf');
+        await writeFile(inputPath, await pdf.save());
+        const originalBytes = await readFile(inputPath);
+
+        const before = await analyzePdfConformanceFile(inputPath);
+        expect(before.pdfaLevel).toBe('PDF/A-3B');
+
+        await expect(
+            optimizePdfToFile(inputPath, outputPath, { preset: 'balancedScanned' }, { requestId: createRequestId('opt-pdfa-refused') }),
+        ).rejects.toThrow(/PDF\/A-3B PDF/u);
+        expect(existsSync(outputPath)).toBe(false);
+
+        const result = await optimizePdfToFile(
+            inputPath,
+            outputPath,
+            { preset: 'balancedScanned', removePdfa: true },
+            { requestId: createRequestId('opt-pdfa-allowed') },
+        );
+        expect(result.outcome).toBe('saved');
+        expect(result.path).toBe(outputPath);
+        expect(existsSync(outputPath)).toBe(true);
+        expect(await readFile(inputPath)).toEqual(originalBytes);
+
+        const after = await analyzePdfConformanceFile(outputPath);
+        expect(after.pdfaLevel).toBeNull();
+
+        const outputBytes = await readFile(outputPath);
+        expect(scanPdfMarkerEvidence(outputBytes).pdfaLevel).toBeNull();
+        expect(new TextDecoder('latin1').decode(outputBytes)).toContain('<dc:title>Archive Scan</dc:title>');
+    });
 });

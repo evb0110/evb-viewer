@@ -797,11 +797,19 @@ fn is_valid_xml_char(code: u32) -> Option<char> {
     }
 }
 
-fn decode_xmp_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XmpEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Be,
+    Utf16Le,
+}
+
+fn decode_xmp_text_with_encoding(bytes: &[u8]) -> Option<(XmpEncoding, std::borrow::Cow<'_, str>)> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return std::str::from_utf8(rest)
             .ok()
-            .map(std::borrow::Cow::Borrowed);
+            .map(|text| (XmpEncoding::Utf8Bom, std::borrow::Cow::Borrowed(text)));
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         if rest.len() % 2 != 0 {
@@ -814,7 +822,7 @@ fn decode_xmp_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
             .collect::<std::result::Result<String, _>>()
             .ok()?;
         return (decoded.len() <= MAX_CONFORMANCE_METADATA_BYTES)
-            .then_some(std::borrow::Cow::Owned(decoded));
+            .then_some((XmpEncoding::Utf16Be, std::borrow::Cow::Owned(decoded)));
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         if rest.len() % 2 != 0 {
@@ -827,11 +835,43 @@ fn decode_xmp_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
             .collect::<std::result::Result<String, _>>()
             .ok()?;
         return (decoded.len() <= MAX_CONFORMANCE_METADATA_BYTES)
-            .then_some(std::borrow::Cow::Owned(decoded));
+            .then_some((XmpEncoding::Utf16Le, std::borrow::Cow::Owned(decoded)));
     }
     std::str::from_utf8(bytes)
         .ok()
-        .map(std::borrow::Cow::Borrowed)
+        .map(|text| (XmpEncoding::Utf8, std::borrow::Cow::Borrowed(text)))
+}
+
+fn decode_xmp_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    decode_xmp_text_with_encoding(bytes).map(|(_, text)| text)
+}
+
+fn encode_xmp_text(encoding: XmpEncoding, text: &str) -> Vec<u8> {
+    match encoding {
+        XmpEncoding::Utf8 => text.as_bytes().to_vec(),
+        XmpEncoding::Utf8Bom => {
+            let mut out = Vec::with_capacity(3 + text.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        XmpEncoding::Utf16Be => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+        XmpEncoding::Utf16Le => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+    }
 }
 
 fn decode_xml_entity(raw: &str) -> Option<char> {
@@ -915,6 +955,7 @@ struct XmpElementFrame<'a> {
     capture_field: Option<PdfaCaptureField>,
     capture_buf: String,
     capture_has_child: bool,
+    strip_start: Option<usize>,
 }
 
 struct XmpXmlParser<'a> {
@@ -924,6 +965,7 @@ struct XmpXmlParser<'a> {
     saw_root: bool,
     claimed_part: Option<String>,
     claimed_conformance: Option<String>,
+    strip_spans: Vec<(usize, usize)>,
 }
 
 impl<'a> XmpXmlParser<'a> {
@@ -935,6 +977,7 @@ impl<'a> XmpXmlParser<'a> {
             saw_root: false,
             claimed_part: None,
             claimed_conformance: None,
+            strip_spans: Vec::new(),
         }
     }
 
@@ -1148,15 +1191,18 @@ impl<'a> XmpXmlParser<'a> {
                 return None;
             }
         }
+        let tag_start = self.pos;
         // Consume '<'.
         self.pos += 1;
         let qname = self.parse_name()?;
         let (el_prefix, el_local) = split_qname(qname)?;
 
-        let mut raw_attrs: Vec<(&'a str, String)> = Vec::new();
+        let mut raw_attrs: Vec<(&'a str, String, usize, usize)> = Vec::new();
         let mut raw_attr_names: HashSet<&'a str> = HashSet::new();
         let mut ns_bindings: Vec<(Option<String>, String)> = Vec::new();
+        let mut pdfa_xmlns_spans: Vec<(usize, usize)> = Vec::new();
         let self_closing = loop {
+            let ws_start = self.pos;
             let had_ws = self.skip_ws();
             if self.rest().starts_with("/>") {
                 self.pos += 2;
@@ -1180,7 +1226,11 @@ impl<'a> XmpXmlParser<'a> {
             self.pos += 1;
             self.skip_ws();
             let attr_value = self.parse_attr_value()?;
+            let attr_end = self.pos;
             if attr_name == "xmlns" {
+                if attr_value == PDFA_ID_NS_URI {
+                    pdfa_xmlns_spans.push((ws_start, attr_end));
+                }
                 ns_bindings.push((None, attr_value));
             } else if let Some(prefix) = attr_name.strip_prefix("xmlns:") {
                 if prefix.is_empty()
@@ -1190,13 +1240,22 @@ impl<'a> XmpXmlParser<'a> {
                 {
                     return None;
                 }
+                if attr_value == PDFA_ID_NS_URI {
+                    pdfa_xmlns_spans.push((ws_start, attr_end));
+                }
                 ns_bindings.push((Some(prefix.to_string()), attr_value));
             } else {
-                raw_attrs.push((attr_name, attr_value));
+                raw_attrs.push((attr_name, attr_value, ws_start, attr_end));
             }
         };
+        let tag_end = self.pos;
 
         let ns_uri = self.resolve_ns(&ns_bindings, el_prefix)?;
+        let inside_stripped = self.stack.iter().any(|frame| frame.strip_start.is_some());
+        let strip_this_element = !inside_stripped && ns_uri.as_deref() == Some(PDFA_ID_NS_URI);
+        if !inside_stripped && !strip_this_element {
+            self.strip_spans.extend(pdfa_xmlns_spans);
+        }
         let mut seen_expanded_attrs: HashSet<(Option<String>, &str)> = HashSet::new();
         let is_top_rdf_description = ns_uri.as_deref() == Some(RDF_NS_URI)
             && el_local == "Description"
@@ -1209,7 +1268,7 @@ impl<'a> XmpXmlParser<'a> {
         let mut desc_part = None;
         let mut desc_conformance = None;
 
-        for (attr_qname, attr_value) in raw_attrs {
+        for (attr_qname, attr_value, ws_start, attr_end) in raw_attrs {
             let (attr_prefix, attr_local) = split_qname(attr_qname)?;
             // Per Namespaces in XML 1.0, default namespace NEVER applies to unprefixed attributes.
             let attr_ns = match attr_prefix {
@@ -1218,6 +1277,10 @@ impl<'a> XmpXmlParser<'a> {
             };
             if !seen_expanded_attrs.insert((attr_ns.clone(), attr_local)) {
                 return None;
+            }
+            if !inside_stripped && !strip_this_element && attr_ns.as_deref() == Some(PDFA_ID_NS_URI)
+            {
+                self.strip_spans.push((ws_start, attr_end));
             }
             if is_top_rdf_description && attr_ns.as_deref() == Some(PDFA_ID_NS_URI) {
                 if attr_local == "part" {
@@ -1260,8 +1323,12 @@ impl<'a> XmpXmlParser<'a> {
             capture_field,
             capture_buf: String::new(),
             capture_has_child: false,
+            strip_start: strip_this_element.then_some(tag_start),
         };
         if self_closing {
+            if strip_this_element {
+                self.strip_spans.push((tag_start, tag_end));
+            }
             self.finish_frame(frame)?;
         } else {
             self.stack.push(frame);
@@ -1278,9 +1345,13 @@ impl<'a> XmpXmlParser<'a> {
             return None;
         }
         self.pos += 1;
+        let end_tag_end = self.pos;
         let frame = self.stack.pop()?;
         if frame.qname != qname {
             return None;
+        }
+        if let Some(strip_start) = frame.strip_start {
+            self.strip_spans.push((strip_start, end_tag_end));
         }
         self.finish_frame(frame)
     }
@@ -1324,7 +1395,7 @@ impl<'a> XmpXmlParser<'a> {
         Some(())
     }
 
-    fn parse(mut self) -> Option<(Option<String>, Option<String>)> {
+    fn parse(mut self) -> Option<ParsedXmpPdfa> {
         while self.pos < self.input.len() {
             if self.rest().starts_with("<!--") {
                 self.parse_comment()?;
@@ -1346,26 +1417,75 @@ impl<'a> XmpXmlParser<'a> {
         if !self.stack.is_empty() || !self.saw_root {
             return None;
         }
-        Some((self.claimed_part, self.claimed_conformance))
+        Some(ParsedXmpPdfa {
+            part: self.claimed_part,
+            conformance: self.claimed_conformance,
+            strip_spans: self.strip_spans,
+        })
     }
+}
+
+struct ParsedXmpPdfa {
+    part: Option<String>,
+    conformance: Option<String>,
+    strip_spans: Vec<(usize, usize)>,
 }
 
 pub(crate) fn parse_xmp_pdfa_level(bytes: &[u8]) -> (Option<String>, PdfaMetadataReason) {
     let Some(text) = decode_xmp_text(bytes) else {
         return (None, PdfaMetadataReason::Malformed);
     };
-    let Some((part, conformance)) = XmpXmlParser::new(&text).parse() else {
+    let Some(parsed) = XmpXmlParser::new(&text).parse() else {
         return (None, PdfaMetadataReason::Malformed);
     };
-    match part {
+    match parsed.part {
         Some(part_value) => {
-            let conformance_value = conformance.unwrap_or_default();
+            let conformance_value = parsed.conformance.unwrap_or_default();
             (
                 Some(format!("PDF/A-{part_value}{conformance_value}")),
                 PdfaMetadataReason::Present,
             )
         }
         None => (None, PdfaMetadataReason::NoClaim),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StripXmpPdfaOutcome {
+    NoClaim,
+    Stripped(Vec<u8>),
+    RemoveMetadata,
+}
+
+/// Removes `http://www.aiim.org/pdfa/ns/id/` elements, attributes, and
+/// namespace declarations from an XMP packet while leaving all other metadata
+/// bytes verbatim. Falls back to removing catalog `/Metadata` only when the
+/// packet claimed PDF/A but stripping would leave invalid XML.
+pub(crate) fn strip_xmp_pdfa_claims(bytes: &[u8]) -> StripXmpPdfaOutcome {
+    let Some((encoding, text)) = decode_xmp_text_with_encoding(bytes) else {
+        return StripXmpPdfaOutcome::NoClaim;
+    };
+    let Some(mut parsed) = XmpXmlParser::new(&text).parse() else {
+        return StripXmpPdfaOutcome::NoClaim;
+    };
+    if parsed.part.is_none() && parsed.strip_spans.is_empty() {
+        return StripXmpPdfaOutcome::NoClaim;
+    }
+    parsed.strip_spans.sort_unstable_by_key(|(start, _)| *start);
+    let mut stripped = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in parsed.strip_spans {
+        if start < cursor || end > text.len() || start > end {
+            return StripXmpPdfaOutcome::RemoveMetadata;
+        }
+        stripped.push_str(&text[cursor..start]);
+        cursor = end;
+    }
+    stripped.push_str(&text[cursor..]);
+    let encoded = encode_xmp_text(encoding, &stripped);
+    match parse_xmp_pdfa_level(&encoded) {
+        (None, PdfaMetadataReason::NoClaim) => StripXmpPdfaOutcome::Stripped(encoded),
+        _ => StripXmpPdfaOutcome::RemoveMetadata,
     }
 }
 
@@ -1422,27 +1542,34 @@ fn validate_metadata_filter(document: &Document, dict: &Dictionary) -> Result<Me
     }
 }
 
-fn read_catalog_pdfa_level<'d>(
+enum CatalogMetadataRead<'d> {
+    Absent,
+    TooLarge,
+    Malformed,
+    Bytes(std::borrow::Cow<'d, [u8]>),
+}
+
+fn read_catalog_metadata_bytes<'d>(
     document: &'d Document,
     catalog: &'d Dictionary,
     read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
-) -> Result<(Option<String>, PdfaMetadataReason)> {
+) -> Result<CatalogMetadataRead<'d>> {
     let Ok(raw_metadata) = catalog.get(b"Metadata") else {
-        return Ok((None, PdfaMetadataReason::Absent));
+        return Ok(CatalogMetadataRead::Absent);
     };
     if matches!(raw_metadata, Object::Null) {
-        return Ok((None, PdfaMetadataReason::Absent));
+        return Ok(CatalogMetadataRead::Absent);
     }
     let Some((terminal_id, resolved)) = resolve_reference_with_id(document, raw_metadata)? else {
-        return Ok((None, PdfaMetadataReason::Absent));
+        return Ok(CatalogMetadataRead::Absent);
     };
     let Object::Stream(stream) = resolved else {
-        return Ok((None, PdfaMetadataReason::Absent));
+        return Ok(CatalogMetadataRead::Absent);
     };
     // Explicit check on already-materialized stream bytes because
     // `SourcePdf::with_bytes` bypasses its range cap for a borrowed stream.
     if stream.content.len() > MAX_CONFORMANCE_METADATA_BYTES {
-        return Ok((None, PdfaMetadataReason::TooLarge));
+        return Ok(CatalogMetadataRead::TooLarge);
     }
     let loaded = match terminal_id {
         Some(id) => match read_stream(id, stream, MAX_CONFORMANCE_METADATA_BYTES) {
@@ -1450,7 +1577,7 @@ fn read_catalog_pdfa_level<'d>(
             Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
                 ..
             })) => {
-                return Ok((None, PdfaMetadataReason::TooLarge));
+                return Ok(CatalogMetadataRead::TooLarge);
             }
             Err(lopdf::Error::IO(error)) => return Err(io_domain_error(error)),
             Err(error) => return Err(error.into()),
@@ -1458,12 +1585,14 @@ fn read_catalog_pdfa_level<'d>(
         None => std::borrow::Cow::Borrowed(stream),
     };
     if loaded.content.len() > MAX_CONFORMANCE_METADATA_BYTES {
-        return Ok((None, PdfaMetadataReason::TooLarge));
+        return Ok(CatalogMetadataRead::TooLarge);
     }
-    let decoded_buf: Vec<u8>;
-    let xmp_bytes: &[u8] = match validate_metadata_filter(document, &loaded.dict)? {
-        MetadataFilterSpec::Unfiltered => &loaded.content,
-        MetadataFilterSpec::Invalid => return Ok((None, PdfaMetadataReason::Malformed)),
+    match validate_metadata_filter(document, &loaded.dict)? {
+        MetadataFilterSpec::Unfiltered => Ok(CatalogMetadataRead::Bytes(match loaded {
+            std::borrow::Cow::Borrowed(borrowed) => std::borrow::Cow::Borrowed(&borrowed.content),
+            std::borrow::Cow::Owned(owned) => std::borrow::Cow::Owned(owned.content),
+        })),
+        MetadataFilterSpec::Invalid => Ok(CatalogMetadataRead::Malformed),
         spec @ (MetadataFilterSpec::Direct | MetadataFilterSpec::Resolved(_)) => {
             let mut stream_for_decode = loaded;
             if let MetadataFilterSpec::Resolved(resolved_filter) = spec {
@@ -1479,19 +1608,100 @@ fn read_catalog_pdfa_level<'d>(
             ) {
                 Ok(decoded) => {
                     if decoded.len() > MAX_CONFORMANCE_METADATA_BYTES {
-                        return Ok((None, PdfaMetadataReason::TooLarge));
+                        return Ok(CatalogMetadataRead::TooLarge);
                     }
-                    decoded_buf = decoded;
-                    &decoded_buf
+                    Ok(CatalogMetadataRead::Bytes(std::borrow::Cow::Owned(decoded)))
                 }
                 Err(lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
                     ..
-                })) => return Ok((None, PdfaMetadataReason::TooLarge)),
-                Err(_) => return Ok((None, PdfaMetadataReason::Malformed)),
+                })) => Ok(CatalogMetadataRead::TooLarge),
+                Err(_) => Ok(CatalogMetadataRead::Malformed),
             }
         }
+    }
+}
+
+fn read_catalog_pdfa_level<'d>(
+    document: &'d Document,
+    catalog: &'d Dictionary,
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+) -> Result<(Option<String>, PdfaMetadataReason)> {
+    match read_catalog_metadata_bytes(document, catalog, read_stream)? {
+        CatalogMetadataRead::Absent => Ok((None, PdfaMetadataReason::Absent)),
+        CatalogMetadataRead::TooLarge => Ok((None, PdfaMetadataReason::TooLarge)),
+        CatalogMetadataRead::Malformed => Ok((None, PdfaMetadataReason::Malformed)),
+        CatalogMetadataRead::Bytes(xmp_bytes) => Ok(parse_xmp_pdfa_level(&xmp_bytes)),
+    }
+}
+
+/// Strips PDF/A identification claims from catalog `/Metadata` into
+/// `incremental.new_document`. Returns `true` when the catalog was updated.
+pub(crate) fn strip_catalog_pdfa_metadata(
+    incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+) -> Result<bool> {
+    let Ok(catalog_id) = incremental
+        .previous_document
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+    else {
+        return Ok(false);
     };
-    Ok(parse_xmp_pdfa_level(xmp_bytes))
+    let outcome = {
+        let catalog = incremental.previous_document.get_dictionary(catalog_id)?;
+        let CatalogMetadataRead::Bytes(xmp_bytes) = read_catalog_metadata_bytes(
+            &incremental.previous_document,
+            catalog,
+            |id, stream, max| {
+                if !incremental.unavailable_base_streams.contains(&id) {
+                    return Ok(std::borrow::Cow::Borrowed(stream));
+                }
+                let Some(source) = structural else {
+                    return Ok(std::borrow::Cow::Borrowed(stream));
+                };
+                match source.raw_stream(id, max) {
+                    Ok(bytes) => Ok(std::borrow::Cow::Owned(Stream::new(
+                        stream.dict.clone(),
+                        bytes,
+                    ))),
+                    Err(_) => Err(lopdf::Error::Decompress(
+                        lopdf::DecompressError::MemoryLimitExceeded { limit: max },
+                    )),
+                }
+            },
+        )?
+        else {
+            return Ok(false);
+        };
+        strip_xmp_pdfa_claims(&xmp_bytes)
+    };
+    match outcome {
+        StripXmpPdfaOutcome::NoClaim => Ok(false),
+        StripXmpPdfaOutcome::Stripped(new_xmp) => {
+            let new_meta_id = incremental.new_document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "Metadata",
+                    "Subtype" => "XML",
+                },
+                new_xmp,
+            ));
+            incremental.opt_clone_object_to_new_document(catalog_id)?;
+            incremental
+                .new_document
+                .get_dictionary_mut(catalog_id)?
+                .set("Metadata", Object::Reference(new_meta_id));
+            Ok(true)
+        }
+        StripXmpPdfaOutcome::RemoveMetadata => {
+            incremental.opt_clone_object_to_new_document(catalog_id)?;
+            incremental
+                .new_document
+                .get_dictionary_mut(catalog_id)?
+                .remove(b"Metadata");
+            Ok(true)
+        }
+    }
 }
 
 fn pdf_conformance_facts_with_reader<'d>(
@@ -2751,5 +2961,73 @@ mod tests {
         assert!(!direct_facts.is_signed);
         assert!(!direct_facts.is_tagged);
         assert!(!direct_facts.has_acro_form);
+    }
+
+    #[test]
+    fn strip_xmp_pdfa_claims_removes_pdfa_while_preserving_other_metadata() {
+        let ia_xmp = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <dc:title>Historic Book</dc:title>
+    </rdf:Description>
+    <rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">
+      <pdfaid:part>3</pdfaid:part>
+      <pdfaid:conformance>B</pdfaid:conformance>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+        assert_eq!(
+            parse_xmp_pdfa_level(ia_xmp),
+            (Some("PDF/A-3B".to_string()), PdfaMetadataReason::Present)
+        );
+        let StripXmpPdfaOutcome::Stripped(stripped) = strip_xmp_pdfa_claims(ia_xmp) else {
+            panic!("expected element-form XMP to be stripped");
+        };
+        let stripped_str = std::str::from_utf8(&stripped).unwrap();
+        assert!(stripped_str.contains("<dc:title>Historic Book</dc:title>"));
+        assert!(!stripped_str.contains("pdfaid"));
+        assert!(!stripped_str.contains(PDFA_ID_NS_URI));
+        assert_eq!(
+            parse_xmp_pdfa_level(&stripped),
+            (None, PdfaMetadataReason::NoClaim)
+        );
+
+        // Attribute form on rdf:Description with shared attributes kept intact.
+        let attr_xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="u" dc:format="application/pdf"/></rdf:RDF></x:xmpmeta>"#;
+        let StripXmpPdfaOutcome::Stripped(attr_stripped) = strip_xmp_pdfa_claims(attr_xmp) else {
+            panic!("expected attribute-form XMP to be stripped");
+        };
+        let attr_str = std::str::from_utf8(&attr_stripped).unwrap();
+        assert!(attr_str.contains(r#"dc:format="application/pdf""#));
+        assert!(!attr_str.contains("pdfaid"));
+        assert_eq!(
+            parse_xmp_pdfa_level(&attr_stripped),
+            (None, PdfaMetadataReason::NoClaim)
+        );
+
+        // Default-namespace PDF/A claim and UTF-16BE encoding.
+        let default_ns_str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns="http://www.aiim.org/pdfa/ns/id/"><part>1</part><conformance>b</conformance></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let utf16be = encode_xmp_text(XmpEncoding::Utf16Be, default_ns_str);
+        assert_eq!(
+            parse_xmp_pdfa_level(&utf16be),
+            (Some("PDF/A-1B".to_string()), PdfaMetadataReason::Present)
+        );
+        let StripXmpPdfaOutcome::Stripped(utf16_stripped) = strip_xmp_pdfa_claims(&utf16be) else {
+            panic!("expected UTF-16BE XMP to be stripped");
+        };
+        assert!(utf16_stripped.starts_with(&[0xFE, 0xFF]));
+        assert_eq!(
+            parse_xmp_pdfa_level(&utf16_stripped),
+            (None, PdfaMetadataReason::NoClaim)
+        );
+
+        // Non-PDF/A XMP returns NoClaim.
+        let plain_xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Plain</dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        assert_eq!(
+            strip_xmp_pdfa_claims(plain_xmp),
+            StripXmpPdfaOutcome::NoClaim
+        );
     }
 }

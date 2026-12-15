@@ -130,7 +130,7 @@ const AlertStub = defineComponent({
         () =>
             h('div', { 'data-testid': attrs['data-testid'], role: 'alert' }, [
                 h('strong', props.title),
-                h('p', props.description),
+                slots.description ? slots.description() : h('p', props.description),
                 slots.actions?.(),
             ]),
 });
@@ -254,7 +254,8 @@ type TDialogProps = Partial<{
     inspection: {
         status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
         data: IPdfOptimizeInspection | null;
-        ineligibleReason: 'signed' | 'encrypted' | 'pdfa' | 'xfa' | null;
+        ineligibleReason: 'signed' | 'encrypted' | 'xfa' | null;
+        pdfaLevel?: string | null;
     };
     isRunning: boolean;
     progress: IPdfOptimizeProgress;
@@ -436,16 +437,83 @@ describe('PdfOptimizeDialog', () => {
         expect(events.submit).toStrictEqual([{ preset: 'smallScanned' }]);
     });
 
-    it('refuses an ineligible document before any run', async () => {
+    it('refuses an ineligible document before any run and hides optimization controls', async () => {
         const { host, events } = await openDialog({
             inspection: { status: 'ineligible', data: null, ineligibleReason: 'signed' },
         });
 
         expect(byTestId(host, 'optimize-pdf-ineligible')?.textContent).toContain('digitally signed');
+        expect(byTestId(host, 'optimize-pdf-presets')).toBeNull();
+        expect(byTestId(host, 'optimize-pdf-custom-toggle')).toBeNull();
         const submit = byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!;
         expect(submit.disabled).toBe(true);
         submit.click();
         expect(events.submit).toStrictEqual([]);
+    });
+
+    it('lets the user accept removing PDF/A conformance before optimizing, forwards removePdfa, and resets on a new session', async () => {
+        const { host, props, events } = await openDialog({
+            inspection: {
+                status: 'loading',
+                data: null,
+                ineligibleReason: null,
+                pdfaLevel: null,
+            },
+        });
+        props.value = {
+            ...props.value,
+            inspection: {
+                status: 'ready',
+                data: { ...INSPECTION, pdfaLevel: 'PDF/A-3B' },
+                ineligibleReason: null,
+                pdfaLevel: 'PDF/A-3B',
+            },
+        };
+        await nextTick();
+        await nextTick();
+
+        const warning = byTestId(host, 'optimize-pdf-pdfa-warning');
+        expect(warning?.textContent).toContain('PDF/A-3B');
+        expect(byTestId(host, 'optimize-pdf-presets')).not.toBeNull();
+
+        const submit = byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!;
+        expect(submit.disabled).toBe(true);
+        submit.click();
+        expect(events.submit).toStrictEqual([]);
+
+        const checkbox = byTestId<HTMLInputElement>(host, 'optimize-pdf-accept-remove-pdfa')!;
+        expect(checkbox.checked).toBe(false);
+        checkbox.checked = true;
+        checkbox.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        expect(submit.disabled).toBe(false);
+        submit.click();
+        expect(events.submit).toStrictEqual([{ preset: 'balancedScanned', removePdfa: true }]);
+
+        // Ready candidate shows PDF/A removed chip and keeps removePdfa when comparing presets.
+        props.value = {
+            ...props.value,
+            candidate: READY_CANDIDATE,
+            readySizes: { original: '19.1 MB', optimized: '5.7 MB', percent: '70%' },
+        };
+        await nextTick();
+        expect(byTestId(host, 'optimize-pdf-pdfa-warning')).toBeNull();
+        expect(byTestId(host, 'optimize-pdf-diagnostics')?.textContent).toContain('PDF/A removed');
+        byTestId<HTMLButtonElement>(host, 'optimize-pdf-switch-smallScanned')!.click();
+        await nextTick();
+        expect(events.submit.at(-1)).toStrictEqual({ preset: 'smallScanned', removePdfa: true });
+
+        // Starting a new session requires opting in again.
+        props.value = {
+            ...props.value,
+            session: 2,
+            candidate: null,
+            readySizes: null,
+        };
+        await nextTick();
+        expect(byTestId<HTMLInputElement>(host, 'optimize-pdf-accept-remove-pdfa')!.checked).toBe(false);
+        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!.disabled).toBe(true);
     });
 
     it('turns any edited control into custom settings, and a preset card resets them', async () => {

@@ -42,12 +42,13 @@ type TOptimizeSaveService = Pick<
 >;
 
 /** Why Optimize refuses a document: rewriting it would end what makes it one. */
-export type TPdfOptimizeIneligibleReason = 'signed' | 'encrypted' | 'pdfa' | 'xfa';
+export type TPdfOptimizeIneligibleReason = 'signed' | 'encrypted' | 'xfa';
 
 export interface IPdfOptimizeDialogInspection {
     status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
     data: IPdfOptimizeInspection | null;
     ineligibleReason: TPdfOptimizeIneligibleReason | null;
+    pdfaLevel: string | null;
 }
 
 /** A one-click change to the settings that may get a smaller copy. */
@@ -75,6 +76,7 @@ const IDLE_INSPECTION: IPdfOptimizeDialogInspection = {
     status: 'idle',
     data: null,
     ineligibleReason: null,
+    pdfaLevel: null,
 };
 
 /**
@@ -106,7 +108,13 @@ export function readPdfOptimizeIneligibleReason(error: unknown): TPdfOptimizeIne
     if (kind === 'xfa') {
         return 'xfa';
     }
-    return kind.startsWith('pdf/a') ? 'pdfa' : null;
+    return null;
+}
+
+/** Reads the declared PDF/A level when Optimize refused a PDF/A archive without opt-in removal. */
+export function readPdfOptimizePdfaRefusalLevel(error: unknown): string | null {
+    const match = /Optimize PDF does not rewrite an? (PDF\/A[^:]*?) PDF:/iu.exec(getErrorMessage(error));
+    return match?.[1] ?? null;
 }
 
 function imageByteShare(inspection: IPdfOptimizeInspection) {
@@ -343,6 +351,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             status: 'loading',
             data: null,
             ineligibleReason: null,
+            pdfaLevel: null,
         };
         const source = saveService.optimizeDraftSource.value;
         try {
@@ -356,24 +365,28 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                       status: 'ready',
                       data,
                       ineligibleReason: null,
+                      pdfaLevel: data.pdfaLevel ?? null,
                   }
                 : {
                       status: 'error',
                       data: null,
                       ineligibleReason: null,
+                      pdfaLevel: null,
                   };
         } catch (error) {
             if (generation !== optimizeSession.value) {
                 return;
             }
             const ineligibleReason = readPdfOptimizeIneligibleReason(error);
-            if (!ineligibleReason) {
+            const pdfaLevel = ineligibleReason ? null : readPdfOptimizePdfaRefusalLevel(error);
+            if (!ineligibleReason && !pdfaLevel) {
                 BrowserLogger.warn('workspace', 'Optimize PDF could not inspect the document', { error });
             }
             optimizeInspection.value = {
                 status: ineligibleReason ? 'ineligible' : 'error',
                 data: null,
                 ineligibleReason,
+                pdfaLevel,
             };
         }
     }
@@ -552,6 +565,15 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                     status: 'ineligible',
                     data: optimizeInspection.value.data,
                     ineligibleReason,
+                    pdfaLevel: null,
+                };
+                return;
+            }
+            const pdfaLevel = readPdfOptimizePdfaRefusalLevel(error);
+            if (pdfaLevel) {
+                optimizeInspection.value = {
+                    ...optimizeInspection.value,
+                    pdfaLevel,
                 };
                 return;
             }

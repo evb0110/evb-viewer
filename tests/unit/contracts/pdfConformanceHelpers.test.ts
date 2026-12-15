@@ -1,6 +1,7 @@
 import { parseQpdfPageCount, shouldKeepPdfOptimizationCandidate } from '@pdf-core/qpdfCommands';
 import {
     getPdfLosslessOptimizationSkipReason,
+    getPdfOptimizeRefusalReason,
     scanPdfMarkerEvidence,
     PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES,
     createPdfConformanceProfile,
@@ -45,6 +46,20 @@ describe('PDF conformance contract helpers', () => {
         expect(getPdfLosslessOptimizationSkipReason(profile)).toBe('encrypted PDF');
         profile.isSigned = true;
         expect(getPdfLosslessOptimizationSkipReason(profile)).toBe('signed PDF');
+    });
+
+    it('permits PDF/A in Optimize PDF only when allowRemovePdfa is true while still refusing signed, encrypted, and XFA', () => {
+        const pdfaOnly = {
+            ...createDefaultPdfConformanceProfile(),
+            pdfaLevel: 'PDF/A-3B',
+        };
+        expect(getPdfOptimizeRefusalReason(pdfaOnly)).toBe('PDF/A-3B PDF');
+        expect(getPdfOptimizeRefusalReason(pdfaOnly, { allowRemovePdfa: false })).toBe('PDF/A-3B PDF');
+        expect(getPdfOptimizeRefusalReason(pdfaOnly, { allowRemovePdfa: true })).toBeNull();
+
+        expect(getPdfOptimizeRefusalReason({ ...pdfaOnly, hasXfa: true }, { allowRemovePdfa: true })).toBe('XFA PDF');
+        expect(getPdfOptimizeRefusalReason({ ...pdfaOnly, isEncrypted: true }, { allowRemovePdfa: true })).toBe('encrypted PDF');
+        expect(getPdfOptimizeRefusalReason({ ...pdfaOnly, isSigned: true }, { allowRemovePdfa: true })).toBe('signed PDF');
     });
 
     it('handles /Encrypted boundary splits, split PDF/A tags, and PDF/A-4 without conformance', () => {
