@@ -131,7 +131,10 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
     const otherDocumentRunning = computed(() => isScanCleanupRunning.value && scanCleanupRun.ownerId !== options.ownerId);
     let interruptPendingTransition: (() => void) | null = null;
     const cancelRefusal = ref('');
-    const finishing = computed(() => scanCleanupRun.ownerId === options.ownerId && scanCleanupRun.jobState?.status === 'committing');
+    const jobIsFinishing = computed(
+        () => scanCleanupRun.jobState?.status === 'committing' || scanCleanupRun.jobState?.status === 'completed',
+    );
+    const finishing = computed(() => scanCleanupRun.ownerId === options.ownerId && jobIsFinishing.value);
     const cancelStatusText = computed(() => (finishing.value ? t('scanCleanup.cancelFinishing') : cancelRefusal.value));
     const cancelRequested = computed(
         () =>
@@ -666,7 +669,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
     }
 
     async function cancel() {
-        if (cancelRequested.value || !isRunning.value) {
+        if (cancelRequested.value || finishing.value || !isRunning.value) {
             return;
         }
         const jobId = scanCleanupRun.activeJobId;
@@ -690,7 +693,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
             return null;
         }
         const status = scanCleanupRun.jobState?.status;
-        const isFinishing = status === 'committing' || status === 'completed';
+        const isFinishing = jobIsFinishing.value;
         return {
             documentName: describeScanCleanupRunOwnerDocument() ?? t('scanCleanup.otherDocumentRun.unnamed'),
             canceling: status === 'canceling' || (otherDocumentRunCancelRequested.value && !isFinishing),
