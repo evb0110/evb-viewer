@@ -174,7 +174,7 @@ import {
 } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
 import { useAnnotationKeyboardCommands } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
 import type { IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool } from '@app/types/annotations';
-import { isShapeTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { isPlacementTool as isPlacementAnnotationTool, isShapeTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { ensureTouchContextMenuTracking, isTouchContextMenuEvent } from '@app/utils/touchContextMenu';
 import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
@@ -376,9 +376,7 @@ const keyboardCommands = useAnnotationKeyboardCommands({
         return true;
     },
 });
-const isPlacementTool = computed(
-    () => surface.activeTool.value === 'text' || surface.activeTool.value === 'note' || isShapeTool(surface.activeTool.value),
-);
+const isPlacementTool = computed(() => isPlacementAnnotationTool(surface.activeTool.value));
 const isInteractive = computed(
     () =>
         surface.activeTool.value === 'select' ||
@@ -993,7 +991,7 @@ function handleSurfacePointerDown(event: PointerEvent) {
         surface.clearSelection();
         return;
     }
-    if (tool !== 'text' && tool !== 'note' && !isShapeTool(tool)) {
+    if (!isPlacementAnnotationTool(tool)) {
         surface.clearSelection();
         return;
     }

@@ -317,10 +317,13 @@
     /* stylelint-enable declaration-no-important */
 }
 
-.pdfViewer .page_container:has(.pdf-annotation-editor-surface__background) .annotation-layer section:not(.linkAnnotation),
-.pdfViewer .page_container:has(.pdf-annotation-editor-surface__background) .annotation-layer section:not(.linkAnnotation) *,
-.pdfViewer .page_container:has(.pdf-annotation-editor-surface__background) .annotationLayer section:not(.linkAnnotation),
-.pdfViewer .page_container:has(.pdf-annotation-editor-surface__background) .annotationLayer section:not(.linkAnnotation) * {
+/* A viewer class, not `.page_container:has(...)`: Chromium cannot scope a `:has()`
+   ancestor over a universal subject, so every DOM text change restyled the whole
+   document (seconds per search on Android). */
+.pdfViewer.is-placement-tool .annotation-layer section:not(.linkAnnotation),
+.pdfViewer.is-placement-tool .annotation-layer section:not(.linkAnnotation) *,
+.pdfViewer.is-placement-tool .annotationLayer section:not(.linkAnnotation),
+.pdfViewer.is-placement-tool .annotationLayer section:not(.linkAnnotation) * {
     /* stylelint-disable declaration-no-important -- css-important-allow: Placement tools keep native links clickable while letting clicks over non-link annotation sections reach the placement surface. */
     pointer-events: none !important;
     /* stylelint-enable declaration-no-important */

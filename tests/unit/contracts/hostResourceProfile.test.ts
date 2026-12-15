@@ -8,6 +8,8 @@ import {
     resolveConstrainedIdleStatefulLaneTtlMs,
     resolveDetectedHostResourceTier,
     resolveEffectiveHostResourceTier,
+    resolveEngineHostRetention,
+    resolveEngineHostRetentionBand,
     resolveHostPhysicalMemoryClass,
     resolveHostRasterPoolBytes,
     resolveHostTimeoutScale,
@@ -125,6 +127,41 @@ describe('host resource profile contract', () => {
         expect(resolveConstrainedIdleStatefulLaneTtlMs(4 * GIB, 30_000)).toBe(20_000);
         expect(resolveConstrainedIdleStatefulLaneTtlMs(8 * GIB, 30_000)).toBe(30_000);
         expect(resolveConstrainedIdleStatefulLaneTtlMs(8 * GIB, 60_000)).toBe(60_000);
+
+        // RAM-keyed engine host retention bands stay independent of isConstrainedHostMemory.
+        expect(resolveEngineHostRetentionBand(2 * GIB)).toBe('very-low-2g');
+        expect(resolveEngineHostRetentionBand(4 * GIB)).toBe('very-low-4g');
+        expect(resolveEngineHostRetentionBand(Math.round(4.1 * GIB))).toBe('compact-8g');
+        expect(resolveEngineHostRetentionBand(8 * GIB)).toBe('compact-8g');
+        expect(resolveEngineHostRetentionBand(Math.round(8.1 * GIB))).toBe('standard');
+        expect(resolveEngineHostRetentionBand(16 * GIB)).toBe('standard');
+        expect(resolveEngineHostRetentionBand(0)).toBe('standard');
+
+        expect(resolveEngineHostRetention(2 * GIB)).toEqual({
+            emptyKeepaliveMs: 5_000,
+            maxIdleFamilies: 1,
+            warmPoolIdleTtlMs: 5_000,
+        });
+        expect(resolveEngineHostRetention(4 * GIB)).toEqual({
+            emptyKeepaliveMs: 10_000,
+            maxIdleFamilies: 1,
+            warmPoolIdleTtlMs: 10_000,
+        });
+        expect(resolveEngineHostRetention(8 * GIB)).toEqual({
+            emptyKeepaliveMs: 10_000,
+            maxIdleFamilies: 2,
+            warmPoolIdleTtlMs: 10_000,
+        });
+        expect(resolveEngineHostRetention(16 * GIB)).toEqual({
+            emptyKeepaliveMs: 30_000,
+            maxIdleFamilies: null,
+            warmPoolIdleTtlMs: 30_000,
+        });
+        expect(resolveEngineHostRetention(0)).toEqual({
+            emptyKeepaliveMs: 30_000,
+            maxIdleFamilies: null,
+            warmPoolIdleTtlMs: 30_000,
+        });
     });
 
     it('applies hysteresis for moderate entry, immediate critical entry, and +64 MiB recovery', () => {

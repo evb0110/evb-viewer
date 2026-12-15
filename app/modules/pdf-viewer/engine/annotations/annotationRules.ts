@@ -22,6 +22,11 @@ export function isShapeTool(tool: TAnnotationTool): tool is TDrawableShapeType {
     return isOneOf(DRAWABLE_SHAPE_TOOLS, tool);
 }
 
+/** Tools that place a new annotation by clicking the page surface. */
+export function isPlacementTool(tool: TAnnotationTool) {
+    return tool === 'text' || tool === 'note' || isShapeTool(tool);
+}
+
 export function isNoteEligible(
     subtype: string | null | undefined,
     hasNote?: boolean,

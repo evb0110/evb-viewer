@@ -434,7 +434,7 @@ beforeEach(() => {
         let exited = false;
         return Object.assign(emitter, {
             id: 1,
-            family: 'search' as const,
+            family: 'page-ops' as const,
             kind: 'pdf-text' as const,
             startDescriptor: start,
             ready: Promise.resolve({}),

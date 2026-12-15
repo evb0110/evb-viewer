@@ -44,7 +44,7 @@ const DESKTOP_ENGINE_LANE_FAMILY = Object.freeze({
     'scan-cleanup-threaded': 'scan-cleanup',
     djvu: 'djvu',
     'pdf-search': 'search',
-    'pdf-text': 'search',
+    'pdf-text': 'page-ops',
     'pdf-page-ops': 'page-ops',
     'pdf-qpdf': 'qpdf',
     'pdf-combine': 'pdf-combine',

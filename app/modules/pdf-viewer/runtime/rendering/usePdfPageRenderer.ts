@@ -27,10 +27,8 @@ import {
 import { isPdfPageBusy, type IPdfLayerHydration } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
-import {
-    clearPdfSelectionForLayerTeardown,
-    hasActiveDomSelection,
-} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import { getActiveDomSelectionIfPresent } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/domSelectionPresence';
 import { syncTextLayerSelectionHost } from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
 import { syncPdfTextLayerTransformFromPageContainer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { createPdfRenderSupervisor } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
@@ -553,10 +551,11 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                     outgoingAnnotations.replaceWith(incomingAnnotations);
                 }
                 if (textHost && outgoingText && incomingText && incomingText !== outgoingText) {
-                    const activeSelection = document.getSelection();
-                    const selecting =
-                        outgoingText.classList.contains('selecting') ||
-                        (hasActiveDomSelection(activeSelection) && outgoingText.contains(activeSelection.anchorNode));
+                    let selecting = outgoingText.classList.contains('selecting');
+                    if (!selecting) {
+                        const activeSelection = getActiveDomSelectionIfPresent(document);
+                        selecting = Boolean(activeSelection && outgoingText.contains(activeSelection.anchorNode));
+                    }
                     if (selecting && textLayerRenderer.retainSelectedTextLayer(outgoingText, incomingText)) {
                         incomingText = outgoingText;
                     } else {

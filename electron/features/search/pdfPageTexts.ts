@@ -81,7 +81,7 @@ const log = createLogger('search-page-text');
 let customPdfTextLaneFactory: TPdfTextLaneFactory | null = null;
 
 function defaultOpenPdfTextLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
-    return openDesktopEngineLane('search', start, options);
+    return openDesktopEngineLane('page-ops', start, options);
 }
 
 /** Test-only seam to inject a hosted `pdf-text` lane factory without mocking Electron internals. */

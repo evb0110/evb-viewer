@@ -26,6 +26,7 @@ import {
     probeScanCleanupRasterPixelCount,
     releaseScanCleanupEngineLeaseWorkers,
     resetScanCleanupEngineStatsForTests,
+    resolveScanCleanupWarmPoolIdleTtlMs,
     runScanCleanupEngineCall,
     setScanCleanupEngineLaneOpenerForTests,
     setScanCleanupEngineSystemMemoryInfoReaderForTests,
@@ -2247,5 +2248,14 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 await expect(callPromise).rejects.toThrow();
             },
         );
+    });
+
+    it('derives warm-pool idle TTL from physical RAM retention bands without widening >8 GiB hosts', () => {
+        const GIB = 1024 ** 3;
+        expect(resolveScanCleanupWarmPoolIdleTtlMs(2 * GIB)).toBe(5_000);
+        expect(resolveScanCleanupWarmPoolIdleTtlMs(4 * GIB)).toBe(10_000);
+        expect(resolveScanCleanupWarmPoolIdleTtlMs(8 * GIB)).toBe(10_000);
+        expect(resolveScanCleanupWarmPoolIdleTtlMs(16 * GIB)).toBe(30_000);
+        expect(resolveScanCleanupWarmPoolIdleTtlMs(0)).toBe(30_000);
     });
 });
