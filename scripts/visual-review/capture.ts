@@ -35,7 +35,21 @@ function openScene(browser: Browser, item: ICase) {
     });
 }
 
-async function reachState(page: Page, origin: string, item: ICase) {
+async function loadPdf(path: string) {
+    const locked = path === FIXTURES.locked;
+    const bytes = await readFile(path);
+    const buffer = locked ? Buffer.from(bytes.toString('utf8'), 'base64') : bytes;
+    return {
+        fixture: { path, sha256: sha256(buffer) },
+        file: {
+            name: locked ? 'Annual report and supplementary material for contributors.pdf' : basename(path),
+            buffer,
+            mimeType: 'application/pdf',
+        },
+    };
+}
+
+async function reachState(page: Page, origin: string, item: ICase, chooseFiles: (label: string) => Promise<void>) {
     const { state, locale, profile } = item;
     const messages = LOCALE_MESSAGES[locale];
     const { theme, uiScale, forcedColors } = profile;
@@ -55,22 +69,14 @@ async function reachState(page: Page, origin: string, item: ICase) {
     );
     const fixture = state.fixture;
     if (fixture) {
-        const source = FIXTURES[fixture];
-        const bytes = await readFile(source);
-        const locked = fixture === 'locked';
-        const file = {
-            name: locked ? 'Annual report and supplementary material for contributors.pdf' : basename(source),
-            buffer: locked ? Buffer.from(bytes.toString('utf8'), 'base64') : bytes,
-            mimeType: 'application/pdf',
-        };
-        await chooseViewerFile(page, file, messages.toolbar.openPdf);
-        if (!locked) {
+        await chooseFiles(messages.toolbar.openPdf);
+        if (fixture !== 'locked') {
             await settleActiveOpen(page);
             await page.locator('.page_container--rendered[data-page="1"]:not([aria-busy="true"]) canvas').first().waitFor();
             await waitForViewer(page);
         }
     }
-    const witness = await state.show({ page, messages, compact: profile.touch });
+    const witness = await state.show({ page, messages, compact: profile.touch, chooseFiles });
     await witness.waitFor();
     await page.mouse.move(0, 0);
     const replacesReader = state.replacesReader === 'always' || (state.replacesReader === 'compact' && profile.touch);
@@ -109,17 +115,27 @@ export async function capture(browser: Browser, origin: string, out: string, ite
         page.setDefaultTimeout(20_000);
         const { id, profile, locale, state } = item;
         const notes = collectConsoleProblems(page);
+        const fixtures: { path: string; sha256: string }[] = [];
         const base = {
             id,
             state: state.id,
             review: state.review,
             profile,
             locale,
-            fixtures: state.fixture ? [FIXTURES[state.fixture]] : (state.files ?? []),
+            fixtures,
             notes,
         };
         try {
-            const { witness, violations } = await reachState(page, origin, item);
+            const paths = state.fixture ? [FIXTURES[state.fixture]] : (state.files ?? []);
+            const inputs = await Promise.all(paths.map(loadPdf));
+            fixtures.push(...inputs.map((input) => input.fixture));
+            const { witness, violations } = await reachState(page, origin, item, (label) =>
+                chooseViewerFile(
+                    page,
+                    inputs.map((input) => input.file),
+                    label,
+                ),
+            );
             const bytes = await stableImage(page, witness);
             notes.push(...violations, ...(await page.evaluate(inspectLayout)));
             const image = `images/${id}.png`;

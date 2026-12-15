@@ -58,10 +58,10 @@ to name a new directory. Existing directories are never overwritten.
    defect in the app and add a focused assertion when the behavior is clear.
 
 `manifest.json` records the checkout and dirty flag, renderer, selected profile,
-locale, fixture paths, review prompt, rerun command, file hashes, notes and
-sheet membership. Notes include renderer diagnostics, viewer invariant
-violations and possible clipping. They are hints. A successful capture can
-still contain a visual defect.
+locale, fixture paths, review prompt, rerun command, SHA-256 hashes of the
+actual PDF inputs and PNGs, notes and sheet membership. Notes include
+renderer diagnostics, viewer invariant violations and possible clipping.
+They are hints. A successful capture can still contain a visual defect.
 
 ## Compare two runs
 
@@ -80,7 +80,7 @@ on the same machine. Pixel changes alone do not fail the command.
 
 The command exits nonzero if a capture fails or a requested comparison cannot
 be made. It checks matching IDs, baseline hashes, platform and architecture,
-Chromium version, server mode, pixel density, profile and fixture paths.
+Chromium version, server mode, pixel density, profile, fixture paths and PDF hashes.
 A subset can be compared with a larger run. Use the same machine, fonts and
 fixture contents. The checkout revision describes the source tree when the
 command ran. With `--prebuilt`, rebuild after edits to avoid capturing stale output.

@@ -1,5 +1,4 @@
 import type { Locator, Page } from 'playwright';
-import { chooseViewerFile } from '@tests/integration/browser/browserViewer';
 import type { LOCALE_MESSAGES, TLocale } from '@i18n-app';
 
 export const FIXTURES = {
@@ -9,12 +8,11 @@ export const FIXTURES = {
     locked: 'tests/fixtures/electron/password-protected.pdf.b64',
 } as const satisfies Readonly<Record<string, string>>;
 
-const QUEUE = [FIXTURES.text, FIXTURES.scan, FIXTURES.comments] as const;
-
 interface IScene {
     readonly page: Page;
     readonly messages: (typeof LOCALE_MESSAGES)[TLocale];
     readonly compact: boolean;
+    readonly chooseFiles: (label: string) => Promise<void>;
 }
 
 export interface IState {
@@ -92,10 +90,10 @@ export const STATES = [
         id: 'combine-ready',
         review: 'Check filename truncation, file order and the placement of reorder and remove controls.',
         fixture: null,
-        files: QUEUE,
-        show: async ({ page, messages }) => {
+        files: [FIXTURES.text, FIXTURES.scan, FIXTURES.comments],
+        show: async ({ page, messages, chooseFiles }) => {
             await button(page.locator('.start-shell'), messages.dialogs.combineFiles).click();
-            await chooseViewerFile(page, [...QUEUE], messages.combinePdf.chooseFiles);
+            await chooseFiles(messages.combinePdf.chooseFiles);
             return page.locator('[data-combine-row][aria-setsize="3"]').first();
         },
     },

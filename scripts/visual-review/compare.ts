@@ -5,6 +5,7 @@ import { decode } from 'fast-png';
 import * as v from 'valibot';
 import { sha256, type TCapture } from './capture';
 
+const digest = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/u));
 // Only read the fields used for comparison. Never follow a filename from a previous manifest.
 const baselineSchema = v.object({
     schemaVersion: v.literal(1),
@@ -14,8 +15,8 @@ const baselineSchema = v.object({
         v.object({
             id: v.string(),
             profile: v.unknown(),
-            fixtures: v.array(v.string()),
-            sha256: v.nullable(v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/u))),
+            fixtures: v.array(v.object({ path: v.string(), sha256: digest })),
+            sha256: v.nullable(digest),
         }),
     ),
 });

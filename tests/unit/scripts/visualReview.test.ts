@@ -79,14 +79,18 @@ describe('visual review', () => {
     it('checks baseline bytes, matches by ID and carries over a changed original with exact pixel bounds', async () => {
         const dir = await folder(),
             out = await folder();
-        const [row] = rows(['--states=start']);
+        const [row] = rows(['--states=reader']);
         if (!row?.image) {
             throw new Error('Missing capture');
         }
+        const path = 'example.pdf';
+        row.fixtures.push({ path, sha256: sha256(Buffer.from('first')) });
         await writeFile(join(dir, row.image), screenshot(0));
         await writeFile(join(dir, 'manifest.json'), JSON.stringify({ schemaVersion: 1, runtime, checkout, captures: [row] }));
         const baseline = await readBaseline(dir);
         expect(await compareCapture(baseline, runtime, out, row)).toEqual({ status: 'identical' });
+        const revised = { ...row, fixtures: [{ path, sha256: sha256(Buffer.from('second')) }] };
+        expect(await compareCapture(baseline, runtime, out, revised)).toMatchObject({ status: 'incompatible' });
         expect(await compareCapture(baseline, { ...runtime, chromium: '124' }, out, row)).toMatchObject({ status: 'incompatible' });
         expect(await compareCapture(baseline, runtime, out, { ...row, id: 'other' })).toMatchObject({ status: 'missing' });
         await writeFile(join(out, row.image), screenshot(21));
