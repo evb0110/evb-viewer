@@ -1,0 +1,11 @@
+export const RELEASE_CHANNELS: readonly ['stable', 'nightly'];
+export type TReleaseChannel = (typeof RELEASE_CHANNELS)[number];
+export const RELEASE_TAG_PATTERN: RegExp;
+export const NIGHTLY_TAG_PATTERN: RegExp;
+export const DRILL_TAG_PATTERN: RegExp;
+export const NIGHTLY_DRILL_TAG_PATTERN: RegExp;
+export function parseReleaseChannel(channel: unknown): TReleaseChannel;
+export function parseNightlyTag(tag: unknown): { readonly baseVersion: string; readonly date: string; readonly sequence: number } | null;
+export function isNightlyVersion(version: unknown): boolean;
+export function isReleaseTagForChannel(tag: unknown, channel: unknown, drill?: boolean): boolean;
+export function compareSemverTags(left: string, right: string): number;
