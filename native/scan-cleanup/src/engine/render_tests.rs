@@ -2360,6 +2360,36 @@ mod tests {
     }
 
     #[test]
+    fn reduced_analysis_preserves_diluted_ink_just_outside_a_box() {
+        let mut source = single_page_fixture();
+        // A thin edge averaging 10 levels below paper in the thumbnail
+        // represents a 40-level stroke on one of four original rows.
+        for x in 22..30 {
+            source.set(x, 31, 235);
+        }
+        let top = |source_dpi| {
+            analyze_page(
+                &source,
+                &CleanupOptions {
+                    dpi: 150.0,
+                    source_dpi: Some(source_dpi),
+                    normalize_illumination: false,
+                    crop_content: true,
+                    layout: crate::LayoutMode::Single,
+                    ..CleanupOptions::default()
+                },
+            )
+            .unwrap()
+            .outputs[0]
+            .content_box
+            .unwrap()
+            .y
+        };
+        assert_eq!(top(150.0), 32.0);
+        assert_eq!(top(600.0), 31.5);
+    }
+
+    #[test]
     fn analysis_rect_mapping_expands_each_edge_by_at_most_half_a_sample() {
         let source = GrayImage::new(800, 1_000, 0);
         let rect = Rect::new(31.25, 47.75, 113.5, 207.25);
@@ -2377,6 +2407,7 @@ mod tests {
         for support in [
             SourceContentSupport::Rectilinear {
                 image: &source,
+                sample_scale: 1.0,
                 to_source: Affine::IDENTITY,
                 acquisition_excluded: None,
             },
@@ -8645,6 +8676,7 @@ mod tests {
             1_000.0,
             SourceContentSupport::Rectilinear {
                 image: &source,
+                sample_scale: 1.0,
                 to_source: Affine::IDENTITY,
                 acquisition_excluded: Some((&acquisition_mask, 0.5, 0.5)),
             },

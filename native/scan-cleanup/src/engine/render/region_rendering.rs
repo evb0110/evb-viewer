@@ -2037,6 +2037,7 @@ fn detect_region_content(
                     } else {
                         SourceContentSupport::Rectilinear {
                             image: routing_source,
+                            sample_scale: options.dpi / options.source_dpi(),
                             to_source: local_deskew_inverse
                                 .then(Affine::translation(region.x, region.y)),
                             acquisition_excluded: source_acquisition_mask

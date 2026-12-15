@@ -211,6 +211,7 @@ pub(crate) fn analyze_page(
                     region.height,
                     SourceContentSupport::Rectilinear {
                         image: &support_source,
+                        sample_scale: options.dpi / options.source_dpi(),
                         to_source: Affine::translation(region.x, region.y),
                         acquisition_excluded: prepared
                             .acquisition_edge_mask

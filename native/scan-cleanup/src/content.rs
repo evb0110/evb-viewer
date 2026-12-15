@@ -689,7 +689,19 @@ fn detect_content_at_analysis_scale(
         calibration,
     );
     // Accepted trims remain outer limits when later crop evidence expands bounds.
-    let trim_authority = AcceptedTrimAuthority::new(bounds, &accepted_trims, rail_reach);
+    let mut trim_authority = AcceptedTrimAuthority::new(bounds, &accepted_trims, rail_reach);
+    if let Some(body) = bounds {
+        if let Some(marks) = detached_running_marks(
+            body,
+            &artifact_free_binary,
+            &candidate_image,
+            rejected_strokes,
+            calibration,
+        ) {
+            bounds = union_crop_bounds(bounds, marks, trim_authority);
+        }
+    }
+    trim_authority.pin_rail_sides(bounds, rail_reach);
     if let Some(qualification) = early_picture_qualification.as_ref() {
         expand_bounds_for_structured_edge_text(
             &mut bounds,
@@ -730,7 +742,7 @@ fn detect_content_at_analysis_scale(
             calibration,
         )
     }) {
-        bounds = union_picture_bounds(bounds, picture_bounds, trim_authority);
+        bounds = union_crop_bounds(bounds, picture_bounds, trim_authority);
     }
     // The kept-ink census owns this extent. Accepted edge trims still
     // constrain it; shallow ink never acquires picture ownership.
@@ -739,7 +751,7 @@ fn detect_content_at_analysis_scale(
         .map(|(mask, acq)| mask.subtract(acq));
     let effective_preserved_strokes = filtered_preserved_strokes.as_ref().or(preserved_strokes);
     if let Some(stroke_bounds) = effective_preserved_strokes.and_then(binary_bounds) {
-        bounds = union_picture_bounds(bounds, stroke_bounds, trim_authority);
+        bounds = union_crop_bounds(bounds, stroke_bounds, trim_authority);
     }
     if bounds.is_some_and(|bounds| is_edge_sliver(bounds, working.width(), working.height())) {
         bounds = None;
@@ -767,6 +779,70 @@ fn detect_content_at_analysis_scale(
         }),
         diagnostics,
     )
+}
+
+/// A folio can be too small to survive despeckling or clustering. On a
+/// reduced analysis plane an entire word can become one component. Measure
+/// it against the surviving end of the running line on the same rows.
+/// This is crop evidence only. Never seed more lines or expand a manual box.
+fn detached_running_marks(
+    body: PixelBounds,
+    ink: &BinaryImage,
+    retained: &BinaryImage,
+    rejected: Option<&BinaryImage>,
+    calibration: PageCalibration,
+) -> Option<PixelBounds> {
+    let nominal = calibration.nominal_text_height().ceil() as usize;
+    let row = |y| retained.count_black_in_row_range(y, body.left, body.right) >= 2 * nominal;
+    let mut marks: Option<PixelBounds> = None;
+    for bottom in [false, true] {
+        let line = (0..body.height()).map(|i| {
+            if bottom {
+                body.bottom - i
+            } else {
+                body.top + i
+            }
+        });
+        let mut printed = line.skip_while(|&y| !row(y)).take_while(|&y| row(y));
+        let Some(edge) = printed.next() else { continue };
+        let height = 1 + printed.count();
+        if height < 2 || height > 2 * nominal {
+            continue;
+        }
+        let top = if bottom { edge + 1 - height } else { edge };
+        let start = top.saturating_sub(2 * height);
+        let end = (top + 3 * height).min(ink.height());
+        let strip = |image: &BinaryImage| image.crop_rect(0, start, ink.width(), end - start);
+        let mut dropped = strip(ink);
+        if let Some(rejected) = rejected {
+            dropped = dropped.subtract(&strip(rejected));
+        }
+        for mark in ComponentMap::from_binary(&dropped).components() {
+            let rect = PixelBounds {
+                left: mark.left,
+                top: start + mark.top,
+                right: mark.right,
+                bottom: start + mark.bottom,
+            };
+            if (rect.right < body.left || rect.left > body.right)
+                && rect.top < top + height
+                && rect.bottom >= top
+                && rect.height() >= height.div_ceil(2).max(2)
+                && rect.height() <= 2 * height
+                && (2..=4 * rect.height()).contains(&rect.width())
+                && mark.area >= 2 * rect.height()
+                // Only complete components inside the strip. The ordinary
+                // scanner-edge allowance can span a whole reduced glyph.
+                && mark.left > 0
+                && mark.right + 1 < dropped.width()
+                && mark.top > 0
+                && mark.bottom + 1 < dropped.height()
+            {
+                marks = Some(marks.map_or(rect, |current| current.union(rect)));
+            }
+        }
+    }
+    marks
 }
 
 /// Fold shadows, rails and dust cannot establish a crop without page ink.
@@ -2120,7 +2196,7 @@ impl AcceptedTrimAuthority {
         accepted_trims: &[ContentAcceptedTrim],
         rail_reach: [Option<usize>; 4],
     ) -> Self {
-        let mut accepted_sides = rail_reach.map(|rail| rail.is_some());
+        let mut accepted_sides = [false; 4];
         for trim in accepted_trims {
             let index = match trim.side {
                 ContentTrimSide::Left => 0,
@@ -2172,6 +2248,20 @@ impl AcceptedTrimAuthority {
         Self { limits }
     }
 
+    // Authored ink can occupy the gap between the text column and the
+    // scanner rail. Lock that side to the retained print only after the
+    // running marks are accounted for, before adding broader picture masks.
+    fn pin_rail_sides(&mut self, bounds: Option<PixelBounds>, rails: [Option<usize>; 4]) {
+        if let Some(body) = bounds {
+            let edges = [body.left, body.top, body.right, body.bottom];
+            for (side, rail) in rails.iter().enumerate() {
+                if rail.is_some() {
+                    self.limits[side] = Some(edges[side]);
+                }
+            }
+        }
+    }
+
     fn clamp(self, bounds: Option<PixelBounds>) -> Option<PixelBounds> {
         let mut bounds = bounds?;
         let [left, top, right, bottom] = self.limits;
@@ -2183,14 +2273,13 @@ impl AcceptedTrimAuthority {
     }
 }
 
-fn union_picture_bounds(
+fn union_crop_bounds(
     bounds: Option<PixelBounds>,
-    picture_bounds: PixelBounds,
+    extra_bounds: PixelBounds,
     trim_authority: AcceptedTrimAuthority,
 ) -> Option<PixelBounds> {
-    let clamped_picture = trim_authority.clamp(Some(picture_bounds));
-    match (bounds, clamped_picture) {
-        (Some(retained), Some(picture)) => Some(retained.union(picture)),
+    match (bounds, trim_authority.clamp(Some(extra_bounds))) {
+        (Some(retained), Some(extra)) => Some(retained.union(extra)),
         (Some(retained), None) => Some(retained),
         (None, clamped) => clamped,
     }
@@ -4416,6 +4505,52 @@ mod tests {
             bounds.bottom() <= 1120.0,
             "bottom-left corner speckles pulled content box to bottom edge: {bounds:?}"
         );
+    }
+
+    #[test]
+    fn a_small_detached_folio_survives_an_undersampled_analysis_plane() {
+        let mut page = GrayImage::new(1440, 2028, 255);
+        let mut glyph = |left: usize, top: usize, width: usize, height: usize| {
+            for y in 0..height {
+                for x in 0..width {
+                    if x < 2 || x >= width - 2 || y < 2 || y >= height - 2 {
+                        page.set(left + x, top + y, 20);
+                    }
+                }
+            }
+        };
+        for row in 0..40 {
+            for col in 0..58 {
+                glyph(260 + col * 19, 128 + row * 43, 11, 14);
+            }
+        }
+        for col in 0..12 {
+            glyph(918 + col * 15, 1990, 9, 16);
+        }
+        // Two letters, punctuation and a numeral in the opposite corner.
+        // These merge into just one or two components at analysis resolution.
+        glyph(90, 1996, 16, 16);
+        glyph(108, 2002, 10, 10);
+        glyph(122, 2009, 3, 3);
+        glyph(138, 1996, 5, 16);
+        // A speck on the same baseline and a dark frame are expendable.
+        glyph(20, 2006, 3, 3);
+        for y in 0..page.height() {
+            for x in 0..6 {
+                page.set(x, y, 0);
+            }
+        }
+        for dpi in [800.0, 950.0, 1000.0, 1200.0] {
+            let bounds = detect_content_and_margins(&page, dpi, None, Some([0.0; 4]))
+                .content
+                .expect("a page of text establishes a crop");
+            let sample = dpi / 150.0;
+            assert!(
+                (90.0 - sample..=90.0 + sample).contains(&bounds.x)
+                    && bounds.bottom() >= 2012.0 - sample,
+                "detached print outside the column was lost at {dpi} DPI: {bounds:?}"
+            );
+        }
     }
 
     #[test]

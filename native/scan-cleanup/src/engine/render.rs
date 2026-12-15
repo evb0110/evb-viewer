@@ -4712,6 +4712,9 @@ fn crop_canonical_routing_input<'a>(
 enum SourceContentSupport<'a> {
     Rectilinear {
         image: &'a GrayImage,
+        /// Pixels in this probe per original scan pixel. The document
+        /// planner may only have a reduced raster available.
+        sample_scale: f64,
         to_source: Affine,
         /// Optional shared acquisition-edge verdict mask in analysis space
         /// paired with `(scale_x, scale_y)` mapping source pixels to the mask.
@@ -4743,6 +4746,7 @@ fn map_analysis_rect_to_source_support(
     let has_support = |bounds: Rect| {
         let SourceContentSupport::Rectilinear {
             image,
+            sample_scale,
             to_source,
             acquisition_excluded,
         } = source_support
@@ -4752,7 +4756,13 @@ fn map_analysis_rect_to_source_support(
         source_rect_has_ink_support(
             image,
             transform_rect_bounds(bounds, to_source),
-            *ink_threshold.get_or_init(|| paper_reference(image).saturating_sub(16)),
+            *ink_threshold.get_or_init(|| {
+                // Averaging across rows dilutes a one-row stroke by the
+                // linear reduction factor. Keep the native contrast floor
+                // on full-size probes and the same half-sample reach.
+                let contrast = (16.0 * sample_scale).ceil().clamp(1.0, 16.0) as u8;
+                paper_reference(image).saturating_sub(contrast)
+            }),
             acquisition_excluded,
         )
     };
