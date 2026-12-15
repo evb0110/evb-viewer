@@ -12,9 +12,7 @@
             class="compact-document-name"
             aria-hidden="true"
         >
-            <span class="compact-name-start">{{ name.start }}</span><span class="compact-name-end"
-                ><span>{{ name.end }}</span></span
-            >
+            <span class="compact-name-start">{{ name.start }}</span><span class="compact-name-end">{{ name.end }}</span>
         </span>
         <span
             v-if="hasSaveStatus"

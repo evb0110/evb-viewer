@@ -37,6 +37,43 @@
         :data-compact-footer-teleported="toolbarActive && isCompactViewport && canTeleportToolbar"
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
+        <!-- Mount this portal before settings portals so their menus and popovers paint above the phone sheet backdrop. -->
+        <UModal
+            v-model:open="controlsOpen"
+            :title="t('mobile.cleanupControls')"
+            @after:enter="focusCompactSizeFindings"
+            @after:leave="focusCompactCropPreview"
+            :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none', body: 'min-h-0 flex flex-col' }"
+        >
+            <template #body>
+                <div
+                    class="compact-scan-controls-switch"
+                    role="group"
+                    :aria-label="t('mobile.cleanupControls')"
+                >
+                    <UButton
+                        color="neutral"
+                        variant="ghost"
+                        class="app-choice-toggle"
+                        :aria-pressed="controlsView === 'settings'"
+                        :label="t('mobile.cleanupControls')"
+                        @click="controlsView = 'settings'"
+                    />
+                    <UButton
+                        color="neutral"
+                        variant="ghost"
+                        class="app-choice-toggle"
+                        :aria-pressed="controlsView === 'pages'"
+                        :label="t('menu.pages')"
+                        @click="controlsView = 'pages'"
+                    />
+                </div>
+                <div
+                    ref="controlsTarget"
+                    class="compact-scan-controls-target"
+                />
+            </template>
+        </UModal>
         <div
             class="scan-cleanup-workspace app-scrollbar"
             :style="{
@@ -276,43 +313,6 @@
                 />
             </div>
         </Teleport>
-        <UModal
-            v-if="isCompactViewport"
-            v-model:open="controlsOpen"
-            :title="t('mobile.cleanupControls')"
-            @after:enter="focusCompactSizeFindings"
-            @after:leave="focusCompactCropPreview"
-            :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none', body: 'min-h-0 flex flex-col' }"
-        >
-            <template #body>
-                <div
-                    class="compact-scan-controls-switch"
-                    role="group"
-                    :aria-label="t('mobile.cleanupControls')"
-                >
-                    <UButton
-                        color="neutral"
-                        variant="ghost"
-                        class="app-choice-toggle"
-                        :aria-pressed="controlsView === 'settings'"
-                        :label="t('mobile.cleanupControls')"
-                        @click="controlsView = 'settings'"
-                    />
-                    <UButton
-                        color="neutral"
-                        variant="ghost"
-                        class="app-choice-toggle"
-                        :aria-pressed="controlsView === 'pages'"
-                        :label="t('menu.pages')"
-                        @click="controlsView = 'pages'"
-                    />
-                </div>
-                <div
-                    ref="controlsTarget"
-                    class="compact-scan-controls-target"
-                />
-            </template>
-        </UModal>
     </section>
 </template>
 

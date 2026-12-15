@@ -528,32 +528,65 @@ describe('browser Scan Cleanup workspace', () => {
                     await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
                     expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(44);
                 }
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
+                const controls = page.getByRole('dialog', { name: 'Controls' });
+                const details = controls.locator('.scan-cleanup-details-trigger');
+                await details.tap();
+                const popover = page.locator('.scan-cleanup-details-popover');
+                await popover.waitFor({ state: 'visible' });
+                expect(
+                    await popover.evaluate((element) => {
+                        const box = element.getBoundingClientRect();
+                        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                        return hit !== null && element.contains(hit);
+                    }),
+                ).toBe(true);
+                await details.tap();
+                const output = controls.getByRole('combobox', { name: 'Output', exact: true });
+                await output.tap();
+                await page.getByRole('option', { name: 'Black and white', exact: true }).tap();
+                expect(await output.innerText()).toContain('Black and white');
+                await output.tap();
+                await page.getByRole('option', { name: 'Auto per page', exact: true }).tap();
+                expect(await output.innerText()).toContain('Auto per page');
+                await controls.getByRole('button', { name: 'Close', exact: true }).tap();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Hide', exact: true }).waitFor();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Cancel', exact: true }).waitFor();
-                for (const selector of [
-                    '.scan-cleanup-activity-detail',
-                    '.scan-cleanup-activity-line',
-                    '.preview-viewport-caption.is-cleaning',
-                ]) {
-                    const element = page.locator(selector).filter({ visible: true }).first();
-                    await element.waitFor();
-                    const dimensions = await element.evaluate((node) => {
-                        const style = getComputedStyle(node);
-                        return {
-                            width: node.clientWidth,
-                            height: node.clientHeight,
-                            scrollWidth: node.scrollWidth,
-                            scrollHeight: node.scrollHeight,
-                            lineHeight: parseFloat(style.lineHeight),
-                            fontSize: parseFloat(style.fontSize),
-                        };
-                    });
-                    expect(dimensions.width).toBeGreaterThan(0);
-                    expect(dimensions.height).toBeGreaterThan(0);
-                    expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.width + 1);
-                    expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.height + 1);
-                    expect(dimensions.lineHeight).toBeGreaterThanOrEqual(dimensions.fontSize);
+                await page.locator('.preview-viewport-caption.is-cleaning').filter({ visible: true }).first().waitFor();
+                const measurements = await page.evaluate(() =>
+                    ['.scan-cleanup-activity-detail', '.scan-cleanup-activity-line', '.preview-viewport-caption.is-cleaning'].map(
+                        (selector) => {
+                            const node = Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
+                                (element) => element.getClientRects().length > 0,
+                            );
+                            if (!node) {
+                                return { selector, dimensions: null };
+                            }
+                            const style = getComputedStyle(node);
+                            return {
+                                selector,
+                                dimensions: {
+                                    width: node.clientWidth,
+                                    height: node.clientHeight,
+                                    scrollWidth: node.scrollWidth,
+                                    scrollHeight: node.scrollHeight,
+                                    lineHeight: parseFloat(style.lineHeight),
+                                    fontSize: parseFloat(style.fontSize),
+                                },
+                            };
+                        },
+                    ),
+                );
+                for (const { selector, dimensions } of measurements) {
+                    if (!dimensions) {
+                        throw new Error(`No visible element for ${selector}`);
+                    }
+                    expect(dimensions.width, selector).toBeGreaterThan(0);
+                    expect(dimensions.height, selector).toBeGreaterThan(0);
+                    expect(dimensions.scrollWidth, selector).toBeLessThanOrEqual(dimensions.width + 1);
+                    expect(dimensions.scrollHeight, selector).toBeLessThanOrEqual(dimensions.height + 1);
+                    expect(dimensions.lineHeight, selector).toBeGreaterThanOrEqual(dimensions.fontSize);
                 }
                 const toast = page.locator('.app-toast').filter({ hasText: 'Scan cleanup complete' });
                 await toast.waitFor({ timeout: scanCleanupUiTimeoutMs });

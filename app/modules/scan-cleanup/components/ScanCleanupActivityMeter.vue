@@ -49,7 +49,7 @@
                             align="start"
                             :aria-label="countText"
                             :text="visibleCountText"
-                            :widest="compact ? visibleCountText : countWidestText"
+                            :widest="countWidestText"
                         />
                     </span>
                     <span
@@ -200,6 +200,9 @@ const countWidestText = computed(() => {
         return '';
     }
     if (count.total !== undefined) {
+        if (compact) {
+            return t('mobile.pageProgress', { current: count.total, total: count.total });
+        }
         return formatScanCleanupActivityCount(
             {
                 completed: count.total,

@@ -183,7 +183,12 @@ export function installPickerHandleFixture() {
     });
 }
 
-export async function openPdfFromChooser(page: Page, fixture: Parameters<FileChooser['setFiles']>[0], origin = lifecycle.origin) {
+export async function openPdfFromChooser(
+    page: Page,
+    fixture: Parameters<FileChooser['setFiles']>[0],
+    origin = lifecycle.origin,
+    openLabel = 'Open File',
+) {
     await page.addInitScript(() => {
         // Only the viewer needs the picker fixture; sandboxed support frames cannot read sessionStorage.
         if (window !== window.top) {
@@ -200,7 +205,7 @@ export async function openPdfFromChooser(page: Page, fixture: Parameters<FileCho
     const chooser = page.waitForEvent('filechooser');
     await page
         .getByRole('button', {
-            name: 'Open File',
+            name: openLabel,
             exact: true,
         })
         .first()

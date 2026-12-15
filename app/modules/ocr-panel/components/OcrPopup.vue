@@ -66,7 +66,7 @@
                                 :items="pageRangeOptions"
                                 value-key="value"
                                 variant="table"
-                                orientation="horizontal"
+                                :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                                 indicator="hidden"
                                 :ui="segmentedRadioGroupUi"
                             />
@@ -479,7 +479,7 @@
                     color="primary"
                     class="ocr-run-button"
                     :class="{ 'has-download': hasSelectedLanguageDownload }"
-                    :ui="{ label: 'ocr-run-label', leadingIcon: 'ocr-run-icon' }"
+                    :ui="{ leadingIcon: 'ocr-run-icon' }"
                     icon="i-ph-play"
                     :label="
                         hasSelectedLanguageDownload
@@ -1247,10 +1247,6 @@ function getLanguageModelStateIcon(state: string) {
             min-block-size: var(--app-compact-touch-target);
         }
 
-        :deep(.ocr-segmented-label) {
-            overflow-wrap: normal;
-        }
-
         .language-picker-header {
             position: sticky;
             top: 0;
@@ -1258,6 +1254,20 @@ function getLanguageModelStateIcon(state: string) {
             padding-block: var(--app-space-sm);
             background: var(--ui-bg);
             box-shadow: 0 calc(-1 * var(--app-space-12xl)) 0 var(--ui-bg);
+        }
+
+        .language-picker-heading {
+            flex-wrap: wrap;
+            row-gap: var(--app-space-sm);
+        }
+
+        .language-picker-heading .ocr-setting-legend {
+            max-inline-size: 100%;
+            overflow-wrap: anywhere;
+        }
+
+        .language-selection-count {
+            margin-inline-start: auto;
         }
 
         .language-chip-group {
@@ -1273,6 +1283,7 @@ function getLanguageModelStateIcon(state: string) {
         .language-chip-toggle,
         .chip-promote-button {
             min-block-size: var(--app-compact-touch-target);
+            scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-12xl));
         }
 
         .language-chip.is-selected {
@@ -1282,11 +1293,6 @@ function getLanguageModelStateIcon(state: string) {
         .language-chip.is-selected .language-chip-toggle,
         .language-chip.is-selected .chip-promote-button {
             flex: 1 0 100%;
-        }
-
-        .language-chip-toggle,
-        .chip-promote-button {
-            scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-12xl));
         }
 
         .chip-promote-button {
@@ -1303,7 +1309,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 :global(.ocr-dialog-content.is-compact .ocr-dialog-footer) {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: var(--app-space-3xl);
     padding: var(--app-space-3xl) var(--app-space-6xl);
 }
@@ -1320,7 +1326,8 @@ function getLanguageModelStateIcon(state: string) {
 
 :global(.ocr-dialog-content.is-compact .ocr-dialog-footer .ocr-run-button) {
     flex: 1 1 0;
-    min-width: 0;
+    min-inline-size: min-content;
+    max-inline-size: 100%;
     min-block-size: var(--app-compact-touch-target);
     justify-content: center;
 }
@@ -1331,7 +1338,7 @@ function getLanguageModelStateIcon(state: string) {
 
 :global(.ocr-dialog-content.is-compact .ocr-dialog-footer button > .truncate) {
     white-space: normal;
-    overflow-wrap: normal;
+    overflow-wrap: break-word;
     overflow: visible;
     text-overflow: clip;
     line-height: var(--app-line-height-text);
