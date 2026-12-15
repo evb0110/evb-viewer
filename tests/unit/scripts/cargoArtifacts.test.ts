@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createNativeToolBuildPlan } from '@scripts/build-native-tool.mjs';
-import { getCargoRustflags } from '@scripts/lib/build-environment.mjs';
+import { getCargoBuildEnvironment, getCargoRustflags } from '@scripts/lib/build-environment.mjs';
 import { computeNativeBuildId, getNativeExternalBuildInputs } from '@scripts/native-build-id.mjs';
 import { createWasmToolBuildPlan } from '@scripts/build-wasm-tool.mjs';
 import { getGeneratedNativeToolResource } from '@scripts/nativeResourceManifest';
@@ -150,6 +150,120 @@ describe('Cargo artifact staging', () => {
                 force: true,
             });
         }
+    });
+
+    it('keeps a cloned target build across different worktree roots when normalized wrapper flags match', async () => {
+        const tempRoot = await mkdtemp(path.join(tmpdir(), 'cargo-wrapper-worktrees-'));
+        try {
+            const worktreeA = path.join(tempRoot, 'wt-a');
+            const worktreeB = path.join(tempRoot, 'wt-b');
+            const targetDirectory = path.join(tempRoot, 'shared-target');
+            const wrapperFiles = ['cargo-rustc-wrapper.mjs', 'cargo-rustc-wrapper.rs', 'cargo-rustc-launcher.mjs'];
+            for (const worktree of [worktreeA, worktreeB]) {
+                await mkdir(path.join(worktree, 'scripts', 'lib'), { recursive: true });
+                for (const file of wrapperFiles) {
+                    const content = await readFile(path.join(process.cwd(), 'scripts', 'lib', file));
+                    await writeFile(path.join(worktree, 'scripts', 'lib', file), content);
+                }
+            }
+
+            const crate = getCargoArtifactPath({
+                fileName: 'deps/libcrate.rlib',
+                rustTarget: 'wasm32-unknown-unknown',
+                targetDirectory,
+            });
+            const makeFlags = (root: string) => ({
+                EVB_CARGO_RUSTFLAGS: JSON.stringify([`--remap-path-prefix=${root}=/evb-viewer`]),
+                EVB_CARGO_APPLE_RUSTFLAGS: JSON.stringify(['-C', `link-arg=-Wl,-oso_prefix,${root}`]),
+                EVB_CARGO_WASM_RUSTFLAGS: JSON.stringify(['-C', 'target-feature=+simd128']),
+            });
+
+            discardCargoBuildFromOtherWrapperFlags({
+                env: makeFlags(worktreeA),
+                projectRoot: worktreeA,
+                rustTarget: 'wasm32-unknown-unknown',
+                targetDirectory,
+            });
+            await mkdir(path.dirname(crate), { recursive: true });
+            await writeFile(crate, 'cloned-from-worktree-a');
+
+            discardCargoBuildFromOtherWrapperFlags({
+                env: makeFlags(worktreeB),
+                projectRoot: worktreeB,
+                rustTarget: 'wasm32-unknown-unknown',
+                targetDirectory,
+            });
+            expect(await readFile(crate, 'utf8')).toBe('cloned-from-worktree-a');
+        } finally {
+            await rm(tempRoot, {
+                recursive: true,
+                force: true,
+            });
+        }
+    });
+
+    it('enables sccache by default when available outside CI and respects opt-out and CI overrides', () => {
+        const fakeRun = (status: number, stdout = 'sccache 0.21.0\n') => {
+            const calls: Array<{ command: string; args: string[] }> = [];
+            const runCommand = (command: string, args: string[]) => {
+                calls.push({ command, args });
+                return { status, stdout };
+            };
+            return { calls, runCommand };
+        };
+
+        const enabled = fakeRun(0);
+        const resultDefault = getCargoBuildEnvironment({
+            env: { CARGO_HOME: '/cargo', RUSTUP_HOME: '/rustup' },
+            platform: 'darwin',
+            projectRoot: '/repo',
+            runCommand: enabled.runCommand,
+        });
+        expect(resultDefault.env.EVB_CARGO_INNER_WRAPPER).toBe('sccache');
+        expect(resultDefault.sccache).toBe('sccache 0.21.0');
+        expect(enabled.calls.some((call) => call.command === 'sccache')).toBe(true);
+
+        const optedOut = fakeRun(0);
+        const resultOptOut = getCargoBuildEnvironment({
+            env: { CARGO_HOME: '/cargo', EVB_RUST_SCCACHE: '0', RUSTUP_HOME: '/rustup' },
+            platform: 'darwin',
+            projectRoot: '/repo',
+            runCommand: optedOut.runCommand,
+        });
+        expect(resultOptOut.env.EVB_CARGO_INNER_WRAPPER).toBe('');
+        expect(resultOptOut.sccache).toBe('disabled');
+        expect(optedOut.calls.some((call) => call.command === 'sccache')).toBe(false);
+
+        const ciDefault = fakeRun(0);
+        const resultCi = getCargoBuildEnvironment({
+            env: { CARGO_HOME: '/cargo', CI: 'true', RUSTUP_HOME: '/rustup' },
+            platform: 'linux',
+            projectRoot: '/repo',
+            runCommand: ciDefault.runCommand,
+        });
+        expect(resultCi.env.EVB_CARGO_INNER_WRAPPER).toBe('');
+        expect(resultCi.sccache).toBe('disabled');
+        expect(ciDefault.calls.some((call) => call.command === 'sccache')).toBe(false);
+
+        const ciExplicit = fakeRun(0);
+        const resultCiExplicit = getCargoBuildEnvironment({
+            env: { CARGO_HOME: '/cargo', CI: 'true', EVB_RUST_SCCACHE: '1', RUSTUP_HOME: '/rustup' },
+            platform: 'linux',
+            projectRoot: '/repo',
+            runCommand: ciExplicit.runCommand,
+        });
+        expect(resultCiExplicit.env.EVB_CARGO_INNER_WRAPPER).toBe('sccache');
+        expect(resultCiExplicit.sccache).toBe('sccache 0.21.0');
+
+        const missing = fakeRun(1, '');
+        const resultMissing = getCargoBuildEnvironment({
+            env: { CARGO_HOME: '/cargo', RUSTUP_HOME: '/rustup' },
+            platform: 'linux',
+            projectRoot: '/repo',
+            runCommand: missing.runCommand,
+        });
+        expect(resultMissing.env.EVB_CARGO_INNER_WRAPPER).toBe('');
+        expect(resultMissing.sccache).toBe('unavailable');
     });
 
     it('proves staged bytes are identical to the Cargo build output', async () => {
