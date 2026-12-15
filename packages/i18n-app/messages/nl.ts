@@ -2226,6 +2226,8 @@ export default {
             'Versie {version} staat klaar. Sla je werk eerst op. Bij een volledige app-update vraagt Android je om de installatie te bevestigen.',
         systemInstallPermission:
             'Geef EVB Viewer in de Android-instellingen toestemming om apps van deze bron te installeren. Ga terug en tik opnieuw op ‘Update installeren’.',
+        systemInstallHeld:
+            'Sla je documenten op of sluit ze en tik opnieuw op de installatieknop. Alleen de app opnieuw starten installeert geen Android-pakket.',
         systemInstallRetry: 'De installatie is niet voltooid. Tik op ‘Update installeren’ om het opnieuw te proberen.',
         systemInstalling: 'Update wordt geïnstalleerd…',
         installAction: 'Installeren en herstarten',

@@ -87,6 +87,16 @@ internal class ApkUpdater(private val activity: Activity) {
         return file
     }
 
+    fun isReady(apk: Apk): Boolean {
+        if (!destination(apk).isFile) return false
+        return try {
+            inspect(apk)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun canInstall() = permissionFailure(pm) == null
 
     fun permission(): Boolean {

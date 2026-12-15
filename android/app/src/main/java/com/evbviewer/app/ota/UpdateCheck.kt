@@ -20,7 +20,11 @@ internal class UpdateCheck(
     private val canTransfer: () -> Boolean,
     private val maxDeltaBytes: Long = 16L * 1024 * 1024,
 ) {
-    fun run(automatic: Boolean, skipped: String?): UpdateOffer {
+    fun run(
+        automatic: Boolean, skipped: String?,
+        cachedApk: (Apk) -> Boolean = { false },
+        onTransfer: (UpdateOffer, Long, Long) -> Unit = { _, _, _ -> },
+    ): UpdateOffer {
         val state = store.state()
         // The activated workspace still has to report health.
         if (state.pending == state.active) return UpdateOffer("idle")
@@ -28,28 +32,37 @@ internal class UpdateCheck(
         val ignored = automatic && version == skipped
         if (state.pending != null && state.candidate != null) {
             if (ignored || state.candidate != version) store.cancelStaged(state.candidate)
-            else if (automatic) return UpdateOffer("downloaded", store.read(state.pending))
         }
         if (version == null || version in state.quarantined || ignored) return UpdateOffer("no-update")
         // A healthy web OTA may already be at the requested release while
         // the installed APK is older. Never roll either component back.
         val code = versionCode(version)
-        if (code <= shellCode || code < state.floor || (automatic && code == state.floor)) {
+        if (code <= shellCode || code < state.floor) {
             return UpdateOffer("no-update")
         }
 
-        val bundle = feed.manifest(version)
+        val staged = state.pending?.takeIf { automatic && version == state.candidate }
+        val bundle = if (staged != null) store.read(staged) else feed.manifest(version)
         if (bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) {
             return UpdateOffer("unsupported", unsupported = version)
         }
+        // A restart loses the in-memory offer. Restore only the eligible, verified
+        // package, including when its workspace was already activated separately.
+        if (cachedApk(bundle.apk)) {
+            store.cancelStaged(version)
+            return UpdateOffer("downloaded", bundle, apk = true)
+        }
+        if (staged != null) return UpdateOffer("downloaded", bundle)
+        if (automatic && code == state.floor) return UpdateOffer("no-update")
         // Explicit checks include the native shell. A startup check can
         // still stage just the web delta without a package download.
         val available = UpdateOffer("available", bundle, apk = !automatic || bundle.requiresApk(abi, shellCode))
         if (available.apk || !canTransfer()) return available
+        onTransfer(available, 0, 0)
         // Recheck the authoritative rollout after downloading, before publishing
         // a boot pointer. A stale mirror alone cannot authorize silent activation.
         val policy = BackgroundTransfer(maxDeltaBytes, canTransfer) { feed.latest(allowMirror = false) == version }
-        return when (store.stage(bundle, feed, policy) { _, _ -> }) {
+        return when (store.stage(bundle, feed, policy) { received, total -> onTransfer(available, received, total) }) {
             StageResult.STAGED -> UpdateOffer("downloaded", bundle)
             StageResult.DEFERRED -> available
             StageResult.WITHDRAWN -> UpdateOffer("no-update")

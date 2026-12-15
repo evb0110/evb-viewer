@@ -2193,6 +2193,8 @@ export default {
             'Version {version} is ready. Save your work first. For a full app update, Android will ask you to confirm installation.',
         systemInstallPermission:
             'In Android settings, allow EVB Viewer to install apps from this source. Return here and tap Install update again.',
+        systemInstallHeld:
+            'Save or close your documents, then tap the install button again. Restarting the app alone won’t install an Android package.',
         systemInstallRetry: 'Installation did not finish. Tap Install update to try again.',
         systemInstalling: 'Installing update…',
         installAction: 'Install and Restart',

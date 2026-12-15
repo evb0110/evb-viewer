@@ -41,7 +41,7 @@
                     :label="
                         available
                             ? t('updates.downloadAction')
-                            : t(systemInstaller ? 'updates.systemInstallAction' : 'updates.installAction')
+                            : t(systemInstaller && !webUpdate ? 'updates.systemInstallAction' : 'updates.installAction')
                     "
                     color="primary"
                     @click="available ? handleDownload() : handleInstall()"
@@ -71,6 +71,7 @@ defineProps<{
     description: string;
     available: boolean;
     ready: boolean;
+    webUpdate?: boolean;
 }>();
 
 const emit = defineEmits<{

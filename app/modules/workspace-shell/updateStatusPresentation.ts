@@ -1,5 +1,4 @@
-import { usesSystemUpdateInstaller } from '@app/utils/platform';
-import { updateReadyDescription } from '@app/utils/platformUpdates';
+import { updateReadyDescription, usesPackageInstaller } from '@app/utils/platformUpdates';
 import { clamp } from 'es-toolkit/math';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import { formatBytes } from '@app/utils/formatters';
@@ -114,13 +113,13 @@ export function resolveUpdateStatusPresentation(status: IAppUpdateStatus, t: TTr
                 kind,
                 actionable: true,
                 icon: 'i-ph-arrows-clockwise',
-                label: t(usesSystemUpdateInstaller() ? 'updates.systemInstallAction' : 'updates.restartStatus'),
-                tooltip: usesSystemUpdateInstaller() ? updateReadyDescription(status, t) : t('updates.toolbarReadyTooltip', { version }),
+                label: t(usesPackageInstaller(status) ? 'updates.systemInstallAction' : 'updates.restartStatus'),
+                tooltip: usesPackageInstaller(status) ? updateReadyDescription(status, t) : t('updates.toolbarReadyTooltip', { version }),
                 announcement: t('updates.readyTitle'),
                 downloadPercent: null,
             };
         case 'restarting': {
-            const label = t(usesSystemUpdateInstaller() ? 'updates.systemInstalling' : 'updates.restartingStatus');
+            const label = t(usesPackageInstaller(status) ? 'updates.systemInstalling' : 'updates.restartingStatus');
             return {
                 kind,
                 actionable: false,

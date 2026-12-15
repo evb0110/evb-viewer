@@ -8,6 +8,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpCookie
+import java.net.SocketTimeoutException
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
@@ -19,8 +20,20 @@ private const val COHORT = "evb_release_cohort"
 
 private class RolloutPaused : Exception()
 
-private class Bounded(source: InputStream, private var remaining: Long) : FilterInputStream(source) {
+// Share one time budget across the primary, fallback and detached signature.
+// Socket inactivity timeouts alone do not bound a slow trickle of metadata.
+internal class MetadataDeadline(private val now: () -> Long = System::nanoTime) {
+    private val start = now()
+    fun remainingMs(): Int {
+        val left = 15_000L - (now() - start) / 1_000_000
+        if (left <= 0) throw SocketTimeoutException("Update metadata timed out")
+        return left.toInt()
+    }
+}
+
+private class Bounded(source: InputStream, private var remaining: Long, private val deadline: MetadataDeadline?) : FilterInputStream(source) {
     private fun consume(n: Int) {
+        deadline?.remainingMs()
         if (n > 0) remaining -= n
         if (remaining < 0) throw IOException("Oversize response")
     }
@@ -33,12 +46,12 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
 
     private fun <T> get(
-        url: String, limit: Long, offset: Long = 0, read: (InputStream, Boolean) -> T,
+        url: String, limit: Long, offset: Long = 0, deadline: MetadataDeadline? = null, read: (InputStream, Boolean) -> T,
     ): T {
         val connection = URL(url).openConnection() as HttpsURLConnection
         try {
-            connection.connectTimeout = 12000
-            connection.readTimeout = 30000
+            connection.connectTimeout = deadline?.remainingMs()?.coerceAtMost(6000) ?: 12000
+            connection.readTimeout = deadline?.remainingMs()?.coerceAtMost(6000) ?: 30000
             connection.setRequestProperty("Accept-Encoding", "identity")
             if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
             if (url == LATEST) {
@@ -68,24 +81,25 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
             }
             val max = if (resumed) limit - offset else limit
             require(connection.contentLengthLong <= max)
-            return connection.inputStream.use { read(Bounded(it, max), resumed) }
+            return connection.inputStream.use { read(Bounded(it, max, deadline), resumed) }
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun bytes(url: String, limit: Int) = get(url, limit.toLong()) { input, _ ->
+    private fun MetadataDeadline.bytes(url: String, limit: Int) = get(url, limit.toLong(), deadline = this) { input, _ ->
         ByteArrayOutputStream().use { input.copyTo(it); it.toByteArray() }
     }
 
     override fun latest(allowMirror: Boolean): String? {
+        val deadline = MetadataDeadline()
         val metadata = try {
-            bytes(LATEST, MAX_MANIFEST)
+            deadline.bytes(LATEST, MAX_MANIFEST)
         } catch (_: RolloutPaused) {
             return null
         } catch (failure: IOException) {
             if (!allowMirror) throw failure
-            bytes("$MIRROR/channels/stable.json", MAX_MANIFEST)
+            deadline.bytes("$MIRROR/channels/stable.json", MAX_MANIFEST)
         }
         val json = JSONObject(metadata.decodeToString())
         // A successful empty rollout response must not be bypassed via the mirror.
@@ -97,9 +111,10 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
 
     override fun manifest(version: String): Bundle {
         versionCode(version)
+        val deadline = MetadataDeadline()
         fun fetch(base: String): Bundle {
             val url = "$base/v$version/EVB-Viewer-$version-android-web-manifest.json"
-            return verifier.verify(bytes(url, MAX_MANIFEST), bytes("$url.sig", 4096))
+            return verifier.verify(deadline.bytes(url, MAX_MANIFEST), deadline.bytes("$url.sig", 4096))
                 .also { require(it.runtime.version == version) }
         }
         return try { fetch("$MIRROR/releases") } catch (_: IOException) { fetch(GITHUB) }

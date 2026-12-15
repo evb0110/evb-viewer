@@ -1,7 +1,7 @@
 import { appUpdateStatusSchema } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
-export const ANDROID_BRIDGE_ABI_VERSION = 2;
+export const ANDROID_BRIDGE_ABI_VERSION = 3;
 export const ANDROID_MIN_WEBVIEW_MAJOR = 124;
 
 const empty = v.strictObject({});
