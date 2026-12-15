@@ -33,6 +33,9 @@ it('checks beyond a staged web update and leaves the system install retry under 
         }),
     );
     const host = document.createElement('div');
+    document.body.append(host);
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {});
+    const focusUpdates = ref(false);
     let ui!: ReturnType<typeof provideAppUpdates>;
     const app = createApp(
         defineComponent({
@@ -42,6 +45,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
                     ui.isUpdateSupported.value
                         ? h(SettingsUpdatesPanel, {
                               status: ui.status.value,
+                              focusUpdates: focusUpdates.value,
                               isCheckInProgress: ui.isCheckInProgress.value,
                               onCheck: ui.checkForUpdates,
                               onDownload: ui.downloadUpdate,
@@ -54,6 +58,8 @@ it('checks beyond a staged web update and leaves the system install retry under 
     );
     onTestFinished(() => {
         app.unmount();
+        host.remove();
+        scroll.mockRestore();
         setBrowserPlatformApi(null);
         vi.unstubAllGlobals();
     });
@@ -85,8 +91,17 @@ it('checks beyond a staged web update and leaves the system install retry under 
     };
     await ui.ensureInitialized();
     await nextTick();
+    expect(scroll).not.toHaveBeenCalled();
+    focusUpdates.value = true;
+    await nextTick();
+    expect(document.activeElement).toBe(host.querySelector('fieldset'));
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(check).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
     button('settings.checkForUpdates').click();
     await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+    expect(scroll).toHaveBeenCalledOnce();
     expect(install).not.toHaveBeenCalled();
     await push({ phase: 'checking' });
     expect(button('updates.checkingAction').disabled).toBe(true);

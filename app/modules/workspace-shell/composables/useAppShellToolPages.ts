@@ -29,6 +29,7 @@ export const useAppShellToolPages = (options: IAppShellToolPageOptions) => {
             });
         options.setTabStartSection(tab.id, section);
         options.activateTabById(tab.id);
+        return tab.id;
     }
 
     return {

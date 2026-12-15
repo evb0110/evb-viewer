@@ -16,6 +16,7 @@
         >
             <SettingsContent
                 :open-disclosures="openDisclosures"
+                :focus-updates="presentation?.focusUpdates === true"
                 @update:open-disclosures="updateOpenDisclosures"
             />
         </div>
@@ -60,7 +61,7 @@ watch(
     (initial) => {
         if (initial) {
             openDisclosures.value = [...initial.openDisclosures];
-            scrollToRestore = initial.scrollTop;
+            scrollToRestore = initial.focusUpdates ? null : initial.scrollTop;
         }
     },
     { immediate: true, once: true, flush: 'sync' },

@@ -15,14 +15,13 @@
             type="button"
             data-text-edit-menu
             :class="['app-menu-trigger', { 'is-open': menuOpen }]"
-            :aria-label="
-                compactTabCount >= 2 && isCompactViewport ? t('mobile.openTabCount', { count: compactTabCount }) : t('toolbar.appMenu')
-            "
-            aria-haspopup="menu"
+            :aria-label="t('toolbar.appMenu')"
+            :aria-description="compactTabCount >= 2 ? t('mobile.openTabCount', { count: compactTabCount }) : undefined"
+            aria-haspopup="dialog"
             :aria-expanded="menuOpen"
             @pointerdown.capture="captureTextEditSource()"
             @mousedown.prevent
-            @click="menuOpen = true"
+            @click="openCompactMenu"
         >
             <UIcon
                 name="i-ph-list"
@@ -125,11 +124,11 @@
         <CompactTaskMenu
             v-if="isCompactViewport"
             v-model:open="menuOpen"
-            :title="t('toolbar.appMenu')"
+            :title="showRecent ? t('menu.openRecent') : t('toolbar.appMenu')"
             :items="appMenuItems"
             :close-tab-label="t('menu.closeTab')"
-            :can-go-back="activeSubmenuTrail.length > 0"
-            @back="goBackCompactMenu"
+            :can-go-back="showRecent"
+            @back="showRecent = false"
             @close-tab="emit('close-tab', $event.paneId, $event.tabId)"
         />
     </nav>
@@ -194,10 +193,12 @@ interface IProps {
     isDjvuMode: boolean;
     documentBusy?: boolean;
     compactTabGroups?: ICompactTabGroup[];
+    compactAppCommands: IBrowserMenuCommandItem[];
 }
 
 const {
     compactTabGroups = [],
+    compactAppCommands,
     canExportDocx,
     canRedo,
     canOptimizePdf,
@@ -227,7 +228,6 @@ const emit = defineEmits<{
     'activate-tab': [paneId: string, tabId: string];
     'close-tab': [paneId: string, tabId: string];
     'new-tab': [];
-    'open-settings': [];
 }>();
 
 const shortcutLabels = useShortcutLabels();
@@ -510,15 +510,22 @@ const menuOpen = computed({
     set: (open: boolean) => emit('update:open', open),
 });
 const { isCompactViewport } = useCompactViewport();
-const activeSubmenuTrail = shallowRef<string[]>([]);
-function goBackCompactMenu() {
-    activeSubmenuTrail.value = activeSubmenuTrail.value.slice(0, -1);
+const showRecent = ref(false);
+function openCompactMenu(event: MouseEvent) {
+    if (event.currentTarget instanceof HTMLElement) {
+        event.currentTarget.focus({ preventScroll: true });
+    }
+    menuOpen.value = true;
 }
-useBackDismissal(() => menuOpen.value && isCompactViewport.value && activeSubmenuTrail.value.length > 0, goBackCompactMenu);
+
+function closeRecent() {
+    showRecent.value = false;
+}
+useBackDismissal(() => menuOpen.value && isCompactViewport.value && showRecent.value, closeRecent);
 
 watch([menuOpen, isCompactViewport], ([isOpen, isCompact]) => {
     if (!isOpen || !isCompact) {
-        activeSubmenuTrail.value = [];
+        closeRecent();
     }
 });
 
@@ -552,27 +559,6 @@ const desktopMenuItems = computed((): TToolbarAppMenuItem[][] => [
     ],
 ]);
 
-function isSubmenuItem(item: TToolbarAppMenuItem): item is IToolbarAppMenuSubmenuItem {
-    return 'children' in item;
-}
-
-function toCompactMenuGroup(items: TToolbarAppMenuItem[], trail: readonly string[]): TToolbarAppMenuItem[] {
-    return items.map((item) => {
-        if (!isSubmenuItem(item)) {
-            return item;
-        }
-        return {
-            label: item.label,
-            icon: item.icon,
-            isSubmenuTrigger: true,
-            onSelect: (event?: Event) => {
-                event?.preventDefault();
-                activeSubmenuTrail.value = [...trail, item.label];
-            },
-        };
-    });
-}
-
 function libraryItems(): IBrowserMenuCommandItem[] {
     if (!openLibrary) {
         return [];
@@ -591,12 +577,14 @@ function libraryItems(): IBrowserMenuCommandItem[] {
 
 const compactTabCount = computed(() => compactTabGroups.reduce((count, group) => count + group.rows.length, 0));
 const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
+    // A long list of open documents must not bury app preferences and updates.
+    compactAppCommands,
     [{ type: 'label', label: t('mobile.documents') }],
     ...compactTabGroups.map((group, index): TToolbarAppMenuItem[] => [
         ...(compactTabGroups.length > 1 ? [{ type: 'label' as const, label: t('mobile.paneGroup', { index: index + 1 }) }] : []),
         ...group.rows.map((row): IBrowserMenuCommandItem => ({
             label: row.label,
-            ...(row.isActive ? { class: 'is-active' } : {}),
+            ...(row.isActive ? { class: 'is-active', isCurrent: true } : {}),
             ...(row.isDirty || row.isBusy ? { icon: row.isBusy ? 'i-ph-circle-notch' : 'i-ph-warning-circle' } : {}),
             compactTab: { paneId: group.id, tabId: row.id },
             onSelect: () => {
@@ -619,7 +607,15 @@ const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
     ],
     [
         { type: 'label', label: t('mobile.workspace') },
-        createSubmenu(t('menu.openRecent'), 'i-ph-clock', buildOpenRecentItems()),
+        {
+            label: t('menu.openRecent'),
+            icon: 'i-ph-clock',
+            submenuId: 'open-recent',
+            onSelect: (event?: Event) => {
+                event?.preventDefault();
+                showRecent.value = true;
+            },
+        },
         {
             label: t('menu.combineFiles'),
             icon: 'i-ph-stack-plus',
@@ -632,14 +628,6 @@ const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
     [
         { type: 'label', label: t('mobile.app') },
         {
-            label: t('toolbar.settings'),
-            icon: 'i-ph-gear',
-            onSelect: () => {
-                emit('open-settings');
-                close();
-            },
-        },
-        {
             label: t('menu.acknowledgements'),
             icon: 'i-ph-info',
             onSelect: () => {
@@ -651,49 +639,11 @@ const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
     ],
 ]);
 
-// Narrow screens lack horizontal room for cascading flyout submenus, so
-// submenus drill down in place inside the single menu panel.
 const appMenuItems = computed((): TToolbarAppMenuItem[][] => {
-    const rootGroups = isCompactViewport.value ? compactRootGroups.value : desktopMenuItems.value;
     if (!isCompactViewport.value) {
-        return rootGroups;
+        return desktopMenuItems.value;
     }
-    const trail = activeSubmenuTrail.value;
-    if (trail.length === 0) {
-        return rootGroups.map((group) => toCompactMenuGroup(group, []));
-    }
-
-    let currentItems: TToolbarAppMenuItem[] = rootGroups.flat();
-    const resolvedTrail: string[] = [];
-    for (const stepLabel of trail) {
-        const match = currentItems.find((candidate) => isSubmenuItem(candidate) && candidate.label === stepLabel);
-        if (!match || !isSubmenuItem(match)) {
-            return rootGroups.map((group) => toCompactMenuGroup(group, []));
-        }
-        resolvedTrail.push(match.label);
-        currentItems = match.children;
-    }
-
-    const currentTitle = resolvedTrail.at(-1) ?? '';
-    return [
-        [
-            {
-                label: t('common.back'),
-                icon: 'i-ph-caret-left',
-                onSelect: (event?: Event) => {
-                    event?.preventDefault();
-                    activeSubmenuTrail.value = resolvedTrail.slice(0, -1);
-                },
-            },
-        ],
-        [
-            {
-                type: 'label',
-                label: currentTitle,
-            },
-            ...toCompactMenuGroup(currentItems, resolvedTrail),
-        ],
-    ];
+    return showRecent.value ? [buildOpenRecentItems()] : compactRootGroups.value;
 });
 useMenuFocusPreservation(
     () => menuOpen.value,
@@ -1003,11 +953,7 @@ function closeCompactTab(item: TToolbarAppMenuItem) {
 }
 
 function hasMenuChildren(item: unknown) {
-    return (
-        typeof item === 'object' &&
-        item !== null &&
-        ('children' in item || ('isSubmenuTrigger' in item && (item as { isSubmenuTrigger?: boolean }).isSubmenuTrigger === true))
-    );
+    return typeof item === 'object' && item !== null && ('children' in item || 'submenuId' in item);
 }
 
 function getMenuShortcut(item: unknown) {

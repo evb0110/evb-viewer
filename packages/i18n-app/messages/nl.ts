@@ -618,6 +618,7 @@ export default {
         shareCurrentFailed: 'Kan deze PDF niet delen.',
     },
     androidShell: {
+        foregroundJobHint: 'Houd EVB Viewer open. Als je van app wisselt of het scherm vergrendelt, kan de verwerking worden onderbroken.',
         engineChannel: 'Documentverwerking',
         engineNotification: 'Document wordt verwerkt…',
         installRationale: 'Sta EVB Viewer toe updates uit deze bron te installeren.',
@@ -1799,6 +1800,8 @@ export default {
         minimizeNote: 'Notitie minimaliseren',
     },
     mobile: {
+        searchTools: 'Zoek hulpmiddelen',
+        toolResults: 'Resultaten: {count}',
         pagesAndBookmarks: "Pagina's en bladwijzers",
         cleanupControls: 'Bediening',
         workspace: 'Werkruimte',

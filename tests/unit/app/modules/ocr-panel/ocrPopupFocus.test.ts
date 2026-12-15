@@ -16,6 +16,7 @@ import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronP
 const popupSource = readFileSync('app/modules/ocr-panel/components/OcrPopup.vue', 'utf8');
 
 const useOcrMock = vi.hoisted(() => vi.fn());
+const isAndroidAppMock = vi.hoisted(() => vi.fn(() => false));
 
 function resolveEnglishMessage(key: string, params?: Record<string, unknown>): string {
     const value = key.split('.').reduce<unknown>((node, segment) => {
@@ -53,6 +54,7 @@ vi.mock('@vueuse/core', async (importOriginal) => ({
 }));
 const platformApi = createElectronPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({
+    isInstalledAndroidApp: isAndroidAppMock,
     getPlatformAPI: () => platformApi,
     requestBrowserToolPanelPrewarm: vi.fn(),
 }));
@@ -258,6 +260,7 @@ afterEach(() => {
         cleanup();
     }
     vi.clearAllMocks();
+    isAndroidAppMock.mockReturnValue(false);
 });
 
 describe('OcrPopup language picker keyboard focus and accessible controls', () => {
@@ -332,6 +335,22 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
 });
 
 describe('OcrPopup layout', () => {
+    it.each([true, false])('shows the foreground hint during a run only in the installed Android app (%s)', async (installed) => {
+        isAndroidAppMock.mockReturnValue(installed);
+        const { host, progress } = mountPopup();
+        const hint = LOCALE_MESSAGES.en.androidShell.foregroundJobHint;
+        expect(host.textContent).not.toContain(hint);
+
+        progress.value.isRunning = true;
+        await nextTick();
+        expect(host.textContent?.includes(hint)).toBe(installed);
+        expect(host.querySelector('.ocr-progress-panel[role="status"]')?.textContent).not.toContain(hint);
+
+        progress.value.isRunning = false;
+        await nextTick();
+        expect(host.textContent).not.toContain(hint);
+    });
+
     it('anchors only Configure and reserves a button row from Running through Applying to Results', async () => {
         const { host, progress, results, applyResult } = mountPopup();
         const dialog = host.querySelector('[role="dialog"]')!;
