@@ -49,6 +49,7 @@ describe('Start tab Settings presentation', () => {
         for (const name of [
             'AppTooltip',
             'NuxtLink',
+            'UBadge',
             'UCheckbox',
             'UFormField',
             'UIcon',
@@ -188,6 +189,7 @@ describe('Start tab Settings presentation', () => {
         for (const name of [
             'AppTooltip',
             'NuxtLink',
+            'UBadge',
             'UCheckbox',
             'UFormField',
             'UIcon',
@@ -274,6 +276,7 @@ describe('Start tab Settings presentation', () => {
         for (const name of [
             'AppTooltip',
             'NuxtLink',
+            'UBadge',
             'UCheckbox',
             'UFormField',
             'UIcon',
