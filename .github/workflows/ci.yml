@@ -136,7 +136,6 @@ jobs:
             !/docs/
             !/electron/
             !/landing/public/films/
-            !/public/
             !/resources/
             !/tests/fixtures/
             !/vendor/
