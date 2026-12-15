@@ -15,6 +15,13 @@ function findProbe(adb) {
     let expanded = false;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
+        // PDF preparation is asynchronous and a translucent chooser can leave
+        // document.hasFocus() true. Probing the changing WebView before Android
+        // focuses its chooser can crash UIAutomator during Binder teardown.
+        const windows = adb(['shell', 'dumpsys', 'window', 'displays']).toString();
+        if (!/mCurrentFocus=Window\{[^}\n]*ChooserActivity/u.test(windows)) {
+            continue;
+        }
         const xml = adb(['shell', '-tt', 'uiautomator dump /dev/tty']).toString();
         const target = xml.match(/<node [^>]*(?:text|content-desc)="EVB Probe"[^>]*>/u)?.[0];
         if (target) {
@@ -38,9 +45,6 @@ export async function runShareSmoke(page, adb, name) {
     const share = async () => {
         await more.click();
         await menu('Share PDF').click();
-        // Preparing an edited PDF is asynchronous. Probing the changing WebView
-        // before the chooser takes focus can crash Android's UIAutomator on exit.
-        await page.waitForFunction(() => !document.hasFocus(), undefined, { polling: 100, timeout: 30_000 });
         return findProbe(adb);
     };
     const receipt = 'files/' + name;
