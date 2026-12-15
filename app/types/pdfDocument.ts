@@ -85,6 +85,7 @@ export interface IPdfPage {
     readonly pageNumber: number;
     /** A large indexed Contents span is a paint-cost hint, never a byte limit. */
     readonly largeContentSpan?: boolean | undefined;
+    readonly hasAnnotations?: boolean | undefined;
     readonly rotate: number;
     readonly userUnit?: number;
     readonly view: readonly number[];

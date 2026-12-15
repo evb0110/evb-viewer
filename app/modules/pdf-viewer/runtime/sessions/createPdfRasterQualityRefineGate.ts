@@ -10,6 +10,7 @@ export interface ICreatePdfRasterQualityRefineGateOptions {
     getClampedVisibleRefineMode: () => TPdfClampedVisibleRefineMode | undefined;
     /** The view write port's physical-interaction epoch. */
     getInteractionEpoch: () => number;
+    isZoomGestureActive?: () => boolean;
     /** Whether a viewport transaction is live; its end republishes the demand. */
     hasActiveTransaction: () => boolean;
     /** Whether active scroll motion is currently suppressing quality refines. */
@@ -47,7 +48,9 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
 
     function synchronizeViewportInteractionEpoch() {
         const epoch = options.getInteractionEpoch();
-        if (epoch !== observedInteractionEpoch) {
+        // A pinch keeps the same epoch to preserve its anchor. Its later
+        // frames still move the view and must postpone expensive detail.
+        if (epoch !== observedInteractionEpoch || options.isZoomGestureActive?.()) {
             observedInteractionEpoch = epoch;
             lastInteractionAtMs = Date.now();
             clearIdleTimer();

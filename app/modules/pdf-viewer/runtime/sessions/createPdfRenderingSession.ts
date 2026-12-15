@@ -554,6 +554,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             (isRasterTargetCurrent(shown, pageNumber) || isCommittedRasterSupersampledForTarget(shown, pageNumber))
         );
     }
+    function getCommittedRender(pageNumber: TPageNumber) {
+        return isCommittedVisual(pageNumber) ? (pageResources.get(pageNumber).shown?.render ?? null) : null;
+    }
     // A committed raster that a raster of the same page at another zoom may
     // reuse unpainted, when its content is unchanged.
     function resolveReusableCommittedRender(pageNumber: TPageNumber, renderOptions: IRenderVisiblePagesOptions, outputScale: number) {
@@ -1300,7 +1303,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             queueFrame();
         },
         pageResources,
-        getCommittedRender: (pageNumber) => (isCommittedVisual(pageNumber) ? (pageResources.get(pageNumber).shown?.render ?? null) : null),
+        getCommittedRender,
         requestSearchPageRaster: async (pageNumber, replace) => {
             if (replace) {
                 await cancelInFlightRenders();
@@ -1739,6 +1742,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const qualityRefineGate = createPdfRasterQualityRefineGate({
         getClampedVisibleRefineMode: () => options.performancePolicy.clampedVisibleRefineMode,
         getInteractionEpoch: () => viewport.viewportWritePort.getInteractionEpoch(),
+        isZoomGestureActive: () => viewport.isZoomGestureActive?.value === true,
         hasActiveTransaction: () => viewport.viewportWork.activeWorkKind.value !== null,
         isScrollMotionActive: () => pdfViewportScrollActivity.isMotionActive(options.viewerContainer.value),
         requestReconcileFrame: () => queueFrame(),
@@ -2353,6 +2357,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     }
                     return renderPdfDocumentThumbnail({
                         paintPage,
+                        getCommittedRender,
                         surfaceBudget: authority.surfaceBudget,
                         scheduler,
                         sourceId: thumbnailRasterSourceId,

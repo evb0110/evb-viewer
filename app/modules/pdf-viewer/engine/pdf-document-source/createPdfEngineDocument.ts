@@ -50,6 +50,7 @@ export function createPdfEngineDocument({ info, controller, read, readTile, onPa
         const page: IPdfPage = {
             pageNumber,
             largeContentSpan: data.largeContentSpan,
+            hasAnnotations: data.hasAnnotations,
             view,
             rotate: rotation,
             userUnit,

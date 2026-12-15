@@ -104,6 +104,7 @@ describe('createPdfDocumentSourceLoader', () => {
         await expect(document.getPage(3)).rejects.toThrow(RangeError);
         const [page, linked] = await Promise.all([document.getPage(1), document.getPage(1)]);
         expect(page).toBe(linked);
+        expect(page.hasAnnotations).toBe(true);
         expect(queries.filter(({ kind }) => kind === 'page')).toHaveLength(1);
         const viewport = page.getViewport({ scale: 1.5 });
         expect([viewport.width, viewport.height]).toEqual([300, 600]);
@@ -358,7 +359,15 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
         expect(pages.get(25)?.cleanup).toHaveBeenCalledOnce();
     });
 
-    it('renders PDF thumbnails with transient-render retention and preserves AnnotationMode.ENABLE_STORAGE', async () => {
+    it.each([
+        { name: 'a current unannotated drawing', reuse: true },
+        { name: 'an ordinary page', largeContentSpan: false },
+        { name: 'a page with annotations', hasAnnotations: true },
+        { name: 'a different rotation', rotation: 180 },
+        { name: 'a smaller canvas', width: 80 },
+        { name: 'a stale page', stale: true },
+        { name: 'a native appearance', appearance: true },
+    ])('renders a transient thumbnail for $name with matching page content', async (scenario) => {
         const renderSpy = vi.fn(() => ({
             cancel: vi.fn(),
             promise: Promise.resolve(),
@@ -366,6 +375,8 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
         const pageCleanup = vi.fn();
         const mockPage = cast<IPdfPage>({
             pageNumber: 7,
+            largeContentSpan: scenario.largeContentSpan ?? true,
+            hasAnnotations: scenario.hasAnnotations ?? false,
             cleanup: pageCleanup,
             getViewport: vi.fn(() => ({ width: 200, height: 300, rotation: 0, userUnit: 1 })),
             render: renderSpy,
@@ -379,10 +390,12 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
             leasePage,
             maxConcurrency: 1,
         });
+        const drawImage = vi.fn();
+        const sourceCanvas = { width: scenario.width ?? 1024, height: 1536 };
         const fakeCanvas = {
             width: 0,
             height: 0,
-            getContext: () => ({}),
+            getContext: () => ({ drawImage }),
             addEventListener: vi.fn(),
             removeEventListener: vi.fn(),
         } as unknown as HTMLCanvasElement;
@@ -401,6 +414,15 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
         try {
             const lease = await renderPdfDocumentThumbnail({
                 scheduler,
+                getCommittedRender: () =>
+                    scenario.stale
+                        ? null
+                        : cast({
+                              canvas: sourceCanvas,
+                              viewport: { rotation: scenario.rotation ?? 0 },
+                              annotationInput: { nativeAnnotationAppearance: scenario.appearance ? {} : undefined },
+                              annotationOutput: { ownCanvases: [] },
+                          }),
                 sourceId: 'thumb-rail',
                 request: {
                     pageNumber: 7,
@@ -414,7 +436,13 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
             });
 
             expect(leasePage).toHaveBeenCalledWith(7, 'transient-render', expect.any(AbortSignal));
-            expect(renderSpy).toHaveBeenCalledWith(expect.objectContaining({ annotationMode: 3 }));
+            if (scenario.reuse) {
+                expect(drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 0, 160, 240);
+                expect(renderSpy).not.toHaveBeenCalled();
+            } else {
+                expect(drawImage).not.toHaveBeenCalled();
+                expect(renderSpy).toHaveBeenCalledWith(expect.objectContaining({ annotationMode: 3 }));
+            }
             expect(pageCleanup).toHaveBeenCalledOnce();
             lease.release();
         } finally {

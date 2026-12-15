@@ -73,6 +73,34 @@ describe('resolvePdfDetailArea', () => {
         }
     });
 
+    it('waits for the last zoom packet even when all packets share one anchor epoch', () => {
+        vi.useFakeTimers();
+        let zooming = true;
+        const reconcile = vi.fn();
+        const gate = createPdfRasterQualityRefineGate({
+            getInteractionEpoch: () => 1,
+            getClampedVisibleRefineMode: () => 'immediate',
+            hasActiveTransaction: () => false,
+            isZoomGestureActive: () => zooming,
+            requestReconcileFrame: reconcile,
+        });
+        try {
+            for (let i = 0; i < 12; i++) {
+                vi.advanceTimersByTime(25);
+                gate.synchronizeViewportInteractionEpoch();
+            }
+            zooming = false;
+            vi.advanceTimersByTime(215);
+            expect(gate.canRefineVisibleRaster(true)).toBe(false);
+            vi.advanceTimersByTime(140);
+            expect(reconcile).toHaveBeenCalledOnce();
+            expect(gate.canRefineVisibleRaster(true)).toBe(true);
+        } finally {
+            gate.clearIdleTimer();
+            vi.useRealTimers();
+        }
+    });
+
     it('adds a margin of half the visible size around a small visible part', () => {
         const area = resolvePdfDetailArea({
             ...page,

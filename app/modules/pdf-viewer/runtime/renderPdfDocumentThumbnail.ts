@@ -1,4 +1,5 @@
 import type { TPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import type { IUsePdfPageRendererOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import type { IPdfPage } from '@app/types/pdfDocument';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { AnnotationMode } from '@app/types/pdfDocument';
@@ -35,6 +36,7 @@ interface IPreparedPdfThumbnail {
 export async function renderPdfDocumentThumbnail(options: {
     scheduler: IPdfPageRasterScheduler;
     paintPage?: TPdfPagePainter;
+    getCommittedRender?: IUsePdfPageRendererOptions['getCommittedRender'];
     /** The view's own thumbnail source on the scheduler its linked views share. */
     sourceId: string;
     request: IDocumentPageRenderRequest;
@@ -151,6 +153,25 @@ export async function renderPdfDocumentThumbnail(options: {
                 },
                 start(prepared, page) {
                     if (prepared.isInitiallyLost || isCanvasContextLost(prepared.canvas)) {
+                        return {
+                            cancel() {},
+                            promise: Promise.resolve(),
+                        };
+                    }
+                    // Replaying an entire drawing for a small thumbnail can
+                    // take seconds. Only copy a current, annotation-free base
+                    // raster, and keep the thumbnail's own lease and budget.
+                    const source = page.largeContentSpan && page.hasAnnotations === false ? options.getCommittedRender?.(pageNumber) : null;
+                    if (
+                        source &&
+                        source.viewport.rotation === prepared.viewport.rotation &&
+                        !source.annotationInput?.nativeAnnotationAppearance &&
+                        source.annotationOutput?.ownCanvases.length === 0 &&
+                        source.canvas.width >= prepared.canvas.width &&
+                        source.canvas.height >= prepared.canvas.height
+                    ) {
+                        prepared.context.imageSmoothingQuality = 'high';
+                        prepared.context.drawImage(source.canvas, 0, 0, prepared.canvas.width, prepared.canvas.height);
                         return {
                             cancel() {},
                             promise: Promise.resolve(),
