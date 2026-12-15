@@ -1383,10 +1383,21 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 viewportAuthority.suspend();
                 return;
             }
-            singlePageScroll.relayout(
-                fitToViewport,
-                wasActive && resizing ? singlePageScroll.captureRelayoutAnchor() : toRaw(viewportAuthority.committedAnchor.value),
-            );
+            const container = options.viewerContainer.value;
+            const alreadySettledAfterResize =
+                wasActive &&
+                !resizing &&
+                container !== null &&
+                observedViewportSize !== null &&
+                observedViewportSize.width === container.clientWidth &&
+                observedViewportSize.height === container.clientHeight &&
+                (options.zoomMode.value === 'custom' || scale.isFitWidthScaleCurrent(container, { page: currentPage.value }));
+            if (!alreadySettledAfterResize) {
+                singlePageScroll.relayout(
+                    fitToViewport,
+                    wasActive && resizing ? singlePageScroll.captureRelayoutAnchor() : toRaw(viewportAuthority.committedAnchor.value),
+                );
+            }
             // A navigation the inactive view suspended runs again now.
             singlePageScroll.resumeNavigation();
         },

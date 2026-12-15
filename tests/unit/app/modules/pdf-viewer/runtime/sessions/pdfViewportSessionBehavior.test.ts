@@ -3209,12 +3209,17 @@ describe('PdfViewportSession layout placement receipt', () => {
                 pageNumber,
                 rotate: 0,
                 getAnnotations: async () => [],
-                getViewport: ({ scale }: { scale: number }) => ({
-                    width: 400 * scale,
-                    height: 600 * scale,
-                    userUnit: 1,
-                    rawDims: { pageWidth: 400, pageHeight: 600 },
-                }),
+                getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => {
+                    const quarterTurn = ((rotation % 360) + 360) % 360;
+                    const swapped = quarterTurn === 90 || quarterTurn === 270;
+                    return {
+                        width: (swapped ? 600 : 400) * scale,
+                        height: (swapped ? 400 : 600) * scale,
+                        rotation: quarterTurn,
+                        userUnit: 1,
+                        rawDims: { pageWidth: 400, pageHeight: 600 },
+                    };
+                },
                 render: () => {
                     renderedByDoc.push({ doc: docTag, page: pageNumber });
                     if (docTag === 'doc-2') {
@@ -3399,6 +3404,157 @@ describe('PdfViewportSession layout placement receipt', () => {
             await fixture.dispose();
             await scheduler1.dispose();
             await scheduler2.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
+
+    it('reuses a supersampled committed canvas on moderate sidebar-like shrink and bounce-back, while rerendering on zoom-in, large zoom-out, or NoZoom annotations', async () => {
+        const geometry = installGeometryObservers();
+        const rev1 = requireDocumentRevisionToken('rev-supersample-1');
+        const documentRevisionToken = ref<TDocumentRevisionToken | null>(rev1);
+        const renderScalesByPage = new Map<number, number[]>();
+        const pageAnnotations = new Map<number, Array<{ id: string; annotationFlags?: number }>>([
+            [1, []],
+            [2, [{ id: 'nozoom-note', annotationFlags: 1 << 3 }]],
+        ]);
+        const makePage = (pageNumber: number) =>
+            cast<IPdfPage>({
+                pageNumber,
+                rotate: 0,
+                getAnnotations: async () => pageAnnotations.get(pageNumber) ?? [],
+                getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => {
+                    const quarterTurn = ((rotation % 360) + 360) % 360;
+                    const swapped = quarterTurn === 90 || quarterTurn === 270;
+                    return {
+                        width: (swapped ? 600 : 400) * scale,
+                        height: (swapped ? 400 : 600) * scale,
+                        rotation: quarterTurn,
+                        userUnit: 1,
+                        rawDims: { pageWidth: 400, pageHeight: 600 },
+                    };
+                },
+                render: ({ viewport }: { viewport: { width: number } }) => {
+                    const list = renderScalesByPage.get(pageNumber) ?? [];
+                    list.push(Number((viewport.width / 400).toFixed(3)));
+                    renderScalesByPage.set(pageNumber, list);
+                    return { promise: Promise.resolve(), cancel() {} };
+                },
+            });
+        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: rev1 },
+            leasePage: async (pageNumber) => ({ page: makePage(pageNumber), release() {} }),
+            surfaceBudget: budget,
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+            () =>
+                ({
+                    isContextLost: () => false,
+                    save: () => {},
+                    restore: () => {},
+                    scale: () => {},
+                    setTransform: () => {},
+                    clearRect: () => {},
+                }) as unknown as CanvasRenderingContext2D,
+        );
+        const zoom = ref(1.2);
+        const viewRotation = ref<0 | 90 | 180 | 270>(0);
+        const fixture = createViewportFixture({
+            pageCount: 2,
+            pageMetrics: [
+                { width: 400, height: 600 },
+                { width: 400, height: 600 },
+            ],
+            bufferPages: 1,
+            documentRevisionToken,
+            rasterScheduler: scheduler,
+            zoomMode: 'custom',
+            zoom,
+            viewRotation,
+        });
+        document.body.append(fixture.container);
+        try {
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 1400);
+            const mountPage = (pageNumber: number, top: number) => {
+                const pageBox = appendPageBox(fixture.container, pageNumber, { height: 720, top, width: 480 });
+                const pageCanvas = document.createElement('div');
+                pageCanvas.className = 'page_canvas';
+                const canvasHost = document.createElement('div');
+                canvasHost.className = 'page_canvas__render-layer';
+                pageCanvas.append(canvasHost);
+                pageBox.append(pageCanvas);
+                fixture.viewport.markPageMounted(requirePageNumber(pageNumber));
+                return canvasHost;
+            };
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            const canvasHost1 = mountPage(1, 0);
+            const canvasHost2 = mountPage(2, 740);
+
+            await expect.poll(() => fixture.rendering!.isPageVisualReady(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
+            await expect.poll(() => fixture.rendering!.isPageVisualReady(requirePageNumber(2)), { timeout: 2_000 }).toBe(true);
+            const initialCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
+            const initialCanvas2 = canvasHost2.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(initialCanvas1).toBeTruthy();
+            expect(initialCanvas2).toBeTruthy();
+            expect(renderScalesByPage.get(1)).toHaveLength(1);
+            expect(renderScalesByPage.get(2)).toHaveLength(1);
+
+            // 1) Moderate shrink (1.2 -> 1.0, ratio 1.2 <= 1.35, similar to Fit Width sidebar open):
+            //    Page 1 has no NoZoom annotations and reuses its supersampled canvas without re-rendering.
+            //    Page 2 has a NoZoom annotation and MUST re-render at the new scale.
+            zoom.value = 1.0;
+            await nextTick();
+            await expect.poll(() => renderScalesByPage.get(2)?.length ?? 0, { timeout: 2_000 }).toBe(2);
+            await yieldToBrowser();
+            expect(fixture.rendering!.isPageVisualReady(requirePageNumber(1))).toBe(true);
+            expect(renderScalesByPage.get(1)).toHaveLength(1);
+            expect(canvasHost1.querySelector('canvas')).toBe(initialCanvas1);
+            expect(canvasHost2.querySelector('canvas')).not.toBe(initialCanvas2);
+
+            // 2) Bounce back to original scale (1.0 -> 1.2, sidebar close):
+            //    Page 1 already holds the exact 1.2x canvas and does zero re-rendering.
+            zoom.value = 1.2;
+            await nextTick();
+            await expect.poll(() => renderScalesByPage.get(2)?.length ?? 0, { timeout: 2_000 }).toBe(3);
+            await yieldToBrowser();
+            expect(fixture.rendering!.isPageVisualReady(requirePageNumber(1))).toBe(true);
+            expect(renderScalesByPage.get(1)).toHaveLength(1);
+            expect(canvasHost1.querySelector('canvas')).toBe(initialCanvas1);
+
+            // 3) Zoom in above committed scale (1.2 -> 1.4): MUST re-render so DPI never drops below 100%.
+            zoom.value = 1.4;
+            await nextTick();
+            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(2);
+            const upscaledCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(upscaledCanvas1).not.toBe(initialCanvas1);
+
+            // 4) Large zoom out beyond 1.35x supersample ceiling (1.4 -> 0.6, ratio 2.33 > 1.35):
+            //    MUST re-render to release excess VRAM and preserve crisp downsampling.
+            zoom.value = 0.6;
+            await nextTick();
+            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(3);
+            expect(canvasHost1.querySelector('canvas')).not.toBe(upscaledCanvas1);
+
+            // 5) 90-degree rotated portrait page: supersampled reuse must project page metrics
+            //    for viewRotation instead of comparing rotated canvas dims against unrotated dims.
+            viewRotation.value = 90;
+            zoom.value = 1.2;
+            await nextTick();
+            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(4);
+            const rotatedCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(rotatedCanvas1).toBeTruthy();
+            zoom.value = 1.0;
+            await nextTick();
+            await expect.poll(() => renderScalesByPage.get(2)?.length ?? 0, { timeout: 2_000 }).toBeGreaterThanOrEqual(5);
+            await yieldToBrowser();
+            expect(renderScalesByPage.get(1)).toHaveLength(4);
+            expect(canvasHost1.querySelector('canvas')).toBe(rotatedCanvas1);
+        } finally {
+            await fixture.dispose();
+            await scheduler.dispose();
             fixture.container.remove();
             context.mockRestore();
             geometry.restore();

@@ -39,7 +39,11 @@ import { measureDevPerf } from '@app/modules/pdf-viewer/engine/devPerf';
 import { logPdfNav } from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import { guardAsync } from '@app/utils/asyncGuard';
 import { createPdfStructTreeLayer, type IPdfStructTreeLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer';
-import { createPdfTextLayer, type IPdfTextLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
+import {
+    clearPdfTextLayerTransformScale,
+    createPdfTextLayer,
+    type IPdfTextLayer,
+} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { isEligibleForStructTreeLinkOwnership } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import { PDF_PAGE_SCALE_CSS_VARS } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import { coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream } from '@pdf-core/pdfTextItems';
@@ -1265,6 +1269,7 @@ export const usePdfTextLayerRenderer = (deps: {
         }
         renderedTextLayers.delete(textLayerDiv);
         clearHighlights(textLayerDiv);
+        clearPdfTextLayerTransformScale(textLayerDiv);
         textLayerDiv.innerHTML = '';
         clearTextLayerTextMapping(textLayerDiv);
 
