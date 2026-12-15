@@ -31,12 +31,17 @@ interface ITesseractModule {
     };
     wasmMemory?: WebAssembly.Memory;
     HEAPU8?: Uint8Array;
+    PThread?: {
+        terminateAllThreads?: () => void;
+    };
 }
 
 export interface ITesseractEngine {
     (request: IOcrEngineRequest): Promise<IOcrEngineResult>;
     /** Retained WebAssembly linear-memory size in bytes for the warm instance, or 0 when none is live. */
     getWasmMemoryBytes: () => number;
+    /** Drops any warm instance and terminates its Emscripten pthread workers if present. */
+    dispose: () => void;
 }
 
 function findWasmMemory(instance: WebAssembly.Instance | null, imports?: WebAssembly.Imports): WebAssembly.Memory | null {
@@ -75,6 +80,7 @@ function readWasmMemoryBytes(memory: WebAssembly.Memory | null, module: ITessera
 }
 
 export type TTesseractModuleFactory = (options: {
+    evbPthreadPoolSize?: number | undefined;
     instantiateWasm: (
         imports: WebAssembly.Imports,
         receive: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void,
@@ -87,6 +93,8 @@ export type TTesseractModuleFactory = (options: {
 export interface IOcrEngineRequest<TImage = Uint8Array> {
     image: TImage;
     passes: IOcrPassPlan[];
+    /** Requested intra-page LSTM worker threads (clamped to the engine instance's pool size). */
+    threads?: number | undefined;
 }
 
 export type IOcrEngineResult = IBrowserOcrEngineResult;
@@ -98,6 +106,8 @@ export interface ITesseractEngineSource {
         module: WebAssembly.Module;
     }>;
     loadModel: (code: TOcrModelCode) => Promise<Uint8Array>;
+    /** Maximum intra-page threads this engine instance pre-spawns in its pthread pool (default 1). */
+    maxThreads?: number | undefined;
     /** Samples a pass before its instance can be replaced or dropped on error. */
     observeWasmMemoryBytes?: (bytes: number) => void;
 }
@@ -140,6 +150,22 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         return model;
     };
 
+    const maxThreads =
+        typeof source.maxThreads === 'number' && Number.isSafeInteger(source.maxThreads) && source.maxThreads > 1 ? source.maxThreads : 1;
+
+    const dropActiveInstance = () => {
+        if (!activeInstance) {
+            return;
+        }
+        const retiring = activeInstance;
+        activeInstance = null;
+        try {
+            retiring.module.PThread?.terminateAllThreads?.();
+        } catch {
+            // Best-effort cleanup of Emscripten pthread workers on instance replacement/drop.
+        }
+    };
+
     const readActiveMemoryBytes = () => (activeInstance ? readWasmMemoryBytes(activeInstance.memory, activeInstance.module) : 0);
 
     /**
@@ -153,11 +179,12 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         engine: Awaited<ReturnType<typeof loadEngine>>,
         image: Uint8Array,
         bilevel: boolean,
+        threads: number,
         modelBytes: ReadonlyMap<TOcrModelCode, Uint8Array>,
         pass: IOcrPassPlan,
     ) => {
         if (activeInstance?.key !== pass.initKey) {
-            activeInstance = null;
+            dropActiveInstance();
             const log = { stderr: '' };
             let memory: WebAssembly.Memory | null = null;
             // The factory waits for `receive` and never learns that instantiation
@@ -166,6 +193,7 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
             const module = await new Promise<ITesseractModule>((resolve, reject) => {
                 engine
                     .factory({
+                        ...(maxThreads > 1 ? { evbPthreadPoolSize: maxThreads - 1 } : {}),
                         instantiateWasm(imports, receive) {
                             WebAssembly.instantiate(engine.module, imports)
                                 .then((created) => {
@@ -203,7 +231,8 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         const outputPath = tesseractPassOutputPath(pass);
         // This input can serve several early-print passes, so MEMFS borrows it.
         instance.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image, { canOwn: true });
-        const exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, { bilevel }));
+        const effectiveThreads = Math.min(Math.max(1, threads), maxThreads);
+        const exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, { bilevel, threads: effectiveThreads }));
         if (exitCode !== 0) {
             throw new Error(`Tesseract exited with code ${exitCode}: ${log.stderr.trim()}`);
         }
@@ -233,24 +262,28 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                 const modelBytes = new Map(codes.map((code, index) => [code, loaded[index]!]));
                 // Sauvola thresholding is for gray and color pages; the raster's own samples decide.
                 const bilevel = request.passes.some((pass) => pass.runtime.thresholdingMethod === 'sauvola') && isBilevelPnm(request.image);
+                const requestedThreads =
+                    typeof request.threads === 'number' && Number.isSafeInteger(request.threads) && request.threads > 1
+                        ? request.threads
+                        : 1;
                 const passes: IOcrEngineResult['passes'] = [];
                 for (const pass of request.passes) {
                     try {
                         const image = pass.runtime.reducedRaster ? reducePnmForReread(request.image) : request.image;
                         const useBilevel =
                             image === request.image ? bilevel : pass.runtime.thresholdingMethod === 'sauvola' && isBilevelPnm(image);
-                        passes.push(await runPass(engine, image, useBilevel, modelBytes, pass));
+                        passes.push(await runPass(engine, image, useBilevel, requestedThreads, modelBytes, pass));
                     } finally {
                         source.observeWasmMemoryBytes?.(readActiveMemoryBytes());
                     }
                 }
                 return { passes };
             } catch (error) {
-                activeInstance = null;
+                dropActiveInstance();
                 throw error;
             }
         },
-        { getWasmMemoryBytes: readActiveMemoryBytes },
+        { getWasmMemoryBytes: readActiveMemoryBytes, dispose: dropActiveInstance },
     );
     return recognize;
 }

@@ -184,24 +184,78 @@ impl GrayImage {
         if self.width == out_width && self.height == out_height {
             return self.clone();
         }
+        // Exact 2x2 area average: every tap has equal weight (out_w * out_h) and
+        // `area = 4 * out_w * out_h`, so `(p00 + p01 + p10 + p11) >> 2` is
+        // bit-identical to the general exact area integral.
+        if self.width == out_width.saturating_mul(2) && self.height == out_height.saturating_mul(2)
+        {
+            return self.downscale_exact_2x2(out_width, out_height);
+        }
         let x_taps = AreaTaps::new(self.width, out_width);
         let y_taps = AreaTaps::new(self.height, out_height);
         let area = self.width as u64 * self.height as u64;
+        // Vertical weights sum to `self.height`, so each column accumulator is at
+        // most `255 * self.height`, which fits in `u32` whenever `self.height <= 16_000_000`.
+        // Horizontal sums are at most `255 * area`; for `area <= 11_000_000`
+        // (`256 * area^2 < 2^55` and `sum < 2^32`), a single `u64` reciprocal
+        // multiply-shift `((sum as u64) * recip) >> 55` is exact with zero divisions.
+        const RECIP_SHIFT: u32 = 55;
+        const MAX_U32_AREA: u64 = 11_000_000;
+        const MAX_U32_HEIGHT: usize = 16_000_000;
+        let mut output = Self::new(out_width, out_height, 255);
+        if self.height <= MAX_U32_HEIGHT && area <= MAX_U32_AREA {
+            let recip = (1u64 << RECIP_SHIFT).div_ceil(area);
+            output
+                .data_mut()
+                .par_chunks_mut(out_width)
+                .enumerate()
+                .for_each_init(
+                    || vec![0u32; self.width],
+                    |columns, (oy, output_row)| {
+                        columns.fill(0);
+                        accumulate_rows_u32(columns, y_taps.get(oy), |y| self.row(y));
+                        for (ox, target) in output_row.iter_mut().enumerate() {
+                            let (first, weights) = x_taps.get(ox);
+                            let mut sum = 0u32;
+                            for (offset, &weight) in weights.iter().enumerate() {
+                                sum = sum.wrapping_add(
+                                    (weight as u32).wrapping_mul(columns[first + offset]),
+                                );
+                            }
+                            *target = ((u64::from(sum).wrapping_mul(recip)) >> RECIP_SHIFT) as u8;
+                        }
+                    },
+                );
+        } else {
+            output
+                .data_mut()
+                .par_chunks_mut(out_width)
+                .enumerate()
+                .for_each_init(
+                    || vec![0u64; self.width],
+                    |columns, (oy, output_row)| {
+                        columns.fill(0);
+                        accumulate_rows(columns, y_taps.get(oy), |y| self.row(y));
+                        for (ox, target) in output_row.iter_mut().enumerate() {
+                            *target = (weighted_sum(columns, x_taps.get(ox), 1, 0) / area) as u8;
+                        }
+                    },
+                );
+        }
+        output
+    }
+
+    fn downscale_exact_2x2(&self, out_width: usize, out_height: usize) -> Self {
         let mut output = Self::new(out_width, out_height, 255);
         output
             .data_mut()
             .par_chunks_mut(out_width)
             .enumerate()
-            .for_each_init(
-                || vec![0u64; self.width],
-                |columns, (oy, output_row)| {
-                    columns.fill(0);
-                    accumulate_rows(columns, y_taps.get(oy), |y| self.row(y));
-                    for (ox, target) in output_row.iter_mut().enumerate() {
-                        *target = (weighted_sum(columns, x_taps.get(ox), 1, 0) / area) as u8;
-                    }
-                },
-            );
+            .for_each(|(oy, out_row)| {
+                let r0 = self.row(oy * 2);
+                let r1 = self.row(oy * 2 + 1);
+                downscale_2x2_row(r0, r1, out_row);
+            });
         output
     }
 
@@ -296,6 +350,109 @@ pub(crate) fn accumulate_rows<'a>(
     for (offset, &weight) in weights.iter().enumerate() {
         for (sum, &value) in columns.iter_mut().zip(row(first + offset)) {
             *sum += weight * u64::from(value);
+        }
+    }
+}
+
+/// Exact 2x2 row box average: `out[ox] = ((r0[2*ox] + r0[2*ox+1] + r1[2*ox] + r1[2*ox+1]) >> 2) as u8`.
+#[inline]
+fn downscale_2x2_row(r0: &[u8], r1: &[u8], out: &mut [u8]) {
+    let out_w = out.len();
+    let mut ox = 0usize;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{
+            u16x8_add, u16x8_extadd_pairwise_u8x16, u16x8_shr, u8x16_narrow_i16x8, v128_load,
+            v128_store,
+        };
+        let p0 = r0.as_ptr();
+        let p1 = r1.as_ptr();
+        let op = out.as_mut_ptr();
+        while ox + 16 <= out_w {
+            let ix = ox * 2;
+            // SAFETY: `ix + 32 <= out_w * 2 <= r0.len(), r1.len()` and `ox + 16 <= out_w`.
+            unsafe {
+                let a0 = v128_load(p0.add(ix).cast());
+                let b0 = v128_load(p0.add(ix + 16).cast());
+                let a1 = v128_load(p1.add(ix).cast());
+                let b1 = v128_load(p1.add(ix + 16).cast());
+                let lo = u16x8_shr(
+                    u16x8_add(
+                        u16x8_extadd_pairwise_u8x16(a0),
+                        u16x8_extadd_pairwise_u8x16(a1),
+                    ),
+                    2,
+                );
+                let hi = u16x8_shr(
+                    u16x8_add(
+                        u16x8_extadd_pairwise_u8x16(b0),
+                        u16x8_extadd_pairwise_u8x16(b1),
+                    ),
+                    2,
+                );
+                v128_store(op.add(ox).cast(), u8x16_narrow_i16x8(lo, hi));
+            }
+            ox = ox.wrapping_add(16);
+        }
+    }
+    while ox < out_w {
+        let ix = ox * 2;
+        let sum = u16::from(r0[ix])
+            .wrapping_add(u16::from(r0[ix + 1]))
+            .wrapping_add(u16::from(r1[ix]))
+            .wrapping_add(u16::from(r1[ix + 1]));
+        out[ox] = (sum >> 2) as u8;
+        ox = ox.wrapping_add(1);
+    }
+}
+
+/// Adds each covered row, scaled by its vertical weight, into `u32` `columns`.
+#[inline]
+fn accumulate_rows_u32<'a>(
+    columns: &mut [u32],
+    (first, weights): (usize, &[u64]),
+    row: impl Fn(usize) -> &'a [u8],
+) {
+    for (offset, &weight_u64) in weights.iter().enumerate() {
+        let weight = weight_u64 as u32;
+        let src = row(first + offset);
+        let len = columns.len().min(src.len());
+        let mut x = 0usize;
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use core::arch::wasm32::{
+                i32x4_add, i32x4_mul, u16x8_extend_high_u8x16, u16x8_extend_low_u8x16,
+                u32x4_extend_high_u16x8, u32x4_extend_low_u16x8, u32x4_splat, v128_load,
+                v128_store,
+            };
+            let vw = u32x4_splat(weight);
+            let sp = src.as_ptr();
+            let cp = columns.as_mut_ptr();
+            while x + 16 <= len {
+                // SAFETY: `x + 16 <= len <= src.len(), columns.len()`.
+                unsafe {
+                    let bytes = v128_load(sp.add(x).cast());
+                    let lo16 = u16x8_extend_low_u8x16(bytes);
+                    let hi16 = u16x8_extend_high_u8x16(bytes);
+                    let v0 = i32x4_mul(u32x4_extend_low_u16x8(lo16), vw);
+                    let v1 = i32x4_mul(u32x4_extend_high_u16x8(lo16), vw);
+                    let v2 = i32x4_mul(u32x4_extend_low_u16x8(hi16), vw);
+                    let v3 = i32x4_mul(u32x4_extend_high_u16x8(hi16), vw);
+                    let c0 = v128_load(cp.add(x).cast());
+                    let c1 = v128_load(cp.add(x + 4).cast());
+                    let c2 = v128_load(cp.add(x + 8).cast());
+                    let c3 = v128_load(cp.add(x + 12).cast());
+                    v128_store(cp.add(x).cast(), i32x4_add(c0, v0));
+                    v128_store(cp.add(x + 4).cast(), i32x4_add(c1, v1));
+                    v128_store(cp.add(x + 8).cast(), i32x4_add(c2, v2));
+                    v128_store(cp.add(x + 12).cast(), i32x4_add(c3, v3));
+                }
+                x = x.wrapping_add(16);
+            }
+        }
+        while x < len {
+            columns[x] = columns[x].wrapping_add(weight.wrapping_mul(u32::from(src[x])));
+            x = x.wrapping_add(1);
         }
     }
 }

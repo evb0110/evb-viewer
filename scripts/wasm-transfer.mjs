@@ -92,7 +92,7 @@ function isReleaseOutput(relative) {
     if (rendererPath.startsWith('pdf/') || rendererPath.startsWith('pdfjs/')) {
         return false;
     }
-    if (/^wasm\/evb-(?:tesseract-.*\.(?:mjs|wasm)|pdf-image-combine-host\.wasm)$/u.test(rendererPath)) {
+    if (/^wasm\/evb-(?:tesseract-\d.*\.(?:mjs|wasm)|pdf-image-combine-host\.wasm)$/u.test(rendererPath)) {
         return false;
     }
     return (

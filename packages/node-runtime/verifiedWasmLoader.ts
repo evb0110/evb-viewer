@@ -5,7 +5,16 @@ import { join, resolve, sep } from 'node:path';
 import { readWasmStageRecords } from './wasmStageRecords.mjs';
 
 export type TDesktopWasmRole =
-    'page-ops' | 'pdf-tile' | 'qpdf' | 'search' | 'djvu' | 'ocr' | 'scan-cleanup' | 'scan-cleanup-threads' | 'pdf-image-combine-host';
+    | 'page-ops'
+    | 'pdf-tile'
+    | 'qpdf'
+    | 'search'
+    | 'djvu'
+    | 'ocr'
+    | 'ocr-threads'
+    | 'scan-cleanup'
+    | 'scan-cleanup-threads'
+    | 'pdf-image-combine-host';
 
 declare const __EVB_DESKTOP_WASM_SHA256__: Partial<Record<TDesktopWasmRole, string>> | undefined;
 

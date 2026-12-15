@@ -332,13 +332,25 @@ pub(crate) struct WasmRenderPageRequestV2 {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) detect_orientation: bool,
+    /// When true on a single-output render, runs `PageLayoutNet` on the
+    /// published composite plane in-memory (unless `detectOrientation` was also
+    /// requested and predicted a high-confidence non-zero rotation) and returns
+    /// `{"layoutAnalysis": ...}` in `detailsJson`. Layout errors are isolated
+    /// so preprocessing still succeeds with `layoutAnalysis: null`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) analyze_layout: bool,
 }
 
-/// Optional details returned by `OP_RENDER_PAGE` when `detectOrientation` is requested.
+/// Optional details returned by `OP_RENDER_PAGE` when `detectOrientation` or
+/// `analyzeLayout` is requested.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WasmRenderPageDetailsV3 {
-    orientation: Option<evb_ml::orientation::OrientationPrediction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orientation: Option<Option<evb_ml::orientation::OrientationPrediction>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout_analysis: Option<Option<evb_ml::page_layout::PageLayoutAnalysis>>,
 }
 
 /// Per-page document ink consistency evidence passed to a render request.
@@ -1065,6 +1077,8 @@ struct FramePlaneSink {
     planes: Vec<FramePlane>,
     detect_orientation: bool,
     orientation: Option<evb_ml::orientation::OrientationPrediction>,
+    analyze_layout: bool,
+    layout_analysis: Option<evb_ml::page_layout::PageLayoutAnalysis>,
 }
 
 struct FramePlane {
@@ -1145,18 +1159,18 @@ fn detect_orientation_from_plane(
     }
     let prediction = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match pixels {
         PlanePixels::Gray(image) => {
-            evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
-                let v = image.get(x, y);
-                [v, v, v]
-            })
+            evb_ml::orientation::detect_page_orientation_gray(width, height, |x, y| image.get(x, y))
         }
         PlanePixels::Rgb(image) => {
             evb_ml::orientation::detect_page_orientation(width, height, |x, y| image.get(x, y))
         }
         PlanePixels::Bilevel(image) => {
-            evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
-                let v = if image.get(x, y) { 0 } else { 255 };
-                [v, v, v]
+            evb_ml::orientation::detect_page_orientation_gray(width, height, |x, y| {
+                if image.get(x, y) {
+                    0
+                } else {
+                    255
+                }
             })
         }
     }))
@@ -1171,6 +1185,37 @@ fn detect_orientation_from_plane(
             .iter()
             .all(|prob| prob.is_finite() && (0.0..=1.0).contains(prob));
     valid.then_some(prediction)
+}
+
+fn analyze_layout_from_plane(
+    pixels: &PlanePixels<'_>,
+) -> Option<evb_ml::page_layout::PageLayoutAnalysis> {
+    let (width, height) = match pixels {
+        PlanePixels::Gray(image) => (image.width(), image.height()),
+        PlanePixels::Rgb(image) => (image.width(), image.height()),
+        PlanePixels::Bilevel(image) => (image.width(), image.height()),
+    };
+    if width == 0 || height == 0 {
+        return None;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match pixels {
+        PlanePixels::Gray(image) => {
+            evb_ml::page_layout::analyze_page_layout_gray(width, height, |x, y| image.get(x, y))
+        }
+        PlanePixels::Rgb(image) => {
+            evb_ml::page_layout::analyze_page_layout(width, height, |x, y| image.get(x, y))
+        }
+        PlanePixels::Bilevel(image) => {
+            evb_ml::page_layout::analyze_page_layout_gray(width, height, |x, y| {
+                if image.get(x, y) {
+                    0
+                } else {
+                    255
+                }
+            })
+        }
+    }))
+    .ok()
 }
 
 impl PlaneSink for FramePlaneSink {
@@ -1228,12 +1273,24 @@ impl PlaneSink for FramePlaneSink {
         if self.detect_orientation && plane.role == PlaneRole::Composite {
             self.orientation = detect_orientation_from_plane(&plane.pixels);
         }
+        if self.analyze_layout && plane.role == PlaneRole::Composite {
+            let will_rotate = self.orientation.is_some_and(|prediction| {
+                prediction.detected_degrees != 0
+                    && prediction.confidence
+                        >= evb_ml::orientation::ORIENTATION_CONFIDENCE_THRESHOLD
+                    && prediction.has_text >= evb_ml::orientation::ORIENTATION_HAS_TEXT_THRESHOLD
+            });
+            if !self.detect_orientation || (self.orientation.is_some() && !will_rotate) {
+                self.layout_analysis = analyze_layout_from_plane(&plane.pixels);
+            }
+        }
         Ok(())
     }
 
     fn discard(&mut self, role: PlaneRole) {
         if role == PlaneRole::Composite {
             self.orientation = None;
+            self.layout_analysis = None;
         }
         let role = plane_role_code(role);
         self.planes.retain(|plane| plane.role != role);
@@ -1391,7 +1448,9 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
     };
     let total_outputs = u32::try_from(outputs.len()).unwrap_or(u32::MAX);
     let detect_fused_orientation = request.detect_orientation && outputs.len() == 1;
+    let analyze_fused_layout = request.analyze_layout && outputs.len() == 1;
     let mut fused_orientation: Option<evb_ml::orientation::OrientationPrediction> = None;
+    let mut fused_layout_analysis: Option<evb_ml::page_layout::PageLayoutAnalysis> = None;
     for (output_index, mut output) in outputs.into_iter().enumerate() {
         crate::sub_page_progress::report_sub_page_progress(
             crate::sub_page_progress::SubPageStage::Encode,
@@ -1403,10 +1462,15 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
             planes: Vec::new(),
             detect_orientation: detect_fused_orientation,
             orientation: None,
+            analyze_layout: analyze_fused_layout,
+            layout_analysis: None,
         };
         output.publish(&mut sink)?;
         if detect_fused_orientation {
             fused_orientation = sink.orientation;
+        }
+        if analyze_fused_layout {
+            fused_layout_analysis = sink.layout_analysis;
         }
         frame_outputs.push(FrameOutput {
             // The same compact serialization the CLI writes to its files.
@@ -1471,9 +1535,10 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
     }
     let page_json = serde_json::to_vec(&metadata)?;
     drop(metadata);
-    let details_json = if request.detect_orientation {
+    let details_json = if request.detect_orientation || request.analyze_layout {
         serde_json::to_vec(&WasmRenderPageDetailsV3 {
-            orientation: fused_orientation,
+            orientation: request.detect_orientation.then_some(fused_orientation),
+            layout_analysis: request.analyze_layout.then_some(fused_layout_analysis),
         })
         .unwrap_or_default()
     } else {
@@ -1916,9 +1981,8 @@ fn run_detect_orientation(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn E
     )? {
         let pixels = &input_bytes[offset..];
         if channels == 1 {
-            evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
-                let v = pixels[y * width + x];
-                [v, v, v]
+            evb_ml::orientation::detect_page_orientation_gray(width, height, |x, y| {
+                pixels[y * width + x]
             })
         } else {
             evb_ml::orientation::detect_page_orientation(width, height, |x, y| {
@@ -2345,5 +2409,81 @@ mod preview_cache_tests {
         assert!(fp_after_ocr.is_none());
         assert_eq!(entries_after_ocr, 0);
         assert_eq!(bytes_after_ocr, 0);
+    }
+
+    #[test]
+    fn fused_render_page_layout_matches_standalone_analyze_ocr_layout() {
+        clear_preview_cache();
+        let input = synthetic_page_png(true);
+        let ocr_options = render_options(serde_json::json!({
+            "outputMode": "grayscale",
+            "layout": "force-single",
+            "matchPageSize": false,
+            "cropContent": false,
+            "normalizeIllumination": false,
+            "ocrMode": true,
+            "ocrPolarityOnly": true,
+        }));
+        let render_metadata = serde_json::to_vec(&serde_json::json!({
+            "options": ocr_options,
+            "sourcePageIndex": 0,
+            "canvasScope": "page",
+            "renderMode": "preview",
+            "detectOrientation": true,
+            "analyzeLayout": true,
+        }))
+        .unwrap();
+        let render_frame = execute_request(Request {
+            operation: RequestOperation::RenderPage,
+            plane_encoding: PlaneEncoding::Encoded,
+            metadata: &render_metadata,
+            attachments: &[(Attachment::Input, &input)],
+        })
+        .unwrap();
+
+        let page_len = u32::from_le_bytes(render_frame[0..4].try_into().unwrap()) as usize;
+        let details_len = u32::from_le_bytes(render_frame[4..8].try_into().unwrap()) as usize;
+        let details_start = RESULT_HEADER_BYTES + page_len;
+        let details: serde_json::Value =
+            serde_json::from_slice(&render_frame[details_start..details_start + details_len])
+                .unwrap();
+        assert!(details.get("orientation").is_some());
+        let fused_layout = details
+            .get("layoutAnalysis")
+            .expect("fused render-page must emit layoutAnalysis on upright page");
+        assert!(!fused_layout.is_null());
+
+        // Extract the encoded composite plane from the render result frame and
+        // run standalone OP_ANALYZE_OCR_LAYOUT on it; outputs must match identically.
+        let mut offset = details_start + details_len;
+        let out_meta_len =
+            u32::from_le_bytes(render_frame[offset..offset + 4].try_into().unwrap()) as usize;
+        offset += OUTPUT_HEADER_BYTES + out_meta_len;
+        let plane_data_len =
+            u32::from_le_bytes(render_frame[offset + 20..offset + 24].try_into().unwrap()) as usize;
+        offset += PLANE_HEADER_BYTES;
+        let encoded_plane = &render_frame[offset..offset + plane_data_len];
+
+        let layout_metadata = serde_json::to_vec(&serde_json::json!({
+            "sourcePageIndex": 0,
+        }))
+        .unwrap();
+        let standalone_frame = execute_request(Request {
+            operation: RequestOperation::AnalyzeOcrLayout,
+            plane_encoding: PlaneEncoding::Raw,
+            metadata: &layout_metadata,
+            attachments: &[(Attachment::Input, encoded_plane)],
+        })
+        .unwrap();
+        let s_page_len = u32::from_le_bytes(standalone_frame[0..4].try_into().unwrap()) as usize;
+        let s_details_len = u32::from_le_bytes(standalone_frame[4..8].try_into().unwrap()) as usize;
+        let s_start = RESULT_HEADER_BYTES + s_page_len;
+        let standalone_layout: serde_json::Value =
+            serde_json::from_slice(&standalone_frame[s_start..s_start + s_details_len]).unwrap();
+
+        assert_eq!(
+            fused_layout, &standalone_layout,
+            "fused render-page PageLayoutNet output must be identical to standalone op 6"
+        );
     }
 }

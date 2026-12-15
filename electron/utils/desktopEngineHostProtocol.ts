@@ -83,6 +83,7 @@ const DESKTOP_WASM_ROLES = [
     'search',
     'djvu',
     'ocr',
+    'ocr-threads',
     'scan-cleanup',
     'scan-cleanup-threads',
     'pdf-image-combine-host',

@@ -46,6 +46,8 @@ export const REQUIRED_ASAR_ENTRIES = [
     // Desktop OCR, DjVu, and qpdf run the same WASM engines as the browser, in worker threads.
     '/nuxt-output/public/wasm/evb-tesseract.mjs',
     '/nuxt-output/public/wasm/evb-tesseract.wasm',
+    '/nuxt-output/public/wasm/evb-tesseract-threads.mjs',
+    '/nuxt-output/public/wasm/evb-tesseract-threads.wasm',
     '/nuxt-output/public/wasm/evb-djvulibre.mjs',
     '/nuxt-output/public/wasm/evb-djvulibre.wasm',
     '/nuxt-output/public/wasm/evb-qpdf.mjs',
@@ -145,7 +147,7 @@ export function collectEntryViolations(entries) {
     }
 
     for (const entry of entries) {
-        if (FORBIDDEN_EXACT_ENTRIES.includes(entry) || /^\/nuxt-output\/public\/wasm\/evb-tesseract-.*\.(?:mjs|wasm)$/u.test(entry)) {
+        if (FORBIDDEN_EXACT_ENTRIES.includes(entry) || /^\/nuxt-output\/public\/wasm\/evb-tesseract-\d.*\.(?:mjs|wasm)$/u.test(entry)) {
             problems.push(`forbidden entry present: ${entry}`);
             continue;
         }
@@ -248,6 +250,8 @@ export function collectUnpackedViolations(asarPath) {
     for (const wasmFile of [
         'evb-tesseract.mjs',
         'evb-tesseract.wasm',
+        'evb-tesseract-threads.mjs',
+        'evb-tesseract-threads.wasm',
         'evb-pdf-search.wasm',
         'evb-pdf-page-ops.wasm',
         'evb-pdf-tile.wasm',

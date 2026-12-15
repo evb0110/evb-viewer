@@ -279,8 +279,9 @@ function walkInstructions(bytes, offset, end, visit) {
                     throw new Error(`Truncated WebAssembly SIMD128 lane index at byte ${start}`);
                 }
                 offset += 1;
-            } else if (sub.value <= 0xff) {
-                // Remaining WebAssembly 2.0 fixed-width SIMD128 instructions take no immediates.
+            } else if (sub.value <= 0x113) {
+                // Remaining WebAssembly 2.0 fixed-width SIMD128 (<= 0xff) and Relaxed SIMD
+                // (0x100..0x113) instructions take no immediates.
             } else {
                 throw new Error(`Unknown WebAssembly 0xfd instruction ${sub.value} at byte ${start}`);
             }

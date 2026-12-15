@@ -198,5 +198,54 @@ describe('ocrEngineHostProtocol', () => {
         expect(decodePasses([{ ...atInit, initKey: createOcrPassInitKey(atInit) }])).toBe('rejected');
         const pdfAtInit = { ...ENGLISH_PASS, initVariables: [['tessedit_create_pdf', '1'] as [string, string]] };
         expect(decodePasses([{ ...pdfAtInit, initKey: createOcrPassInitKey(pdfAtInit) }])).toBe('rejected');
+        const threadsAtInit = { ...ENGLISH_PASS, initVariables: [['evb_num_threads', '4'] as [string, string]] };
+        expect(decodePasses([{ ...threadsAtInit, initKey: createOcrPassInitKey(threadsAtInit) }])).toBe('rejected');
+    });
+
+    it('validates lane maxThreads and per-request threads and emits evb_num_threads only when > 1', () => {
+        expect(
+            decodeOcrEngineHostRequest({
+                type: 'start',
+                lane: 0,
+                workerPath: '/tmp/ocr-engine-worker.js',
+                workerData: { engineDir: '/tmp/wasm', tessdataDir: '/tmp/tessdata', maxThreads: 4 },
+            }),
+        ).toEqual({
+            type: 'start',
+            lane: 0,
+            workerPath: '/tmp/ocr-engine-worker.js',
+            workerData: { engineDir: '/tmp/wasm', tessdataDir: '/tmp/tessdata', maxThreads: 4 },
+        });
+        expect(
+            decodeOcrEngineHostRequest({
+                type: 'start',
+                lane: 0,
+                workerPath: '/tmp/ocr-engine-worker.js',
+                workerData: { engineDir: '/tmp/wasm', tessdataDir: '/tmp/tessdata', maxThreads: 0 },
+            }),
+        ).toBeNull();
+        expect(
+            decodeOcrEngineHostRequest({
+                type: 'run',
+                lane: 0,
+                message: {
+                    id: 5,
+                    request: { image: new Uint8Array([0]), passes: [ENGLISH_PASS], threads: 4 },
+                },
+            })?.type,
+        ).toBe('run');
+        expect(
+            decodeOcrEngineHostRequest({
+                type: 'run',
+                lane: 0,
+                message: {
+                    id: 6,
+                    request: { image: new Uint8Array([0]), passes: [ENGLISH_PASS], threads: 17 },
+                },
+            }),
+        ).toBeNull();
+
+        expect(buildTesseractPassArgv(ENGLISH_PASS, { bilevel: false, threads: 1 })).not.toContain('evb_num_threads=1');
+        expect(buildTesseractPassArgv(ENGLISH_PASS, { bilevel: false, threads: 4 }).join(' ')).toContain('-c evb_num_threads=4');
     });
 });

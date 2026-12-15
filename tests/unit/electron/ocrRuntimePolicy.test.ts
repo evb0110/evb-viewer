@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { IHostResourceProfileSnapshot, THostResourceTier, TPerformanceMode } from '@contracts/hostResourceProfile';
 import { encodePnm } from '@ocr-core/ppmRaster';
 import {
+    OCR_ENGINE_MAX_THREADS,
     resolveOcrLaneResources,
+    resolveOcrPageConcurrency,
     resolveOcrPreprocessResources,
     resolveOcrRuntimePolicy,
 } from '@electron/features/ocr/main/ocrRuntimePolicy';
@@ -76,6 +78,103 @@ describe('resolveOcrLaneResources', () => {
                 estimatedResidentBytes: 2 * GIB,
             }).estimatedResidentBytes,
         ).toBe(2 * GIB);
+    });
+
+    it('charges requested intra-page threads up to broker CPU capacity', () => {
+        const image = encodePnm(10, 10, 3, new Uint8Array(300));
+        expect(resolveOcrLaneResources(16 * MIB, image, capacity, 4).cpuTokens).toBe(4);
+        expect(resolveOcrLaneResources(16 * MIB, image, { ...capacity, cpuTokens: 2 }, 4).cpuTokens).toBe(2);
+    });
+});
+
+describe('resolveOcrPageConcurrency', () => {
+    it('grants intra-page threads when fewer pages than CPU budget are active', () => {
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 1,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 1, cleanupThreads: 1, engineThreads: OCR_ENGINE_MAX_THREADS });
+
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 2,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 2, cleanupThreads: 1, engineThreads: 4 });
+
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 4,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 4, cleanupThreads: 1, engineThreads: 2 });
+
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 8,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 8, cleanupThreads: 1, engineThreads: 1 });
+    });
+
+    it('keeps single-slot constrained hosts at 1 engine thread', () => {
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 1,
+                cpuTokens: 8,
+                maxPageConcurrency: 1,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 1, cleanupThreads: 1, engineThreads: 1 });
+    });
+
+    it('divides intra-page threads across concurrent multi-script passes to avoid broker queueing', () => {
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 1,
+                maxConcurrentPassesPerPage: 2,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 1, cleanupThreads: 1, engineThreads: 4 });
+
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 2,
+                maxConcurrentPassesPerPage: 2,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 2, cleanupThreads: 1, engineThreads: 2 });
+
+        expect(
+            resolveOcrPageConcurrency({
+                globalPageSlots: 8,
+                cpuTokens: 8,
+                maxPageConcurrency: 4,
+                maxConcurrentPassesPerPage: 2,
+                hasScanCleanupEngine: true,
+                preprocessingMode: 'off',
+            }),
+        ).toEqual({ lanes: 4, cleanupThreads: 1, engineThreads: 1 });
     });
 });
 

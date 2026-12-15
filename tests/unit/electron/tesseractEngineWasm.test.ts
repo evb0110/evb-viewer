@@ -25,10 +25,10 @@ async function readGreekPage() {
     return encodePnm(png.width, png.height, 1, png.data as Uint8Array);
 }
 
-async function loadShippedEngine() {
+async function loadShippedEngine(baseName: 'evb-tesseract' | 'evb-tesseract-threads' = 'evb-tesseract') {
     const [imported, module] = await Promise.all([
-        import(pathToFileURL(join(ENGINE_DIR, 'evb-tesseract.mjs')).href) as Promise<{ default: TTesseractModuleFactory }>,
-        readFile(join(ENGINE_DIR, 'evb-tesseract.wasm')).then((bytes) => WebAssembly.compile(bytes)),
+        import(pathToFileURL(join(ENGINE_DIR, `${baseName}.mjs`)).href) as Promise<{ default: TTesseractModuleFactory }>,
+        readFile(join(ENGINE_DIR, `${baseName}.wasm`)).then((bytes) => WebAssembly.compile(bytes)),
     ]);
     return { factory: imported.default, module };
 }
@@ -42,9 +42,10 @@ function withCharacterBoxes(plan: IOcrPassPlan): IOcrPassPlan {
  * An engine over the shipped pair and the staged models that counts the
  * instances it creates.
  */
-function createCountingEngine(engine: Awaited<ReturnType<typeof loadShippedEngine>>) {
+function createCountingEngine(engine: Awaited<ReturnType<typeof loadShippedEngine>>, maxThreads = 1) {
     let instances = 0;
     const recognize = createTesseractEngine({
+        maxThreads,
         loadEngine: async () => ({
             module: engine.module,
             factory: async (options) => {
@@ -73,34 +74,57 @@ const alternatingPlans = (languages: string[]) => {
     return [recipeA, recipeB] as const;
 };
 
-async function expectWarmAlternationMatchesColdInstances(image: Uint8Array, languages: string[]) {
-    const engine = await loadShippedEngine();
+async function expectWarmAlternationMatchesColdInstances(
+    image: Uint8Array,
+    languages: string[],
+    options: { baseName?: 'evb-tesseract' | 'evb-tesseract-threads'; threads?: number } = {},
+) {
+    const baseName = options.baseName ?? 'evb-tesseract';
+    const threads = options.threads ?? 1;
+    const engine = await loadShippedEngine(baseName);
     const [recipeA, recipeB] = alternatingPlans(languages);
-    const fresh = createCountingEngine(engine);
-    const coldB = (await fresh.recognize({ image, passes: [recipeB] })).passes[0]!.outputs;
-    expect(fresh.instances()).toBe(1);
+    const fresh = createCountingEngine(engine, threads);
+    const warm = createCountingEngine(engine, threads);
+    try {
+        const coldB = (await fresh.recognize({ image, passes: [recipeB], threads })).passes[0]!.outputs;
+        expect(fresh.instances()).toBe(1);
 
-    // The first A is already a cold start. Snapshot its bytes before reusing the engine.
-    const warm = createCountingEngine(engine);
-    const warmOutputs = [];
-    for (const plan of [recipeA, recipeB, recipeA]) {
-        const pass = (await warm.recognize({ image, passes: [plan] })).passes[0]!;
-        warmOutputs.push(pass.outputs.map((bytes) => Uint8Array.from(bytes)));
+        // The first A is already a cold start. Snapshot its bytes before reusing the engine.
+        const warmOutputs = [];
+        for (const plan of [recipeA, recipeB, recipeA]) {
+            const pass = (await warm.recognize({ image, passes: [plan], threads })).passes[0]!;
+            warmOutputs.push(pass.outputs.map((bytes) => Uint8Array.from(bytes)));
+        }
+        expect(warm.instances()).toBe(1);
+        expect(warmOutputs[1]).toEqual(coldB);
+        expect(warmOutputs[2]).toEqual(warmOutputs[0]);
+        if (threads > 1) {
+            // Alternating thread count on the same warm instance must remain byte-identical.
+            const singleThreadB = (await warm.recognize({ image, passes: [recipeB], threads: 1 })).passes[0]!.outputs;
+            expect(warm.instances()).toBe(1);
+            expect(singleThreadB).toEqual(coldB);
+        }
+        // Each call wrote only its own hOCR: A with character boxes, B down to words.
+        const hocr = (outputs: Uint8Array[]) => new TextDecoder().decode(outputs[0]);
+        expect(warmOutputs.map((outputs) => hocr(outputs).includes('ocrx_cinfo'))).toEqual([true, false, true]);
+        return hocr(coldB);
+    } finally {
+        fresh.recognize.dispose();
+        warm.recognize.dispose();
     }
-    expect(warm.instances()).toBe(1);
-    expect(warmOutputs[1]).toEqual(coldB);
-    expect(warmOutputs[2]).toEqual(warmOutputs[0]);
-    // Each call wrote only its own hOCR: A with character boxes, B down to words.
-    const hocr = (outputs: Uint8Array[]) => new TextDecoder().decode(outputs[0]);
-    expect(warmOutputs.map((outputs) => hocr(outputs).includes('ocrx_cinfo'))).toEqual([true, false, true]);
-    return hocr(coldB);
 }
 
 describe('shipped Tesseract WASM engine', () => {
     describe.runIf(process.env.CI === 'true' || HAS_GREEK_MODELS)('warm A -> B -> A alternation on Greek with its grc sub-language', () => {
         it('reads byte-identically to fresh instances', { timeout: 240_000 }, async () => {
-            const coldB = await expectWarmAlternationMatchesColdInstances(await readGreekPage(), ['ell']);
+            const greekPage = await readGreekPage();
+            const coldB = await expectWarmAlternationMatchesColdInstances(greekPage, ['ell']);
             expect(coldB).toContain('περιγράφει');
+            const threadedColdB = await expectWarmAlternationMatchesColdInstances(greekPage, ['ell'], {
+                baseName: 'evb-tesseract-threads',
+                threads: 4,
+            });
+            expect(threadedColdB).toContain('περιγράφει');
         });
     });
 });

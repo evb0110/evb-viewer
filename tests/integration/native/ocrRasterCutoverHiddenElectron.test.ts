@@ -616,7 +616,7 @@ describe('W05-raster Cutover 2 (Desktop OCR) multilingual English and Greek reco
     it('recognizes English and Greek (ell-registry) scans with selectable coordinates and zero pdftoppm invocations', async () => {
         const multi = sliceResult.cases.find((c) => c.id === 'multilingual-scan')!;
         expect(multi.candidate.success).toBe(true);
-        expect(multi.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(multi.candidate.rasterWindowsCreated).toBe(0);
         expect(multi.candidate.pdftoppmInvocations).toBe(0);
         expect(multi.candidate.exclusiveFromSiblingViewer).toBe(true);
         expect(multi.candidate.allRasterRenderersExited).toBe(true);
@@ -674,7 +674,7 @@ describe('W05-raster Cutover 2 (Desktop OCR) visible annotation appearance and v
     it('recognizes visible annotations and resumes from v10 checkpoints without re-rendering', () => {
         const annot = sliceResult.cases.find((c) => c.id === 'annotated-scan')!;
         expect(annot.candidate.success).toBe(true);
-        expect(annot.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(annot.candidate.rasterWindowsCreated).toBe(0);
         expect(annot.candidate.pdftoppmInvocations).toBe(0);
         expect(annot.candidate.allRasterRenderersExited).toBe(true);
         expect(annot.candidate.leakedRasterHostDirs).toBe(0);
@@ -743,7 +743,7 @@ describe('W05-raster Cutover 2 (Desktop OCR) German early-print recognition (nol
         const noldeke = noldekeResult.cases.find((c) => c.id === 'noldeke-1880-deu')!;
         expect(noldeke.candidate.success).toBe(true);
         expect(noldeke.candidate.errors).toEqual([]);
-        expect(noldeke.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
+        expect(noldeke.candidate.rasterWindowsCreated).toBe(0);
         expect(noldeke.candidate.pdftoppmInvocations).toBe(0);
         expect(noldeke.candidate.exclusiveFromSiblingViewer).toBe(true);
         expect(noldeke.candidate.allRasterRenderersExited).toBe(true);

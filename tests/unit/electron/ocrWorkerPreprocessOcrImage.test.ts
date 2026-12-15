@@ -469,4 +469,81 @@ describe('tryPreprocessOcrImage', () => {
         const thirdRequestJson = JSON.parse(mocks.runScanCleanupEngineCall.mock.calls[2]![0].requestJson) as Record<string, unknown>;
         expect(thirdRequestJson.detectOrientation).toBeUndefined();
     });
+
+    it('requests and decodes fused layoutAnalysis only when requested, isolates invalid details, and enables warm-pool reuse', async () => {
+        const renderedPpm = Buffer.from('P6\n100 200\n255\n', 'ascii');
+        const cleanedPgm = Buffer.from('P5\n100 200\n255\n', 'ascii');
+        mocks.open.mockImplementation(async (path: string) => {
+            const source = path.endsWith('-clean.pnm') ? cleanedPgm : renderedPpm;
+            return {
+                read: async (buffer: Buffer, offset: number, length: number, position: number) => {
+                    const bytesRead = source.copy(buffer, offset, position, Math.min(source.length, position + length));
+                    return { bytesRead };
+                },
+                close: async () => undefined,
+            };
+        });
+        const layoutAnalysis = {
+            gridWidth: 2,
+            gridHeight: 2,
+            roleGridBase64: Buffer.alloc(9 * 2 * 2, 0).toString('base64'),
+            columnGutters: [],
+            tableBoxes: [],
+            figureBoxes: [],
+        };
+        mocks.runScanCleanupEngineCall.mockImplementationOnce(async (request: IScanCleanupEngineRequest) => ({
+            ...makeEngineResult(request.outputs?.[0]?.path ?? '/tmp/clean.pnm', '{}', 100, 200),
+            detailsJson: JSON.stringify({ layoutAnalysis }),
+        }));
+
+        const { prepareOcrPageRasterFile } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const withFused = await prepareOcrPageRasterFile({
+            renderedPath: '/tmp/page-fused-layout.ppm',
+            pageNumber: 1,
+            dpi: 300,
+            cleanupMode: 'polarity-only',
+            analyzeLayout: true,
+            log: mocks.log,
+            signal: new AbortController().signal,
+        });
+        const firstRequestJson = JSON.parse(mocks.runScanCleanupEngineCall.mock.calls[0]![0].requestJson) as Record<string, unknown>;
+        expect(firstRequestJson.analyzeLayout).toBe(true);
+        expect(mocks.runScanCleanupEngineCall).toHaveBeenNthCalledWith(
+            1,
+            expect.anything(),
+            expect.objectContaining({ reuseWarmPool: true }),
+        );
+        expect(withFused.layoutAnalysis).toEqual(layoutAnalysis);
+
+        // Malformed layoutAnalysis details must NOT degrade preprocessing to raw fallback.
+        mocks.runScanCleanupEngineCall.mockImplementationOnce(async (request: IScanCleanupEngineRequest) => ({
+            ...makeEngineResult(request.outputs?.[0]?.path ?? '/tmp/clean.pnm', '{}', 100, 200),
+            detailsJson: JSON.stringify({ layoutAnalysis: { gridWidth: 0, gridHeight: -1 } }),
+        }));
+        const withInvalidLayout = await prepareOcrPageRasterFile({
+            renderedPath: '/tmp/page-bad-layout.ppm',
+            pageNumber: 1,
+            dpi: 300,
+            cleanupMode: 'polarity-only',
+            analyzeLayout: true,
+            log: mocks.log,
+            signal: new AbortController().signal,
+        });
+        expect(withInvalidLayout.image.path).toBe('/tmp/page-bad-layout.ppm-clean.pnm');
+        expect(withInvalidLayout.layoutAnalysis).toBeUndefined();
+        expect(withInvalidLayout.diagnostic).toBeUndefined();
+
+        // When analyzeLayout is false, omit analyzeLayout from requestJson.
+        await prepareOcrPageRasterFile({
+            renderedPath: '/tmp/page-no-layout.ppm',
+            pageNumber: 1,
+            dpi: 300,
+            cleanupMode: 'polarity-only',
+            analyzeLayout: false,
+            log: mocks.log,
+            signal: new AbortController().signal,
+        });
+        const thirdRequestJson = JSON.parse(mocks.runScanCleanupEngineCall.mock.calls[2]![0].requestJson) as Record<string, unknown>;
+        expect(thirdRequestJson.analyzeLayout).toBeUndefined();
+    });
 });

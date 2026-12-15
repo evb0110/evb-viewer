@@ -177,6 +177,27 @@ impl PageLayoutModel {
             let out_c = &mut col_feat[c * LAYOUT_OUT_W..(c + 1) * LAYOUT_OUT_W];
             let mut sums = [0.0f32; LAYOUT_OUT_W];
             let mut maxs = [f32::NEG_INFINITY; LAYOUT_OUT_W];
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                use core::arch::wasm32::{f32x4_add, f32x4_max, v128_load, v128_store};
+                let sp = sums.as_mut_ptr();
+                let mp = maxs.as_mut_ptr();
+                for y in 0..LAYOUT_OUT_H {
+                    let rp = p[y * LAYOUT_OUT_W..(y + 1) * LAYOUT_OUT_W].as_ptr();
+                    let mut x = 0usize;
+                    while x + 4 <= LAYOUT_OUT_W {
+                        unsafe {
+                            let v = v128_load(rp.add(x).cast());
+                            let s = v128_load(sp.add(x).cast());
+                            let m = v128_load(mp.add(x).cast());
+                            v128_store(sp.add(x).cast(), f32x4_add(s, v));
+                            v128_store(mp.add(x).cast(), f32x4_max(m, v));
+                        }
+                        x += 4;
+                    }
+                }
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             for y in 0..LAYOUT_OUT_H {
                 let row = &p[y * LAYOUT_OUT_W..(y + 1) * LAYOUT_OUT_W];
                 for x in 0..LAYOUT_OUT_W {

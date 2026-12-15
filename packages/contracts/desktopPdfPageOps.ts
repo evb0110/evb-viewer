@@ -72,6 +72,31 @@ export interface IScanCleanupRasterInstructions {
     maxSourceImagePixels?: number;
 }
 
+/**
+ * File-backed tiled P6 PPM raster request executed directly inside the PageOps
+ * worker via `evb-pdf-tile.wasm`, streaming bounded RGB bands to `outputPath`
+ * without transferring full-page RGBA buffers across worker IPC.
+ */
+export interface IRenderPdfPageTilePpmInstructions {
+    pageNumber: number;
+    dpi: number;
+    box: {
+        xPoints: number;
+        yPoints: number;
+        widthPoints: number;
+        heightPoints: number;
+    };
+    rotation: 0 | 90 | 180 | 270;
+    userUnit: number;
+    widthPx: number;
+    heightPx: number;
+    renderBox: 'view' | 'media';
+    intent: 'display' | 'print' | 'none';
+    layerPolicy?: 'intent-usage' | 'pdf-default' | undefined;
+    maxPixels: number;
+    maxDimensionPx: number;
+}
+
 /** `ExtractMrcLayerRequest` in `native/pdf-page-ops/src/scan_cleanup_pdf.rs`. */
 export interface IExtractMrcLayerInstructions {
     pageNumber: number;
@@ -193,6 +218,9 @@ export interface IDesktopPageOpsRequestMap {
         sessionId?: number;
         keepPartials?: boolean;
     };
+    renderPdfPageTilePpm: IInputOutput & {
+        instructions: IRenderPdfPageTilePpmInstructions;
+    };
     extractMrcDecoded: IInputOutput & {
         instructions: IExtractMrcDecodedInstructions;
         sessionId?: number;
@@ -275,6 +303,12 @@ export interface IDesktopPageOpsReplyMap {
     textBoxAppearance: { pdfBytes: Uint8Array; metadata: IPdfNativeTextBoxAppearanceMetadata };
     extractMrcLayer: IScanCleanupWrittenReport;
     renderScanCleanupRaster: IScanCleanupWrittenReport;
+    renderPdfPageTilePpm: {
+        written: true;
+        width: number;
+        height: number;
+        byteLength: number;
+    };
     extractMrcDecoded: IScanCleanupWrittenReport;
     /** The tuple receipt: `status: 'extracted'` with three verified partial receipts, or the guest's refusal. */
     extractMrcDecodedTuple: { report: Readonly<Record<string, unknown>> };
@@ -332,3 +366,31 @@ export const PDF_CONFORMANCE_FACTS_SCHEMA = v.object({
     pdfaLevel: v.nullable(v.string()),
     pdfaMetadataReason: v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']),
 }) satisfies v.GenericSchema<unknown, IPdfConformanceFactsWire>;
+
+const POSITIVE_FINITE_NUMBER_SCHEMA = v.pipe(
+    v.number(),
+    v.finite(),
+    v.check((value) => value > 0, 'Must be a positive finite number'),
+);
+
+const POSITIVE_SAFE_INT_SCHEMA = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+
+export const RENDER_PDF_PAGE_TILE_PPM_INSTRUCTIONS_SCHEMA = v.strictObject({
+    pageNumber: POSITIVE_SAFE_INT_SCHEMA,
+    dpi: POSITIVE_FINITE_NUMBER_SCHEMA,
+    box: v.strictObject({
+        xPoints: v.pipe(v.number(), v.finite()),
+        yPoints: v.pipe(v.number(), v.finite()),
+        widthPoints: POSITIVE_FINITE_NUMBER_SCHEMA,
+        heightPoints: POSITIVE_FINITE_NUMBER_SCHEMA,
+    }),
+    rotation: v.picklist([0, 90, 180, 270]),
+    userUnit: POSITIVE_FINITE_NUMBER_SCHEMA,
+    widthPx: POSITIVE_SAFE_INT_SCHEMA,
+    heightPx: POSITIVE_SAFE_INT_SCHEMA,
+    renderBox: v.picklist(['view', 'media']),
+    intent: v.picklist(['display', 'print', 'none']),
+    layerPolicy: v.optional(v.picklist(['intent-usage', 'pdf-default'])),
+    maxPixels: POSITIVE_SAFE_INT_SCHEMA,
+    maxDimensionPx: POSITIVE_SAFE_INT_SCHEMA,
+}) satisfies v.GenericSchema<unknown, IRenderPdfPageTilePpmInstructions>;

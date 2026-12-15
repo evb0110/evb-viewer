@@ -22,6 +22,7 @@ import {
     releaseScanCleanupEngineLeaseWorkers,
     runScanCleanupEngineCall,
     SCAN_CLEANUP_ENGINE_MAX_THREADS,
+    withScanCleanupWarmPoolSession,
     type IScanCleanupEngineRequest,
     type TScanCleanupEngineVariant,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
@@ -33,7 +34,10 @@ import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
 import type { IOcrDiagnostic } from '@contracts/electronApiOcr';
 import { ocrAffineFromMatrix } from '@contracts/ocrStructuredPageLayer';
 import { decodeNativeScanCleanupOutputMetadataJson } from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import { decodeScanCleanupRenderPageOrientationDetails } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import {
+    decodeScanCleanupRenderPageLayoutDetails,
+    decodeScanCleanupRenderPageOrientationDetails,
+} from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import type { IScanCleanupPreviewAffine } from '@contracts/scan-cleanup/geometry';
 import {
     createOcrPreprocessingGeometryDiagnostic,
@@ -47,8 +51,19 @@ export interface IOcrPreprocessedImage {
     inverseTransform?: IScanCleanupPreviewAffine;
     /** Optional fused `OrientationNet` prediction computed on the published composite plane. */
     orientation?: IOcrOrientationPrediction;
+    /** Optional fused `PageLayoutNet` layout analysis computed on the published composite plane. */
+    layoutAnalysis?: IOcrPageLayoutAnalysis;
     /** Which Wasm scan-cleanup host variant executed preprocessing (`'single'` or `'threads'`). */
     variant?: TScanCleanupEngineVariant;
+}
+
+/**
+ * Wraps a desktop OCR job so scan-cleanup/ML lanes stay warm across per-page
+ * broker leases for the duration of the job, then drains all idle warm lanes
+ * with exit proof when the last concurrent OCR session settles or cancels.
+ */
+export function withOcrScanCleanupSession<T>(fn: () => Promise<T>, broker: JobBroker = mainJobBroker): Promise<T> {
+    return withScanCleanupWarmPoolSession(fn, broker);
 }
 
 export interface IPreparedOcrPageRaster<TImage> extends IOcrPageRaster<TImage> {
@@ -152,6 +167,7 @@ export async function tryPreprocessOcrImage(
     exclusivePage = false,
     pixelCount?: number,
     detectOrientation = false,
+    analyzeLayout = false,
 ): Promise<IOcrPreprocessedImage> {
     const identity = await getScanCleanupEngineIdentity();
     if (identity === null) {
@@ -176,6 +192,7 @@ export async function tryPreprocessOcrImage(
             canvasScope: 'page',
             renderMode: 'preview',
             ...(detectOrientation ? { detectOrientation: true } : {}),
+            ...(analyzeLayout ? { analyzeLayout: true } : {}),
         }),
         attachments: [{ role: 'input', path: inputPath }],
         outputs: [{ outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm' }],
@@ -193,6 +210,7 @@ export async function tryPreprocessOcrImage(
             brokerRun: activeBrokerRun,
             cpuTokens: effectiveCpuTokens,
             exclusivePage,
+            reuseWarmPool: true,
             signal,
             timeoutMs: OCR_PREPROCESS_TIMEOUT_MS,
         });
@@ -233,6 +251,7 @@ export async function tryPreprocessOcrImage(
                 return { path: inputPath };
             }
             const orientation = detectOrientation ? decodeScanCleanupRenderPageOrientationDetails(result.detailsJson) : undefined;
+            const layoutAnalysis = analyzeLayout ? decodeScanCleanupRenderPageLayoutDetails(result.detailsJson) : undefined;
             log(
                 'debug',
                 `OCR preprocessing completed via Wasm scan-cleanup variant=${result.variant} (cpuTokens=${effectiveCpuTokens}, exclusivePage=${exclusivePage})`,
@@ -240,6 +259,7 @@ export async function tryPreprocessOcrImage(
             return {
                 ...parsed,
                 ...(orientation === undefined ? {} : { orientation }),
+                ...(layoutAnalysis === undefined ? {} : { layoutAnalysis }),
                 variant: result.variant,
             };
         }
@@ -303,6 +323,7 @@ interface IPrepareOcrPageRasterInput {
     cleanupThreads?: number;
     exclusivePage?: boolean;
     detectOrientation?: boolean;
+    analyzeLayout?: boolean;
     broker?: JobBroker;
     brokerOwnerId?: string;
     log: TWorkerLog;
@@ -318,6 +339,7 @@ async function runPreprocessWithBrokerLease(input: {
     cleanupThreads?: number;
     exclusivePage?: boolean;
     detectOrientation?: boolean;
+    analyzeLayout?: boolean;
     broker?: JobBroker;
     brokerOwnerId?: string;
     log: TWorkerLog;
@@ -366,6 +388,7 @@ async function runPreprocessWithBrokerLease(input: {
                         exclusivePage,
                         pixelCount,
                         input.detectOrientation === true,
+                        input.analyzeLayout === true,
                     );
                 } finally {
                     await releaseScanCleanupEngineLeaseWorkers(brokerRun);
@@ -415,6 +438,7 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             ...(input.cleanupThreads === undefined ? {} : { cleanupThreads: input.cleanupThreads }),
             ...(input.exclusivePage === undefined ? {} : { exclusivePage: input.exclusivePage }),
             ...(input.detectOrientation === undefined ? {} : { detectOrientation: input.detectOrientation }),
+            ...(input.analyzeLayout === undefined ? {} : { analyzeLayout: input.analyzeLayout }),
             ...(input.broker === undefined ? {} : { broker: input.broker }),
             ...(input.brokerOwnerId === undefined ? {} : { brokerOwnerId: input.brokerOwnerId }),
             log: input.log,
@@ -447,6 +471,7 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             image: page.image,
             ...(cleaned.inverseTransform ? { preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix) } : {}),
             ...(cleaned.orientation === undefined ? {} : { orientation: cleaned.orientation }),
+            ...(cleaned.layoutAnalysis === undefined ? {} : { layoutAnalysis: cleaned.layoutAnalysis }),
             ...(cleaned.variant ? { preprocessVariant: cleaned.variant } : {}),
         };
     } catch (error) {
@@ -492,6 +517,7 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
             ...(input.cleanupThreads === undefined ? {} : { cleanupThreads: input.cleanupThreads }),
             ...(input.exclusivePage === undefined ? {} : { exclusivePage: input.exclusivePage }),
             ...(input.detectOrientation === undefined ? {} : { detectOrientation: input.detectOrientation }),
+            ...(input.analyzeLayout === undefined ? {} : { analyzeLayout: input.analyzeLayout }),
             ...(input.broker === undefined ? {} : { broker: input.broker }),
             ...(input.brokerOwnerId === undefined ? {} : { brokerOwnerId: input.brokerOwnerId }),
             log: input.log,
@@ -537,6 +563,7 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
             },
             ...(cleaned.inverseTransform ? { preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix) } : {}),
             ...(cleaned.orientation === undefined ? {} : { orientation: cleaned.orientation }),
+            ...(cleaned.layoutAnalysis === undefined ? {} : { layoutAnalysis: cleaned.layoutAnalysis }),
             ...(cleaned.variant ? { preprocessVariant: cleaned.variant } : {}),
         };
     } catch (error) {
@@ -594,6 +621,7 @@ async function runOcrAnalysis<T>(options: {
                         brokerRun,
                         cpuTokens: 1,
                         exclusivePage: false,
+                        reuseWarmPool: true,
                         signal,
                         timeoutMs: OCR_LAYOUT_TIMEOUT_MS,
                     });
