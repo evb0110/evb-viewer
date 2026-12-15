@@ -90,7 +90,23 @@ beforeAll(async () => {
         { stdio: 'ignore' },
     );
     const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
+    let mockGithubPort = 0;
     mockGithubServer = createServer({ key, cert }, (req, res) => {
+        if (req.url === `/evb0110/evb-viewer/releases/download/v0.1.534/${apkName}`) {
+            res.writeHead(302, {
+                location: `https://127.0.0.1:${mockGithubPort}/signed-cdn/${apkName}`,
+            });
+            res.end();
+            return;
+        }
+        if (req.url === `/signed-cdn/${apkName}`) {
+            res.writeHead(200, {
+                'content-disposition': `attachment; filename="${apkName}"`,
+                'content-type': 'application/vnd.android.package-archive',
+            });
+            res.end('PKmockapk');
+            return;
+        }
         if (req.url === '/SHA256SUMS') {
             res.writeHead(200, { 'content-type': 'text/plain' });
             res.end(apkDigest + '  ' + apkName + '\n' + apkDigest + '  EVB-Viewer-0.1.534-arm64.dmg\n');
@@ -106,18 +122,26 @@ beforeAll(async () => {
     });
     mockGithubServer.listen(0, '127.0.0.1');
     await once(mockGithubServer, 'listening');
-    const mockGithubPort = (mockGithubServer.address() as AddressInfo).port;
+    mockGithubPort = (mockGithubServer.address() as AddressInfo).port;
 
-    for (const [index, name] of [apkName, 'SHA256SUMS'].entries()) {
-        MOCK_GITHUB_RELEASE.assets.push({
-            id: index + 5,
-            name,
-            browser_download_url: 'https://127.0.0.1:' + mockGithubPort + '/' + name,
+    MOCK_GITHUB_RELEASE.assets.push(
+        {
+            id: 5,
+            name: apkName,
+            browser_download_url: 'https://github.com/evb0110/evb-viewer/releases/download/v0.1.534/' + apkName,
+            size: 100_000,
+            updated_at: '2026-12-01T00:00:00Z',
+            content_type: 'application/vnd.android.package-archive',
+        },
+        {
+            id: 6,
+            name: 'SHA256SUMS',
+            browser_download_url: 'https://127.0.0.1:' + mockGithubPort + '/SHA256SUMS',
             size: 100_000,
             updated_at: '2026-12-01T00:00:00Z',
             content_type: 'application/octet-stream',
-        });
-    }
+        },
+    );
 
     const port = await findFreePort();
     origin = `http://127.0.0.1:${port}`;
@@ -149,6 +173,7 @@ beforeAll(async () => {
             NITRO_PORT: String(port),
             NODE_EXTRA_CA_CERTS: certPath,
             NUXT_GITHUB_API_BASE: `https://127.0.0.1:${mockGithubPort}`,
+            NUXT_GITHUB_DOWNLOAD_BASE: `https://127.0.0.1:${mockGithubPort}`,
             NUXT_RELEASE_MIRROR_BASE_URL: 'off',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -283,7 +308,8 @@ it.each([
         await installers.getByRole('button', { name: 'Android' }).waitFor();
         if (platform === 'Android') {
             const download = installers.getByRole('link', { name: 'Download for Android' });
-            expect(await download.getAttribute('href')).toContain(apkName);
+            expect(await download.getAttribute('href')).toBe('/api/releases/download/v0.1.534/' + apkName);
+            expect(await download.getAttribute('download')).toBe(apkName);
             expect(await download.innerText()).toContain('Download for Android');
             expect(await download.innerText()).toMatch(/recommended/iu);
             await installers.getByText('Install and verify the APK').click();
@@ -301,6 +327,47 @@ it.each([
         } else {
             await installers.getByRole('link', { name: 'Get EVB Viewer from Chrome Web Store' }).waitFor();
         }
+    } finally {
+        await context.close();
+    }
+});
+
+it('downloads the Android APK through the same-origin redirect without shifting the mobile viewport', async () => {
+    const context = await browser.newContext({
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
+        viewport: { width: 360, height: 792 },
+        deviceScaleFactor: 3,
+        isMobile: true,
+        hasTouch: true,
+        acceptDownloads: true,
+        ignoreHTTPSErrors: true,
+    });
+    try {
+        const redirectResponse = await fetch(`${origin}/api/releases/download/v0.1.534/${apkName}`, {
+            redirect: 'manual',
+        });
+        expect(redirectResponse.status).toBe(302);
+        expect(redirectResponse.headers.get('location')).toMatch(new RegExp(`/signed-cdn/${apkName}$`, 'u'));
+
+        const page = await context.newPage();
+        await page.goto(origin);
+        const downloadLink = page.locator('#installers').getByRole('link', { name: 'Download for Android' });
+        await downloadLink.waitFor();
+
+        const [download] = await Promise.all([page.waitForEvent('download'), downloadLink.tap()]);
+        expect(download.suggestedFilename()).toBe(apkName);
+        expect(new URL(page.url()).origin).toBe(origin);
+        expect(
+            await page.evaluate(() => ({
+                innerWidth: window.innerWidth,
+                scrollWidth: document.documentElement.scrollWidth,
+                scale: window.visualViewport?.scale ?? 1,
+            })),
+        ).toEqual({
+            innerWidth: 360,
+            scrollWidth: 360,
+            scale: 1,
+        });
     } finally {
         await context.close();
     }
