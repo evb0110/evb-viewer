@@ -3,11 +3,13 @@ import {
     assertNoReleaseInFlight,
     assertReleaseCandidate,
     bumpReleaseVersion,
+    dispatchReleaseWorkflow,
     main,
     parseCutReleaseArgs,
     planReleaseCandidate,
     planReleaseWithWait,
     releaseVersionParts,
+    selectOverlappableCandidate,
     selectReleaseCandidate,
 } from '@scripts/release/cut-release.mjs';
 
@@ -635,5 +637,163 @@ describe('tag release cutter', () => {
                 assertNoReleaseInFlightFn: () => {},
             }),
         ).rejects.toThrow('Could not determine GitHub repository nameWithOwner');
+    });
+
+    it('selectOverlappableCandidate accepts success and in_progress while rejecting queued, pending, and waiting', () => {
+        const makeRunCommand = (firstParentCommits: string[]) => (_command: string, args: string[]) => {
+            if (args[0] === 'tag') {
+                return 'v1.2.3';
+            }
+            if (args[0] === 'rev-parse') {
+                return args[1] === 'origin/main' ? (firstParentCommits[0] ?? 'tag-sha') : 'tag-sha';
+            }
+            if (args[0] === 'rev-list') {
+                return firstParentCommits.join('\n');
+            }
+            return '';
+        };
+
+        // Tip is queued, second is pending, third is waiting, fourth is in_progress -> picks fourth.
+        const inProgressResult = selectOverlappableCandidate({
+            runCommand: makeRunCommand(['sha-queued', 'sha-pending', 'sha-waiting', 'sha-inprog', 'sha-green']),
+            findRun: () => ({ id: 50, head_sha: 'sha-queued', status: 'queued', run_number: 50 }),
+            listRuns: () => [
+                { id: 50, head_sha: 'sha-queued', status: 'queued', run_number: 50 },
+                { id: 49, head_sha: 'sha-pending', status: 'pending', run_number: 49 },
+                { id: 48, head_sha: 'sha-waiting', status: 'waiting', run_number: 48 },
+                { id: 47, head_sha: 'sha-inprog', status: 'in_progress', run_number: 47, html_url: 'https://ci/47' },
+                { id: 46, head_sha: 'sha-green', status: 'completed', conclusion: 'success', run_number: 46 },
+            ],
+            gates: () => 'success',
+        });
+        expect(inProgressResult).toMatchObject({
+            sha: 'sha-inprog',
+            ciStatus: 'in_progress',
+            lastTag: 'v1.2.3',
+            run: { id: 47 },
+        });
+
+        // Tip is completed+success with gates_ok=success -> picks tip.
+        const greenResult = selectOverlappableCandidate({
+            runCommand: makeRunCommand(['sha-green', 'sha-older']),
+            findRun: () => ({ id: 60, head_sha: 'sha-green', status: 'completed', conclusion: 'success', run_number: 60 }),
+            listRuns: () => [],
+            gates: (id) => (id === 60 ? 'success' : 'failure'),
+        });
+        expect(greenResult).toMatchObject({
+            sha: 'sha-green',
+            ciStatus: 'success',
+            run: { id: 60 },
+        });
+
+        // Tip is completed+success but gates_ok failed -> skips tip, picks older green.
+        const gatesFallback = selectOverlappableCandidate({
+            runCommand: makeRunCommand(['sha-bad-gates', 'sha-good-gates']),
+            findRun: () => ({ id: 61, head_sha: 'sha-bad-gates', status: 'completed', conclusion: 'success', run_number: 61 }),
+            listRuns: () => [{ id: 60, head_sha: 'sha-good-gates', status: 'completed', conclusion: 'success', run_number: 60 }],
+            gates: (id) => (id === 60 ? 'success' : 'failure'),
+        });
+        expect(gatesFallback).toMatchObject({
+            sha: 'sha-good-gates',
+            ciStatus: 'success',
+            run: { id: 60 },
+        });
+
+        // Only queued/pending runs -> throws.
+        expect(() =>
+            selectOverlappableCandidate({
+                runCommand: makeRunCommand(['sha-queued']),
+                findRun: () => ({ id: 70, head_sha: 'sha-queued', status: 'queued', run_number: 70 }),
+                listRuns: () => [],
+                gates: () => 'success',
+            }),
+        ).toThrow('No newer first-parent commit on origin/main has a green or in_progress ci.yml push run after v1.2.3');
+    });
+
+    it('dispatchReleaseWorkflow parses workflow_run_id from return_run_details and falls back to run listing', async () => {
+        const candidateSha = 'a'.repeat(40);
+        const apiCalls: string[][] = [];
+        const direct = await dispatchReleaseWorkflow(
+            {
+                repo: 'evb0110/evb-viewer',
+                candidateSha,
+                version: '0.1.600',
+            },
+            {
+                runCommand: (_command, args) => {
+                    apiCalls.push(args);
+                    return JSON.stringify({
+                        workflow_run_id: 987654,
+                        html_url: 'https://github.com/evb0110/evb-viewer/actions/runs/987654',
+                    });
+                },
+            },
+        );
+        expect(direct).toEqual({
+            workflowRunId: 987654,
+            runUrl: 'https://github.com/evb0110/evb-viewer/actions/runs/987654',
+        });
+        expect(apiCalls[0]).toContain('return_run_details=true');
+
+        // Fallback when API returns empty (204 No Content).
+        const nowMs = Date.parse('2026-12-16T02:00:00.000Z');
+        const fallback = await dispatchReleaseWorkflow(
+            {
+                repo: 'evb0110/evb-viewer',
+                candidateSha,
+                version: '0.1.601',
+            },
+            {
+                nowFn: () => nowMs,
+                runCommand: () => '',
+                listWorkflowRunsFn: () => [
+                    {
+                        createdAt: '2026-12-16T02:00:02.000Z',
+                        databaseId: 555001,
+                        displayTitle: 'Release v0.1.601',
+                        event: 'workflow_dispatch',
+                        url: 'https://github.com/evb0110/evb-viewer/actions/runs/555001',
+                    },
+                ],
+            },
+        );
+        expect(fallback).toEqual({
+            workflowRunId: 555001,
+            runUrl: 'https://github.com/evb0110/evb-viewer/actions/runs/555001',
+        });
+
+        // Fallback when API rejects return_run_details with 422.
+        const fallbackCalls: string[][] = [];
+        const fallback422 = await dispatchReleaseWorkflow(
+            {
+                repo: 'evb0110/evb-viewer',
+                candidateSha,
+                version: '0.1.602',
+            },
+            {
+                nowFn: () => nowMs,
+                runCommand: (_command, args) => {
+                    fallbackCalls.push(args);
+                    if (args[0] === 'api') {
+                        throw new Error('HTTP 422: return_run_details is not a valid parameter');
+                    }
+                    return '';
+                },
+                listWorkflowRunsFn: () => [
+                    {
+                        createdAt: '2026-12-16T02:00:05.000Z',
+                        databaseId: 555002,
+                        displayTitle: 'Release v0.1.602',
+                        event: 'workflow_dispatch',
+                        url: 'https://github.com/evb0110/evb-viewer/actions/runs/555002',
+                    },
+                ],
+            },
+        );
+        expect(fallbackCalls.map((args) => args[0])).toEqual(['api', 'workflow']);
+        expect(fallback422).toEqual({
+            workflowRunId: 555002,
+            runUrl: 'https://github.com/evb0110/evb-viewer/actions/runs/555002',
+        });
     });
 });
