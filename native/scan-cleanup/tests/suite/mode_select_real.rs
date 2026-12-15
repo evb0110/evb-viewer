@@ -182,7 +182,9 @@ fn blur_gray(source: &GrayImage, kernel: &[u32]) -> GrayImage {
 #[test]
 fn auto_preserves_soft_hairlines_even_when_the_letters_are_tall() {
     for stem in [2, 3] {
-        for dpi in [150.0, 180.0, 200.0, 300.0, 400.0] {
+        for dpi in [
+            150.0, 180.0, 200.0, 300.0, 400.0, 420.0, 600.0, 800.0, 1200.0,
+        ] {
             assert_soft_crossbar_preserved(stem, dpi);
         }
     }

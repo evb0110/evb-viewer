@@ -267,25 +267,30 @@ const MIN_SOFT_EDGE_TO_INK_RATIO: f64 = 0.05;
 const UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR: f64 = 180.0;
 
 pub(crate) fn should_veto_bilevel_fidelity(
-    calibration_valid: bool,
-    source_stroke_width_px: f64,
-    source_x_height_px: f64,
-    source_dpi: f64,
-    soft_edge_to_ink_ratio: f64,
-    text_line_count: usize,
+    calibration: PageCalibration,
+    median_line_height: usize,
+    diagnostics: &OutputModeDiagnostics,
 ) -> bool {
-    if text_line_count == 0 || soft_edge_to_ink_ratio < MIN_SOFT_EDGE_TO_INK_RATIO {
+    if diagnostics.text_line_count == 0
+        || diagnostics.soft_edge_to_ink_ratio < MIN_SOFT_EDGE_TO_INK_RATIO
+    {
         return false;
     }
-    if calibration_valid {
-        let thin = if text_line_count >= DENSE_TEXT_MIN_LINES {
-            source_stroke_width_px - 1.0 < MIN_DENSE_TEXT_INK_WIDTH_PX
-        } else {
-            source_stroke_width_px < MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
-        };
-        thin || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
+    if diagnostics.text_line_count >= DENSE_TEXT_MIN_LINES {
+        // An unresolved preview can merge several letters into one thick
+        // component. Scaling it by the PDF's DPI would certify the blur as
+        // well-sampled print. Require measurable body text on the analysis
+        // grid itself. A glyph's x-height cannot exceed its whole line.
+        let measured_height = calibration.x_height_px.min(median_line_height as f64);
+        return !calibration.valid
+            || measured_height < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
+            || diagnostics.calibrated_source_stroke_width_px - 1.0 < MIN_DENSE_TEXT_INK_WIDTH_PX;
+    }
+    if calibration.valid {
+        diagnostics.calibrated_source_stroke_width_px < MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
+            || diagnostics.calibrated_source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
     } else {
-        source_dpi < UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR
+        diagnostics.source_dpi < UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR
     }
 }
 
@@ -301,7 +306,7 @@ pub(crate) fn protect_bilevel_text_fidelity(
     mut recommendation: OutputModeRecommendation,
     calibration: PageCalibration,
     source_dpi: f64,
-    text_line_count: usize,
+    median_line_height: usize,
     text_soft_edge_to_ink_ratio: Option<f64>,
 ) -> OutputModeRecommendation {
     let analysis_dpi = calibration.effective_dpi.max(1.0);
@@ -318,47 +323,21 @@ pub(crate) fn protect_bilevel_text_fidelity(
         recommendation.diagnostics.relative_midtone_fraction
             / recommendation.diagnostics.ink_fraction.max(1e-9)
     });
-    // Tall letters can still have thin, antialiased strokes. Let the
-    // sampling check below decide whether both dimensions suffice. Only
-    // measured crispness can justify a stencil on an undersampled page.
-    let crisp_stencil =
-        soft_edge_to_ink_ratio <= 0.35 && is_bimodal_stencil_page(&recommendation.diagnostics);
-    let undersampled_soft_text = !crisp_stencil
-        && should_veto_bilevel_fidelity(
-            calibration.valid,
-            source_stroke_width_px,
-            source_x_height_px,
-            source_dpi,
-            soft_edge_to_ink_ratio,
-            text_line_count,
-        );
-    // A raster cleanup render cannot reuse the source PDF's bilevel object:
-    // it thresholds the normalized quality raster again. Therefore the mere
-    // existence of a compact source layer is not fidelity evidence for the
-    // newly generated foreground. When a genuine photograph shares the page
-    // with undersampled soft text, keep the whole result continuous-tone.
-    // Large low-midtone/bimodal picture fields are maps and line art; their
-    // Mixed representation remains useful and does not take this photo path.
-    let line_art_picture = is_line_art_picture(&recommendation.diagnostics);
-    let undersampled_photo_dominant_mixed = recommendation.mode == OutputMode::Mixed
-        && recommendation.diagnostics.significant_picture
-        && !line_art_picture
-        && should_veto_bilevel_fidelity(
-            calibration.valid,
-            source_stroke_width_px,
-            source_x_height_px,
-            source_dpi,
-            soft_edge_to_ink_ratio,
-            text_line_count,
-        );
-    let fidelity_veto = recommendation.reason != OutputModeRecommendationReason::Blank
-        && ((recommendation.mode == OutputMode::Bw && undersampled_soft_text)
-            || undersampled_photo_dominant_mixed);
     recommendation.diagnostics.source_dpi = source_dpi;
     recommendation.diagnostics.analysis_dpi = analysis_dpi;
     recommendation.diagnostics.calibrated_source_stroke_width_px = source_stroke_width_px;
     recommendation.diagnostics.calibrated_source_x_height_px = source_x_height_px;
     recommendation.diagnostics.soft_edge_to_ink_ratio = soft_edge_to_ink_ratio;
+    let undersampled =
+        should_veto_bilevel_fidelity(calibration, median_line_height, &recommendation.diagnostics);
+    let crisp_stencil =
+        soft_edge_to_ink_ratio <= 0.35 && is_bimodal_stencil_page(&recommendation.diagnostics);
+    let photographic_mixed = recommendation.mode == OutputMode::Mixed
+        && recommendation.diagnostics.significant_picture
+        && !is_line_art_picture(&recommendation.diagnostics);
+    let fidelity_veto = recommendation.reason != OutputModeRecommendationReason::Blank
+        && undersampled
+        && ((recommendation.mode == OutputMode::Bw && !crisp_stencil) || photographic_mixed);
     recommendation.diagnostics.bilevel_fidelity_veto = fidelity_veto;
     if fidelity_veto {
         let preserves_color = recommendation.mode == OutputMode::Mixed
@@ -1812,6 +1791,7 @@ mod tests {
         };
         let mut genuine_photo = classify(&gray, Some(&rgb));
         genuine_photo.mode = OutputMode::Mixed;
+        genuine_photo.diagnostics.text_line_count = 8;
         genuine_photo.diagnostics.significant_picture = true;
         genuine_photo.diagnostics.significant_color = false;
         genuine_photo.diagnostics.picture_fraction = 0.55;

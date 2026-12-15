@@ -30,6 +30,7 @@ pub struct ContentResult {
 /// Semantic text evidence; the crop scan alone owns bounds and side confidence.
 pub(crate) struct ContentAnalysisEvidence {
     pub text_line_count: usize,
+    pub median_line_height: usize,
     pub protected_blocks: Vec<ContentBlockEvidence>,
     pub text_mask: BinaryImage,
     pub text_vicinity_mask: BinaryImage,
@@ -663,6 +664,7 @@ fn detect_content_at_analysis_scale(
         // qualifies crop bounds, which only the crop scan reports.
         return ContentScan::Semantic(ContentAnalysisEvidence {
             text_line_count: text.summary.line_count,
+            median_line_height: text.median_line_height,
             protected_blocks,
             text_mask: text.mask,
             text_vicinity_mask: text.vicinity_mask,
@@ -1794,6 +1796,7 @@ fn block_evidence(block: &BlockStats) -> ContentBlockEvidence {
 }
 
 struct TextLineMask {
+    median_line_height: usize,
     mask: BinaryImage,
     vicinity_mask: BinaryImage,
     summary: ContentTextMaskSummary,
@@ -1829,7 +1832,7 @@ fn build_text_line_mask(
             write_cursor[py] = slot + 1;
         }
     }
-    let mut line_count = 0usize;
+    let mut line_heights = Vec::new();
     for block in blocks.iter().filter(|block| block.initialized) {
         let mut histogram = vec![0usize; block.bottom - block.top + 1];
         for y in block.top..=block.bottom {
@@ -1884,7 +1887,7 @@ fn build_text_line_mask(
             if peak_count < required_peaks {
                 continue;
             }
-            line_count += 1;
+            line_heights.push(height);
             for y in top..=bottom {
                 // This rectangle is measurement evidence only. Including
                 // inter-glyph and inter-word paper prevents the tonal-page
@@ -1901,7 +1904,14 @@ fn build_text_line_mask(
         width_px: bounds.width(),
         height_px: bounds.height(),
     });
+    let line_count = line_heights.len();
+    let median_line_height = if line_count == 0 {
+        0
+    } else {
+        *line_heights.select_nth_unstable(line_count / 2).1
+    };
     TextLineMask {
+        median_line_height,
         summary: ContentTextMaskSummary {
             analysis_width_px: content.width(),
             analysis_height_px: content.height(),

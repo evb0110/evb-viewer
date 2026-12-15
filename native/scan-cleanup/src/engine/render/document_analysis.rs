@@ -692,6 +692,7 @@ struct LeafEvidence {
     tone_semantic_preservation_alpha: Option<Arc<GrayImage>>,
     semantic_preservation_alpha: Option<Arc<GrayImage>>,
     text_line_count: usize,
+    median_line_height: usize,
     source_effectively_blank: bool,
     recommendation: Option<OutputModeRecommendation>,
     faint_strokes: Option<[Option<BinaryImage>; 2]>,
@@ -860,6 +861,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     // evidence that caused preview/final disagreements here.
     let ContentTextEvidenceOutput {
         text_line_count,
+        median_line_height,
         protected_text_blocks,
         text_mask,
         text_vicinity_mask,
@@ -974,7 +976,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
             recommendation,
             calibration,
             options.source_dpi(),
-            text_line_count,
+            median_line_height,
             edge_ratio,
         );
         (recommendation, faint_strokes, chroma_mask)
@@ -994,6 +996,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         tone_semantic_preservation_alpha,
         semantic_preservation_alpha,
         text_line_count,
+        median_line_height,
         source_effectively_blank,
         recommendation,
         faint_strokes,
@@ -1016,6 +1019,7 @@ struct ContentTextEvidenceInput<'a, 'p> {
 
 struct ContentTextEvidenceOutput {
     text_line_count: usize,
+    median_line_height: usize,
     protected_text_blocks: Vec<ContentBlockEvidence>,
     text_mask: Option<Arc<BinaryImage>>,
     text_vicinity_mask: Option<Arc<BinaryImage>>,
@@ -1052,10 +1056,11 @@ fn prepare_content_text_evidence(
             Some(resolve_wolf_25(layout_wolf, layout_normalized)),
         )
     });
-    let (text_line_count, protected_text_blocks, text_mask, text_vicinity_mask) = content_evidence
-        .map_or((0, Vec::new(), None, None), |evidence| {
+    let (text_line_count, median_line_height, protected_text_blocks, text_mask, text_vicinity_mask) =
+        content_evidence.map_or((0, 0, Vec::new(), None, None), |evidence| {
             (
                 evidence.text_line_count,
+                evidence.median_line_height,
                 evidence.protected_blocks,
                 Some(Arc::new(evidence.text_mask)),
                 Some(Arc::new(evidence.text_vicinity_mask)),
@@ -1077,6 +1082,7 @@ fn prepare_content_text_evidence(
 
     ContentTextEvidenceOutput {
         text_line_count,
+        median_line_height,
         protected_text_blocks,
         text_mask,
         text_vicinity_mask,
@@ -1633,14 +1639,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     let mixed_foreground_fidelity_veto = resolved_output_mode == ResolvedOutputMode::Mixed
         && picture_ownership_diagnostics.is_some_and(|diagnostics| {
             !should_refine_line_art_picture_ownership(&diagnostics)
-                && should_veto_bilevel_fidelity(
-                    calibration.valid,
-                    diagnostics.calibrated_source_stroke_width_px,
-                    diagnostics.calibrated_source_x_height_px,
-                    diagnostics.source_dpi,
-                    diagnostics.soft_edge_to_ink_ratio,
-                    text_line_count,
-                )
+                && should_veto_bilevel_fidelity(calibration, leaf.median_line_height, &diagnostics)
         });
     let computed_soft_alpha_foreground = resolved_output_mode == ResolvedOutputMode::Mixed
         && text_line_count > 0
