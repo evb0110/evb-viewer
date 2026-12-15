@@ -49,7 +49,7 @@ const djvuBrowserSpecSet = new Set(DJVU_BROWSER_SPECS);
 // Measured test-file median durations (seconds, rounded up) refreshed from CI
 // runs 49477940874, 49227675988, and 49306455086 (esbuild specs from 48898188596
 // and 48895865118). New specs start at 30s.
-const durations = new Map(
+export const BROWSER_SPEC_DURATION_SECONDS = new Map(
     Object.entries({
         browserAnnotationSaveAcceptance: 3,
         browserDjvuConversionUi: 75,
@@ -100,7 +100,7 @@ const durations = new Map(
 
 /** @param {string} file */
 function specDurationSeconds(file) {
-    return durations.get(file.slice(browserSpecsDirectory.length + 1, -'.test.ts'.length)) ?? 30;
+    return BROWSER_SPEC_DURATION_SECONDS.get(file.slice(browserSpecsDirectory.length + 1, -'.test.ts'.length)) ?? 30;
 }
 
 /** @param {string} file */

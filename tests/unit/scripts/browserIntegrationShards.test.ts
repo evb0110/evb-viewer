@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import {
+    BROWSER_SPEC_DURATION_SECONDS,
     DJVU_BROWSER_SPECS,
     ESBUILD_ONLY_BROWSER_SPECS,
     expandBrowserIntegrationShardMatrix,
@@ -118,6 +119,15 @@ describe('browser integration shards', () => {
 
         const nuxtShards = plan.slice(1);
         expect(nuxtShards.every((entry) => entry.mode === 'nuxt' && entry.needsAppServer && entry.maxWorkers === 2)).toBe(true);
+        const nuxtTotals = nuxtShards.map((entry) => entry.estimatedSeconds);
+        expect(Math.max(...nuxtTotals) - Math.min(...nuxtTotals)).toBeLessThanOrEqual(25);
+        const missingDurationWeights = allSpecs
+            .map((file) => file.slice(file.lastIndexOf('/') + 1, -'.test.ts'.length))
+            .filter((stem) => !BROWSER_SPEC_DURATION_SECONDS.has(stem));
+        expect(
+            missingDurationWeights,
+            'Add measured durations to BROWSER_SPEC_DURATION_SECONDS in scripts/lib/browser-integration-shards.mjs',
+        ).toEqual([]);
         expect(nuxtShards.filter((entry) => entry.needsDjvu)).toHaveLength(1);
         expect(
             nuxtShards

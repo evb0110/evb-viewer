@@ -246,6 +246,13 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         expect(installAptIndex).toBeLessThan(installDepsIndex);
         expect(finishStepIndex).toBeGreaterThan(installDepsIndex);
         expect(finishStepIndex).toBeLessThan(saveAptIndex);
+        expect(installStep?.env?.RUN_IN_BACKGROUND).toContain("inputs.install-dependencies == 'true'");
+        const installDepsStep = setupAction.runs.steps[installDepsIndex];
+        expect(installDepsStep?.run).toContain('--prefer-offline');
+        const prepareNuxtStep = setupAction.runs.steps.find(({ name }) => name === 'Prepare Nuxt types and workspace config');
+        expect(prepareNuxtStep?.run).toContain('pnpm exec nuxi prepare');
+        expect(prepareNuxtStep?.run).toContain('pnpm --dir landing exec nuxt prepare');
+        expect(prepareNuxtStep?.run).toContain('wait');
 
         const cacheKey = cacheStep?.with?.key ?? '';
         expect(cacheKey).not.toContain('.github/actions/setup-ci-env/action.yml');

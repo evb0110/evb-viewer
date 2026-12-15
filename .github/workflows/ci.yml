@@ -1129,13 +1129,21 @@ jobs:
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
       - name: Restore Windows launcher build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: windows_launcher_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tmp/windows-job-launcher
           key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Build Windows Job Object launcher
         run: node scripts/build-native-tool.mjs windows-job-launcher
+
+      - name: Save Windows launcher build on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.windows_launcher_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/windows-job-launcher
+          key: ${{ steps.windows_launcher_cache.outputs.cache-primary-key }}
 
       - name: Test Windows job launcher and native support crates
         run: >-
@@ -1585,8 +1593,38 @@ jobs:
             node scripts/build-android-web.mjs
           fi
 
+      - name: Restore Gradle cache
+        id: gradle_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-9
+          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle', 'android/settings.gradle', 'android/gradle.properties') }}
+          restore-keys: |
+            gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Run Android unit tests and assemble APKs
         run: ./android/gradlew -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+
+      - name: Prepare Gradle cache for save on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.gradle_cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          ./android/gradlew -p android --stop || true
+          rm -f "$HOME/.gradle/caches/modules-2/modules-2.lock" "$HOME/.gradle/caches/modules-2/gc.properties"
+          find "$HOME/.gradle/caches/modules-2" "$HOME/.gradle/caches/jars-9" -name '*.lock' -delete 2>/dev/null || true
+
+      - name: Save Gradle cache on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.gradle_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-9
+          key: ${{ steps.gradle_cache.outputs.cache-primary-key }}
 
       - name: Validate APK contents and exercise v2/v3 signing with an isolated CI key
         shell: bash
