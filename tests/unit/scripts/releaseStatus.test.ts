@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatReleaseStatus, summarizeReleaseStatus } from '@scripts/release/release-status.mjs';
 
+import { androidAssetNames } from '@scripts/release/androidReleaseArtifacts.mjs';
 import { verifyMirrorObjects } from '@scripts/release/verifyReleaseMirror.mjs';
 
 const version = '1.2.3';
@@ -69,6 +70,66 @@ describe('release status', () => {
         expect(formatReleaseStatus(status)).toContain('required assets: complete');
         expect(status.workflow?.conclusion).toBe('success');
         expect(status.workflow?.url, 'the run of this exact tag, not of v1.2.30').toBe('https://example.test/run');
+    });
+
+    it('requires a published nightly, stable latest, exact workflow and complete signed Android set', async () => {
+        const tag = 'v1.2.4-nightly.20261215.5';
+        const desktop = assets.map((name) => name.replace(version, tag.slice(1)));
+        const apk = androidAssetNames(tag);
+        const files = [...desktop, ...Object.values(apk)];
+        const release = { tagName: tag, isDraft: false, isPrerelease: true, publishedAt: '2026-12-15T04:00:00Z' };
+        const latest = { tag_name: 'v1.2.3', draft: false, prerelease: false };
+        const options = {
+            env: {
+                EVB_ANDROID_SIGNING_CERT_SHA256: 'shared-cert',
+            },
+            runCommand: (_command: string, args: string[]) => {
+                if (args[0] === 'variable') {
+                    expect(args).toEqual(['variable', 'get', 'EVB_ANDROID_TRUSTED_OTA_KEYS']);
+                    return 'shared-keys\n';
+                }
+                return JSON.stringify(args[0] === 'api' ? latest : { ...release, assets: files.map((name) => ({ name })) });
+            },
+            listWorkflowRunsFn: () => [
+                { displayTitle: `Release ${tag}`, url: 'wrong-run' },
+                { displayTitle: `Nightly ${tag}`, url: 'correct-run' },
+            ],
+            verifyMirrorObjectsFn: async (input: Parameters<typeof verifyMirrorObjects>[0]) => {
+                expect(input).toMatchObject({
+                    channel: 'nightly',
+                    requireAndroid: true,
+                    env: { EVB_ANDROID_SIGNING_CERT_SHA256: 'shared-cert', EVB_ANDROID_TRUSTED_OTA_KEYS: 'shared-keys' },
+                });
+                return servedMirror(input);
+            },
+        };
+        await expect(summarizeReleaseStatus(tag, options)).resolves.toMatchObject({ complete: true, workflow: { url: 'correct-run' } });
+        const missingPins = await summarizeReleaseStatus(tag, {
+            ...options,
+            runCommand: (command: string, args: string[]) => {
+                if (args[0] === 'variable') {
+                    throw new Error('Shared signing pin not provisioned');
+                }
+                return options.runCommand(command, args);
+            },
+        });
+        expect(missingPins.complete).toBe(false);
+        expect(missingPins.mirror).toContain('Shared signing pin not provisioned');
+        release.isPrerelease = false;
+        expect((await summarizeReleaseStatus(tag, options)).complete).toBe(false);
+        release.isPrerelease = true;
+        latest.tag_name = tag;
+        expect((await summarizeReleaseStatus(tag, options)).complete).toBe(false);
+        latest.tag_name = 'v1.2.3';
+        files.splice(files.indexOf(apk.signature), 1);
+        await expect(summarizeReleaseStatus(tag, options)).resolves.toMatchObject({ complete: false, missing: [apk.signature] });
+        files.splice(desktop.length);
+        await expect(summarizeReleaseStatus(tag, options)).resolves.toMatchObject({
+            complete: false,
+            state: 'blocked',
+            missing: Object.values(apk),
+        });
+        await expect(summarizeReleaseStatus('v1.2.4-nightly.20260230.1', options)).rejects.toThrow('Expected a release tag');
     });
 
     it('reports missing assets and keeps drafts in progress', async () => {

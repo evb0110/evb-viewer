@@ -12,6 +12,8 @@ import org.junit.Test
 class ShellPolicyTest {
     @Test fun generatedConfigPreservesStorageOrigin() {
         val config = JSONObject(File(requireNotNull(System.getProperty("evb.config"))).readText())
+        assertEquals(BuildConfig.APPLICATION_ID, config.getString("appId"))
+        assertEquals("EVB Viewer", config.getString("appName"))
         val server = config.getJSONObject("server")
         assertEquals("https://localhost", "${server.getString("androidScheme")}://${server.getString("hostname")}")
         assertEquals("https://localhost", ShellPolicy.ORIGIN)

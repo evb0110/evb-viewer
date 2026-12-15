@@ -1526,12 +1526,24 @@ jobs:
     needs: [changed_areas, build_wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Only supplement an already selected Android Build for an explicitly
+    # marked land PR. Normal APKs and the API 35 smoke keep their original inputs.
+    env:
+      EVB_ANDROID_CHANNEL_QA: >-
+        ${{ github.event_name == 'pull_request' &&
+            !github.event.pull_request.draft &&
+            github.event.pull_request.base.ref == 'main' &&
+            github.event.pull_request.head.repo.id == github.event.repository.id &&
+            contains(github.event.pull_request.labels.*.name, 'land') &&
+            contains(github.event.pull_request.body, '[android-update-qa]') &&
+            (github.event.action != 'labeled' || github.event.label.name == 'land') }}
     outputs:
       debug_apk_attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ env.EVB_ANDROID_CHANNEL_QA == 'true' && '0' || '1' }}
           persist-credentials: false
           filter: blob:none
           sparse-checkout: |
@@ -1654,6 +1666,52 @@ jobs:
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
+
+      # The channel switch regenerates Android resources. Only do it after
+      # uploading the Stable artifacts consumed by the AOSP job.
+      - name: Test Android Nightly identity and update isolation
+        run: ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
+
+      - name: Build the synthetic .606 channel fixture after the ordinary APKs
+        if: ${{ env.EVB_ANDROID_CHANNEL_QA == 'true' }}
+        shell: bash
+        env:
+          # Synthetic first channel-aware host for the four-release QA sequence.
+          EVB_APP_VERSION: '0.1.606'
+        run: |
+          if [[ "${EVB_CONSUME_WASM_TRANSFER:-}" == 1 ]]; then
+            node scripts/build-android-web.mjs --consume-wasm-transfer
+          else
+            node scripts/build-android-web.mjs
+          fi
+
+      - name: Stage the pinned public Stable .605 fixture
+        if: ${{ env.EVB_ANDROID_CHANNEL_QA == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/evb-qa-605-web.zip"
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 180 \
+            --output "$fixture" \
+            https://github.com/evb0110/evb-viewer/releases/download/v0.1.605/EVB-Viewer-0.1.605-android-web.zip
+
+      - name: Allow KVM only for the hosted runner user group
+        if: ${{ env.EVB_ANDROID_CHANNEL_QA == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod u+rw,g+rw,o-rwx /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          sdkmanager --install emulator 'system-images;android-36;default;x86_64'
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+
+      - name: Exercise real consent and retained data on a disposable x64 AVD
+        if: ${{ env.EVB_ANDROID_CHANNEL_QA == 'true' }}
+        shell: bash
+        run: bash scripts/android/run-emulator-smoke.sh --channel-switch "$RUNNER_TEMP/evb-qa-605-web.zip"
 
   android_e2e:
     name: Android AOSP E2E

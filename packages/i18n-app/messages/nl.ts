@@ -2218,6 +2218,8 @@ export default {
         stable: 'Stabiel',
         nightly: 'Nightly',
         channelHelp: 'Nightly-versies bevatten de nieuwste wijzigingen, maar zijn soms minder betrouwbaar.',
+        androidChannelHelp:
+            'Bij het wisselen van kanaal blijven je bestanden en instellingen behouden. Nightly bevat wijzigingen die nog worden getest.',
         waitForStable: 'Je blijft versie {version} gebruiken totdat er een nieuwere stabiele versie is.',
         nightlyUnavailable: 'Nightly is nu niet beschikbaar. Stabiel blijft geselecteerd.',
         channelSaveFailed: 'Het updatekanaal kon niet worden opgeslagen.',

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    SHARED_BUILD_ARTIFACT_NAME,
+    sharedBuildName,
     SHARED_BUILD_JOB_NAME,
     SHARED_BUILD_POLL_INTERVAL_MS,
     SHARED_BUILD_TIMEOUT_MS,
@@ -70,7 +70,7 @@ function createHarness(timeline: (pollIndex: number, elapsedMs: number) => IHarn
             return JSON.stringify([{ jobs: frame.jobs }]);
         }
 
-        if (command === 'gh' && spec.includes(`/actions/runs/${RUN_ID}/artifacts?name=${SHARED_BUILD_ARTIFACT_NAME}&per_page=100`)) {
+        if (command === 'gh' && spec.includes(`/actions/runs/${RUN_ID}/artifacts?name=release-shared-build-`)) {
             const frame = timeline(Math.max(0, jobPollCount - 1), now);
             const artifacts = frame.artifacts ?? [];
             if (artifacts instanceof Error) {
@@ -145,7 +145,7 @@ describe('waitForSharedBuild', () => {
                         digest: `sha256:${SHA256_A}`,
                         expired: false,
                         id: 16517354601,
-                        name: SHARED_BUILD_ARTIFACT_NAME,
+                        name: sharedBuildName(1),
                     },
                 ],
                 jobs: [
@@ -273,10 +273,10 @@ describe('waitForSharedBuild', () => {
                         digest: `sha256:${SHA256_A}`,
                         expired: true,
                         id: 2001,
-                        name: SHARED_BUILD_ARTIFACT_NAME,
+                        name: sharedBuildName(1),
                     },
                 ],
-                /No unexpired "release-shared-build\.tar" artifact/u,
+                /No unexpired "release-shared-build-1\.tar" artifact/u,
             ],
             [
                 'created before producer start',
@@ -286,10 +286,10 @@ describe('waitForSharedBuild', () => {
                         digest: `sha256:${SHA256_A}`,
                         expired: false,
                         id: 2002,
-                        name: SHARED_BUILD_ARTIFACT_NAME,
+                        name: sharedBuildName(1),
                     },
                 ],
-                /No unexpired "release-shared-build\.tar" artifact/u,
+                /No unexpired "release-shared-build-1\.tar" artifact/u,
             ],
         ] as const) {
             const harness = createHarness(() => ({
@@ -323,7 +323,7 @@ describe('waitForSharedBuild', () => {
                         digest,
                         expired: false,
                         id: 3001,
-                        name: SHARED_BUILD_ARTIFACT_NAME,
+                        name: sharedBuildName(1),
                     },
                 ],
                 jobs: [
@@ -429,7 +429,7 @@ describe('waitForSharedBuild', () => {
                     digest: `sha256:${SHA256_A}`,
                     expired: false,
                     id: 16517354601,
-                    name: SHARED_BUILD_ARTIFACT_NAME,
+                    name: sharedBuildName(1),
                 },
             ],
             jobs: [{ jobs: carriedForwardJobs.slice(0, 3) }, { jobs: carriedForwardJobs.slice(3) }],
@@ -453,7 +453,7 @@ describe('waitForSharedBuild', () => {
         expect(harness.sleeps).toEqual([]);
     });
 
-    it('waits for a true producer rerun and binds to the new attempt and newer artifact', async () => {
+    it('binds a true rerun to its physical producer even when the stale artifact has a higher ID', async () => {
         const attempt1Job: IStubJob = {
             completed_at: '2026-12-11T09:02:00Z',
             conclusion: 'success',
@@ -468,8 +468,8 @@ describe('waitForSharedBuild', () => {
             created_at: '2026-12-11T09:01:55Z',
             digest: `sha256:${SHA256_A}`,
             expired: false,
-            id: 6001,
-            name: SHARED_BUILD_ARTIFACT_NAME,
+            id: 6900,
+            name: sharedBuildName(1),
         };
 
         const harness = createHarness((poll) => {
@@ -505,7 +505,7 @@ describe('waitForSharedBuild', () => {
                         digest: `sha256:${SHA256_B}`,
                         expired: false,
                         id: 6002,
-                        name: SHARED_BUILD_ARTIFACT_NAME,
+                        name: sharedBuildName(2),
                     },
                 ],
                 jobs: [
@@ -570,7 +570,7 @@ describe('waitForSharedBuild', () => {
                         digest: `sha256:${SHA256_A}`,
                         expired: false,
                         id: 7001,
-                        name: SHARED_BUILD_ARTIFACT_NAME,
+                        name: sharedBuildName(1),
                     },
                 ],
                 jobs: [succeededJob],
@@ -620,8 +620,8 @@ describe('waitForSharedBuild', () => {
             created_at: '2026-12-11T09:01:55Z',
             digest: `sha256:${SHA256_A}`,
             expired: false,
-            id: 6001,
-            name: SHARED_BUILD_ARTIFACT_NAME,
+            id: 6900,
+            name: sharedBuildName(1),
         };
         const attempt2InProgress: IStubJob = {
             completed_at: null,
@@ -652,7 +652,7 @@ describe('waitForSharedBuild', () => {
                             digest: null,
                             expired: false,
                             id: 6002,
-                            name: SHARED_BUILD_ARTIFACT_NAME,
+                            name: sharedBuildName(2),
                         },
                     ],
                     jobs: [attempt2InProgress],
@@ -667,7 +667,7 @@ describe('waitForSharedBuild', () => {
                         digest: `sha256:${SHA256_B}`,
                         expired: false,
                         id: 6002,
-                        name: SHARED_BUILD_ARTIFACT_NAME,
+                        name: sharedBuildName(2),
                     },
                 ],
                 jobs: [attempt2InProgress],

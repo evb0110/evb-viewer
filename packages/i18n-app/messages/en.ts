@@ -2186,6 +2186,7 @@ export default {
         stable: 'Stable',
         nightly: 'Nightly',
         channelHelp: 'Nightly builds include the latest changes but may be less reliable.',
+        androidChannelHelp: 'Switching channels keeps your files and settings. Nightly includes changes still being tested.',
         waitForStable: 'You’ll stay on {version} until a newer stable version is available.',
         nightlyUnavailable: 'Nightly is unavailable right now. You’re still on Stable.',
         channelSaveFailed: 'Could not save the update channel.',

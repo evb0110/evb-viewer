@@ -4,3 +4,4 @@
 - [What scans work](user/what-scans-work.md)
 - [The assistant](user/assistant.md)
 - [Connecting an MCP client](user/mcp-clients.md)
+- [Stable and Nightly releases](release-channels.md)

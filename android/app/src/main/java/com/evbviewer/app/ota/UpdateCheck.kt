@@ -7,7 +7,22 @@ internal interface UpdateChannel : Artifacts {
 
 internal data class UpdateOffer(val phase: String, val bundle: Bundle? = null, val unsupported: String? = null, val apk: Boolean = false)
 
-internal fun Bundle.requiresApk(abi: Int, shellCode: Int) = runtime.abi != abi || minShell > shellCode
+internal fun Bundle.requiresApk(abi: Int, shellCode: Int, installed: UpdateTrack = UpdateTrack.installed) =
+    runtime.track != installed || runtime.abi != abi || minShell > shellCode
+
+internal fun eligibleRelease(version: ReleaseVersion, shellCode: Int, floor: Int, installed: UpdateTrack) =
+    version.code > shellCode && if (version.track == installed) version.code >= floor else version.code > floor
+
+internal fun canOptIntoNightly(state: BootState, webView: Int, source: UpdateChannel): Boolean = try {
+    val version = source.latest(allowMirror = false)
+    if (version == null) false else {
+        val bundle = source.manifest(version)
+        bundle.runtime.version == version && bundle.runtime.track == UpdateTrack.NIGHTLY &&
+            bundle.runtime.minWebView <= webView && state.writes.all { it in bundle.runtime.reads }
+    }
+} catch (_: Exception) {
+    false
+}
 
 /** Startup and explicit checks share the rollout, compatibility and anti-replay gates.
  * This layer has no installer, APK download method or ability to reload the activity. */
@@ -19,6 +34,7 @@ internal class UpdateCheck(
     private val webView: Int,
     private val canTransfer: () -> Boolean,
     private val maxDeltaBytes: Long = 16L * 1024 * 1024,
+    private val installedTrack: UpdateTrack = UpdateTrack.installed,
 ) {
     fun run(
         automatic: Boolean, skipped: String?,
@@ -36,13 +52,15 @@ internal class UpdateCheck(
         if (version == null || version in state.quarantined || ignored) return UpdateOffer("no-update")
         // A healthy web OTA may already be at the requested release while
         // the installed APK is older. Never roll either component back.
-        val code = versionCode(version)
-        if (code <= shellCode || code < state.floor) {
+        val release = parseVersion(version)
+        if (release.track != state.selection.track ||
+            !eligibleRelease(release, shellCode, state.floor, installedTrack)) {
             return UpdateOffer("no-update")
         }
 
         val staged = state.pending?.takeIf { automatic && version == state.candidate }
         val bundle = if (staged != null) store.read(staged) else feed.manifest(version)
+        require(bundle.runtime.version == version && bundle.runtime.track == state.selection.track)
         if (bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) {
             return UpdateOffer("unsupported", unsupported = version)
         }
@@ -53,15 +71,18 @@ internal class UpdateCheck(
             return UpdateOffer("downloaded", bundle, apk = true)
         }
         if (staged != null) return UpdateOffer("downloaded", bundle)
-        if (automatic && code == state.floor) return UpdateOffer("no-update")
+        if (automatic && release.code == state.floor) return UpdateOffer("no-update")
         // Explicit checks include the native shell. A startup check can
         // still stage just the web delta without a package download.
-        val available = UpdateOffer("available", bundle, apk = !automatic || bundle.requiresApk(abi, shellCode))
+        val fullApk = bundle.requiresApk(abi, shellCode, installedTrack) || store.runningTrack(state, installedTrack) != installedTrack
+        val available = UpdateOffer("available", bundle, apk = !automatic || fullApk)
         if (available.apk || !canTransfer()) return available
         onTransfer(available, 0, 0)
         // Recheck the authoritative rollout after downloading, before publishing
         // a boot pointer. A stale mirror alone cannot authorize silent activation.
-        val policy = BackgroundTransfer(maxDeltaBytes, canTransfer) { feed.latest(allowMirror = false) == version }
+        val policy = BackgroundTransfer(maxDeltaBytes, canTransfer) {
+            store.state().selection == state.selection && feed.latest(allowMirror = false) == version
+        }
         return when (store.stage(bundle, feed, policy) { received, total -> onTransfer(available, received, total) }) {
             StageResult.STAGED -> UpdateOffer("downloaded", bundle)
             StageResult.DEFERRED -> available
@@ -74,33 +95,40 @@ internal class UpdateCheck(
 // authenticate the same manifest again, not download whatever is latest.
 internal data class DownloadRequest(
     val id: String, val version: String, val digest: String, val apk: Boolean, val recovery: Boolean = false,
+    val selection: ChannelSelection = ChannelSelection(),
 ) {
     companion object {
-        fun recoveryProbe() = DownloadRequest(java.util.UUID.randomUUID().toString(), "", "", apk = true, recovery = true)
+        fun recoveryProbe(selection: ChannelSelection) =
+            DownloadRequest(java.util.UUID.randomUUID().toString(), "", "", apk = true, recovery = true, selection = selection)
 
-        fun from(offer: UpdateOffer, recovery: Boolean = false): DownloadRequest {
+        fun from(offer: UpdateOffer, recovery: Boolean = false, selection: ChannelSelection = ChannelSelection()): DownloadRequest {
             val bundle = requireNotNull(offer.bundle)
-            return DownloadRequest(java.util.UUID.randomUUID().toString(), bundle.runtime.version, bundle.raw.sha256(), offer.apk, recovery)
+            require(bundle.runtime.track == selection.track)
+            return DownloadRequest(java.util.UUID.randomUUID().toString(), bundle.runtime.version, bundle.raw.sha256(),
+                offer.apk, recovery, selection)
         }
     }
 
     fun resolve(
         store: SlotStore, feed: UpdateChannel, shell: Int, abi: Int, webView: Int, verified: Bundle? = null,
-        recoveryTarget: String? = null, rememberRecovery: (String) -> Boolean = { false },
+        recoveryTarget: String? = null, installedTrack: UpdateTrack = UpdateTrack.installed,
+        rememberRecovery: (String) -> Boolean = { false },
     ): UpdateOffer? {
         // Recovery has no renderer and no pre-existing offer. Admit the job
         // on the tap, then bind its first verified target before downloading.
+        if (store.state().selection != selection) return null
         val probe = recovery && apk && version.isEmpty() && digest.isEmpty()
         if (!probe && version.isEmpty()) return null
         val latest = feed.latest()
         val selected = if (probe) latest ?: return null else version
-        val code = versionCode(selected)
+        val release = parseVersion(selected)
+        if (release.track != selection.track) return null
         if (latest != selected) {
             store.cancelStaged(selected)
             return null
         }
         val state = store.state()
-        if (code <= shell || code < state.floor) return null
+        if (state.selection != selection || !eligibleRelease(release, shell, state.floor, installedTrack)) return null
         // A quarantined workspace may be the reason native recovery is open.
         // It must not prevent replacing the app with a verified, newer APK.
         if (!(apk && recovery) && (state.pending == state.active || selected in state.quarantined)) return null
@@ -114,7 +142,8 @@ internal data class DownloadRequest(
                 if (target != recoveryTarget) return null
             } else if (!rememberRecovery(target)) return null
         } else if (hash != digest) return null
-        if (!apk && (bundle.requiresApk(abi, shell) || code == state.floor)) return null
+        if (!apk && (bundle.requiresApk(abi, shell, installedTrack) || release.code == state.floor ||
+                store.runningTrack(state, installedTrack) != installedTrack)) return null
         return UpdateOffer("available", bundle, apk = apk)
     }
 }
