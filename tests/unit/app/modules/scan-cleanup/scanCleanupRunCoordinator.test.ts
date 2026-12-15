@@ -1124,6 +1124,22 @@ describe('scan cleanup run coordinator', () => {
                 updatedAtMs: requireEpochMs(Date.now()),
             });
             await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ color: 'info' })));
+
+            await coordinator.startScanCleanup({
+                ...ownerContext,
+                sourcePdfPath: '/source/book.pdf',
+                options: { ...createScanCleanupOptions(), skipBlankPages: true },
+            });
+            listener({
+                jobId: requireJobId('job-4'),
+                status: 'failed',
+                error: 'All remaining pages were skipped as blank',
+                errorCode: 'all-blank',
+                progress: progress(1),
+                updatedAtMs: requireEpochMs(Date.now()),
+            });
+            expect(toastAdd.mock.calls.at(-1)?.[0]).toMatchObject({ color: 'warning', title: 'scanCleanup.runDisabled.allBlank' });
+            expect(coordinator.getScanCleanupRunError(ownerContext.ownerId)).toBe('');
             expect(openGeneratedPdf).toHaveBeenCalledOnce();
         } finally {
             cleanup();

@@ -1,3 +1,4 @@
+import type { INativeScanCleanupPageMetadataV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import type { IScanCleanupScratchShortfall } from '@contracts/scan-cleanup/ipc';
 import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
 
@@ -42,6 +43,37 @@ export class ScanCleanupContractError extends Error {
         super(`Scan cleanup contract violation: ${detail}`);
         this.name = 'ScanCleanupContractError';
     }
+}
+
+class ScanCleanupAllBlankError extends Error {
+    readonly code = 'all-blank' as const;
+
+    constructor() {
+        super('All remaining pages were skipped as blank');
+        this.name = 'ScanCleanupAllBlankError';
+    }
+}
+
+// A spread may skip two halves. An aggregate skip count cannot establish
+// that nothing was lost: every included source must report its own skip.
+export function createScanCleanupEmptyOutputError(
+    skipBlankPages: boolean,
+    pageNumbers: Iterable<number>,
+    metadata: ReadonlyMap<number, Pick<INativeScanCleanupPageMetadataV3, 'excluded' | 'outputCount' | 'blankOutputsSkipped'>>,
+) {
+    const missing = new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
+    if (!skipBlankPages) {
+        return missing;
+    }
+    let skipped = false;
+    for (const pageNumber of pageNumbers) {
+        const page = metadata.get(pageNumber);
+        if (!page || page.outputCount !== 0 || (!page.excluded && !(page.blankOutputsSkipped > 0))) {
+            return missing;
+        }
+        skipped ||= !page.excluded;
+    }
+    return skipped ? new ScanCleanupAllBlankError() : missing;
 }
 
 export class ScanCleanupTooLargeError extends Error {

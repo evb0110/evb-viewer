@@ -76,6 +76,7 @@ import {
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import { withPhysicalPageRasterSource } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
+    createScanCleanupEmptyOutputError,
     ScanCleanupContractError,
     ScanCleanupInsufficientScratchError,
     ScanCleanupMissingOutputError,
@@ -2929,7 +2930,7 @@ async function executeScanCleanupBatch({
     );
     summary.outputPages = outputPages.length;
     if (outputPages.length === 0 && !streamingChild) {
-        throw new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
+        throw createScanCleanupEmptyOutputError(request.options.skipBlankPages, pageNumbers, pageMetadataBySource);
     }
     const combineManifestPages = outputPages.map((output) =>
         serializeScanCleanupCombinePage(planScanCleanupCombinePage(output, trustedMrcLayersByPage.get(output.sourcePageNumber))),

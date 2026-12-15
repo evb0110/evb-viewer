@@ -84,7 +84,12 @@ import {
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import type { TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
-import { ScanCleanupContractError, ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
+import {
+    createScanCleanupEmptyOutputError,
+    ScanCleanupContractError,
+    ScanCleanupPdfValidationError,
+    ScanCleanupStreamingEvidenceError,
+} from '@evb/scan-cleanup/core/errors';
 import { createPagePlanResolver } from '@evb/scan-cleanup/core/createPagePlanResolver';
 import { mapScanCleanupRasterPages } from '@evb/scan-cleanup/core/pageBatches';
 import { runBoundedRasterProducerConsumer } from '@evb/scan-cleanup/core/streamingRasterHandoff';
@@ -822,7 +827,10 @@ async function runRasterConversion(
     const drawsPages = outputPages.some((page) => page.preservedSource === undefined);
     const stampedEngines: TStampedEngine[] = drawsPages ? ['scanCleanup', 'pdfImageCombine', 'pdfPageOps'] : ['scanCleanup', 'pdfPageOps'];
     emitProgress('assembling', 0, 2, []);
-    if (outputPages.length === 0 || (drawsPages && output.count === 0)) {
+    if (outputPages.length === 0) {
+        throw createScanCleanupEmptyOutputError(request.options.skipBlankPages, pageNumbers, pageMetadataBySource);
+    }
+    if (drawsPages && output.count === 0) {
         throw new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
     }
     // The drawn pages are merged into a scratch file, read by range from here on, or into bounded memory

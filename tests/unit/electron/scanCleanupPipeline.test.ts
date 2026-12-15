@@ -61,8 +61,12 @@ import {
     SCAN_CLEANUP_COMPACT_SOURCE_MAX_BYTE_RATIO,
     shouldExtractTrustedMrcForeground,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import { ScanCleanupMissingOutputError, ScanCleanupPdfValidationError } from '@evb/scan-cleanup/core/errors';
-import type { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
+import {
+    createScanCleanupEmptyOutputError,
+    type ScanCleanupContractError,
+    ScanCleanupMissingOutputError,
+    ScanCleanupPdfValidationError,
+} from '@evb/scan-cleanup/core/errors';
 import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import type { TQpdfCommand } from '@contracts/qpdfCommand';
 import { type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf } from '@tests/helpers/scanCleanupTestPorts';
@@ -937,6 +941,23 @@ describe('scan cleanup pipeline', () => {
             } satisfies Partial<ScanCleanupContractError>),
         );
         expect(() => resolver.resolve(20_001)).toThrow('missing ink placement anchor');
+    });
+
+    it('explains an all-blank output only when every included source has a confirmed skip', () => {
+        const blank = { excluded: false, blankOutputsSkipped: 2, outputCount: 0 };
+        const excluded = { ...blank, excluded: true, blankOutputsSkipped: 0 };
+        const records = new Map([
+            [1, blank],
+            [2, excluded],
+        ]);
+        expect(createScanCleanupEmptyOutputError(true, [1, 2], records).code).toBe('all-blank');
+        expect(createScanCleanupEmptyOutputError(false, [1, 2], records).code).toBe('SCAN_CLEANUP_CONTRACT_VIOLATION');
+        expect(createScanCleanupEmptyOutputError(true, [2], records).code).toBe('SCAN_CLEANUP_CONTRACT_VIOLATION');
+        expect(createScanCleanupEmptyOutputError(true, [1, 3], records).code).toBe('SCAN_CLEANUP_CONTRACT_VIOLATION');
+        records.set(2, { ...blank, blankOutputsSkipped: 0 });
+        expect(createScanCleanupEmptyOutputError(true, [1, 2], records).code).toBe('SCAN_CLEANUP_CONTRACT_VIOLATION');
+        records.set(2, { ...blank, outputCount: 1 });
+        expect(createScanCleanupEmptyOutputError(true, [1, 2], records).code).toBe('SCAN_CLEANUP_CONTRACT_VIOLATION');
     });
 
     it('gives scan-cleanup apply the edited bytes of a document', async () => {

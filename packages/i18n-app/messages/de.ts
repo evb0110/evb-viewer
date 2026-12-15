@@ -454,6 +454,7 @@ export default {
             'Das Dokument wurde geändert, während die Erkennung beendet wurde. Prüfen Sie es und starten Sie die Bereinigung erneut.',
         runDisabled: {
             noSource: 'Öffnen Sie vor dem Start der Bereinigung eine Quell-PDF.',
+            allBlank: 'Keine Seiten übrig. Deaktivieren Sie „Leere Seiten überspringen“.',
             noIncludedPages: 'Nehmen Sie vor dem Start der Bereinigung mindestens eine Seite in die Ausgabe auf.',
             invalidMargins: 'Die Ränder müssen zwischen 0 und 25 mm liegen.',
             unavailable: 'Die Scanbereinigung ist auf diesem System nicht verfügbar.',

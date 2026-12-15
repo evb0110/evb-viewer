@@ -191,6 +191,20 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         ownerId,
         placementAnchorsByPage,
         previewTotalPages: () => previewResult.totalPages.value,
+        // Detection only estimates blankness. A current preview with no
+        // surviving half is the only page we can rule out before rendering.
+        skippedBlankPage: computed(() => {
+            const preview = previewResult.result.value;
+            return resolvedOptions.value.skipBlankPages &&
+                !resolvedOptions.value.preserveOriginalQuality &&
+                detection.layoutDetectionComplete.value &&
+                previewResult.resultCurrent.value &&
+                preview?.outputs.length === 0 &&
+                !preview.pageMetadata.excluded &&
+                preview.pageMetadata.blankOutputsSkipped > 0
+                ? preview.pageNumber
+                : null;
+        }),
         resolveConversionEvidence: detection.resolveConversionEvidence,
         selectionPageNumbers: selection.pageTabPageNumbers,
         resolvedOptions,

@@ -428,9 +428,10 @@ function createScanCleanupJobRegistry(): TScanCleanupJobRegistry {
         retention: SCAN_CLEANUP_JOB_RETENTION_POLICY,
         toError: (cause, kind) => {
             const message = getErrorMessage(cause);
-            if (kind === 'canceled') {
+            const code = classifyPreviewError(cause, kind === 'canceled');
+            if (kind === 'canceled' || code === 'all-blank') {
                 return {
-                    code: classifyPreviewError(cause, true),
+                    code,
                     message,
                     ...scanCleanupScratchShortfall(cause),
                 };
@@ -447,7 +448,7 @@ function createScanCleanupJobRegistry(): TScanCleanupJobRegistry {
                     { message },
                 );
             return {
-                code: classifyPreviewError(cause, false),
+                code,
                 message,
                 ...scanCleanupScratchShortfall(cause),
                 ...(failure === undefined ? {} : { failure }),
