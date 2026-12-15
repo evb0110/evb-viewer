@@ -573,6 +573,12 @@ function confirmClearRecent() {
         flex: 0 0 auto;
         overflow: visible;
     }
+
+    /* Pinned to the page instead of the list, the column header would float
+       over rows. Without an inset it scrolls away with the table. */
+    .recent-row--head {
+        top: auto;
+    }
 }
 
 .clear-history-confirm {
@@ -1185,6 +1191,11 @@ html.app-low-graphics .recent-skeleton-line::after {
 }
 
 @media (pointer: coarse) {
+    @include recent-single-scroll;
+}
+
+/* Start's own pane, when too short for a list that scrolls inside it (PdfEmptyState). */
+@container start-pane (max-height: 32rem) {
     @include recent-single-scroll;
 }
 
