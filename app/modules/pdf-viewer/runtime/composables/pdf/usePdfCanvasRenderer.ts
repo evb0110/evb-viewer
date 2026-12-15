@@ -1,5 +1,5 @@
 import type { TPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
-import type { IPdfPage } from '@app/types/pdfDocument';
+import type { IPdfPage, IPdfRenderTask, TPdfPageRenderOptions } from '@app/types/pdfDocument';
 import type {
     ICancelableRenderTask,
     IPdfAnnotationRenderInput,
@@ -42,6 +42,39 @@ export function isNativeCanvas2dContextLost(canvas: HTMLCanvasElement) {
 
 export function isCanvasContextLost(canvas: HTMLCanvasElement) {
     return lostCanvases.has(canvas) || isNativeCanvas2dContextLost(canvas);
+}
+
+/** Shrink a current, unannotated whole drawing into an independently budgeted surface. */
+export function tryDownsamplePdfDrawing(
+    page: IPdfPage,
+    source: IPdfLayerRenderResult | null | undefined,
+    target: TPdfPageRenderOptions,
+): IPdfRenderTask | null {
+    const { canvas } = target;
+    if (
+        !source ||
+        !canvas ||
+        !page.largeContentSpan ||
+        page.hasAnnotations !== false ||
+        source.viewport.rotation !== target.viewport.rotation ||
+        target.nativeAnnotationAppearance ||
+        source.annotationInput?.nativeAnnotationAppearance ||
+        source.annotationInput?.semanticInputs.length ||
+        source.annotationInput?.nativeTextBoxInputs?.length ||
+        source.annotationOutput?.ownCanvases.length !== 0 ||
+        source.canvas.width < canvas.width ||
+        source.canvas.height < canvas.height ||
+        isCanvasContextLost(source.canvas)
+    ) {
+        return null;
+    }
+    const context = target.canvasContext ?? canvas.getContext('2d', { alpha: false });
+    if (!context) {
+        return null;
+    }
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(source.canvas, 0, 0, canvas.width, canvas.height);
+    return { cancel() {}, promise: Promise.resolve() };
 }
 
 /**
@@ -133,6 +166,7 @@ interface IRenderCanvasOptions {
     annotationInput?: IPdfAnnotationRenderInput | (() => Promise<IPdfAnnotationRenderInput>);
     /** The committed raster, checked by the session for content and zoom-dependent annotations. */
     reuseCanvasOf?: IPdfLayerRenderResult | undefined;
+    downsampleCanvasOf?: IPdfLayerRenderResult | undefined;
     maxCanvasPixels?: number;
     maxCanvasDimension?: number;
     sourceMaxPixels?: number;
@@ -587,7 +621,10 @@ export const usePdfCanvasRenderer = (deps: {
             surfaceReservation: surfaceReservation ?? undefined,
             startRender() {
                 const startedAt = performance.now();
-                const task = deps.paintPage?.(pdfPage, renderContext, annotationOptions.annotationInput) ?? pdfPage.render(renderContext);
+                const task =
+                    (largeBackdrop ? tryDownsamplePdfDrawing(pdfPage, options?.downsampleCanvasOf, renderContext) : null) ??
+                    deps.paintPage?.(pdfPage, renderContext, annotationOptions.annotationInput) ??
+                    pdfPage.render(renderContext);
                 return {
                     cancel: () => task.cancel(),
                     get onContinue() {

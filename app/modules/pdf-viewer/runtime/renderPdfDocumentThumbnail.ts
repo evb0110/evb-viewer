@@ -14,6 +14,7 @@ import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/pub
 import {
     isCanvasContextLost,
     isNativeCanvas2dContextLost,
+    tryDownsamplePdfDrawing,
     watchCanvasContextLoss,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 
@@ -158,25 +159,6 @@ export async function renderPdfDocumentThumbnail(options: {
                             promise: Promise.resolve(),
                         };
                     }
-                    // Replaying an entire drawing for a small thumbnail can
-                    // take seconds. Only copy a current, annotation-free base
-                    // raster, and keep the thumbnail's own lease and budget.
-                    const source = page.largeContentSpan && page.hasAnnotations === false ? options.getCommittedRender?.(pageNumber) : null;
-                    if (
-                        source &&
-                        source.viewport.rotation === prepared.viewport.rotation &&
-                        !source.annotationInput?.nativeAnnotationAppearance &&
-                        source.annotationOutput?.ownCanvases.length === 0 &&
-                        source.canvas.width >= prepared.canvas.width &&
-                        source.canvas.height >= prepared.canvas.height
-                    ) {
-                        prepared.context.imageSmoothingQuality = 'high';
-                        prepared.context.drawImage(source.canvas, 0, 0, prepared.canvas.width, prepared.canvas.height);
-                        return {
-                            cancel() {},
-                            promise: Promise.resolve(),
-                        };
-                    }
                     const hiddenAnnotationIds = toPdfHiddenAnnotationIds(options.hiddenAnnotationIds);
                     const renderOptions = {
                         annotationMode: AnnotationMode.ENABLE_STORAGE,
@@ -185,7 +167,12 @@ export async function renderPdfDocumentThumbnail(options: {
                         viewport: prepared.viewport,
                         ...(hiddenAnnotationIds ? { hiddenAnnotationIds } : {}),
                     };
-                    return options.paintPage?.(page, renderOptions) ?? page.render(renderOptions);
+                    const source = page.largeContentSpan ? options.getCommittedRender?.(pageNumber) : null;
+                    return (
+                        tryDownsamplePdfDrawing(page, source, renderOptions) ??
+                        options.paintPage?.(page, renderOptions) ??
+                        page.render(renderOptions)
+                    );
                 },
                 commit(prepared) {
                     const { canvas, stopContextWatch } = prepared;

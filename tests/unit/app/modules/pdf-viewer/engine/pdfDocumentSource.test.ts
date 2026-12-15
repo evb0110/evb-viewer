@@ -367,6 +367,8 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
         { name: 'a smaller canvas', width: 80 },
         { name: 'a stale page', stale: true },
         { name: 'a native appearance', appearance: true },
+        { name: 'a lost source canvas', lost: true },
+        { name: 'an unsaved annotation', edited: true },
     ])('renders a transient thumbnail for $name with matching page content', async (scenario) => {
         const renderSpy = vi.fn(() => ({
             cancel: vi.fn(),
@@ -391,7 +393,11 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
             maxConcurrency: 1,
         });
         const drawImage = vi.fn();
-        const sourceCanvas = { width: scenario.width ?? 1024, height: 1536 };
+        const sourceCanvas = {
+            width: scenario.width ?? 1024,
+            height: 1536,
+            getContext: () => ({ isContextLost: () => scenario.lost === true }),
+        };
         const fakeCanvas = {
             width: 0,
             height: 0,
@@ -420,7 +426,10 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
                         : cast({
                               canvas: sourceCanvas,
                               viewport: { rotation: scenario.rotation ?? 0 },
-                              annotationInput: { nativeAnnotationAppearance: scenario.appearance ? {} : undefined },
+                              annotationInput: {
+                                  nativeAnnotationAppearance: scenario.appearance ? {} : undefined,
+                                  semanticInputs: scenario.edited ? [{}] : [],
+                              },
                               annotationOutput: { ownCanvases: [] },
                           }),
                 sourceId: 'thumb-rail',

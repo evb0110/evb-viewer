@@ -3425,6 +3425,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             cast<IPdfPage>({
                 pageNumber,
                 largeContentSpan,
+                hasAnnotations: pageNumber !== 1,
                 rotate: 0,
                 getAnnotations: async () => pageAnnotations.get(pageNumber) ?? [],
                 getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => {
@@ -3451,10 +3452,12 @@ describe('PdfViewportSession layout placement receipt', () => {
             leasePage: async (pageNumber) => ({ page: makePage(pageNumber), release() {} }),
             surfaceBudget: budget,
         });
+        const downsample = vi.fn();
         const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
             () =>
                 ({
                     isContextLost: () => false,
+                    drawImage: downsample,
                     save: () => {},
                     restore: () => {},
                     scale: () => {},
@@ -3563,27 +3566,37 @@ describe('PdfViewportSession layout placement receipt', () => {
                 expect(detail()).toBeNull();
             }
 
-            // 4) Large zoom out beyond 1.35x supersample ceiling (1.4 -> 0.6, ratio 2.33 > 1.35):
-            //    MUST re-render to release excess VRAM and preserve crisp downsampling.
+            // 4) A large zoom out must release the oversized canvas. An
+            //    unannotated drawing can shrink it without replaying the PDF.
+            const oldWidth = upscaledCanvas1.width;
             zoom.value = 0.6;
             await nextTick();
-            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(3);
-            expect(canvasHost1.querySelector('canvas')).not.toBe(upscaledCanvas1);
+            await expect.poll(() => canvasHost1.querySelector('canvas')).not.toBe(upscaledCanvas1);
             await expect.poll(detail).toBeNull();
+            const smaller = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(smaller.width).toBeGreaterThan(0);
+            expect(smaller.width).toBeLessThan(oldWidth);
+            if (largeContentSpan) {
+                expect(downsample).toHaveBeenCalledWith(upscaledCanvas1, 0, 0, smaller.width, smaller.height);
+            } else {
+                expect(downsample).not.toHaveBeenCalled();
+            }
+            const paintsBeforeRotation = largeContentSpan ? 2 : 3;
+            expect(renderScalesByPage.get(1)).toHaveLength(paintsBeforeRotation);
 
             // 5) 90-degree rotated portrait page: supersampled reuse must project page metrics
             //    for viewRotation instead of comparing rotated canvas dims against unrotated dims.
             viewRotation.value = 90;
             zoom.value = 1.2;
             await nextTick();
-            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(4);
+            await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(paintsBeforeRotation + 1);
             const rotatedCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
             expect(rotatedCanvas1).toBeTruthy();
             zoom.value = 1.0;
             await nextTick();
             await expect.poll(() => renderScalesByPage.get(2)?.length ?? 0, { timeout: 2_000 }).toBeGreaterThanOrEqual(5);
             await yieldToBrowser();
-            expect(renderScalesByPage.get(1)).toHaveLength(4);
+            expect(renderScalesByPage.get(1)).toHaveLength(paintsBeforeRotation + 1);
             expect(canvasHost1.querySelector('canvas')).toBe(rotatedCanvas1);
         } finally {
             await fixture.dispose();

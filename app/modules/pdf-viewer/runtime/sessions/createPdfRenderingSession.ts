@@ -557,8 +557,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     function getCommittedRender(pageNumber: TPageNumber) {
         return isCommittedVisual(pageNumber) ? (pageResources.get(pageNumber).shown?.render ?? null) : null;
     }
-    // A committed raster that a raster of the same page at another zoom may
-    // reuse unpainted, when its content is unchanged.
+    // Share or downsample the committed page when only its zoom changed.
     function resolveReusableCommittedRender(pageNumber: TPageNumber, renderOptions: IRenderVisiblePagesOptions, outputScale: number) {
         const shown = pageResources.get(pageNumber).shown;
         const render = shown?.render;
@@ -584,12 +583,15 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             shown.version !== renderVersion ||
             shown.targetViewRotation !== (options.viewRotation?.value ?? 0) ||
             !isRasterScaleCurrent(outputScale, shown.targetOutputScale) ||
-            (render.preferDetail && exceedsSupersampleLimit(render.canvas, targetPixelGrid(pageNumber))) ||
             !pageRenderer.isAnnotationInputCurrent(pageNumber, render.annotationInput)
         ) {
             return null;
         }
-        return render;
+        // Shrinking far enough to release the oversized backing store still
+        // permits copying its pixels into the new, smaller grant.
+        return render.preferDetail && exceedsSupersampleLimit(render.canvas, targetPixelGrid(pageNumber))
+            ? { downsampleCanvasOf: render }
+            : { reuseCanvasOf: render };
     }
     function getPageRasterState(pageNumber: TPageNumber): TPdfPageRasterState {
         const { job, shown } = pageResources.get(pageNumber);
@@ -713,7 +715,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 ...job.renderOptions,
                 ...(effectiveMaxCanvasPixels === undefined ? {} : { maxCanvasPixels: effectiveMaxCanvasPixels }),
                 ...(resolvePostAnnotationMaxCanvasPixels === undefined ? {} : { resolvePostAnnotationMaxCanvasPixels }),
-                ...(reusable ? { reuseCanvasOf: reusable } : {}),
+                ...reusable,
                 ...(annotationCommit
                     ? {
                           annotationInput: () => annotationCommit.prepare(page, captureSettlement, signal, reserveAppearanceBytes),
@@ -734,7 +736,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 },
             });
             // A reused render owns nothing until it commits.
-            const reusedRender = reusable && render?.canvas === reusable.canvas ? reusable : undefined;
+            const reusedRender = render && render.canvas === reusable?.reuseCanvasOf?.canvas ? reusable.reuseCanvasOf : undefined;
             if (!render || !shouldContinue()) {
                 if (render && !reusedRender) {
                     canvasRenderer.cleanupCanvasRenderResult(render);
@@ -1096,7 +1098,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             // reconciles the grant against the unchanged canvas.
             const backdrop =
                 !retainedJob && !retainedShown && shown?.render.preferDetail
-                    ? resolveReusableCommittedRender(pageNumber, pageRenderOptions, outputScale)?.canvas
+                    ? resolveReusableCommittedRender(pageNumber, pageRenderOptions, outputScale)?.reuseCanvasOf?.canvas
                     : undefined;
             const demand: IPdfRasterDemand = {
                 consumerGeneration: renderVersion,
