@@ -1616,10 +1616,21 @@ html {
     html[data-shell-runtime='browser'] {
         --app-toolbar-control-size: var(--app-compact-touch-target);
         --app-control-height-md: var(--app-compact-touch-target);
+        --app-tabbar-height: calc(var(--app-compact-touch-target) + 2 * var(--app-tab-new-block-inset));
+        --app-tab-new-width: var(--app-compact-touch-target);
         --app-tab-close-size: var(--app-compact-touch-target);
         --app-action-size-sm: var(--app-compact-touch-target);
         --app-statusbar-height: var(--app-compact-touch-target);
         --app-statusbar-action-size: var(--app-compact-touch-target);
+        --app-install-hint-block-end: calc(var(--app-statusbar-height) + var(--app-install-hint-gap));
+    }
+
+    html[data-shell-runtime='browser'] :is(.browser-install-dismiss, .browser-install-link) {
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] .browser-install-dismiss {
+        min-inline-size: var(--app-compact-touch-target);
     }
 }
 
@@ -1701,6 +1712,10 @@ textarea,
     }
 
     @media (forced-colors: none) {
+        html[data-shell-runtime='browser'] {
+            --app-toolbar-focus-ring: var(--ui-primary);
+        }
+
         html[data-shell-runtime='browser'] :is(.app-segmented, .app-choice--table) {
             --app-field-border: var(--ui-text-dimmed);
         }

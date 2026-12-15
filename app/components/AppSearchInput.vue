@@ -64,7 +64,7 @@ defineExpose<IAppSearchInputExpose>({ focus });
     --app-search-input-button-gap: var(--app-space-3xs);
     --app-search-input-trailing-inset: var(--app-space-xs);
 
-    @include app.compact-browser {
+    @include app.touch-browser {
         --app-search-input-button-size: var(--app-compact-touch-target);
     }
 }
@@ -73,7 +73,7 @@ defineExpose<IAppSearchInputExpose>({ focus });
     --app-search-input-button-track: calc(var(--app-search-input-button-size) + var(--app-search-input-button-gap));
     --app-search-input-cluster-size: calc(var(--app-search-input-button-count, 1) * var(--app-search-input-button-track));
 
-    @include app.compact-browser {
+    @include app.touch-browser {
         min-block-size: var(--app-compact-touch-target);
     }
 
@@ -98,7 +98,7 @@ defineExpose<IAppSearchInputExpose>({ focus });
     min-inline-size: var(--app-search-input-button-size);
     padding-inline: 0;
 
-    @include app.compact-browser {
+    @include app.touch-browser {
         min-block-size: var(--app-search-input-button-size);
     }
 }

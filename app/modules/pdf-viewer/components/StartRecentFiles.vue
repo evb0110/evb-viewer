@@ -19,7 +19,7 @@
                     size="sm"
                     type="search"
                     icon="i-ph-magnifying-glass"
-                    :placeholder="isCompactViewport ? t('search.placeholder') : t('emptyState.searchPlaceholder')"
+                    :placeholder="isCompactViewport || isTouch ? t('search.placeholder') : t('emptyState.searchPlaceholder')"
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
                 <UButton
@@ -309,7 +309,7 @@
 </template>
 
 <script setup lang="ts">
-import { useDocumentVisibility, useEventListener, useIntervalFn, useMounted } from '@vueuse/core';
+import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery, useMounted } from '@vueuse/core';
 import type { IRecentFile } from '@contracts/shared';
 import { formatRelativeTime } from '@app/utils/formatters';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
@@ -345,6 +345,7 @@ const emit = defineEmits<{
 }>();
 const { t } = useTypedI18n();
 const { isCompactViewport } = useCompactViewport();
+const isTouch = useMediaQuery('(pointer: coarse)');
 // As many as the list can hold; the count the head script found shows that many.
 const recentSkeletonRows = 30;
 const RECENT_FILE_TAIL_LENGTH = 24;
@@ -1124,7 +1125,7 @@ html.app-low-graphics .recent-skeleton-line::after {
 }
 
 .start-recent {
-    @include app.compact-browser {
+    @include app.touch-browser {
         --app-action-size-sm: var(--app-compact-touch-target);
         --app-start-recent-header-padding: var(--app-space-9xl);
 
@@ -1146,6 +1147,9 @@ html.app-low-graphics .recent-skeleton-line::after {
 
         :deep(button) {
             min-inline-size: var(--app-compact-touch-target);
+        }
+
+        :deep(button:not(.recent-open)) {
             justify-content: center;
         }
 

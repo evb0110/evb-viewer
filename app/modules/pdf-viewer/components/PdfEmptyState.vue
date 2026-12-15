@@ -862,8 +862,25 @@ function openFile() {
 }
 
 @media (pointer: coarse) and (width >= 641px) {
+    .start-rail {
+        align-items: stretch;
+    }
+
     .rail-item {
         min-block-size: var(--app-compact-touch-target);
+        height: 100%;
+    }
+
+    .rail-item span:not(.rail-count) {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        hyphens: auto;
+    }
+
+    .start-open-panel {
+        align-items: stretch;
     }
 }
 
