@@ -18,6 +18,7 @@ import com.evbviewer.app.BuildConfig
 import com.evbviewer.app.MainActivity
 
 internal const val UPDATE_JOB = 7402
+private const val HANDOFF_GRACE_MS = 5_000L
 
 internal fun PersistableBundle.request() = DownloadRequest(
     requireNotNull(getString("id")), requireNotNull(getString("version")), requireNotNull(getString("digest")), getBoolean("apk"), getBoolean("recovery"),
@@ -155,6 +156,7 @@ internal object UpdateDownloads {
                     }
                 }
             }
+            var finishDelay = 0L
             val result = try {
                 signal.throwIfCanceled()
                 check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1)
@@ -187,10 +189,16 @@ internal object UpdateDownloads {
                     }
                     if (ready) state.copy(phase = "downloaded") else state.copy(phase = "no-update", offer = null)
                 }
+            } catch (_: JobNetworkLost) {
+                // Android can close the old socket before JobScheduler sends
+                // onNetworkChanged or onStopJob. Do not finish underneath it.
+                // Only those callbacks may restart work, never this deadline.
+                finishDelay = HANDOFF_GRACE_MS
+                state.copy(phase = "error")
             } catch (_: Exception) {
                 state.copy(phase = "error")
             }
-            main.post {
+            main.postDelayed({
                 // A stopped job can already have a replacement running. An old
                 // socket timeout must never end that job or publish stale UI.
                 if (execution === signal) {
@@ -199,7 +207,7 @@ internal object UpdateDownloads {
                     finish()
                     publish(result)
                 }
-            }
+            }, finishDelay)
         }
         return signal
     }

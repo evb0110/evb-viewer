@@ -1,7 +1,9 @@
 package com.evbviewer.app.ota
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.CancellationSignal
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -24,6 +26,10 @@ private const val GITHUB = "https://github.com/evb0110/evb-viewer/releases/downl
 private const val COHORT = "evb_release_cohort"
 
 private class RolloutPaused : Exception()
+
+// Not an IOException: a mirror bound to the same lost network cannot help.
+internal class JobNetworkLost(cause: IOException) : Exception(cause)
+
 private val metadataTimer = Timer("EVB metadata timeout", true)
 
 // Share one time budget across the primary, fallback and detached signature.
@@ -94,6 +100,7 @@ internal class ReleaseFeed(
     private val zipProgress: ((Long, Long) -> Unit)? = null,
 ) : UpdateChannel {
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 
     private fun <T> get(
         url: String, limit: Long, offset: Long = 0, deadline: MetadataDeadline? = null,
@@ -146,6 +153,10 @@ internal class ReleaseFeed(
             return connection.inputStream.use { read(Bounded(it, max, deadline, signal, report), resumed) }
         } catch (failure: IOException) {
             signal?.throwIfCanceled()
+            if (network != null && connectivity?.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) {
+                throw JobNetworkLost(failure)
+            }
             deadline?.remainingMs()
             throw failure
         } finally {

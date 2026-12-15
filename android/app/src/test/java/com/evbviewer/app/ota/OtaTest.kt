@@ -199,6 +199,26 @@ class OtaTest {
         assertArrayEquals(body, complete.readBytes())
     }
 
+    @Test fun losingTheAssignedNetworkYieldsToTheSchedulerWithoutASecondConnection() {
+        val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
+        val part = tmp.newFile().apply { writeBytes(body.copyOfRange(0, 2)) }
+        val attempts = mutableListOf<Pair<Boolean, Long>>()
+        assertThrows(JobNetworkLost::class.java) {
+            receivePackage(part, apk, { _, _ -> }) { mirror, offset, _ ->
+                attempts.add(mirror to offset)
+                throw JobNetworkLost(IOException("route removed"))
+            }
+        }
+        assertEquals(listOf(false to 2L), attempts)
+        assertArrayEquals(body.copyOfRange(0, 2), part.readBytes())
+        receivePackage(part, apk, { _, _ -> }) { mirror, offset, consume ->
+            attempts.add(mirror to offset)
+            consume(body.copyOfRange(offset.toInt(), body.size).inputStream(), true)
+        }
+        assertEquals(listOf(false to 2L, false to 2L), attempts)
+        assertTrue(part.matchesDigest(apk.size, apk.hash))
+    }
+
     @Test fun fallbackResumesOnlyAfterReceivedBytesOrReplacesThemOnFullResponse() {
         val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
         for (partialResponse in listOf(true, false)) {
