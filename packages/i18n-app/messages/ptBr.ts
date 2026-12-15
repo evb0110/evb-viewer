@@ -448,6 +448,7 @@ export default {
             'O documento foi alterado enquanto a detecção estava sendo interrompida. Revise-o e inicie a limpeza novamente.',
         runDisabled: {
             noSource: 'Abra um PDF de origem antes de iniciar a limpeza.',
+            allBlank: 'Não restam páginas. Desative “Pular páginas em branco”.',
             noIncludedPages: 'Inclua pelo menos uma página antes de iniciar a limpeza.',
             invalidMargins: 'As margens devem estar entre 0 e 25 mm.',
             unavailable: 'A limpeza de digitalização não está disponível neste sistema.',

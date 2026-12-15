@@ -419,6 +419,46 @@ describe('scan cleanup workspace session detection guidance', () => {
         capability.value = null;
     });
 
+    it('blocks only an all-blank target confirmed by the current preview', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        vi.mocked(harness.value.preview).mockImplementation(async (request) => {
+            const preview = previewResult(request.pageNumber, 'single-uncut-page');
+            preview.pageMetadata.blankOutputsSkipped = request.options.skipBlankPages && request.pageNumber === 1 ? 1 : 0;
+            return preview;
+        });
+        const mounted = mountSession('last-blank');
+        onTestFinished(() => mounted.unmount());
+        const { preview, selection, settings, run } = mounted.session;
+        settings.values.pageAlignment = 'center';
+        settings.values.skipBlankPages = true;
+        await vi.waitFor(() => expect(harness.value.subscribeDetectionJob).toHaveBeenCalledOnce());
+        harness.emitDetection(detectionState('detect-1', 'completed'));
+        await vi.waitFor(() => expect(preview.resultCurrent.value).toBe(true));
+        expect(preview.result.value?.pageMetadata.blankOutputsSkipped).toBe(1);
+
+        // Only the selected page is blank. The other two may still produce output.
+        expect(run.canRunSelection.value).toBe(false);
+        expect(run.selectionRunDisabledReason.value).toBe('scanCleanup.runDisabled.allBlank');
+        expect(run.canRun.value).toBe(true);
+        await run.runSelection();
+        expect(harness.value.start).not.toHaveBeenCalled();
+
+        selection.updatePagesExcluded([2, 3], true);
+        await vi.waitFor(() => expect(preview.resultCurrent.value).toBe(true));
+        expect(run.canRun.value).toBe(false);
+        expect(run.runDisabledReason.value).toBe('scanCleanup.runDisabled.allBlank');
+        await run.run();
+        expect(harness.value.start).not.toHaveBeenCalled();
+
+        // A previous preview must not keep blocking a changed setting.
+        settings.values.skipBlankPages = false;
+        expect(run.canRun.value).toBe(true);
+        expect(run.canRunSelection.value).toBe(true);
+        selection.updatePagesExcluded([1], true);
+        expect(run.runDisabledReason.value).toBe('scanCleanup.runDisabled.noIncludedPages');
+    });
+
     it('admits cleanup only after pending settings merge and sends the merged options', async () => {
         const desktop = vi.spyOn(platform, 'isDesktopPlatformActive').mockReturnValue(true);
         onTestFinished(() => desktop.mockRestore());

@@ -447,6 +447,7 @@ export default {
         documentChangedBeforeRun: 'Il documento è cambiato durante l’arresto del rilevamento. Controllalo e avvia di nuovo la pulizia.',
         runDisabled: {
             noSource: 'Apri un PDF di origine prima di avviare la pulizia.',
+            allBlank: 'Non rimane nessuna pagina. Disattiva «Salta le pagine vuote».',
             noIncludedPages: 'Includi almeno una pagina prima di avviare la pulizia.',
             invalidMargins: 'I margini devono essere compresi tra 0 e 25 mm.',
             unavailable: 'La pulizia delle scansioni non è disponibile su questo sistema.',

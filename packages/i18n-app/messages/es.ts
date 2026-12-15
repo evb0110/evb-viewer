@@ -444,6 +444,7 @@ export default {
         documentChangedBeforeRun: 'El documento cambió mientras se detenía la detección. Revísalo e inicia la limpieza de nuevo.',
         runDisabled: {
             noSource: 'Abre un PDF de origen antes de iniciar la limpieza.',
+            allBlank: 'No quedan páginas. Desactiva «Saltar páginas en blanco».',
             noIncludedPages: 'Incluye al menos una página antes de iniciar la limpieza.',
             invalidMargins: 'Los márgenes deben estar entre 0 y 25 mm.',
             unavailable: 'La limpieza de escaneos no está disponible en este sistema.',

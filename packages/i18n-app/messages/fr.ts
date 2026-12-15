@@ -444,6 +444,7 @@ export default {
         documentChangedBeforeRun: 'Le document a changé pendant l’arrêt de la détection. Vérifiez-le et relancez le nettoyage.',
         runDisabled: {
             noSource: 'Ouvrez un PDF source avant de lancer le nettoyage.',
+            allBlank: 'Il ne reste aucune page. Décochez « Ignorer les pages blanches ».',
             noIncludedPages: 'Incluez au moins une page avant de lancer le nettoyage.',
             invalidMargins: 'Les marges doivent être comprises entre 0 et 25 mm.',
             unavailable: 'Le nettoyage des scans n’est pas disponible sur ce système.',

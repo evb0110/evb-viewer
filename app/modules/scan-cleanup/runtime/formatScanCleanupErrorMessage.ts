@@ -19,6 +19,7 @@ const SCAN_CLEANUP_ERROR_MESSAGE_KEYS = {
     'source-missing': 'scanCleanup.errors.sourceMissing',
     'insufficient-scratch': 'scanCleanup.errors.insufficientScratch',
     canceled: 'scanCleanup.errors.canceled',
+    'all-blank': 'scanCleanup.runDisabled.allBlank',
     'detection-results-unavailable': 'scanCleanup.errors.detectionResultsUnavailable',
     internal: 'scanCleanup.errors.internal',
 } as const satisfies Record<TScanCleanupErrorCode, TTranslationKey>;
@@ -70,9 +71,9 @@ export function formatScanCleanupErrorByCode(
     if (errorCode === 'insufficient-scratch') {
         return formatScanCleanupScratchMessage(format, scratchShortfall);
     }
-    // A gone source is the whole story; its bridge text would only repeat it.
+    // Expected refusals have a localized remedy; don't repeat raw bridge text.
     return formatScanCleanupErrorMessage(
         format.t(SCAN_CLEANUP_ERROR_MESSAGE_KEYS[errorCode]),
-        errorCode === 'source-missing' ? '' : technicalDetail,
+        errorCode === 'source-missing' || errorCode === 'all-blank' ? '' : technicalDetail,
     );
 }

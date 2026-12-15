@@ -73,6 +73,7 @@ interface IUseScanCleanupRunSessionOptions {
     ownerId: string;
     placementAnchorsByPage: ComputedRef<TScanCleanupPlacementAnchorsByPage>;
     previewTotalPages: () => number;
+    skippedBlankPage?: ComputedRef<number | null>;
     resolvedOptions?: ComputedRef<IScanCleanupOptions>;
     resolveConversionEvidence: (
         pageNumbers: readonly number[] | null,
@@ -167,12 +168,13 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
     // outside it simply do not count yet.
     const documentPageOf = (page: number) => parsePageNumber(page, options.totalPages.value);
     const targetWithinDocument = (target: TRunTarget) => target === null || target.every((page) => documentPageOf(page) !== null);
-    function hasIncludedPageFor(target: TRunTarget) {
+    function hasIncludedPageFor(target: TRunTarget, skippedBlankPage = options.skippedBlankPage?.value ?? null) {
         if (target !== null) {
             return target.some((page) => {
                 const pageNumber = documentPageOf(page);
                 return (
                     pageNumber !== null &&
+                    pageNumber !== skippedBlankPage &&
                     !getScanCleanupPageOverride(
                         options.settings.pageOverrides,
                         pageNumber,
@@ -190,6 +192,18 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
             if (Number.isSafeInteger(pageNumber) && pageNumber >= 1 && pageNumber <= totalPages) {
                 includedPages += (override.excluded === true ? 0 : 1) - (defaultExcluded ? 0 : 1);
             }
+        }
+        const skipped = skippedBlankPage === null ? null : documentPageOf(skippedBlankPage);
+        if (
+            skipped !== null &&
+            !getScanCleanupPageOverride(
+                options.settings.pageOverrides,
+                skipped,
+                options.settings.pageOverrideDefaults,
+                options.settings.marginsMm,
+            ).excluded
+        ) {
+            includedPages -= 1;
         }
         return includedPages > 0;
     }
@@ -322,7 +336,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
             return t('scanCleanup.preview.loading');
         }
         if (!hasIncludedPageFor(target)) {
-            return t('scanCleanup.runDisabled.noIncludedPages');
+            return t(hasIncludedPageFor(target, null) ? 'scanCleanup.runDisabled.allBlank' : 'scanCleanup.runDisabled.noIncludedPages');
         }
         if (!marginsAreValid.value) {
             return t('scanCleanup.runDisabled.invalidMargins');

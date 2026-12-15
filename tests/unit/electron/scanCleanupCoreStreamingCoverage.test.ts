@@ -256,6 +256,7 @@ async function conversionRegressionFixture(
     log: TScanCleanupLog = () => undefined,
     convert = runScanCleanupConversion,
     pathOverrides: Partial<IScanCleanupWorkerPaths> = {},
+    emptyPages: ReadonlyMap<number, number> = new Map(),
 ) {
     const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-core-regression-'));
     roots.push(root);
@@ -300,18 +301,21 @@ async function conversionRegressionFixture(
             };
             for (const [index, page] of manifest.pages.entries()) {
                 const excluded = page.options.excluded;
+                const skipped = emptyPages.get(page.sourcePageIndex + 1);
+                const empty = excluded || skipped !== undefined;
                 await writeFile(
                     page.pageMetadataPath,
                     JSON.stringify({
                         ...pageMetadata(),
                         sourcePageIndex: page.sourcePageIndex,
                         excluded,
-                        outputCount: excluded ? 0 : 1,
+                        blankOutputsSkipped: skipped ?? 0,
+                        outputCount: empty ? 0 : 1,
                         // A lossless run places the source page from this record.
-                        outputs: excluded ? [] : [losslessOutput()],
+                        outputs: empty ? [] : [losslessOutput()],
                     }),
                 );
-                if (!excluded && page.outputs[0]) {
+                if (!empty && page.outputs[0]) {
                     await writeFile(page.outputs[0].outputPath, PNG);
                     await writeFile(page.outputs[0].metadataPath, JSON.stringify(textOutputMetadata()));
                 }
@@ -484,6 +488,89 @@ describe('scan-cleanup-core conversion coverage', () => {
             [1_025, 3],
         ]);
         expect(stamp.effectiveOptions.perSourcePage.map((record) => record.sourcePage)).toEqual([1, 2, 1_025]);
+    });
+
+    it.each([
+        {
+            scenario: 'all inputs skipped',
+            emptyPages: new Map([
+                [1, 1],
+                [2, 1],
+                [3, 1],
+            ]),
+            result: 'all-blank',
+        },
+        // Two skipped halves of page one cannot account for the missing page two.
+        {
+            scenario: 'an unexplained loss',
+            emptyPages: new Map([
+                [1, 2],
+                [2, 0],
+                [3, 1],
+            ]),
+            result: 'SCAN_CLEANUP_CONTRACT_VIOLATION',
+        },
+        {
+            scenario: 'a blank first batch',
+            emptyPages: new Map([
+                [1, 1],
+                [2, 1],
+            ]),
+            result: 'success',
+        },
+    ])('accounts for empty streaming batches: $scenario', async ({ emptyPages, result }) => {
+        const pipeline = await loadScanCleanupPipelineWithBatchPages(2);
+        const fixture = await conversionRegressionFixture(3, undefined, pipeline.runScanCleanupConversion, {}, emptyPages);
+        const request = { options: { ...options, skipBlankPages: true } };
+        if (result !== 'success') {
+            fixture.workerPaths.checkpointDir = join(fixture.root, 'checkpoints');
+            await expect(fixture.run(request)).rejects.toMatchObject({ code: result });
+            if (result === 'all-blank') {
+                // Retrying a completed empty child must re-establish its source evidence.
+                expect(await readdir(fixture.workerPaths.checkpointDir)).toHaveLength(1);
+                await expect(fixture.run(request)).rejects.toMatchObject({ code: result });
+            }
+            expect(existsSync(fixture.outputPdfPath)).toBe(false);
+            return;
+        }
+        const summary = await fixture.run(request);
+        expect(summary).toMatchObject({ inputPages: 3, outputPages: 1, blankPagesSkipped: 2 });
+        expect(await readFile(fixture.outputPdfPath, 'utf8')).toContain('%PDF');
+        const mappings = await readFile(join(fixture.scratch, 'scan-cleanup-output-mappings.jsonl'), 'utf8');
+        expect(
+            mappings
+                .trim()
+                .split('\n')
+                .map((line) => JSON.parse(line)),
+        ).toMatchObject([
+            { sourcePage: 1, blank: true, outputOrdinal: null },
+            { sourcePage: 2, blank: true, outputOrdinal: null },
+            { sourcePage: 3, blank: false, outputOrdinal: 1 },
+        ]);
+    });
+
+    it('does not treat a lossless batch with missing placements as a deliberate omission', async () => {
+        const pipeline = await loadScanCleanupPipelineWithBatchPages(2);
+        const missing = new Map([
+            [1, 0],
+            [2, 0],
+        ]);
+        const fixture = await conversionRegressionFixture(3, undefined, pipeline.runScanCleanupConversion, {}, missing);
+        await expect(fixture.run({ options: { ...options, preserveOriginalQuality: true } })).rejects.toMatchObject({
+            code: 'SCAN_CLEANUP_CONTRACT_VIOLATION',
+        });
+        expect(existsSync(fixture.outputPdfPath)).toBe(false);
+    });
+
+    it.each([false, true])('retains a later page when a whole batch is excluded (lossless: %s)', async (preserveOriginalQuality) => {
+        const pipeline = await loadScanCleanupPipelineWithBatchPages(2);
+        const fixture = await conversionRegressionFixture(3, undefined, pipeline.runScanCleanupConversion);
+        const excluded = { rotationDegrees: 0, layoutOverride: 'auto', excluded: true, manualSplit: null } as const;
+        const summary = await fixture.run({
+            options: { ...options, preserveOriginalQuality, pageOverrides: { '1': excluded, '2': excluded } },
+        });
+        expect(summary).toMatchObject({ inputPages: 3, outputPages: 1, excludedPages: 2, blankPagesSkipped: 0 });
+        expect(await readFile(fixture.outputPdfPath, 'utf8')).toContain('%PDF');
     });
 
     it('releases source and cleaned raster files after each completed streaming batch', async () => {

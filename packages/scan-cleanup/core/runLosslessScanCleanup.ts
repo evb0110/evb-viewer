@@ -37,7 +37,7 @@ import { isScanCleanupCliFallbackSentinel, toLegacyScanCleanupPageOpsInstruction
 import { buildScanCleanupStampBuildIds } from '@evb/scan-cleanup/core/buildManifest';
 import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
 import { createPagePlanResolver } from '@evb/scan-cleanup/core/createPagePlanResolver';
-import { collectSourceText, type IScanCleanupSourceTextSink } from '@evb/scan-cleanup/core/streamingSidecars';
+import { collectSourceText, emptyScanCleanupBatchReport, type IScanCleanupSourceTextSink } from '@evb/scan-cleanup/core/streamingSidecars';
 import type { TEmitScanCleanupProgress } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import {
     createEmptyScanCleanupSummary,
@@ -52,7 +52,12 @@ import {
     reduceScanCleanupLosslessPage,
     type IScanCleanupAnalyzedLosslessPage,
 } from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
-import { ScanCleanupNativeToolUnavailableError, ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
+import {
+    countConfirmedBlankSources,
+    ScanCleanupContractError,
+    ScanCleanupNativeToolUnavailableError,
+    ScanCleanupStreamingEvidenceError,
+} from '@evb/scan-cleanup/core/errors';
 import {
     assertScanCleanupCompactSourceBudget,
     resolveScanCleanupCompactSourceBudget,
@@ -423,12 +428,14 @@ export async function runLosslessScanCleanup(
     });
     await writeFile(join(scratch, 'scan-cleanup-provenance-stamp.json'), `${JSON.stringify(stamp, null, 2)}\n`);
     if (allOutputs.length === 0) {
+        // Lossless placement never skips blanks; only an entirely excluded
+        // batch can have no output. A missing placement is not a blank page.
+        if (countConfirmedBlankSources(false, pageNumbers, pageMetadataBySource) !== 0) {
+            throw new ScanCleanupContractError('evb-scan-cleanup analysis produced no output pages');
+        }
         await writeFile(
             join(scratch, 'scan-cleanup-representation-report.json'),
-            JSON.stringify({
-                outputMappings,
-                pages: [],
-            }),
+            JSON.stringify(emptyScanCleanupBatchReport((await stat(preparedPdfPath)).size, outputMappings)),
         );
         return summary;
     }

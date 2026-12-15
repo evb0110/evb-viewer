@@ -76,6 +76,9 @@ import {
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import { withPhysicalPageRasterSource } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
+    countConfirmedBlankSources,
+    createScanCleanupEmptyOutputError,
+    ScanCleanupAllBlankError,
     ScanCleanupContractError,
     ScanCleanupInsufficientScratchError,
     ScanCleanupMissingOutputError,
@@ -169,6 +172,7 @@ import { overlayScanCleanupTextLayerAndMeasure } from '@evb/scan-cleanup/core/ov
 import {
     appendJsonLine,
     collectSourceText,
+    emptyScanCleanupBatchReport,
     inspectSkippedScanCleanupSourceText,
     type IScanCleanupSourceTextSink,
     mergeScanCleanupPdfPathSidecar,
@@ -826,6 +830,7 @@ async function runStreamingScanCleanupConversion({
     };
     let batchCount = 0;
     let outputBatchCount = 0;
+    const streamingChild = { confirmedBlankSources: 0 };
     try {
         await forEachBatch(async (batch) => {
             const { pageNumbers: batchPageNumbers, boundedDetectionFields } = batch;
@@ -861,8 +866,12 @@ async function runStreamingScanCleanupConversion({
                 checkpoint !== undefined && batchSignature !== null
                     ? await checkpoint.restoreCompletedBatch(batch.batchIndex, batchSignature, batchPageNumbers, batchOutputPath)
                     : null;
+            // An empty checkpoint summary counts skipped halves, not sources.
+            // Revalidate its page records (the page checkpoints still apply).
             const restoredBatch =
-                restoredCandidate !== null && restoredCandidate.hasBatchPdf === restoredCandidate.summary.outputPages > 0
+                restoredCandidate !== null &&
+                restoredCandidate.hasBatchPdf === restoredCandidate.summary.outputPages > 0 &&
+                (restoredCandidate.hasBatchPdf || !request.options.skipBlankPages)
                     ? restoredCandidate
                     : null;
             let childSummary: TScanCleanupSummary;
@@ -918,7 +927,7 @@ async function runStreamingScanCleanupConversion({
                     preparedPdfPath,
                     stagedPdfPath: batchOutputPath,
                     scratch: childScratch,
-                    streamingChild: true,
+                    streamingChild,
                     summary: createEmptyScanCleanupSummary(batchPageNumbers.length, []),
                     pageSizeStore,
                     dpiDetails: dpiDetails,
@@ -1036,6 +1045,10 @@ async function runStreamingScanCleanupConversion({
         });
         await Promise.all([mappingHandle.close(), pageHandle.close()]);
         if (batchCount === 0 || summary.outputPages === 0) {
+            const { confirmedBlankSources } = streamingChild;
+            if (confirmedBlankSources > 0 && confirmedBlankSources + summary.excludedPages === pageCount) {
+                throw new ScanCleanupAllBlankError();
+            }
             throw new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
         }
         // One stamp for the whole document, which the final overlay records
@@ -1822,7 +1835,7 @@ interface IScanCleanupBatchExecution {
      * One batch of a multi-batch run: it may produce no pages, as long as the
      * run produces some, and its navigation is rebuilt by the run's overlay.
      */
-    streamingChild?: boolean;
+    streamingChild?: { confirmedBlankSources: number };
     checkpoint?: IScanCleanupConversionCheckpoint;
     checkpointScopeKey?: string;
     checkpointNativeToolIdentity?: Readonly<Record<string, string>>;
@@ -1995,7 +2008,7 @@ async function executeScanCleanupBatch({
     options,
     onRecoveryPending,
     sourceText,
-    streamingChild = false,
+    streamingChild,
     checkpoint,
     checkpointScopeKey,
     checkpointNativeToolIdentity,
@@ -2928,8 +2941,15 @@ async function executeScanCleanupBatch({
         warn,
     );
     summary.outputPages = outputPages.length;
-    if (outputPages.length === 0 && !streamingChild) {
-        throw new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
+    if (outputPages.length === 0) {
+        if (!streamingChild) {
+            throw createScanCleanupEmptyOutputError(request.options.skipBlankPages, pageNumbers, pageMetadataBySource);
+        }
+        const confirmed = countConfirmedBlankSources(request.options.skipBlankPages, pageNumbers, pageMetadataBySource);
+        if (confirmed === null) {
+            throw new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
+        }
+        streamingChild.confirmedBlankSources += confirmed;
     }
     const combineManifestPages = outputPages.map((output) =>
         serializeScanCleanupCombinePage(planScanCleanupCombinePage(output, trustedMrcLayersByPage.get(output.sourcePageNumber))),
@@ -2975,10 +2995,7 @@ async function executeScanCleanupBatch({
         // the run's stamp and mappings; it has no PDF to assemble.
         await writeFile(
             join(scratch, 'scan-cleanup-representation-report.json'),
-            JSON.stringify({
-                outputMappings,
-                pages: [],
-            }),
+            JSON.stringify(emptyScanCleanupBatchReport((await stat(preparedPdfPath)).size, outputMappings)),
         );
         return summary;
     }

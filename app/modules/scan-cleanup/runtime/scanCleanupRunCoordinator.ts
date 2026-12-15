@@ -789,6 +789,10 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             state.error,
             state.scratchShortfall,
         );
+        if (state.errorCode === 'all-blank') {
+            terminalDependencies.toast.add({ color: 'warning', title: error, duration: FAILURE_TOAST_DURATION_MS });
+            return;
+        }
         if (scanCleanupRun.ownerId) {
             reportScanCleanupRunError(
                 scanCleanupRun.ownerId,
