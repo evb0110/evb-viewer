@@ -39,6 +39,7 @@ interface IUsePdfRegionSnipOptions {
     viewerContainer: Ref<HTMLElement | null>;
     document: Pick<TPdfDocumentView, 'captureFence' | 'isCurrent' | 'subscribe' | 'registerDisposable'>;
     prepare: () => void | Promise<void>;
+    settleSelection?: () => void | Promise<void>;
     viewState: Pick<
         IPdfViewerProps,
         'zoom' | 'viewRotation' | 'equalizePageWidths' | 'isInteractionActive' | 'isActive' | 'isResizing' | 'viewMode'
@@ -239,52 +240,73 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
             return;
         }
         try {
+            const initialPlan = freezePdfRegionCapture(container, selection);
+            if (!initialPlan.outputRect) {
+                finish(value, false);
+                return;
+            }
+            value.plan = initialPlan;
+            value.overlay = overlay;
+            const rect = toClientRect(container.getBoundingClientRect());
+            const scroll = [container.scrollLeft, container.scrollTop];
+            const viewport = [window.innerWidth, window.innerHeight, window.devicePixelRatio];
+            const view = getViewState();
+            const isViewStable = () =>
+                current(value) &&
+                container.isConnected &&
+                options.viewerContainer.value === container &&
+                options.document.isCurrent(value.fence) &&
+                JSON.stringify(toClientRect(container.getBoundingClientRect())) === JSON.stringify(rect) &&
+                container.scrollLeft === scroll[0] &&
+                container.scrollTop === scroll[1] &&
+                JSON.stringify([window.innerWidth, window.innerHeight, window.devicePixelRatio]) === JSON.stringify(viewport) &&
+                JSON.stringify(getViewState()) === JSON.stringify(view);
+            selectionRect.value = toLocalRect(initialPlan.outputRect, overlay);
+            setState(value, 'preparing');
+            await value.preparation;
+            if (!current(value)) {
+                return;
+            }
+            await options.settleSelection?.();
+            if (!current(value)) {
+                return;
+            }
+            if (!isViewStable()) {
+                throw new DOMException('The initiating capture view changed', 'AbortError');
+            }
             const plan = freezePdfRegionCapture(container, selection);
             if (!plan.outputRect) {
                 finish(value, false);
                 return;
             }
             value.plan = plan;
-            value.overlay = overlay;
-            const rect = toClientRect(container.getBoundingClientRect());
-            const scroll = [container.scrollLeft, container.scrollTop];
-            const viewport = [window.innerWidth, window.innerHeight, window.devicePixelRatio];
-            const view = getViewState();
+            selectionRect.value = toLocalRect(plan.outputRect, overlay);
             const pages = plan.fragments.map((fragment) => ({
                 canvas: fragment.canvas,
+                host: fragment.canvas.parentElement,
                 rect: toClientRect(fragment.canvas.getBoundingClientRect()),
-                width: fragment.canvas.width,
-                height: fragment.canvas.height,
             }));
+            const hasPageVisualChanged = (page: (typeof pages)[number]) => {
+                // An in-place quality refine replaces the render-layer canvas at the same CSS rect.
+                const liveCanvas = page.canvas.isConnected
+                    ? page.canvas
+                    : page.host?.isConnected
+                      ? page.host.querySelector<HTMLCanvasElement>(':scope > canvas')
+                      : null;
+                return (
+                    !liveCanvas ||
+                    !liveCanvas.isConnected ||
+                    liveCanvas.width <= 0 ||
+                    liveCanvas.height <= 0 ||
+                    JSON.stringify(toClientRect(liveCanvas.getBoundingClientRect())) !== JSON.stringify(page.rect)
+                );
+            };
             value.assertCurrent = () => {
                 value.abort.signal.throwIfAborted();
-                if (
-                    !current(value) ||
-                    !container.isConnected ||
-                    options.viewerContainer.value !== container ||
-                    !options.document.isCurrent(value.fence) ||
-                    JSON.stringify(toClientRect(container.getBoundingClientRect())) !== JSON.stringify(rect) ||
-                    container.scrollLeft !== scroll[0] ||
-                    container.scrollTop !== scroll[1] ||
-                    JSON.stringify([window.innerWidth, window.innerHeight, window.devicePixelRatio]) !== JSON.stringify(viewport) ||
-                    JSON.stringify(getViewState()) !== JSON.stringify(view) ||
-                    pages.some(
-                        (page) =>
-                            !page.canvas.isConnected ||
-                            page.canvas.width !== page.width ||
-                            page.canvas.height !== page.height ||
-                            JSON.stringify(toClientRect(page.canvas.getBoundingClientRect())) !== JSON.stringify(page.rect),
-                    )
-                ) {
+                if (!isViewStable() || pages.some(hasPageVisualChanged)) {
                     throw new DOMException('The initiating capture view changed', 'AbortError');
                 }
             };
-            selectionRect.value = toLocalRect(plan.outputRect, overlay);
-            setState(value, 'preparing');
-            await value.preparation;
-            if (!current(value)) {
-                return;
-            }
             value.assertCurrent();
             setState(value, 'confirming');
         } catch (error) {
