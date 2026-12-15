@@ -1,17 +1,30 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { fstatSync } from 'node:fs';
+import path from 'node:path';
 
 const [rustc, ...args] = process.argv.slice(2);
 if (!rustc) {
     throw new Error('Cargo did not supply a compiler');
 }
-const flags = JSON.parse(process.env.EVB_CARGO_RUSTFLAGS || '[]');
+/** @type {string[]} */
+const rawFlags = JSON.parse(process.env.EVB_CARGO_RUSTFLAGS || '[]');
+const manifestDir = process.env.CARGO_MANIFEST_DIR;
+const projectRemap = rawFlags.find((flag) => flag.startsWith('--remap-path-prefix=') && flag.endsWith('=/evb-viewer'));
+const projectRoot = projectRemap ? projectRemap.slice('--remap-path-prefix='.length, -'=/evb-viewer'.length) : undefined;
+const resolvedProjectRoot = projectRoot ? path.resolve(projectRoot) : undefined;
+const resolvedManifestDir = manifestDir ? path.resolve(manifestDir) : undefined;
+const isWorkspaceCrate =
+    !resolvedProjectRoot ||
+    !resolvedManifestDir ||
+    resolvedManifestDir === resolvedProjectRoot ||
+    resolvedManifestDir.startsWith(`${resolvedProjectRoot}${path.sep}`);
+const flags = isWorkspaceCrate ? [...rawFlags] : rawFlags.filter((flag) => flag !== projectRemap);
 const target =
     args.find((arg) => arg.startsWith('--target='))?.slice(9) ??
     (args.includes('--target') ? args[args.indexOf('--target') + 1] : undefined);
 const wasm = target?.startsWith('wasm32') === true;
-if (target === undefined || target.includes('apple-darwin')) {
+if (isWorkspaceCrate && (target === undefined || target.includes('apple-darwin'))) {
     flags.push(...JSON.parse(process.env.EVB_CARGO_APPLE_RUSTFLAGS || '[]'));
 }
 if (wasm) {

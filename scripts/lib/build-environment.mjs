@@ -328,7 +328,9 @@ export function getCargoBuildEnvironment({
     projectRoot,
     runCommand = spawnSync,
 }) {
-    const probe = !env.RUSTC_WRAPPER && env.EVB_RUST_SCCACHE === '1' ? runCommand('sccache', ['--version'], { encoding: 'utf8' }) : null;
+    const isCi = Boolean(env.CI && env.CI !== '0' && env.CI !== 'false');
+    const sccacheEnabled = env.EVB_RUST_SCCACHE !== '0' && (!isCi || env.EVB_RUST_SCCACHE === '1');
+    const probe = !env.RUSTC_WRAPPER && sccacheEnabled ? runCommand('sccache', ['--version'], { encoding: 'utf8', env }) : null;
     const inner = env.RUSTC_WRAPPER || (probe?.status === 0 ? 'sccache' : '');
     return {
         env: {
@@ -354,7 +356,7 @@ export function getCargoBuildEnvironment({
             ? `configured (${inner})`
             : inner
               ? String(probe?.stdout).trim()
-              : env.EVB_RUST_SCCACHE === '1'
+              : sccacheEnabled
                 ? 'unavailable'
                 : 'disabled',
     };

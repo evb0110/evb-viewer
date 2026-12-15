@@ -72,6 +72,35 @@ const WRAPPER_FLAG_KEYS = ['EVB_CARGO_RUSTFLAGS', 'EVB_CARGO_APPLE_RUSTFLAGS', '
 const WRAPPER_FILES = ['cargo-rustc-wrapper.mjs', 'cargo-rustc-wrapper.rs', 'cargo-rustc-launcher.mjs'];
 
 /**
+ * Replaces the checkout root in serialized wrapper flag values with a stable
+ * placeholder so an APFS-cloned or reflinked `native/target` from another
+ * worktree keeps its stamp identity when the effective flags match.
+ * @param {string | null} value
+ * @param {string} projectRoot
+ */
+function normalizeWrapperFlagRoot(value, projectRoot) {
+    if (typeof value !== 'string' || !projectRoot) {
+        return value;
+    }
+    const resolvedRoot = path.resolve(projectRoot);
+    const candidates = [projectRoot, resolvedRoot, projectRoot.replaceAll('\\', '/'), resolvedRoot.replaceAll('\\', '/')];
+    const roots = new Set();
+    for (const candidate of candidates) {
+        if (!candidate) {
+            continue;
+        }
+        roots.add(candidate);
+        roots.add(JSON.stringify(candidate).slice(1, -1));
+    }
+    const orderedRoots = [...roots].sort((left, right) => right.length - left.length);
+    let normalized = value;
+    for (const root of orderedRoots) {
+        normalized = normalized.replaceAll(root, '<root>');
+    }
+    return normalized;
+}
+
+/**
  * Cargo decides what is fresh without seeing the flags the rustc wrapper adds,
  * so it keeps reusing crates compiled under other flags, such as ones from
  * before the toolchain paths were remapped. A target's release folder is kept
@@ -79,7 +108,8 @@ const WRAPPER_FILES = ['cargo-rustc-wrapper.mjs', 'cargo-rustc-wrapper.rs', 'car
  * @param {{env: NodeJS.ProcessEnv, projectRoot: string, rustTarget?: string, targetDirectory: string}} options
  */
 export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustTarget, targetDirectory }) {
-    const hash = createHash('sha256').update(JSON.stringify(WRAPPER_FLAG_KEYS.map((key) => env[key] ?? null)));
+    const normalizedFlags = WRAPPER_FLAG_KEYS.map((key) => normalizeWrapperFlagRoot(env[key] ?? null, projectRoot));
+    const hash = createHash('sha256').update(JSON.stringify(normalizedFlags));
     for (const file of WRAPPER_FILES) {
         hash.update(readFileSync(path.join(projectRoot, 'scripts', 'lib', file)));
     }
