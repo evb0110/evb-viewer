@@ -64,6 +64,49 @@ physical-device qualification, actual network classification, or an exercise
 of the renderer's update dialog. The permission and confirmation behavior is
 specific to the chosen system image and sideload history.
 
+## Channel-switch migration drill (API 36)
+
+This is a separate, disposable same-package test. Set up a fresh, unlocked,
+English-language **API 36 ARM64** emulator named `EvbOtaNightly…`. Start
+it offline (airplane mode on, Wi-Fi off) with no previous EVB package or
+instrumentation. Never point this script at a personal installation. Use JDK 21,
+SDK and Build Tools 36.0.0, a full checkout containing the exact Stable .605
+source, the verified .605 Android web ZIP, and the normal browser WASM inputs.
+
+```sh
+export ANDROID_SERIAL=emulator-5586  # replace with the dedicated AVD's serial
+export EVB_QA_605_ZIP=/absolute/path/to/EVB-Viewer-0.1.605-android-web.zip
+EVB_APP_VERSION=0.1.606 node scripts/build-android-web.mjs
+bash scripts/android/qaChannelSwitch.sh --run
+```
+
+For a compile-only check, use `--compile-only`. To build and check the six
+fixture packages without installing them, use `--build-only`. Neither proves
+an update. The historical ZIP is pinned by SHA-256; the APKs and test runners
+are built locally, signed only by a new disposable identity, and checked for
+native payloads. The private feed substitutes transport, not signature checks
+or the Android installer. No release certificate or production key is needed.
+
+The historical app must request the app-specific installation permission in
+Android Settings. The helper checks the EVB Activity, current focused system
+screen and exact labelled control before consenting. It then requires the
+system's Update confirmation for each replacement. The fixture versions are historical .605 (ABI 5) → candidate .606 (ABI 6) →
+.607 Nightly → .607 Stable. These are synthetic candidate version numbers;
+they do not describe the shipped .606 app or imply a public Nightly exists.
+The app's data and preference must survive. A missing confirmation or failed
+assertion fails the drill. Discard the entire AVD afterwards.
+
+For an additional **x86_64** CI run, put `[android-update-qa]` in a same-repo,
+non-draft Android PR body **before** applying `land`. This adds a fixture to
+the existing Android Build, not a separate job. Confirm that the Android Build
+was selected and the consent step passed for this PR; a docs-only run is not
+proof. The fixture verifies the tested merge SHA, uses a fresh hosted API 36
+AVD, and requires all four APKs and both
+runners to contain DEX and no JNI libraries. Its result is required for this
+opt-in run, not reused from another PR. This checks Android package replacement
+on x86_64, not ARM64, a physical device, the official production signature, or
+a live feed. Do not distribute any of these fixture packages.
+
 ## D3 byte-savings measurement
 
 Place ten consecutive release artifact directories beneath one root, named

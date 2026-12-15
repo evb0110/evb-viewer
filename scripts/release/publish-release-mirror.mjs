@@ -24,15 +24,11 @@ import {
     verifyAndroidBlobBytes,
     verifySignedAndroidManifest,
 } from './androidReleaseArtifacts.mjs';
-import { DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
+import { compareSemverTags, isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
 
-const RELEASE_PREFIX = 'evb-viewer/releases/';
-const CHANNEL_KEY = 'evb-viewer/channels/stable.json';
-const DRILL_PREFIX = 'evb-viewer/drill/';
-const MIRROR_PREFIX_PATTERN = /^evb-viewer\/[a-z0-9./-]+\/$/u;
-const MIRROR_CHANNEL_KEY_PATTERN = /^evb-viewer\/[a-z0-9./-]+$/u;
 const RETAINED_RELEASE_COUNT = 4;
-
+const STABLE_ROOT = 'evb-viewer/';
+const NIGHTLY_ROOT = STABLE_ROOT + 'nightly/';
 // Every upload request now carries at most one part, so a single request
 // never has more than a few seconds of legitimate work; the total bound only
 // has to outlast a slow part, not a whole installer.
@@ -80,16 +76,16 @@ const TRANSIENT_TRANSFER_ERROR_CODES = new Set([
 /** @typedef {{schemaVersion: number, release: {tag: string}, assets: IMirrorAsset[]}} IMirrorManifest */
 /** @typedef {{channelKey: string, releasePrefix: string}} IMirrorPaths */
 /** @typedef {{sha256: string, size: number}} IObjectDigest */
-/** @typedef {{body: string, etag?: string | undefined, sha256: string, size: number, tag: string}} IStableChannel */
-/** @typedef {{schemaVersion: 1, releaseTag: string, artifactIdentity: string, previousChannel: IStableChannel | null, activatedChannel: IStableChannel | null, promotion: 'pending' | 'public'}} IReleaseTransaction */
+/** @typedef {{body: string, etag?: string | undefined, sha256: string, size: number, tag: string}} IMirrorChannel */
+/** @typedef {{schemaVersion: 1, releaseTag: string, artifactIdentity: string, previousChannel: IMirrorChannel | null, activatedChannel: IMirrorChannel | null, promotion: 'pending' | 'public'}} IReleaseTransaction */
 /** @typedef {{Key?: string | undefined, ETag?: string | undefined, Size?: number | undefined}} IMirrorObject */
 /** @typedef {{idleTimeoutMs?: number | undefined, totalTimeoutMs?: number | undefined}} IBodyReadTimeouts */
-/** @typedef {{artifactDirectory?: string | undefined, drill?: boolean | undefined, releaseTag?: string | undefined, publishChannel?: boolean | undefined, activateOnly?: boolean | undefined, durableTransaction?: boolean | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined, fileConcurrency?: number | undefined, readBackThresholdBytes?: number | undefined, bodyReadTimeouts?: IBodyReadTimeouts | undefined}} IPublishMirrorOptions */
+/** @typedef {{artifactDirectory?: string | undefined, channel?: string, drill?: boolean | undefined, releaseTag?: string | undefined, publishChannel?: boolean | undefined, activateOnly?: boolean | undefined, durableTransaction?: boolean | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined, fileConcurrency?: number | undefined, readBackThresholdBytes?: number | undefined, bodyReadTimeouts?: IBodyReadTimeouts | undefined}} IPublishMirrorOptions */
 /** @typedef {{drill?: boolean | undefined, files?: string[] | undefined, releaseTag?: string | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined}} IPublishSupplementalMirrorOptions */
-/** @typedef {{environment?: NodeJS.ProcessEnv | undefined, prefix?: string | undefined, client?: TMirrorClient | undefined}} ICleanupMirrorOptions */
+/** @typedef {{channel?: string, environment?: NodeJS.ProcessEnv | undefined, prefix?: string | undefined, client?: TMirrorClient | undefined}} ICleanupMirrorOptions */
 /** @typedef {{[Symbol.asyncIterator]?: () => AsyncIterator<unknown>, transformToByteArray?: () => Promise<Uint8Array>, transformToString?: () => Promise<string>}} IMirrorBody */
 /** @typedef {{[Symbol.asyncIterator]: () => AsyncIterator<unknown>}} IAsyncMirrorBody */
-/** @typedef {{name?: unknown, code?: unknown, $metadata?: {httpStatusCode?: unknown}, stableChannelMutationAttempted?: unknown}} IMirrorError */
+/** @typedef {{name?: unknown, code?: unknown, $metadata?: {httpStatusCode?: unknown}, channelMutationAttempted?: unknown}} IMirrorError */
 /** @typedef {{expectedEtag: string, putEtag?: string | undefined}} IUploadReceipt */
 
 /** @param {unknown} error @returns {error is IMirrorError} */
@@ -101,6 +97,7 @@ function isMirrorError(error) {
 export async function publishReleaseMirror({
     artifactDirectory,
     drill = false,
+    channel: requestedChannel,
     releaseTag,
     publishChannel = true,
     activateOnly = false,
@@ -119,10 +116,17 @@ export async function publishReleaseMirror({
     if (!releaseTag || (!activateOnly && !artifactDirectory)) {
         throw new Error('Usage: publish-release-mirror.mjs <artifact-directory> <release-tag>');
     }
-    const mirrorPaths = resolveMirrorPaths(environment, { drill });
-    const releaseTagPattern = drill ? DRILL_TAG_PATTERN : RELEASE_TAG_PATTERN;
-    if (!releaseTagPattern.test(releaseTag)) {
+    const channel = resolveMirrorChannel(environment, requestedChannel);
+    const mirrorPaths = resolveMirrorPaths(environment, { drill, channel });
+    const acceptsTag = mirrorTagValidator(channel, drill, mirrorPaths.releasePrefix);
+    if (!acceptsTag(releaseTag)) {
         throw new Error(`Invalid release tag: ${releaseTag}`);
+    }
+
+    // Only a staged, recoverable transaction may alter the Nightly pointer.
+    // Don't let a retired command be interpreted as one-shot publication.
+    if (channel === 'nightly' && publishChannel && !(activateOnly && durableTransaction)) {
+        throw new Error('Nightly publication requires --stage followed by --activate-only --transaction');
     }
 
     const { bucket, client } = createMirrorClient(environment, providedClient);
@@ -151,6 +155,7 @@ export async function publishReleaseMirror({
                 await readFile(join(directory, androidNames.signature), 'utf8'),
                 {
                     tag: releaseTag,
+                    channel,
                     trustedKeys: requireEnvironment(environment, 'EVB_ANDROID_TRUSTED_OTA_KEYS'),
                     certificate: requireEnvironment(environment, 'EVB_ANDROID_SIGNING_CERT_SHA256'),
                 },
@@ -231,20 +236,20 @@ export async function publishReleaseMirror({
     if (publishChannel) {
         // Publish the mutable channel pointer last, after every immutable object
         // has been uploaded and verified. Clients cannot discover a partial release.
-        const previousChannel = await readStableChannel(client, bucket, mirrorPaths.channelKey, releaseTagPattern);
+        const previousChannel = await readMirrorChannel(client, bucket, mirrorPaths.channelKey, acceptsTag);
         const transaction = durableTransaction
             ? await prepareReleaseTransaction(client, bucket, mirrorPaths.releasePrefix, releaseTag, manifest, previousChannel)
             : null;
-        let stableChannelMutationAttempted = false;
+        let channelMutationAttempted = false;
         try {
-            stableChannelMutationAttempted = await publishStableChannel(
+            channelMutationAttempted = await publishMirrorChannel(
                 client,
                 bucket,
                 manifest,
                 releaseTag,
                 environment,
                 mirrorPaths.channelKey,
-                releaseTagPattern,
+                acceptsTag,
                 uploadRetryDelayMs,
                 bodyReadTimeouts,
             );
@@ -257,42 +262,48 @@ export async function publishReleaseMirror({
                     tag: releaseTag,
                 });
             }
-            prunedTags = await pruneOldReleases(client, bucket, releaseTag, mirrorPaths.releasePrefix, releaseTagPattern);
+            if (!drill && channel === 'stable') {
+                prunedTags = await pruneOldReleases(
+                    client,
+                    bucket,
+                    releaseTag,
+                    mirrorPaths.releasePrefix,
+                    acceptsTag,
+                    RETAINED_RELEASE_COUNT,
+                );
+            }
         } catch (error) {
             if (
                 previousChannel &&
-                (stableChannelMutationAttempted ||
+                (channelMutationAttempted ||
                     (typeof error === 'object' &&
                         error !== null &&
-                        'stableChannelMutationAttempted' in error &&
-                        error.stableChannelMutationAttempted === true))
+                        'channelMutationAttempted' in error &&
+                        error.channelMutationAttempted === true))
             ) {
                 try {
-                    await restoreStableChannel(
+                    await restoreMirrorChannel(
                         client,
                         bucket,
                         previousChannel,
+                        createHash('sha256').update(manifest).digest('hex'),
                         mirrorPaths.channelKey,
-                        releaseTagPattern,
+                        acceptsTag,
                         uploadRetryDelayMs,
                         bodyReadTimeouts,
                     );
                 } catch (rollbackError) {
-                    throw new Error(`Mirror publication failed and stable-channel rollback failed: ${getCliErrorMessage(rollbackError)}`, {
+                    throw new Error(`Mirror publication failed and channel rollback failed: ${getCliErrorMessage(rollbackError)}`, {
                         cause: rollbackError,
                     });
                 }
-                console.error(`Mirror publication failed; stable channel rolled back to ${previousChannel.tag}.`);
+                console.error(`Mirror publication failed; ${channel} channel rolled back to ${previousChannel.tag}.`);
             }
             throw error;
         }
-        console.log(
-            `Mirror published ${releaseTag}; retained ${RETAINED_RELEASE_COUNT} releases${
-                prunedTags.length ? ` and pruned ${prunedTags.join(', ')}` : ''
-            }`,
-        );
+        console.log(`Mirror published ${releaseTag} to ${channel}${prunedTags.length ? ` and pruned ${prunedTags.join(', ')}` : ''}`);
     } else {
-        console.log(`Mirror staged ${releaseTag}; stable channel remains unchanged.`);
+        console.log(`Mirror staged ${releaseTag}; ${channel} channel remains unchanged.`);
     }
     return {
         assets,
@@ -364,47 +375,83 @@ export function requireEnvironment(environment, name) {
     return value;
 }
 
-/** @param {NodeJS.ProcessEnv} [environment] @param {{drill?: boolean}} [options] @returns {IMirrorPaths} */
-export function resolveMirrorPaths(environment = process.env, { drill = false } = {}) {
-    const releasePrefix = environment.MIRROR_RELEASE_PREFIX?.trim() || RELEASE_PREFIX;
-    const channelKey = environment.MIRROR_CHANNEL_KEY?.trim() || CHANNEL_KEY;
+/** @param {NodeJS.ProcessEnv} environment @param {string} [requestedChannel] */
+export function resolveMirrorChannel(environment, requestedChannel) {
+    const channel = parseReleaseChannel(requestedChannel ?? environment.EVB_RELEASE_CHANNEL ?? 'stable');
+    if (environment.EVB_RELEASE_CHANNEL !== undefined && environment.EVB_RELEASE_CHANNEL !== channel) {
+        throw new Error('Mirror channel conflicts with EVB_RELEASE_CHANNEL');
+    }
+    return channel;
+}
 
-    if (!MIRROR_PREFIX_PATTERN.test(releasePrefix)) {
-        throw new Error(`Invalid mirror release prefix: ${releasePrefix}`);
+/** @param {string[]} argv */
+export function parseMirrorChannelArgs(argv) {
+    const args = [...argv];
+    const index = args.indexOf('--channel');
+    if (index === -1) {
+        return { args, channel: resolveMirrorChannel(process.env) };
     }
-    if (!MIRROR_CHANNEL_KEY_PATTERN.test(channelKey)) {
-        throw new Error(`Invalid mirror channel key: ${channelKey}`);
+    const channel = parseReleaseChannel(args[index + 1]);
+    args.splice(index, 2);
+    if (args.includes('--channel')) {
+        throw new Error('Duplicate --channel option');
     }
-    if (channelKey.split('/')[0] !== releasePrefix.split('/')[0]) {
-        throw new Error('Mirror channel key must use the same top-level folder as the release prefix');
-    }
+    return { args, channel: resolveMirrorChannel(process.env, channel) };
+}
 
+/** @param {'stable' | 'nightly'} channel @param {string | undefined} runId */
+export function mirrorDrillPrefix(channel, runId) {
+    if (!runId || !/^\d+$/u.test(runId)) {
+        throw new Error('Invalid mirror drill run ID');
+    }
+    return (channel === 'nightly' ? NIGHTLY_ROOT : STABLE_ROOT) + 'drill/' + runId + '/';
+}
+
+/** @param {'stable' | 'nightly'} channel @param {boolean} drill @param {string} releasePrefix */
+function mirrorTagValidator(channel, drill, releasePrefix) {
+    return (/** @type {string} */ tag) =>
+        isReleaseTagForChannel(tag, channel, drill) &&
+        (!drill || releasePrefix === mirrorDrillPrefix(channel, tag.split('.').at(-1)) + 'releases/');
+}
+
+/** @param {NodeJS.ProcessEnv} [environment] @param {{drill?: boolean, channel?: string}} [options] @returns {IMirrorPaths} */
+export function resolveMirrorPaths(environment = process.env, { drill = false, channel: requestedChannel } = {}) {
+    const channel = resolveMirrorChannel(environment, requestedChannel);
+    const root = channel === 'nightly' ? NIGHTLY_ROOT : STABLE_ROOT;
+    const releasePrefix = environment.MIRROR_RELEASE_PREFIX?.trim() || root + 'releases/';
+    const channelKey = environment.MIRROR_CHANNEL_KEY?.trim() || root + 'channels/' + channel + '.json';
     if (drill) {
-        if (!releasePrefix.startsWith(DRILL_PREFIX)) {
-            throw new Error('Drill mirror publication requires an evb-viewer/drill/ release prefix');
+        const runId = new RegExp('^' + root + 'drill/(\\d+)/releases/$', 'u').exec(releasePrefix)?.[1];
+        if (
+            !runId ||
+            channelKey !== mirrorDrillPrefix(channel, runId) + 'channels/' + channel + '.json' ||
+            ((channel === 'nightly' || environment.GITHUB_RUN_ID !== undefined) && environment.GITHUB_RUN_ID !== runId)
+        ) {
+            throw new Error(`Drill mirror publication requires matching ${root}drill/<run-id>/ paths`);
         }
-        if (!channelKey.startsWith(DRILL_PREFIX)) {
-            throw new Error('Drill mirror publication requires an evb-viewer/drill/ channel key');
-        }
-    } else if (releasePrefix !== RELEASE_PREFIX || channelKey !== CHANNEL_KEY) {
-        throw new Error('Production mirror publication requires the production release prefix and channel key');
+    } else if (releasePrefix !== root + 'releases/' || channelKey !== root + 'channels/' + channel + '.json') {
+        throw new Error(
+            `${channel === 'stable' ? 'Production' : 'Nightly'} mirror publication requires the canonical release prefix and channel key`,
+        );
     }
-
-    return {
-        channelKey,
-        releasePrefix,
-    };
+    return { channelKey, releasePrefix };
 }
 
 /** @param {ICleanupMirrorOptions} options @returns {Promise<{deletedKeys: string[]}>} */
-export async function cleanupMirrorPrefix({ environment = process.env, prefix, client: providedClient }) {
-    if (!prefix) {
-        throw new Error('A mirror cleanup prefix is required');
+export async function cleanupMirrorPrefix({ channel: requestedChannel, environment = process.env, prefix, client: providedClient }) {
+    const channel = resolveMirrorChannel(environment, requestedChannel);
+    if (channel === 'nightly' && environment.EVB_RELEASE_CHANNEL !== 'nightly') {
+        throw new Error('Nightly drill cleanup requires EVB_RELEASE_CHANNEL=nightly');
     }
-    const cleanupPrefix = validateDrillCleanupPrefix(prefix);
+    const cleanupPrefix = mirrorDrillPrefix(channel, environment.GITHUB_RUN_ID);
+    if (prefix !== cleanupPrefix) {
+        throw new Error(`Refusing to clean a non-drill mirror prefix: ${prefix ?? ''}`);
+    }
     const { bucket, client } = createMirrorClient(environment, providedClient);
     const objects = await listAllReleaseObjects(client, bucket, cleanupPrefix);
-    const keys = objects.flatMap((object) => (typeof object.Key === 'string' && object.Key.startsWith(cleanupPrefix) ? [object.Key] : []));
+    const keys = objects.flatMap(({ Key }) =>
+        Key?.startsWith(cleanupPrefix) && !Key.split('/').some((part) => part === '..' || part === '.') ? [Key] : [],
+    );
 
     await deleteMirrorObjects(client, bucket, keys, 'Mirror cleanup');
 
@@ -554,6 +601,9 @@ async function loadStagedReleaseManifest(
             !asset ||
             typeof asset.name !== 'string' ||
             asset.name.length === 0 ||
+            asset.name === '.' ||
+            asset.name === '..' ||
+            /[/\\]/u.test(asset.name) ||
             typeof asset.size !== 'number' ||
             typeof asset.sha256 !== 'string'
         ) {
@@ -627,14 +677,6 @@ function createBodyTimeoutError(message) {
     const error = new Error(message);
     error.name = 'TimeoutError';
     return error;
-}
-
-/** @param {string} prefix @returns {string} */
-function validateDrillCleanupPrefix(prefix) {
-    if (typeof prefix !== 'string' || !prefix.startsWith(DRILL_PREFIX) || !MIRROR_PREFIX_PATTERN.test(prefix)) {
-        throw new Error(`Refusing to clean a non-drill mirror prefix: ${prefix ?? ''}`);
-    }
-    return prefix;
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<boolean>} */
@@ -1396,7 +1438,7 @@ async function putImmutableJson(
     );
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} releasePrefix @param {string} releaseTag @param {string} manifest @param {IStableChannel | null} previousChannel @returns {Promise<{key: string, releasePrefix: string, etag: string, transaction: IReleaseTransaction}>} */
+/** @param {TMirrorClient} client @param {string} bucket @param {string} releasePrefix @param {string} releaseTag @param {string} manifest @param {IMirrorChannel | null} previousChannel @returns {Promise<{key: string, releasePrefix: string, etag: string, transaction: IReleaseTransaction}>} */
 async function prepareReleaseTransaction(client, bucket, releasePrefix, releaseTag, manifest, previousChannel) {
     const key = transactionKey(releasePrefix, releaseTag);
     const artifactIdentity = createHash('sha256').update(manifest).digest('hex');
@@ -1480,7 +1522,7 @@ async function readReleaseTransaction(client, bucket, releasePrefix, releaseTag)
     }
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {{key: string, releasePrefix: string, etag: string, transaction: IReleaseTransaction}} current @param {IStableChannel} activatedChannel @returns {Promise<void>} */
+/** @param {TMirrorClient} client @param {string} bucket @param {{key: string, releasePrefix: string, etag: string, transaction: IReleaseTransaction}} current @param {IMirrorChannel} activatedChannel @returns {Promise<void>} */
 async function updateReleaseTransaction(client, bucket, current, activatedChannel) {
     let response;
     try {
@@ -1544,13 +1586,18 @@ async function markReleaseTransactionPublic(client, bucket, current) {
     }
 }
 
-/** @param {unknown} value @param {string} releaseTag @returns {'public' | 'draft' | 'unresolved'} */
-function parseGithubReleaseState(value, releaseTag) {
+/** @param {unknown} value @param {string} releaseTag @param {boolean} prerelease @returns {'public' | 'draft' | 'unresolved'} */
+function parseGithubReleaseState(value, releaseTag, prerelease) {
     if (typeof value !== 'object' || value === null) {
         return 'unresolved';
     }
-    const state = /** @type {{tagName?: unknown, isDraft?: unknown, assets?: unknown}} */ (value);
-    if (state.tagName !== releaseTag || typeof state.isDraft !== 'boolean' || !Array.isArray(state.assets)) {
+    const state = /** @type {{tagName?: unknown, isDraft?: unknown, isPrerelease?: unknown, assets?: unknown}} */ (value);
+    if (
+        state.tagName !== releaseTag ||
+        typeof state.isDraft !== 'boolean' ||
+        !Array.isArray(state.assets) ||
+        (prerelease ? state.isPrerelease !== true : state.isPrerelease === true)
+    ) {
         return 'unresolved';
     }
     if (!state.assets.some((asset) => typeof asset === 'object' && asset !== null && asset.name === 'SHA256SUMS')) {
@@ -1559,23 +1606,28 @@ function parseGithubReleaseState(value, releaseTag) {
     return state.isDraft ? 'draft' : 'public';
 }
 
-/** @param {{releaseTag: string, githubState: unknown, drill?: boolean, environment?: NodeJS.ProcessEnv, client?: TMirrorClient, uploadRetryDelayMs?: number}} options @returns {Promise<'public' | 'draft-restored' | 'unresolved' | 'missing'>} */
+/** @param {{releaseTag: string, githubState: unknown, channel?: string, drill?: boolean, environment?: NodeJS.ProcessEnv, client?: TMirrorClient, uploadRetryDelayMs?: number}} options @returns {Promise<'public' | 'draft-restored' | 'unresolved' | 'missing'>} */
 export async function reconcileReleasePromotion({
     releaseTag,
     githubState,
+    channel: requestedChannel,
     drill = false,
     environment = process.env,
     client: providedClient,
     uploadRetryDelayMs = 5_000,
 }) {
-    const mirrorPaths = resolveMirrorPaths(environment, { drill });
-    const releaseTagPattern = drill ? DRILL_TAG_PATTERN : RELEASE_TAG_PATTERN;
+    const channel = resolveMirrorChannel(environment, requestedChannel);
+    const mirrorPaths = resolveMirrorPaths(environment, { drill, channel });
+    const acceptsTag = mirrorTagValidator(channel, drill, mirrorPaths.releasePrefix);
+    if (!acceptsTag(releaseTag)) {
+        throw new Error(`Invalid release tag: ${releaseTag}`);
+    }
     const { bucket, client } = createMirrorClient(environment, providedClient);
     const current = await readReleaseTransaction(client, bucket, mirrorPaths.releasePrefix, releaseTag);
     if (!current) {
         return 'missing';
     }
-    const state = parseGithubReleaseState(githubState, releaseTag);
+    const state = parseGithubReleaseState(githubState, releaseTag, channel === 'nightly' || drill);
     if (state === 'unresolved') {
         return 'unresolved';
     }
@@ -1583,24 +1635,25 @@ export async function reconcileReleasePromotion({
         await markReleaseTransactionPublic(client, bucket, current);
         return 'public';
     }
-    const channel = await readStableChannel(client, bucket, mirrorPaths.channelKey, releaseTagPattern);
-    const activated = current.transaction.activatedChannel ?? channel;
+    const currentChannel = await readMirrorChannel(client, bucket, mirrorPaths.channelKey, acceptsTag);
+    const activated = current.transaction.activatedChannel ?? currentChannel;
     if (
-        !channel ||
+        !currentChannel?.etag ||
         !activated ||
         activated.tag !== releaseTag ||
-        channel.sha256 !== activated.sha256 ||
-        channel.sha256 !== current.transaction.artifactIdentity
+        currentChannel.sha256 !== activated.sha256 ||
+        currentChannel.sha256 !== current.transaction.artifactIdentity
     ) {
         return 'unresolved';
     }
     if (current.transaction.previousChannel) {
-        await restoreStableChannel(
+        await restoreMirrorChannel(
             client,
             bucket,
             current.transaction.previousChannel,
+            currentChannel.sha256,
             mirrorPaths.channelKey,
-            releaseTagPattern,
+            acceptsTag,
             uploadRetryDelayMs,
         );
     } else {
@@ -1608,7 +1661,7 @@ export async function reconcileReleasePromotion({
             new DeleteObjectCommand({
                 Bucket: bucket,
                 Key: mirrorPaths.channelKey,
-                IfMatch: channel.etag,
+                IfMatch: currentChannel.etag,
             }),
         );
     }
@@ -1620,15 +1673,15 @@ function transactionKey(releasePrefix, releaseTag) {
     return `${releasePrefix.replace(/releases\/$/u, 'transactions/')}${releaseTag}.json`;
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} body @param {string} releaseTag @param {NodeJS.ProcessEnv} environment @param {string} channelKey @param {RegExp} releaseTagPattern @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<boolean>} */
-async function publishStableChannel(
+/** @param {TMirrorClient} client @param {string} bucket @param {string} body @param {string} releaseTag @param {NodeJS.ProcessEnv} environment @param {string} channelKey @param {(tag: string) => boolean} acceptsTag @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<boolean>} */
+async function publishMirrorChannel(
     client,
     bucket,
     body,
     releaseTag,
     environment,
     channelKey,
-    releaseTagPattern,
+    acceptsTag,
     retryDelayMs,
     bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS,
 ) {
@@ -1636,29 +1689,36 @@ async function publishStableChannel(
     const sha256 = createHash('sha256').update(bodyBytes).digest('hex');
     const contentMd5 = createHash('md5').update(bodyBytes).digest('base64');
     const size = bodyBytes.byteLength;
-    let stableChannelMutationAttempted = false;
+    let channelMutationAttempted = false;
     /** @param {unknown} error @returns {unknown} */
-    const markStableChannelMutation = (error) => {
-        if (!stableChannelMutationAttempted) {
+    const markMirrorChannelMutation = (error) => {
+        if (!channelMutationAttempted) {
             return error;
         }
         if (isMirrorError(error)) {
-            error.stableChannelMutationAttempted = true;
+            error.channelMutationAttempted = true;
             return error;
         }
         const wrapped = new Error(String(error), { cause: error });
-        return Object.assign(wrapped, { stableChannelMutationAttempted: true });
+        return Object.assign(wrapped, { channelMutationAttempted: true });
     };
     for (let attempt = 1; attempt <= 5; attempt += 1) {
-        const current = await readStableChannel(client, bucket, channelKey, releaseTagPattern);
-        if (current && compareReleaseTags(releaseTag, current.tag) < 0 && environment.EVB_ALLOW_RELEASE_ROLLBACK !== '1') {
-            throw new Error(`Refusing to move stable mirror backward from ${current.tag} to ${releaseTag}`);
+        const current = await readMirrorChannel(client, bucket, channelKey, acceptsTag);
+        if (
+            current &&
+            current.tag !== releaseTag &&
+            compareSemverTags(releaseTag, current.tag) < 0 &&
+            environment.EVB_ALLOW_RELEASE_ROLLBACK !== '1'
+        ) {
+            throw new Error(
+                `Refusing to move ${channelKey.endsWith('/nightly.json') ? 'nightly' : 'stable'} mirror backward from ${current.tag} to ${releaseTag}`,
+            );
         }
         if (current?.size === size && current.sha256 === sha256) {
             return false;
         }
         if (current && !current.etag) {
-            throw new Error('Stable mirror object response has no ETag; refusing an unguarded update');
+            throw new Error('Mirror object response has no ETag; refusing an unguarded update');
         }
         try {
             await client.send(
@@ -1676,24 +1736,24 @@ async function publishStableChannel(
             );
             // The pointer may have changed even if verification fails. Keep
             // the outer transaction informed so it can restore the old value.
-            stableChannelMutationAttempted = true;
+            channelMutationAttempted = true;
             await verifyUpload(client, bucket, channelKey, size, sha256, retryDelayMs, bodyReadTimeouts);
             return true;
         } catch (error) {
             if (!isConditionalWriteConflict(error)) {
-                throw markStableChannelMutation(error);
+                throw markMirrorChannelMutation(error);
             }
             if (attempt === 5) {
-                throw markStableChannelMutation(new Error('Stable mirror channel changed repeatedly during publication', { cause: error }));
+                throw markMirrorChannelMutation(new Error('Mirror channel changed repeatedly during publication', { cause: error }));
             }
             await delay(25 * attempt);
         }
     }
-    throw new Error('Stable mirror channel publication exhausted its retry budget');
+    throw new Error('Mirror channel publication exhausted its retry budget');
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} channelKey @param {RegExp} releaseTagPattern @returns {Promise<IStableChannel | null>} */
-async function readStableChannel(client, bucket, channelKey, releaseTagPattern) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} channelKey @param {(tag: string) => boolean} acceptsTag @returns {Promise<IMirrorChannel | null>} */
+async function readMirrorChannel(client, bucket, channelKey, acceptsTag) {
     let response;
     try {
         response = await client.send(
@@ -1710,17 +1770,17 @@ async function readStableChannel(client, bucket, channelKey, releaseTagPattern) 
     }
     const raw = await response.Body?.transformToString();
     if (typeof raw !== 'string') {
-        throw new Error('Stable mirror object response has no readable body');
+        throw new Error('Mirror object response has no readable body');
     }
     let parsed;
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
-        throw new Error('Stable mirror object is not valid JSON', { cause: error });
+        throw new Error('Mirror object is not valid JSON', { cause: error });
     }
     const tag = parsed?.release?.tag;
-    if (typeof tag !== 'string' || !releaseTagPattern.test(tag)) {
-        throw new Error('Stable mirror object has an invalid release tag');
+    if (typeof tag !== 'string' || !acceptsTag(tag)) {
+        throw new Error('Mirror object has an invalid release tag');
     }
     return {
         body: raw,
@@ -1731,22 +1791,31 @@ async function readStableChannel(client, bucket, channelKey, releaseTagPattern) 
     };
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {IStableChannel} previousChannel @param {string} channelKey @param {RegExp} releaseTagPattern @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<void>} */
-async function restoreStableChannel(
+/** @param {TMirrorClient} client @param {string} bucket @param {IMirrorChannel} previousChannel @param {string} expectedCurrentSha256 @param {string} channelKey @param {(tag: string) => boolean} acceptsTag @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<void>} */
+async function restoreMirrorChannel(
     client,
     bucket,
     previousChannel,
+    expectedCurrentSha256,
     channelKey,
-    releaseTagPattern,
+    acceptsTag,
     retryDelayMs,
     bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS,
 ) {
-    const current = await readStableChannel(client, bucket, channelKey, releaseTagPattern);
+    const current = await readMirrorChannel(client, bucket, channelKey, acceptsTag);
     if (current?.sha256 === previousChannel.sha256) {
         return;
     }
-    if (!current?.etag) {
-        throw new Error('Stable mirror rollback found no guarded current channel object');
+    if (!current?.etag || current.sha256 !== expectedCurrentSha256) {
+        throw new Error('Mirror rollback found no matching guarded channel object');
+    }
+    if (
+        !acceptsTag(previousChannel.tag) ||
+        JSON.parse(previousChannel.body)?.release?.tag !== previousChannel.tag ||
+        previousChannel.size !== Buffer.byteLength(previousChannel.body) ||
+        createHash('sha256').update(previousChannel.body).digest('hex') !== previousChannel.sha256
+    ) {
+        throw new Error('Invalid previous mirror channel; refusing rollback');
     }
 
     const contentMd5 = createHash('md5').update(Buffer.from(previousChannel.body, 'utf8')).digest('base64');
@@ -1766,26 +1835,33 @@ async function restoreStableChannel(
     await verifyUpload(client, bucket, channelKey, previousChannel.size, previousChannel.sha256, retryDelayMs, bodyReadTimeouts);
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} protectedTag @param {string} releasePrefix @param {RegExp} releaseTagPattern @returns {Promise<string[]>} */
-async function pruneOldReleases(client, bucket, protectedTag, releasePrefix, releaseTagPattern) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} protectedTag @param {string} releasePrefix @param {(tag: string) => boolean} acceptsTag @param {number} count @returns {Promise<string[]>} */
+async function pruneOldReleases(client, bucket, protectedTag, releasePrefix, acceptsTag, count) {
     const objects = await listAllReleaseObjects(client, bucket, releasePrefix);
     const tags = [
         ...new Set(
             objects.flatMap((object) => {
-                const tag = object.Key?.slice(releasePrefix.length).split('/')[0];
+                if (!object.Key?.startsWith(releasePrefix)) {
+                    return [];
+                }
+                const tag = object.Key.slice(releasePrefix.length).split('/')[0];
                 return tag ? [tag] : [];
             }),
         ),
     ]
-        .filter((tag) => releaseTagPattern.test(tag))
-        .sort(compareReleaseTags)
+        .filter((tag) => acceptsTag(tag) && compareSemverTags(tag, protectedTag) <= 0)
+        .sort(compareSemverTags)
         .reverse();
-    const retainedTags = new Set(tags.slice(0, RETAINED_RELEASE_COUNT));
+    const retainedTags = new Set(tags.slice(0, count));
     retainedTags.add(protectedTag);
     const staleTags = tags.filter((tag) => !retainedTags.has(tag));
     const staleKeys = objects.flatMap((object) => {
         const key = object.Key;
-        return key && staleTags.some((tag) => key.startsWith(`${releasePrefix}${tag}/`)) ? [key] : [];
+        return key &&
+            staleTags.some((tag) => key.startsWith(`${releasePrefix}${tag}/`)) &&
+            !key.split('/').some((part) => part === '..' || part === '.')
+            ? [key]
+            : [];
     });
 
     await deleteMirrorObjects(client, bucket, staleKeys, 'Mirror pruning');
@@ -1826,65 +1902,13 @@ async function listAllReleaseObjects(client, bucket, releasePrefix) {
                 ContinuationToken: continuationToken,
             }),
         );
+        if (page.IsTruncated && !page.NextContinuationToken) {
+            throw new Error('Incomplete S3 inventory: missing next page token');
+        }
         objects.push(...(page.Contents ?? []));
         continuationToken = page.NextContinuationToken;
     } while (continuationToken);
     return objects;
-}
-
-/** @param {string} left @param {string} right @returns {number} */
-export function compareReleaseTags(left, right) {
-    const leftVersion = parseReleaseVersion(left);
-    const rightVersion = parseReleaseVersion(right);
-    for (let index = 0; index < 3; index++) {
-        const comparison = (leftVersion.core[index] ?? 0) - (rightVersion.core[index] ?? 0);
-        if (comparison !== 0) {
-            return comparison;
-        }
-    }
-    if (leftVersion.prerelease.length === 0 || rightVersion.prerelease.length === 0) {
-        return leftVersion.prerelease.length === rightVersion.prerelease.length ? 0 : leftVersion.prerelease.length === 0 ? 1 : -1;
-    }
-    const identifierCount = Math.max(leftVersion.prerelease.length, rightVersion.prerelease.length);
-    for (let index = 0; index < identifierCount; index++) {
-        const leftIdentifier = leftVersion.prerelease[index];
-        const rightIdentifier = rightVersion.prerelease[index];
-        if (leftIdentifier === undefined || rightIdentifier === undefined) {
-            return leftIdentifier === rightIdentifier ? 0 : leftIdentifier === undefined ? -1 : 1;
-        }
-        const leftNumeric = /^\d+$/u.test(leftIdentifier);
-        const rightNumeric = /^\d+$/u.test(rightIdentifier);
-        if (leftNumeric && rightNumeric) {
-            const comparison = Number(leftIdentifier) - Number(rightIdentifier);
-            if (comparison !== 0) {
-                return comparison;
-            }
-        } else if (leftNumeric !== rightNumeric) {
-            return leftNumeric ? -1 : 1;
-        } else {
-            if (leftIdentifier !== rightIdentifier) {
-                return leftIdentifier < rightIdentifier ? -1 : 1;
-            }
-        }
-    }
-    return 0;
-}
-
-/** @param {string} tag @returns {number[]} */
-export function versionParts(tag) {
-    return parseReleaseVersion(tag).core;
-}
-
-/** @param {string} tag @returns {{core: number[], prerelease: string[]}} */
-function parseReleaseVersion(tag) {
-    const match = /^v(\d+)\.(\d+)\.(\d+)(?:[-.]([0-9A-Za-z][0-9A-Za-z.-]*))?$/u.exec(tag);
-    if (!match) {
-        throw new Error(`Invalid release tag: ${tag}`);
-    }
-    return {
-        core: [Number(match[1]), Number(match[2]), Number(match[3])],
-        prerelease: match[4]?.split('.') ?? [],
-    };
 }
 
 /** @param {string} filename @returns {string} */
@@ -1907,18 +1931,20 @@ export function contentTypeFor(filename) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const args = process.argv.slice(2);
+    const argv = process.argv.slice(2);
+    const { args, channel } = parseMirrorChannelArgs(argv);
     if (args[0] === 'cleanup') {
         if (args.length !== 2) {
-            throw new Error('Usage: publish-release-mirror.mjs cleanup <evb-viewer/drill/.../>');
+            throw new Error('Usage: publish-release-mirror.mjs cleanup <exact channel drill prefix for GITHUB_RUN_ID>');
         }
-        await cleanupMirrorPrefix({ prefix: args[1] });
+        await cleanupMirrorPrefix({ prefix: args[1], channel });
     } else if (args[0] === 'reconcile') {
         const [, releaseTag, statePath, ...modes] = args;
         if (!releaseTag || !statePath || modes.some((mode) => mode !== '--drill')) {
             throw new Error('Usage: publish-release-mirror.mjs reconcile <release-tag> <github-state.json> [--drill]');
         }
         const result = await reconcileReleasePromotion({
+            channel,
             releaseTag,
             githubState: JSON.parse(await readFile(statePath, 'utf8')),
             drill: modes.includes('--drill'),
@@ -1948,6 +1974,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
             );
         }
         await publishReleaseMirror({
+            channel,
             artifactDirectory,
             activateOnly,
             drill: modes.includes('--drill'),

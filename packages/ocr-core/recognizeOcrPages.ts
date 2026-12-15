@@ -31,13 +31,20 @@ import {
     stripTrailingBidiMarks,
     type IHocrPage,
 } from '@ocr-core/hocrReading';
-import { canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses } from '@ocr-core/multilingualFusion';
+import {
+    canReadEarlyPrintForSelection,
+    combinePassLexicons,
+    fuseMultilingualHocrPages,
+    planMultilingualScriptPasses,
+    type IMultilingualLexicon,
+} from '@ocr-core/multilingualFusion';
 import { buildOcrPageLayer, ocrPageLayerWords } from '@ocr-core/ocrPageLayer';
 import { canUpsampleOcrDpi, resolveOcrPageDpi, resolveSmallTextUpsampleDpi } from '@ocr-core/ocrRenderDpi';
 import { composeOcrAffines, quarterTurnInverseAffine, type TQuarterTurnDegrees } from '@ocr-core/ppmRaster';
 import { applySyriacReread, needsSyriacReread, resolveSyriacRereadCropBox, type ISyriacRereadRegion } from '@ocr-core/syriacReread';
 import type { IOcrEngineRequest, IOcrEngineResult } from '@ocr-core/tesseractEngine';
 import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
+import { openTraineddataLexicon, type ITraineddataLexicon } from '@ocr-core/readTraineddataWordList';
 
 const LONG_S_OUTPUT_BASE = '/work/ita_old';
 const LIGATURES_OUTPUT_BASE = '/work/fra';
@@ -212,6 +219,13 @@ export interface IRecognizeOcrPagesInput<TImage> {
      * batches and clears it when the job settles.
      */
     earlyPrintDictionaries?: Map<string, Promise<ReadonlySet<string>>>;
+    /**
+     * Optional job-scoped cache of the models' dictionaries multi-script
+     * fusion asks about lookalike readings, keyed by model; null for a model
+     * without one. Desktop shares one cache across its checkpoint batches and
+     * clears it when the job settles.
+     */
+    fusionLexicons?: Map<TOcrModelCode, Promise<ITraineddataLexicon | null>>;
     /** The page as an earlier, interrupted run of this job recognized and accepted it. */
     restorePage?: (pageNumber: number) => Promise<IOcrRecognizedPage | null>;
     /** Takes a newly recognized page; a page it rejects is reported as failed. */
@@ -351,6 +365,26 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     const acceptedPages: number[] = [];
     const preparedEarlyPrintModels = input.earlyPrintModels ?? new Map<TOcrModelCode, Promise<void>>();
     const dictionaries = input.earlyPrintDictionaries ?? new Map<string, Promise<ReadonlySet<string>>>();
+    const fusionLexicons = input.fusionLexicons ?? new Map<TOcrModelCode, Promise<ITraineddataLexicon | null>>();
+
+    /** A pass's dictionary; a model that cannot be read counts as one without a dictionary. */
+    const readPassLexicon = async (models: readonly TOcrModelCode[]): Promise<IMultilingualLexicon | undefined> => {
+        const lexicons = await Promise.all(
+            models.map((code) => {
+                let lexicon = fusionLexicons.get(code);
+                if (!lexicon) {
+                    // A model that cannot be read here fails its pass, not the fusion.
+                    lexicon = input
+                        .readModel(code)
+                        .then(openTraineddataLexicon)
+                        .catch(() => null);
+                    fusionLexicons.set(code, lexicon);
+                }
+                return lexicon;
+            }),
+        );
+        return combinePassLexicons(lexicons);
+    };
 
     const recordFatalError = (error: unknown) => {
         if (!hasFatalError) {
@@ -570,6 +604,22 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
     const recognizePage = async (request: IOcrPageRequest, laneState: IOcrLaneState): Promise<IOcrRecognizedPage> => {
         const pageNumber = requirePageNumber(request.pageNumber);
         const plan = planMultilingualScriptPasses(request.languages as readonly TOcrLanguageCode[]);
+        // Read while the engine runs; fusion only waits for what is still loading.
+        const passLexicons = plan.passes.length > 1 ? Promise.all(plan.passes.map((pass) => readPassLexicon(pass.models))) : null;
+        const fusePasses = async (passPages: readonly (IHocrPage[] | undefined)[]) => {
+            const lexicons = (await passLexicons) ?? [];
+            return fuseMultilingualHocrPages(
+                plan.passes.map((pass, index) => {
+                    const lexicon = lexicons[index];
+                    return {
+                        script: pass.script,
+                        languages: pass.languages,
+                        pages: passPages[index] ?? [],
+                        ...(lexicon === undefined ? {} : { lexicon }),
+                    };
+                }),
+            );
+        };
         const pageDiagnostics: IOcrDiagnostic[] = [];
         let renderedRaster: IOcrPageRaster<TImage> | null = null;
         let raster: IOcrPageRaster<TImage> | null = null;
@@ -860,13 +910,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         }
                     }
                 } else {
-                    pages = fuseMultilingualHocrPages(
-                        plan.passes.map((pass, index) => ({
-                            script: pass.script,
-                            languages: pass.languages,
-                            pages: passPages[index] ?? [],
-                        })),
-                    );
+                    pages = await fusePasses(passPages);
                     if (syriacReread && pages[0]) {
                         applySyriacReread(pages[0], syriacReread.page, syriacReread.region);
                     }
@@ -970,16 +1014,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                                         cropPassPages[index] = readHocrPages(decodeHocr(cropResult.passes[0]!.outputs[0]));
                                     }
                                 }
-                                const recognized =
-                                    cropPassPages.length === 1
-                                        ? cropPassPages[0]!
-                                        : fuseMultilingualHocrPages(
-                                              plan.passes.map((pass, index) => ({
-                                                  script: pass.script,
-                                                  languages: pass.languages,
-                                                  pages: cropPassPages[index] ?? [],
-                                              })),
-                                          );
+                                const recognized = cropPassPages.length === 1 ? cropPassPages[0]! : await fusePasses(cropPassPages);
                                 return offsetHocrPages(recognized, cropped.left, cropped.top);
                             } finally {
                                 await cropped.release?.();

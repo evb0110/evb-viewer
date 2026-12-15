@@ -612,6 +612,8 @@ describe('tag release cutter', () => {
                     `candidate_sha=${candidateSha}`,
                     '-f',
                     'version=0.1.597',
+                    '-f',
+                    'channel=stable',
                 ],
             },
         ]);

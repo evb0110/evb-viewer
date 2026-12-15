@@ -1,5 +1,6 @@
 package com.evbviewer.app.ota
 
+import com.evbviewer.app.BuildConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -17,8 +18,13 @@ import org.junit.rules.TemporaryFolder
 
 class OtaTest {
     @get:Rule val tmp = TemporaryFolder()
-    private val fixture = JSONObject(generateSequence(File("").absoluteFile) { it.parentFile }
-        .map { File(it, "tests/fixtures/android/ota/vectors.json") }.first { it.isFile }.readText())
+    private val nightly = BuildConfig.BUILD_CHANNEL == "nightly"
+    private val fixture = loadFixture(nightly)
+    private fun loadFixture(isNightly: Boolean): JSONObject {
+        val filename = if (isNightly) "nightly-vectors.json" else "vectors.json"
+        return JSONObject(generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "tests/fixtures/android/ota/$filename") }.first { it.isFile }.readText())
+    }
     private val body = fixture.getString("body").toByteArray()
     private val verifier = ManifestVerifier("test:" + fixture.getString("key"))
     private fun vector(id: String): Bundle {
@@ -26,8 +32,16 @@ class OtaTest {
         return verifier.verify(vector.getString("raw").toByteArray(), vector.getJSONObject("signature").toString().toByteArray())
     }
     private val bundle = vector("valid")
-    private val embedded = Runtime("0.1.459", 1, 124, 1, setOf(1))
-    private fun store() = SlotStore(tmp.root, verifier) { source, target -> Files.createLink(target.toPath(), source.toPath()) }
+    private val embedded = Runtime(if (nightly) "0.1.460-nightly.20260101.1" else "0.1.459", 1, 124, 1, setOf(1))
+    private fun store(dir: File = tmp.root): SlotStore {
+        val store = SlotStore(dir, verifier) { source, target -> Files.createLink(target.toPath(), source.toPath()) }
+        if (nightly && !File(dir, "state.json").exists()) {
+            store.persist(BootState(selection = ChannelSelection(UpdateTrack.NIGHTLY)))
+        }
+        return store
+    }
+    private fun request(offer: UpdateOffer, recovery: Boolean = false) =
+        DownloadRequest.from(offer, recovery, store().state().selection)
     private fun boot(runtime: Runtime = embedded) = store().select(runtime, runtime.code, 1, 124).first
 
     private fun feed(payload: ByteArray = body, fallback: Boolean = false) = object : Artifacts {
@@ -84,7 +98,7 @@ class OtaTest {
     @Test fun redeliveredDownloadRequiresTheSameSignedOfferAndCurrentRollout() {
         boot()
         val channel = SignedChannel()
-        val request = DownloadRequest.from(UpdateOffer("available", bundle, apk = true))
+        val request = request(UpdateOffer("available", bundle, apk = true))
         fun restore(ticket: DownloadRequest = request, abi: Int = embedded.abi, webView: Int = embedded.minWebView) =
             ticket.resolve(store(), channel, embedded.code, abi, webView)
         val restored = requireNotNull(restore())
@@ -111,7 +125,7 @@ class OtaTest {
 
     @Test fun onlyNativeApkRecoveryCanReplaceAQuarantinedOrProbationaryWorkspace() {
         boot()
-        val request = DownloadRequest.from(UpdateOffer("available", bundle, apk = true), recovery = true)
+        val request = request(UpdateOffer("available", bundle, apk = true), recovery = true)
         val channel = SignedChannel()
         fun restore(ticket: DownloadRequest = request) =
             ticket.resolve(store(), channel, embedded.code, embedded.abi, embedded.minWebView)
@@ -147,7 +161,7 @@ class OtaTest {
 
     @Test fun recoveryProbeBindsTheFirstSignedTargetBeforeAcceptingPayloadBytes() {
         boot()
-        val probe = DownloadRequest.recoveryProbe()
+        val probe = DownloadRequest.recoveryProbe(store().state().selection)
         val channel = SignedChannel()
         var target: String? = null
         var writes = 0
@@ -168,7 +182,7 @@ class OtaTest {
         assertNull(recover())
         assertEquals(1, writes)
         // Only a new explicit recovery check can bind a different target.
-        assertEquals(bundle.apk, recover(DownloadRequest.recoveryProbe())?.bundle?.apk)
+        assertEquals(bundle.apk, recover(DownloadRequest.recoveryProbe(store().state().selection))?.bundle?.apk)
         assertEquals(2, writes)
         assertEquals(0, channel.requests)
     }
@@ -404,7 +418,7 @@ class OtaTest {
         assertNull(boot())
         val explicit = check(channel) { false }.run(automatic = false, skipped = bundle.runtime.version)
         assertEquals("available", explicit.phase)
-        val manual = SlotStore(tmp.newFolder(), verifier) { src, dest -> Files.createLink(dest.toPath(), src.toPath()) }
+        val manual = store(tmp.newFolder())
         assertEquals(StageResult.STAGED, manual.stage(requireNotNull(explicit.bundle), feed(fallback = true)) { _, _ -> })
         assertArrayEquals(body, File(manual.publicDir("A"), "index.html").readBytes())
     }
@@ -450,7 +464,7 @@ class OtaTest {
     }
 
     @Test fun onlyTheMatchingEmbeddedDrillCanBootAtReservedCodeOne() {
-        val name = "0.0.0-drill.123456789"
+        val name = if (nightly) "0.0.0-nightly.drill.123456789" else "0.0.0-drill.123456789"
         val metadata = JSONObject(bundle.raw.decodeToString()).put("version", name)
         val drill = Runtime.fromEmbedded(metadata, 1, name)
         assertEquals(1, drill.code)
@@ -459,12 +473,188 @@ class OtaTest {
         assertEquals(1, store().state().floor)
         assertThrows(IllegalArgumentException::class.java) { Runtime.from(metadata) }
         assertThrows(IllegalArgumentException::class.java) { Runtime.fromEmbedded(metadata, 106110, name) }
-        assertThrows(IllegalArgumentException::class.java) { Runtime.fromEmbedded(metadata, 1, "0.0.0-drill.2") }
+        assertThrows(IllegalArgumentException::class.java) { Runtime.fromEmbedded(metadata, 1, name + "2") }
         assertThrows(IllegalArgumentException::class.java) { versionCode(name) }
     }
 
+    @Test fun feedAndSignedPayloadMustBothBelongToTheRequestedChannel() {
+        val other = loadFixture(!nightly)
+        val otherVector = other.getJSONObject("vectors").getJSONObject("valid")
+        val raw = otherVector.getString("raw").toByteArray()
+        // The signer is shared. Only the explicit requested track selects
+        // which authenticated version family can be offered by this feed.
+        assertThrows(IllegalArgumentException::class.java) {
+            ManifestVerifier("test:" + other.getString("key")).verify(raw,
+                otherVector.getJSONObject("signature").toString().toByteArray(), UpdateTrack.installed)
+        }
+        fun feed(tag: String) = parseReleaseVersion("""{"release":{"tag":"$tag"}}""".toByteArray())
+        assertEquals(bundle.runtime.version, feed(bundle.tag))
+        assertNull(parseReleaseVersion("""{"release":null}""".toByteArray()))
+        assertThrows(IllegalArgumentException::class.java) { feed(JSONObject(raw.decodeToString()).getString("tag")) }
+        val drill = if (nightly) "0.0.0-drill.42" else "0.0.0-nightly.drill.42"
+        assertThrows(IllegalArgumentException::class.java) {
+            Runtime.fromEmbedded(JSONObject(raw.decodeToString()).put("version", drill), 1, drill)
+        }
+        val base = "https://vps-420c0bae.vps.ovh.net/api/mss-backend/api/evb-viewer"
+        val endpoint = "https://evb-viewer.com/api/releases/latest"
+        assertEquals("com.evbviewer.app", BuildConfig.APPLICATION_ID)
+        for (track in UpdateTrack.entries) {
+            val useNightly = track == UpdateTrack.NIGHTLY
+            assertEquals(if (useNightly) "$endpoint?channel=nightly" else endpoint, track.latestUrl)
+            assertEquals(if (useNightly) "$base/nightly" else base, track.mirrorBase)
+            assertEquals(if (useNightly) "channels/nightly.json" else "channels/stable.json", track.mirrorChannelPath)
+        }
+    }
+
+    @Test fun sharedSignedTrustAuthenticatesBothChannelsWithoutAcceptingTheWrongOne() {
+        val shared = loadFixture(true)
+        val pin = ManifestVerifier("test:" + shared.getString("key"))
+        val stable = shared.getJSONObject("stableCompanion")
+        val nightly = shared.getJSONObject("vectors").getJSONObject("valid")
+        fun verify(input: JSONObject, track: UpdateTrack) = pin.verify(input.getString("raw").toByteArray(),
+            input.getJSONObject("signature").toString().toByteArray(), track)
+        val one = verify(stable, UpdateTrack.STABLE)
+        val two = verify(nightly, UpdateTrack.NIGHTLY)
+        assertEquals(one.apk.cert, two.apk.cert)
+        assertEquals(106120, one.apk.code)
+        assertEquals(106112, two.apk.code)
+        assertThrows(IllegalArgumentException::class.java) { verify(stable, UpdateTrack.NIGHTLY) }
+        assertThrows(IllegalArgumentException::class.java) { verify(nightly, UpdateTrack.STABLE) }
+    }
+
+    @Test fun olderManualNightlySideloadKeepsHealthySignedStableReaderUntilForwardApk() {
+        val shared = loadFixture(true)
+        val pin = ManifestVerifier("test:" + shared.getString("key"))
+        fun signed(vector: JSONObject, channel: UpdateTrack) = pin.verify(vector.getString("raw").toByteArray(),
+            vector.getJSONObject("signature").toString().toByteArray(), channel)
+        val stable = signed(shared.getJSONObject("stableCompanion"), UpdateTrack.STABLE)
+        val sideload = signed(shared.getJSONObject("vectors").getJSONObject("valid"), UpdateTrack.NIGHTLY)
+        val next = signed(shared.getJSONObject("forwardNightly"), UpdateTrack.NIGHTLY)
+        val signer = stable.apk.cert
+        assertEquals(signer, sideload.apk.cert)
+        assertEquals(signer, next.apk.cert)
+        val embedStable = Runtime("0.1.611", stable.runtime.abi, 124, 1, setOf(1, 2))
+        assertEquals(listOf(106110, 106112, 106120, 106121), listOf(embedStable.code, sideload.apk.code, stable.apk.code, next.apk.code))
+        val local = SlotStore(tmp.root, pin) { from, to -> Files.createLink(to.toPath(), from.toPath()) }
+        val payload = shared.getString("body").toByteArray()
+        val docs = File(tmp.root, "private-workspace-sentinel").also { it.writeText("keep") }
+        assertNull(local.select(embedStable, embedStable.code, embedStable.abi, 124, signer).first)
+        assertEquals(StageResult.STAGED, local.stage(stable, feed(payload)) { _, _ -> })
+        val (dir, running) = local.select(embedStable, embedStable.code, embedStable.abi, 124, signer)
+        assertEquals(stable.runtime, running)
+        local.persist(local.state().healthy(running))
+        val accepted = local.state()
+        assertEquals(ChannelSelection(), accepted.selection)
+        assertEquals(stable.apk.code, accepted.floor)
+        assertEquals(accepted.lastGood, accepted.active)
+
+        val retained = accepted.copy(embedded = sideload.apk.code)
+        // The package manager can replace 106110 with 106112. The authenticated
+        // Stable OTA 106120 was already healthy, so keeping it is not a new OTA.
+        repeat(2) {
+            val reopened = SlotStore(tmp.root, pin) { from, to -> Files.createLink(to.toPath(), from.toPath()) }
+            assertEquals(dir to stable.runtime, reopened.select(sideload.runtime, sideload.apk.code, sideload.runtime.abi, 124, signer))
+            assertEquals(retained, reopened.state())
+            assertArrayEquals(payload, requireNotNull(dir).resolve("index.html").readBytes())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            local.select(sideload.runtime, sideload.apk.code, sideload.runtime.abi, 124, "f".repeat(64))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            local.select(sideload.runtime, sideload.apk.code, sideload.runtime.abi + 1, 124, signer)
+        }
+        assertEquals(retained, local.state())
+        val selection = local.switchTrack(accepted.selection, UpdateTrack.NIGHTLY)
+        val feed = object : UpdateChannel {
+            override fun latest(allowMirror: Boolean) = next.runtime.version
+            override fun manifest(version: String) = next.also { assertEquals(it.runtime.version, version) }
+            override fun blob(asset: Asset, consume: (InputStream) -> Unit) = error("Must not stage a foreign-reader Web OTA")
+            override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) = error("Must not fetch a Web OTA ZIP")
+        }
+        val offer = UpdateCheck(local, feed, sideload.apk.code, sideload.runtime.abi, 124, { true },
+            installedTrack = UpdateTrack.NIGHTLY).run(true, null)
+        assertEquals("available", offer.phase)
+        assertEquals(next, offer.bundle)
+        assertTrue(offer.apk)
+        assertNull(local.state().pending)
+        val staleWebTicket = DownloadRequest.from(offer.copy(apk = false), selection = selection)
+        assertNull(staleWebTicket.resolve(local, feed, sideload.apk.code, sideload.runtime.abi, 124, installedTrack = UpdateTrack.NIGHTLY))
+        val apkTicket = DownloadRequest.from(offer, selection = selection)
+        assertEquals(next, apkTicket.resolve(local, feed, sideload.apk.code, sideload.runtime.abi, 124,
+            installedTrack = UpdateTrack.NIGHTLY)?.bundle)
+        assertEquals(null to next.runtime, local.select(next.runtime, next.apk.code, next.runtime.abi, 124, signer))
+        assertEquals(selection, local.state().selection)
+        assertEquals(next.apk.code, local.state().floor)
+        assertEquals("keep", docs.readText())
+    }
+
+    @Test fun manualSideloadDiscardsAnUntouchedForeignStageWithoutQuarantiningItsApk() {
+        val shared = loadFixture(true)
+        val verifier = ManifestVerifier("test:" + shared.getString("key"))
+        fun signed(vector: JSONObject, track: UpdateTrack) = verifier.verify(vector.getString("raw").toByteArray(),
+            vector.getJSONObject("signature").toString().toByteArray(), track)
+        val stable = signed(shared.getJSONObject("stableCompanion"), UpdateTrack.STABLE)
+        val nightly = signed(shared.getJSONObject("vectors").getJSONObject("valid"), UpdateTrack.NIGHTLY)
+        val oldStable = Runtime("0.1.611", stable.runtime.abi, 124, 1, setOf(1, 2))
+        val payload = shared.getString("body").toByteArray()
+        val signer = stable.apk.cert
+        fun staged(): SlotStore {
+            val target = SlotStore(tmp.newFolder(), verifier) { source, dest ->
+                Files.createLink(dest.toPath(), source.toPath())
+            }
+            assertNull(target.select(oldStable, oldStable.code, oldStable.abi, 124, signer).first)
+            assertEquals(StageResult.STAGED, target.stage(stable, feed(payload)) { _, _ -> })
+            assertEquals("A", target.state().pending)
+            return target
+        }
+        val untouched = staged()
+        val state = untouched.state()
+        assertEquals(0, state.bootAttempts)
+        assertEquals("apk", state.active)
+        assertNull(untouched.select(nightly.runtime, nightly.apk.code, nightly.runtime.abi, 124, signer).first)
+        val switched = untouched.state()
+        assertNull(switched.pending)
+        assertNull(switched.candidate)
+        assertEquals(state.quarantined, switched.quarantined)
+        assertEquals(state.selection, switched.selection)
+        assertArrayEquals(payload, untouched.publicDir("A").resolve("index.html").readBytes())
+        val feed = object : UpdateChannel {
+            override fun latest(allowMirror: Boolean) = stable.runtime.version
+            override fun manifest(version: String) = stable.also { assertEquals(version, it.runtime.version) }
+            override fun blob(asset: Asset, consume: (InputStream) -> Unit) = error("Cross-channel upgrade cannot stage web")
+            override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) = error("Cross-channel upgrade cannot fetch web ZIP")
+        }
+        val available = UpdateCheck(untouched, feed, nightly.apk.code, nightly.runtime.abi, 124, { true },
+            installedTrack = UpdateTrack.NIGHTLY).run(true, null)
+        assertEquals("available", available.phase)
+        assertEquals(stable, available.bundle)
+        assertTrue(available.apk)
+
+        val attempted = staged()
+        assertEquals(stable.runtime, attempted.select(oldStable, oldStable.code, oldStable.abi, 124, signer).second)
+        assertEquals(1, attempted.state().bootAttempts)
+        assertEquals(attempted.state().active, attempted.state().pending)
+        assertNull(attempted.select(nightly.runtime, nightly.apk.code, nightly.runtime.abi, 124, signer).first)
+        assertEquals(setOf(stable.runtime.version), attempted.state().quarantined)
+        assertEquals(stable.apk.code, attempted.state().floor)
+        assertNull(attempted.state().pending)
+        assertArrayEquals(payload, attempted.publicDir("A").resolve("index.html").readBytes())
+    }
+
+    @Test fun channelVersionCodesRejectInvalidDatesAndOutOfRangeCounters() {
+        assertEquals(106021, versionCode("0.1.603-nightly.20260101.1"))
+        assertEquals(106022, versionCode("0.1.603-nightly.20261215.2"))
+        assertEquals(106029, versionCode("0.1.603-nightly.20280229.9"))
+        assertEquals(106030, versionCode("0.1.603"))
+        assertEquals(2_099_999_990, versionCode("20.999.9999"))
+        for (invalid in listOf("20251231.1", "20260229.2", "20260431.3", "20261215.0", "20261215.01", "20261215.10", "20261215.100")) {
+            assertThrows(IllegalArgumentException::class.java) { versionCode("0.1.603-nightly.$invalid") }
+        }
+        assertThrows(IllegalArgumentException::class.java) { versionCode("0.0.0") }
+    }
+
     @Test fun authenticateExactBytesBeforeParsing() {
-        assertEquals(106120, bundle.apk.code)
+        assertEquals(if (nightly) 106112 else 106120, bundle.apk.code)
         assertThrows(GeneralSecurityException::class.java) {
             verifier.verify("invalid JSON".toByteArray(), bundle.signature)
         }
@@ -474,7 +664,7 @@ class OtaTest {
         assertThrows(NoSuchElementException::class.java) {
             ManifestVerifier("").verify(bundle.raw, bundle.signature)
         }
-        for (id in listOf("absolute", "traversal", "encoded")) {
+        for (id in listOf("absolute", "traversal", "encoded") + if (nightly) listOf("wrongApkCode") else emptyList()) {
             assertThrows(IllegalArgumentException::class.java) { vector(id) }
         }
     }
@@ -507,7 +697,7 @@ class OtaTest {
             assertEquals(it + 1, store().state().bootAttempts)
         }
         assertNull(boot(compatible))
-        assertEquals(setOf("0.1.612"), store().state().quarantined)
+        assertEquals(setOf(bundle.runtime.version), store().state().quarantined)
         assertThrows(IllegalArgumentException::class.java) { store().stage(bundle, feed()) { _, _ -> } }
     }
 
@@ -517,7 +707,7 @@ class OtaTest {
         repeat(2) { assertNotNull(boot()) }
         assertThrows(IllegalArgumentException::class.java) { boot() }
         assertThrows(IllegalArgumentException::class.java) { boot() }
-        assertNull(boot(bundle.runtime.copy(version = "0.1.613")))
+        assertNull(boot(bundle.runtime.copy(version = if (nightly) "0.1.613-nightly.20261215.3" else "0.1.613")))
         assertFalse(store().publicDir("A").exists())
     }
 
@@ -527,7 +717,7 @@ class OtaTest {
         val active = boot()
         store().persist(store().state().healthy(bundle.runtime))
         repeat(4) { assertEquals(active, boot()) }
-        assertEquals(active, boot(embedded.copy(version = "0.1.600")))
+        assertEquals(active, boot(embedded.copy(version = if (nightly) "0.1.600-nightly.20261214.9" else "0.1.600")))
         assertNull(store().state().pending)
         assertEquals(0, store().state().bootAttempts)
         assertTrue(store().state().quarantined.isEmpty())
@@ -560,7 +750,7 @@ class OtaTest {
     @Test fun skipOrWithdrawalSurvivesColdStartButCannotBypassProbation() {
         boot()
         store().stage(bundle, feed()) { _, _ -> }
-        assertFalse(store().cancelStaged("0.1.611"))
+        assertFalse(store().cancelStaged(embedded.version))
         assertTrue(store().cancelStaged(bundle.runtime.version))
         repeat(3) { assertNull(boot()) }
         assertNull(store().state().candidate)
@@ -588,7 +778,7 @@ class OtaTest {
 
     @Test fun rejectsWrongPackageCertVersionAndMultipleSigners() {
         val apk = bundle.apk
-        val installed = Identity("com.evbviewer.app", 104590, listOf(apk.cert))
+        val installed = Identity(BuildConfig.APPLICATION_ID, embedded.code.toLong(), listOf(apk.cert))
         val candidate = installed.copy(code = apk.code.toLong())
         verifyIdentity(apk, installed, candidate, apk.cert)
         for (invalid in listOf(candidate.copy(name = "wrong"), candidate.copy(code = 104589),

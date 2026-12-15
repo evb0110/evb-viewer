@@ -1,0 +1,70 @@
+{
+  "key": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+  "body": "Verified mobile bundle\n",
+  "vectors": {
+    "valid": {
+      "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.612-nightly.20261215.2\",\n  \"version\": \"0.1.612-nightly.20261215.2\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 23,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.612-nightly.20261215.2-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 106112,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+      "signature": {
+        "alg": "Ed25519",
+        "keyId": "test",
+        "sig": "z9WjLDSZVYsFAY93+xLRWgrMEXOmOo4Yxlyex+uZ+gO1bR5qxoxK+IfaBmFnR+yPKfL1qjBzMzRPlUU995vWCQ=="
+      }
+    },
+    "traversal": {
+      "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.612-nightly.20261215.2\",\n  \"version\": \"0.1.612-nightly.20261215.2\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"../index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 23,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.612-nightly.20261215.2-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 106112,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+      "signature": {
+        "alg": "Ed25519",
+        "keyId": "test",
+        "sig": "uzKnJyu/25lu4wUg43Gq952KYmhOgc66mRPNh51JB8gXTUIsevnPmqk4sKoa2PAHR7bqkBcwpgvtVMxB72FBDQ=="
+      }
+    },
+    "absolute": {
+      "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.612-nightly.20261215.2\",\n  \"version\": \"0.1.612-nightly.20261215.2\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"/index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 23,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.612-nightly.20261215.2-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 106112,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+      "signature": {
+        "alg": "Ed25519",
+        "keyId": "test",
+        "sig": "inQ/VQOKmrrm3yNqJf1OBOwsf73V817b6Sr9Pw89sGsPbtMYi/mYohkMjgXOU2xcUHB1SEaQyCGnnQubXR52Cg=="
+      }
+    },
+    "encoded": {
+      "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.612-nightly.20261215.2\",\n  \"version\": \"0.1.612-nightly.20261215.2\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"%2e%2e/index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 23,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.612-nightly.20261215.2-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 106112,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+      "signature": {
+        "alg": "Ed25519",
+        "keyId": "test",
+        "sig": "Vww/gebHeWivhUut6e9ayshZeuVuvfo/XBPUo+Ldh+uptmpxi2W/Efo5FLhiDtmhMdUz4adQe7FkIopBCC+RDw=="
+      }
+    },
+    "generatedDash": {
+      "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.612-nightly.20261215.2\",\n  \"version\": \"0.1.612-nightly.20261215.2\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    },\n    {\n      \"path\": \"assets/-1_Z4qxW.js\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 46,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.612-nightly.20261215.2-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 106112,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+      "signature": {
+        "alg": "Ed25519",
+        "keyId": "test",
+        "sig": "4FI5troPcNL4RCIokNco3/ojIc4bpv/y2YBtBQVm0TpZPx7pt9dHUxarpp1s0Y82FXtB8UYQc8vtu/I6MKXKCw=="
+      }
+    },
+    "wrongApkCode": {
+      "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.612-nightly.20261215.2\",\n  \"version\": \"0.1.612-nightly.20261215.2\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 23,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.612-nightly.20261215.2-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 1034802,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+      "signature": {
+        "alg": "Ed25519",
+        "keyId": "test",
+        "sig": "bT5fUT6Bw6E+bJXd1qZE/Li/3XKeIzOUoSbkd7AfLMCupSy1sV8no/3wYM7bjkXZPzJAn1xFbCEPBB4VwtzbCg=="
+      }
+    }
+  },
+  "stableCompanion": {
+    "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.612\",\n  \"version\": \"0.1.612\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 23,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.612-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 106120,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+    "signature": {
+      "alg": "Ed25519",
+      "keyId": "test",
+      "sig": "YBMXduodKP4gLMEIUCqsDiTBft2qw6XdIzBn2i7x5/hpiqxmRogxjd0GKUvAYwGp4ynXu2XqXzjRBmGVycwqDw=="
+    }
+  },
+  "forwardNightly": {
+    "raw": "{\n  \"schema\": \"evb-android-web-bundle/1\",\n  \"tag\": \"v0.1.613-nightly.20261216.1\",\n  \"version\": \"0.1.613-nightly.20261216.1\",\n  \"commitSha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"bridgeAbi\": 1,\n  \"minShellVersionCode\": 104590,\n  \"minWebViewMajor\": 124,\n  \"storageSchema\": {\n    \"reads\": [\n      1,\n      2\n    ],\n    \"writes\": 2\n  },\n  \"entry\": \"index.html\",\n  \"files\": [\n    {\n      \"path\": \"index.html\",\n      \"sha256\": \"dabb594f937461563e5a46ef132c47407825a9681a6b66e47d29f45153edde34\",\n      \"size\": 23,\n      \"gzSize\": 43\n    }\n  ],\n  \"totalBytes\": 23,\n  \"apk\": {\n    \"name\": \"EVB-Viewer-0.1.613-nightly.20261216.1-android-arm64.apk\",\n    \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"size\": 27000000,\n    \"versionCode\": 106121,\n    \"signingCertSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n  }\n}\n",
+    "signature": {
+      "alg": "Ed25519",
+      "keyId": "test",
+      "sig": "jm6WK9UNTg28Z9ZjFT6Wv+NfLO2eIWwtW2JLbb78sQ0ofBBgcHB9DFW8MELpROcRHVcHWdZVyZvy/bN10f7HCw=="
+    }
+  }
+}

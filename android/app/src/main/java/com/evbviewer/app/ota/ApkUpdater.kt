@@ -18,7 +18,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 
-private const val PACKAGE = "com.evbviewer.app"
+private const val PACKAGE = BuildConfig.APPLICATION_ID
 private const val RESULT = "$PACKAGE.UPDATE_INSTALL_RESULT"
 internal const val APPLIED = "update-applied"
 internal const val DENIED = "install-permission-denied"
@@ -41,18 +41,21 @@ internal fun PackageInfo.identity(): Identity {
 // Android 10's archive parser only collects certificates when GET_SIGNATURES
 // is set. Still verify the current APK signer via SigningInfo, never the legacy array.
 @Suppress("DEPRECATION")
-internal fun PackageManager.archiveIdentity(file: File): Identity {
+private fun PackageManager.archiveInfo(file: File): PackageInfo {
     val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-    return requireNotNull(getPackageArchiveInfo(file.path, flags)).identity()
+    return requireNotNull(getPackageArchiveInfo(file.path, flags))
 }
+
+internal fun PackageManager.archiveIdentity(file: File): Identity = archiveInfo(file).identity()
 
 @Suppress("DEPRECATION")
 internal fun verifyArchive(pm: PackageManager, file: File, apk: Apk, pin: String) {
     require(file.matchesDigest(apk.size, apk.hash))
     val flags = PackageManager.GET_SIGNING_CERTIFICATES
     val installed = pm.getPackageInfo(PACKAGE, flags).identity()
-    val archive = pm.archiveIdentity(file)
-    verifyIdentity(apk, installed, archive, pin)
+    val archive = pm.archiveInfo(file)
+    require(apk.name == "EVB-Viewer-${archive.versionName}-android-arm64.apk")
+    verifyIdentity(apk, installed, archive.identity(), pin)
 }
 
 internal fun permissionFailure(pm: PackageManager) = if (pm.canRequestPackageInstalls()) null else DENIED
@@ -114,6 +117,8 @@ internal class ApkUpdater(private val activity: Activity) {
     private val cache = ApkCache(activity)
     fun canInstall() = permissionFailure(pm) == null
 
+    fun hasPendingInstall() = pm.packageInstaller.mySessions.any { it.appPackageName == PACKAGE }
+
     fun permission(): Boolean {
         if (!activity.canPrompt()) throw InstallDeferred()
         if (canInstall()) return true
@@ -122,9 +127,10 @@ internal class ApkUpdater(private val activity: Activity) {
         return false
     }
 
-    fun install(apk: Apk) {
+    fun install(apk: Apk, stillCurrent: () -> Boolean = { true }) {
+        val selection = Ota.selection(activity)
         val file = cache.inspect(apk)
-        check(canInstall())
+        check(canInstall() && stillCurrent() && !hasPendingInstall())
         val installer = pm.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(PACKAGE)
@@ -144,12 +150,13 @@ internal class ApkUpdater(private val activity: Activity) {
                 val result = Intent(activity, InstallReceiver::class.java).setAction(RESULT)
                 val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val target = PendingIntent.getBroadcast(activity, id, result, flags)
-                check(prefs.edit().putInt("installing", apk.code).putInt("sessionId", id).commit())
-                if (!activity.canPrompt()) throw InstallDeferred()
+                check(prefs.edit().putInt("installing", apk.code).putInt("sessionId", id)
+                    .putLong("installSelectionEpoch", selection.epoch).commit())
+                if (!activity.canPrompt() || !stillCurrent() || Ota.selection(activity) != selection) throw InstallDeferred()
                 session.commit(target.intentSender)
             }
         } catch (failure: Exception) {
-            prefs.edit().remove("installing").remove("sessionId").apply()
+            prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
             installer.abandonSession(id)
             throw failure
         }
@@ -162,7 +169,9 @@ class InstallReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             if (prefs.getInt("installing", -1) == BuildConfig.VERSION_CODE) {
-                prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED).remove("installing").remove("sessionId").apply()
+                prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED)
+                    .putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0))
+                    .remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
             }
             return
         }
@@ -177,6 +186,7 @@ class InstallReceiver : BroadcastReceiver() {
                 }.isSuccess) return
             }
         }
-        prefs.edit().remove("installing").remove("sessionId").putString("result", "install-failed").apply()
+        prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch")
+            .putString("result", "install-failed").putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0)).apply()
     }
 }

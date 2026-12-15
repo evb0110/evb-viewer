@@ -10,16 +10,26 @@ import {
     readGatesOkConclusion,
     waitForExactShaCiGates,
 } from './wait-for-exact-sha-ci.mjs';
+import {
+    assertNightlyAncestry,
+    completedNightlyPublication,
+    readNightlyReleases,
+    publishedNightlies,
+    requireGreenPush,
+    taggedCommit,
+    withdrawnTags,
+} from './nightly-releases.mjs';
+import { parseNightlyTag, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
 const ACTIVE_RELEASE_RUN_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 const DEFAULT_MAX_WAIT_ATTEMPTS = 5;
-const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate']);
+const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate', '--from-nightly']);
 const SHA_PATTERN = /^[0-9a-f]{40}$/u;
 const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const USAGE =
-    'Usage: pnpm run release:cut -- <patch|minor|major> [--preflight] [--wait] [--plan-json] [--candidate] | --assert-candidate <sha> <version>';
+    'Usage: pnpm run release:cut -- <patch|minor|major|--from-nightly> [--preflight] [--wait] [--plan-json] [--candidate] | --assert-candidate <sha> <version>';
 
 /** @param {string} command @param {string[]} args */
 export function run(command, args) {
@@ -62,12 +72,12 @@ function readStableTags(runCommand) {
     return runCommand('git', ['tag', '--list', 'v[0-9]*'])
         .split('\n')
         .filter(Boolean)
-        .filter((tag) => /^v\d+\.\d+\.\d+$/u.test(tag))
+        .filter((tag) => RELEASE_TAG_PATTERN.test(tag))
         .sort((a, b) => compareVersionParts(releaseVersionParts(a), releaseVersionParts(b)));
 }
 
 /** @param {typeof run} runCommand */
-function readLatestStableTag(runCommand) {
+export function readLatestStableTag(runCommand) {
     const tags = readStableTags(runCommand);
     const lastTag = tags.at(-1) ?? null;
     const lastTagSha = lastTag ? runCommand('git', ['rev-parse', `${lastTag}^{commit}`]) : null;
@@ -100,14 +110,9 @@ function readMainReleaseTip(runCommand) {
     };
 }
 
-/**
- * Prevents pushing a new release tag while release.yml already has a queued or
- * running execution: release.yml's single concurrency group keeps at most one
- * pending run and cancels superseded pending runs.
- * @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns}} [options]
- */
+/** @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns}} [options] */
 export function assertNoReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
-    const runs = listWorkflowRunsFn('release.yml', { runCommand });
+    const runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
     const activeRun = runs.find((runInfo) => ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? '')));
     if (activeRun) {
         const label = activeRun.displayTitle || `run ${activeRun.databaseId ?? 'unknown'}`;
@@ -176,6 +181,7 @@ export function planRelease(level, { runCommand = run, ...candidateOptions } = {
     }
     const current = releaseVersionParts(lastTag);
     const nextVersion = bumpReleaseVersion(current, level);
+    assertNightlyAncestry(nextVersion, sha, runCommand);
     return {
         candidateCiRunId: ciRun.id,
         candidateCiRunUrl: ciRun.html_url ?? '',
@@ -204,6 +210,7 @@ export function planReleaseCandidate(level, { runCommand = run, listWorkflowRuns
     const { mainSha, lastTag } = readMainReleaseTip(runCommand);
     const current = releaseVersionParts(lastTag);
     const nextVersion = bumpReleaseVersion(current, level);
+    assertNightlyAncestry(nextVersion, mainSha, runCommand);
     return {
         candidateSha: mainSha,
         currentVersion: current.join('.'),
@@ -231,6 +238,7 @@ export function assertReleaseCandidate({ candidateSha, version }, { runCommand =
     runCommand('git', ['fetch', '--tags', 'origin']);
     const tag = `v${version}`;
     const tags = readStableTags(runCommand);
+    assertNightlyAncestry(version, candidateSha, runCommand);
     if (tags.includes(tag)) {
         const existingSha = runCommand('git', ['rev-parse', `refs/tags/${tag}^{commit}`]);
         if (existingSha !== candidateSha) {
@@ -341,6 +349,7 @@ export async function planReleaseWithWait(
 
         const current = releaseVersionParts(freshLastTag);
         const nextVersion = bumpReleaseVersion(current, level);
+        assertNightlyAncestry(nextVersion, mainSha, runCommand);
         return {
             candidateCiRunId: verdict.id,
             candidateCiRunUrl: verdict.url ?? '',
@@ -358,7 +367,7 @@ export async function planReleaseWithWait(
 
 /**
  * @param {string[]} argv
- * @returns {{mode: 'assert-candidate', candidateSha: string, version: string} | {mode: 'cut', level: 'patch'|'minor'|'major', preflight: boolean, wait: boolean, planJson: boolean, candidate: boolean}}
+ * @returns {{mode: 'assert-candidate', candidateSha: string, version: string} | {mode: 'cut', level: 'patch'|'minor'|'major', preflight: boolean, wait: boolean, planJson: boolean, candidate: boolean, fromNightly?:boolean}}
  */
 export function parseCutReleaseArgs(argv) {
     const args = argv[0] === '--' ? argv.slice(1) : argv;
@@ -390,6 +399,19 @@ export function parseCutReleaseArgs(argv) {
             version,
         };
     }
+    const fromNightly = flags.includes('--from-nightly');
+    if (fromNightly) {
+        if (
+            flags.some((flag) => !['--from-nightly', '--plan-json', '--preflight'].includes(flag)) ||
+            positional.length > 1 ||
+            (positional.length === 1 && positional[0] !== 'patch')
+        ) {
+            throw new Error(USAGE);
+        }
+        if (!positional.length) {
+            positional.push('patch');
+        }
+    }
     const level = positional[0];
     if (positional.length !== 1 || !LEVELS.has(/** @type {'patch'|'minor'|'major'} */ (level))) {
         throw new Error(USAGE);
@@ -403,11 +425,43 @@ export function parseCutReleaseArgs(argv) {
     }
     return {
         mode: 'cut',
+        ...(fromNightly ? { fromNightly: true } : {}),
         level: /** @type {'patch'|'minor'|'major'} */ (level),
         preflight,
         wait,
         planJson,
         candidate,
+    };
+}
+
+/** @param {typeof run} runCommand */
+export function planFromNightly(runCommand) {
+    const { lastTag } = readMainReleaseTip(runCommand);
+    const latest = publishedNightlies(readNightlyReleases(runCommand))[0];
+    const nextVersion = bumpReleaseVersion(releaseVersionParts(lastTag), 'patch');
+    if (!latest || withdrawnTags().has(latest.tag) || parseNightlyTag(latest.tag)?.baseVersion !== nextVersion) {
+        throw new Error('The latest published nightly is unavailable, withdrawn, or no longer on the next stable patch.');
+    }
+    const candidateSha = taggedCommit(latest.tag, runCommand);
+    runCommand('git', ['merge-base', '--is-ancestor', candidateSha, 'origin/main']);
+    assertReleaseCandidate({ candidateSha, version: nextVersion }, { runCommand });
+    const ci = requireGreenPush(candidateSha, runCommand);
+    const nightlyRun = completedNightlyPublication(latest.tag, runCommand);
+    if (!nightlyRun) {
+        throw new Error(
+            'The latest published nightly ' + latest.tag + ' has no completed mirror release. Repair that nightly before promoting.',
+        );
+    }
+    return {
+        candidateSha,
+        nightlySourceTag: latest.tag,
+        nightlyReleaseRunId: nightlyRun.databaseId,
+        nightlyReleaseRunUrl: nightlyRun.url,
+        nextVersion,
+        currentVersion: lastTag.slice(1),
+        tag: 'v' + nextVersion,
+        candidateCiRunId: ci.id,
+        candidateCiRunUrl: ci.html_url ?? '',
     };
 }
 
@@ -443,7 +497,11 @@ export async function main(
     if (!preflight && !wait) {
         assertNoReleaseInFlightFn({ runCommand });
     }
-    const plan = wait ? await planReleaseWithWaitFn(level, { runCommand }) : planReleaseFn(level, { runCommand });
+    const plan = parsed.fromNightly
+        ? planFromNightly(runCommand)
+        : wait
+          ? await planReleaseWithWaitFn(level, { runCommand })
+          : planReleaseFn(level, { runCommand });
     if (planJson) {
         if (preflight) {
             assertNoReleaseInFlightFn({ runCommand });
@@ -476,6 +534,8 @@ export async function main(
         `candidate_sha=${plan.candidateSha}`,
         '-f',
         `version=${plan.nextVersion}`,
+        '-f',
+        'channel=stable',
     ]);
     const runUrl = `https://github.com/${repo}/actions/workflows/release.yml`;
     process.stdout.write(

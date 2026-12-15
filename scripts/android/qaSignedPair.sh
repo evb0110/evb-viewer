@@ -124,12 +124,12 @@ digest = hashlib.sha256(index.read_bytes()).hexdigest()
 shutil.copyfile(work / 'blobs' / (digest + '.gz'), source / 'androidTest/assets/index-delta.bin')
 plugin = source / 'main/java/com/evbviewer/app/ota/UpdaterPlugin.kt'
 text = plugin.read_text()
-anchor = """        val check = UpdateCheck(Ota.store(context), feed, BuildConfig.VERSION_CODE,
+anchor = """        val check = UpdateCheck(store, feed, BuildConfig.VERSION_CODE,
             BridgeAbi.VERSION, Ota.webView, ::canTransferInBackground)"""
 if text.count(anchor) != 1:
     raise SystemExit('Unexpected UpdaterPlugin dependency site; refusing to patch')
 plugin.write_text(text.replace(anchor, """        val inputs = QaStartup.dependencies
-        val check = UpdateCheck(Ota.store(context), inputs?.first ?: feed, BuildConfig.VERSION_CODE,
+        val check = UpdateCheck(store, inputs?.first ?: feed, BuildConfig.VERSION_CODE,
             BridgeAbi.VERSION, Ota.webView, inputs?.second ?: ::canTransferInBackground)""") + """
 internal object QaStartup {
     @Volatile var dependencies: Pair<UpdateChannel, () -> Boolean>? = null

@@ -400,6 +400,9 @@ importers:
 
   landing:
     dependencies:
+      '@evb/releaseSelection':
+        specifier: workspace:*
+        version: link:../packages/release-selection
       '@iconify-json/circle-flags':
         specifier: ^1.2.11
         version: 1.2.11
@@ -526,6 +529,9 @@ importers:
       es-toolkit:
         specifier: ^1.52.0
         version: 1.52.0
+      valibot:
+        specifier: 1.5.0
+        version: 1.5.0(typescript@7.0.2)
 
   packages/scan-cleanup:
     dependencies:

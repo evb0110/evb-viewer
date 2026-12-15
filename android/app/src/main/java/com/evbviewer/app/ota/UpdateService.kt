@@ -58,16 +58,17 @@ class UpdateJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean = start(params)
 
     private fun start(params: JobParameters): Boolean {
-        val request = params.extras.request()
+        val request = params.extras.request() ?: return false
+        if (!UpdateDownloads.matches(this, request)) return false
         network = params.network
         fun show(percent: Int) {
             setNotification(params, UPDATE_JOB, notification(request, percent), JOB_END_NOTIFICATION_POLICY_REMOVE)
         }
-        show(-1)
         signal = UpdateDownloads.run(this, request, params.network, ::show) {
             signal = null
             jobFinished(params, false)
         }
+        if (signal != null) show(-1)
         return signal != null
     }
 
@@ -102,7 +103,7 @@ class UpdateService : Service() {
     @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val request = intent?.getParcelableExtra<PersistableBundle>("request")?.request()
-        if (request == null) {
+        if (request == null || !UpdateDownloads.matches(this, request)) {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }

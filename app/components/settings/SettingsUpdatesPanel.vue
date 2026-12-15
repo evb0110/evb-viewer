@@ -4,13 +4,13 @@
         <SettingsFormField
             v-if="channelState?.supported"
             :label="t('updates.channel')"
-            :help="t('updates.channelHelp')"
+            :help="t(systemInstaller ? 'updates.androidChannelHelp' : 'updates.channelHelp')"
         >
             <AppSegmentedControl
                 :group-label="t('updates.channel')"
                 :model-value="channelState.channel"
                 :items="channelOptions"
-                :disabled="isCheckInProgress || status.phase === 'downloading' || status.phase === 'installing'"
+                :disabled="isChangingChannel || isCheckInProgress || status.phase === 'downloading' || status.phase === 'installing'"
                 @update:model-value="selectChannel"
             />
         </SettingsFormField>
@@ -42,6 +42,7 @@
                     :label="t('androidShell.cancel')"
                     color="neutral"
                     variant="outline"
+                    :disabled="isChangingChannel"
                     @click="emit('defer')"
                 />
             </template>
@@ -49,6 +50,7 @@
                 <UButton
                     :label="t(usesPackageInstaller(status) ? 'updates.systemInstallAction' : 'updates.installAction')"
                     color="primary"
+                    :disabled="isChangingChannel"
                     @click="emit('install')"
                 />
                 <UButton
@@ -56,6 +58,7 @@
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
+                    :disabled="isChangingChannel"
                     @click="emit('skip')"
                 />
             </template>
@@ -63,6 +66,7 @@
                 <UButton
                     :label="t('updates.downloadAction')"
                     color="primary"
+                    :disabled="isChangingChannel"
                     @click="emit('download')"
                 />
                 <UButton
@@ -70,6 +74,7 @@
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
+                    :disabled="isChangingChannel"
                     @click="emit('skip')"
                 />
             </template>
@@ -79,7 +84,7 @@
                 color="neutral"
                 variant="outline"
                 :loading="isCheckInProgress"
-                :disabled="isCheckInProgress"
+                :disabled="isChangingChannel || isCheckInProgress"
                 @click="emit('check')"
             />
         </div>
@@ -96,6 +101,7 @@ import SettingsFormField from '@app/components/settings/SettingsFormField.vue';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 
 const {
+    isChangingChannel = false,
     isCheckInProgress,
     status,
     channelState,
@@ -103,6 +109,7 @@ const {
 } = defineProps<{
     channelState?: IAppUpdateChannelState | null;
     appVersion?: string;
+    isChangingChannel?: boolean;
     isCheckInProgress: boolean;
     status: IAppUpdateStatus;
 }>();
