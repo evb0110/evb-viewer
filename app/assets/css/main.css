@@ -544,9 +544,7 @@
     --app-search-virtual-row-height: 100px;
     --app-search-progress-height: 3px;
     --app-ocr-dialog-max-width: 72rem;
-
-    /* Holds the settings; a longer language list grows the dialog. */
-    --app-ocr-dialog-min-height: 40rem;
+    --app-ocr-dialog-height: min(56rem, calc(100dvh - var(--app-ocr-dialog-gutter-y)));
     --app-ocr-dialog-top: 4rem;
     --app-ocr-dialog-gutter-x: 4rem;
     --app-ocr-dialog-gutter-y: 5rem;
