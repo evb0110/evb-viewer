@@ -262,6 +262,31 @@ describe('useOcr run state', () => {
         expect(browserLogger.error).not.toHaveBeenCalled();
     });
 
+    it('does not warn about blank pages in a run that recognized text on other pages', async () => {
+        const state = mountOcr();
+        const { run, requestId } = await startRun(state);
+        emitComplete({
+            requestId,
+            success: true,
+            pdfPath: requireDocumentRef('browser://documents/ocr/book.pdf#ocr-result=1'),
+            sourceDocumentRevisionToken: requireDocumentRevisionToken('drt1:browser:doc:1'),
+            resultSha256: 'a'.repeat(64),
+            requiresCleanupAck: true,
+            errors: [],
+            diagnostics: [2, 26].map((page) => ({
+                code: 'OCR_NO_TEXT_RECOGNIZED' as const,
+                severity: 'warning' as const,
+                pageNumber: requirePageNumber(page),
+                message: 'No text was recognized on the page; it keeps its existing text layer',
+            })),
+        });
+        await run;
+
+        expect(state.error.value).toBeNull();
+        expect(browserLogger.warn).not.toHaveBeenCalled();
+        expect(state.lastRunReport.value?.diagnostics).toHaveLength(2);
+    });
+
     it('summarizes multi-page no-pages-to-process runs as a count and keeps a single-page notice specific', async () => {
         const state = mountOcr();
 

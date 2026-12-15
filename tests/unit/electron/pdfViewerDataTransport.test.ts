@@ -17,6 +17,12 @@ import {
 } from '@contracts/browserPageOpsWasm.generated';
 import { getDesktopPageOpsSessionAffinity, type TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import {
+    PDF_OCR_TEXT_VISIBILITY_FORMAT,
+    PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES,
+    PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA,
+    PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
+} from '@contracts/pdfOcrTextVisibility';
+import {
     PDF_VIEWER_DATA_MAX_JSON_BYTES,
     PDF_VIEWER_DATA_SCHEMA,
     type TPdfViewerData,
@@ -610,6 +616,48 @@ describe('desktop PageOps worker client readViewerData transport', () => {
             expect(chunk.length).toBeGreaterThan(0);
             expect(chunk.length).toBeLessThanOrEqual(CHUNK_MAX_CHARS);
         }
+        expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
+    });
+
+    it('roundtrips a 256-page OCR text visibility window with its layer lines through the production host protocol', async () => {
+        // A dictionary's OCR layer: 256 pages of 40 lines each, past the host frame's plain-data node bound.
+        const report = {
+            format: PDF_OCR_TEXT_VISIBILITY_FORMAT,
+            schemaVersion: PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
+            pages: Array.from({ length: 256 }, (_, pageIndex) => ({
+                pageNumber: pageIndex + 1,
+                evbOcrLayer: true,
+                paintedText: false,
+                hiddenText: false,
+                uncertain: null,
+                unsupported: null,
+                evbOcrLines: Array.from({ length: 40 }, (__, lineIndex) => ({
+                    block: Math.floor(lineIndex / 10),
+                    text: `Строка ${lineIndex} страницы ${pageIndex + 1}`,
+                    left: 72.5,
+                    right: 523.25,
+                    baseline: 780 - lineIndex * 18,
+                    size: 11,
+                })),
+                imageCoverage: 1,
+                bitonalImageCoverage: 1,
+                rotation: 0 as const,
+            })),
+        };
+        expect(v.safeParse(PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, report).success).toBe(true);
+        expect(isBoundedDesktopEnginePlainData({ id: 1, kind: 'ocrTextVisibility', ok: true, data: report })).toBe(false);
+
+        mocks.workerRunFileRequest = () => encodeJsonReply(JSON.stringify(report));
+        const { lane, replies } = createRealWorkerRoundtripLane();
+        setDesktopWasmOpenLaneForTests(lane.openLane);
+
+        const result = await runDesktopPageOpsWasm(
+            '/wasm/evb-pdf-page-ops.wasm',
+            { kind: 'ocrTextVisibility', inputPath, pages: report.pages.map((page) => page.pageNumber), withEvbOcrText: true },
+            { maxResponseBytes: PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES },
+        );
+        expect(result).toEqual(report);
+        expect(replies).toHaveLength(1);
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
 
