@@ -97,8 +97,8 @@ locale. Add a profile for a reusable display condition. The locale list comes
 from the application.
 
 Capture waits for app and document readiness, the state locator, fonts and
-matching consecutive screenshots. It parks the pointer, hides text carets
-and the development feedback widget, and uses UTC, reduced motion and a 1×
+matching consecutive screenshots. It parks the pointer, hides or freezes
+text carets, hides the development feedback widget and uses UTC, reduced motion and a 1×
 pixel ratio. Avoid editing or rebuilding the app during a development run,
 as hot reload can reset the page.
 

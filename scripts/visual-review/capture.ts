@@ -94,7 +94,10 @@ const SCREENSHOT_OPTIONS = { caret: 'initial' } as const;
 async function stableImage(page: Page, witness: Locator) {
     // Playwright's temporary screenshot styles invalidate the paint between frames.
     // Apply them once. Keep the app's actual focus ring and remove only the dev overlay.
-    await page.addStyleTag({ content: '[data-feedback-toolbar]{display:none!important} * {caret-color:transparent!important}' });
+    // Forced colors can override a transparent caret. Keep it still without blurring the field.
+    await page.addStyleTag({
+        content: '[data-feedback-toolbar]{display:none!important} * {caret-color:transparent!important;caret-animation:manual!important}',
+    });
     await page.evaluate(async () => {
         await document.fonts.ready;
     });
