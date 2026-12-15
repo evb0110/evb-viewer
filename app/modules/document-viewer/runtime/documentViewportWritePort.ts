@@ -5,6 +5,7 @@ import {
     WHEEL_GESTURE_IDLE_MS,
     type IWheelGesturePacket,
 } from '@app/modules/document-viewer/input/createWheelGestureStream';
+import { documentViewportScrollActivity } from '@app/modules/document-viewer/runtime/documentViewportScrollActivity';
 
 export interface IDocumentViewportIntentFence {
     readonly intentId: string;
@@ -380,6 +381,13 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
             // Browsers can dispatch a scroll event while a setter is still on
             // the stack, before the assignment returns. The event must see
             // the same authority fence as the write that caused it.
+            const isUserGestureWrite = write.reason.includes('drag') || write.reason.includes('pinch');
+            const isTransientScrollOrZoomWrite =
+                isUserGestureWrite ||
+                write.reason.includes('segment') ||
+                write.reason.includes('zoom') ||
+                write.reason.includes('relayout') ||
+                write.reason.includes('resize');
             const targetLeft = resolveAuthoredOffset(write.left, container.scrollLeft, container.scrollWidth, container.clientWidth);
             const targetTop = resolveAuthoredOffset(write.top, container.scrollTop, container.scrollHeight, container.clientHeight);
             if (write.left !== undefined) {
@@ -388,6 +396,9 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
                     left: targetLeft,
                     top: container.scrollTop,
                 });
+                if (!isUserGestureWrite) {
+                    documentViewportScrollActivity.recordAuthoredScroll(container, targetLeft, container.scrollTop);
+                }
                 container.scrollLeft = targetLeft;
             }
             if (write.top !== undefined) {
@@ -396,6 +407,9 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
                     left: container.scrollLeft,
                     top: targetTop,
                 });
+                if (!isUserGestureWrite) {
+                    documentViewportScrollActivity.recordAuthoredScroll(container, container.scrollLeft, targetTop);
+                }
                 container.scrollTop = targetTop;
             }
             authorityWrites.set(container, {
@@ -403,6 +417,12 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
                 left: container.scrollLeft,
                 top: container.scrollTop,
             });
+            if (!isUserGestureWrite) {
+                documentViewportScrollActivity.recordAuthoredScroll(container, container.scrollLeft, container.scrollTop);
+            }
+            if (!isTransientScrollOrZoomWrite) {
+                documentViewportScrollActivity.flushSettled(container);
+            }
             return true;
         },
         consumeAuthorityScroll(container) {

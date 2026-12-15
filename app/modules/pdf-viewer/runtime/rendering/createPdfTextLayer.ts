@@ -30,6 +30,7 @@ export interface IPdfTextLayer {
     cancel(): void;
     readonly textDivs: HTMLElement[];
     readonly textContentItemsStr: string[];
+    readonly textContent: Pick<IPdfTextContent, 'items' | 'styles'>;
 }
 
 type TMatrix = readonly [number, number, number, number, number, number];
@@ -388,6 +389,12 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
     const { textContentSource, container } = options;
     const textDivs: HTMLElement[] = [];
     const textContentItemsStr: string[] = [];
+    const renderedTextItems: IPdfTextItem[] = [];
+    const renderedTextStyles: Record<string, IPdfTextStyle> = {};
+    const textContent: Pick<IPdfTextContent, 'items' | 'styles'> = {
+        items: renderedTextItems,
+        styles: renderedTextStyles,
+    };
 
     let currentViewport = options.viewport;
     let cancelled = false;
@@ -521,6 +528,14 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
             if (chunk.styles) {
                 for (const [key, style] of Object.entries(chunk.styles)) {
                     stylesByName[key] = style;
+                    if (!Object.hasOwn(renderedTextStyles, key)) {
+                        renderedTextStyles[key] = {
+                            fontFamily: style.fontFamily,
+                            ...(style.ascent !== undefined ? { ascent: style.ascent } : {}),
+                            ...(style.descent !== undefined ? { descent: style.descent } : {}),
+                            ...(style.vertical !== undefined ? { vertical: style.vertical } : {}),
+                        };
+                    }
                 }
             }
 
@@ -570,6 +585,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 const span = doc.createElement('span');
                 textContentItemsStr.push(text);
                 textDivs.push(span);
+                renderedTextItems.push(rawItem);
 
                 if (text.length > 0) {
                     span.textContent = text;
@@ -787,5 +803,6 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         cancel,
         textDivs,
         textContentItemsStr,
+        textContent,
     };
 }

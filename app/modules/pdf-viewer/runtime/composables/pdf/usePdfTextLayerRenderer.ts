@@ -822,7 +822,7 @@ export const usePdfTextLayerRenderer = (deps: {
         if (signal?.aborted) {
             return Promise.reject(createAbortError());
         }
-        if (!scrollActivity.isTextHydrationDeferred(viewportContainer)) {
+        if (!scrollActivity.isMotionActive(viewportContainer)) {
             return Promise.resolve();
         }
         return new Promise<void>((resolve, reject) => {
@@ -857,7 +857,7 @@ export const usePdfTextLayerRenderer = (deps: {
             deferredTextLayerWakers.set(pageNumber, pageWakers);
             signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-            scrollActivity.waitUntilTextHydrationReady(viewportContainer, localAbort.signal).then(
+            scrollActivity.waitUntilSettled(viewportContainer, localAbort.signal).then(
                 () => {
                     cleanup();
                     resolve();
@@ -1160,7 +1160,7 @@ export const usePdfTextLayerRenderer = (deps: {
         if (isBackgroundBuild) {
             for (;;) {
                 const viewportContainer = resolveViewportContainer(textLayerDiv);
-                if (viewportContainer && scrollActivity.isTextHydrationDeferred(viewportContainer)) {
+                if (viewportContainer && scrollActivity.isMotionActive(viewportContainer)) {
                     await waitForScrollOrWake(pdfPage.pageNumber, viewportContainer, signal);
                     if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
                         throw createAbortError();
@@ -1174,7 +1174,7 @@ export const usePdfTextLayerRenderer = (deps: {
                     throw createAbortError();
                 }
                 const currentViewport = resolveViewportContainer(textLayerDiv);
-                if (currentViewport && scrollActivity.isTextHydrationDeferred(currentViewport)) {
+                if (currentViewport && scrollActivity.isMotionActive(currentViewport)) {
                     releaseBackgroundSlot();
                     releaseBackgroundSlot = null;
                     continue;
@@ -1263,10 +1263,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 }
                 throwIfAborted(signal);
             }
-            registerTextLayerTextMapping(textLayerDiv, {
-                textDivs: textLayer.textDivs,
-                textContentItemsStr: textLayer.textContentItemsStr,
-            });
+            registerTextLayerTextMapping(textLayerDiv, textLayer);
             record.textLayer = textLayer;
             textLayerPublished = true;
             setupTextLayer(textLayerDiv);

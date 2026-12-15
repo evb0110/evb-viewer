@@ -58,8 +58,7 @@
     text-align: initial;
     inset: 0;
     overflow: clip;
-    contain: layout style paint;
-    content-visibility: auto;
+    contain: layout style;
     isolation: isolate;
     opacity: 1;
     line-height: 1;
@@ -130,14 +129,13 @@
         display: block;
         position: absolute;
         inset: 100% 0 0;
-        z-index: calc(var(--app-z-pdf-canvas-layer) - 1);
+        z-index: calc(var(--app-z-pdf-text-layer) * -1);
         cursor: default;
         user-select: none;
     }
 
     &.selecting .end-of-content {
         top: 0;
-        z-index: var(--app-z-pdf-text-layer);
     }
 }
 
