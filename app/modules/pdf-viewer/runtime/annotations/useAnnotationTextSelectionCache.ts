@@ -3,6 +3,7 @@ import { tryOnScopeDispose } from '@vueuse/core';
 import { SELECTION_CACHE_TTL_MS } from '@app/constants/timeouts';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
+import { hasActiveDomSelection } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 
 function errorToLogText(error: unknown) {
     const message =
@@ -90,7 +91,7 @@ export const useAnnotationTextSelectionCache = ({ viewerContainer, allowCrossPag
 
     function getSelectionRangeFromDocument() {
         const selection = document.getSelection();
-        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        if (!hasActiveDomSelection(selection)) {
             return null;
         }
         const range = selection.getRangeAt(0);
@@ -118,7 +119,7 @@ export const useAnnotationTextSelectionCache = ({ viewerContainer, allowCrossPag
         }
 
         const selection = document.getSelection();
-        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        if (!hasActiveDomSelection(selection)) {
             return;
         }
 
