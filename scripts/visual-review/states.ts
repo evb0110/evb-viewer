@@ -61,6 +61,13 @@ async function printDialog(scene: IScene) {
     return page.getByRole('dialog', { name: messages.print.title, exact: true });
 }
 
+async function ocrDialog(scene: IScene) {
+    await command(scene, scene.messages.ocr.button);
+    const dialog = scene.page.getByRole('dialog', { name: scene.messages.ocr.runTitle });
+    await dialog.locator('.language-chip-toggle').first().waitFor();
+    return dialog;
+}
+
 export const STATES = [
     {
         id: 'start',
@@ -216,9 +223,17 @@ export const STATES = [
         id: 'ocr',
         review: 'Check scope, recognition options and action labels. No models are downloaded.',
         fixture: 'scan',
+        show: ocrDialog,
+    },
+    {
+        id: 'ocr-languages',
+        review: 'Check the focused language search prompt, language choices and pinned footer after scrolling.',
+        fixture: 'scan',
         show: async (scene) => {
-            await command(scene, scene.messages.ocr.button);
-            return scene.page.getByRole('dialog', { name: scene.messages.ocr.runTitle }).locator('.language-chip-toggle').first();
+            const dialog = await ocrDialog(scene);
+            const input = dialog.getByRole('textbox', { name: scene.messages.ocr.languagePicker.searchPlaceholder, exact: true });
+            await input.click();
+            return input.and(scene.page.locator(':focus'));
         },
     },
     {

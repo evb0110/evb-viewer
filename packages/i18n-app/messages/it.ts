@@ -1161,7 +1161,7 @@ export default {
             unavailable: 'Disponibilità sconosciuta',
         },
         languagePicker: {
-            searchPlaceholder: 'Cerca lingue di riconoscimento o codici',
+            searchPlaceholder: 'Cerca per nome o codice',
             selectionCount: '{selected} di {max}',
             primaryBadge: 'Principale',
             makePrimary: 'Rendi principale',
@@ -1211,10 +1211,8 @@ export default {
                 vie: 'vietnamita',
             },
             groups: {
-                selected: 'Selezionati',
-                installed: 'Ready',
-                missing: 'Download required',
-                unavailable: 'Availability unavailable',
+                selected: 'Selezionate',
+                installed: 'Installate',
             },
             retryDownload: 'Esegui di nuovo OCR per riprovare a scaricare il modello linguistico.',
             noResults: 'Nessuna lingua corrispondente',

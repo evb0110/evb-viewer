@@ -8,6 +8,9 @@ import { describe, expect, it } from 'vitest';
 import type { Page } from 'playwright';
 import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
 import { getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
+import { LOCALE_MESSAGES } from '@i18n-app';
+import { inspectLayout } from '@scripts/visual-review/inspect';
+import { chooseViewerFile, openBrowserViewer, seedBrowserViewer, settleActiveOpen } from './browserViewer';
 import { lifecycle, openPdfFromChooser, readDownloadBytes } from './documentLifecycleTestHelpers';
 
 async function openOcrEngineFixture(page: Page) {
@@ -71,6 +74,35 @@ async function openOcrEngineFixture(page: Page) {
 }
 
 describe('browser OCR progress', () => {
+    it('fits the French page options and language search on a phone and labels the download group in French', async () => {
+        const page = await lifecycle.browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
+        try {
+            const { toolbar, ocr } = LOCALE_MESSAGES.fr;
+            await seedBrowserViewer(page, lifecycle.origin, { locale: 'fr', theme: 'light', uiScale: 'default' });
+            await openBrowserViewer(page, lifecycle.origin);
+            await chooseViewerFile(page, 'tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf', toolbar.openPdf);
+            await settleActiveOpen(page);
+            await page.getByRole('button', { name: toolbar.moreTools, exact: true }).click();
+            await page.getByRole('menuitem', { name: ocr.button, exact: true }).click();
+            const dialog = page.getByRole('dialog', { name: ocr.runTitle });
+            await dialog.getByRole('checkbox').first().waitFor();
+            await page.evaluate(async () => {
+                await document.fonts.ready;
+            });
+            const option = dialog.getByText(ocr.customRange, { exact: true });
+            const lines = await option.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+            expect.soft(Math.round(lines)).toBeLessThanOrEqual(2);
+            const name = ocr.languagePicker.searchPlaceholder;
+            const input = dialog.getByRole('textbox', { name, exact: true });
+            await input.click();
+            expect(await input.getAttribute('placeholder')).toBeTruthy();
+            expect.soft(await page.evaluate(inspectLayout)).not.toContainEqual(expect.stringContaining(name));
+            expect(await dialog.getByRole('group', { name: ocr.languageModelState.missing, exact: true }).isVisible()).toBe(true);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('finds Hebrew OCR words through UI search after language selection and save', async () => {
         const page = await lifecycle.browser.newPage({
             viewport: {

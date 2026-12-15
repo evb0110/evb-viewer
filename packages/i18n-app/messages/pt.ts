@@ -1166,7 +1166,7 @@ export default {
             unavailable: 'Disponibilidade desconhecida',
         },
         languagePicker: {
-            searchPlaceholder: 'Pesquisar idiomas de reconhecimento ou códigos',
+            searchPlaceholder: 'Pesquisar por nome ou código',
             selectionCount: '{selected} de {max}',
             primaryBadge: 'Principal',
             makePrimary: 'Tornar principal',
@@ -1217,9 +1217,7 @@ export default {
             },
             groups: {
                 selected: 'Selecionados',
-                installed: 'Ready',
-                missing: 'Download required',
-                unavailable: 'Availability unavailable',
+                installed: 'Instalados',
             },
             retryDownload: 'Execute o OCR novamente para repetir a transferência do modelo de idioma.',
             noResults: 'Nenhum idioma correspondente',

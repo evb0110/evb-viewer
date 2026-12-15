@@ -646,8 +646,6 @@ export default {
             groups: {
                 selected: 'Selected',
                 installed: 'Installed',
-                missing: 'Needs download',
-                unavailable: 'Availability unknown',
             },
             retryDownload: 'Run OCR again to retry the language model download.',
             noResults: 'No matching languages',

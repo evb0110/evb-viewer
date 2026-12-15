@@ -656,8 +656,6 @@ export default {
             groups: {
                 selected: 'Выбранные',
                 installed: 'Установленные',
-                missing: 'Нужно скачать',
-                unavailable: 'Состояние неизвестно',
             },
             retryDownload: 'Запустите OCR снова, чтобы повторить загрузку языковой модели.',
             noResults: 'Языки не найдены',

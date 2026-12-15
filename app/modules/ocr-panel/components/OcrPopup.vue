@@ -686,7 +686,10 @@ const visibleLanguagePickerGroups = computed(() =>
         .filter((group) => group.items.length > 0)
         .map((group) => ({
             key: group.key,
-            legend: t(`ocr.languagePicker.groups.${group.key}`, undefined),
+            legend:
+                group.key === 'missing' || group.key === 'unavailable'
+                    ? t(`ocr.languageModelState.${group.key}`, undefined)
+                    : t(`ocr.languagePicker.groups.${group.key}`, undefined),
             items: group.items,
         })),
 );
@@ -873,6 +876,16 @@ function getLanguageModelStateIcon(state: string) {
 @container ocr-dialog (width <= 28rem) {
     .section-row {
         grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* Share the row according to the longest word in each option. */
+    :deep(.ocr-segmented-item) {
+        flex-basis: min-content;
+        padding-inline: var(--app-space-sm);
+    }
+
+    :deep(.ocr-segmented-label) {
+        overflow-wrap: break-word;
     }
 }
 
