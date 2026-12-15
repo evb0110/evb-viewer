@@ -6,9 +6,9 @@ import { execFileSync } from 'node:child_process';
 // HEAD is past that tag. The About page and the Sentry release read it
 // (EVB_APP_VERSION in nuxt.config.ts); the Chrome extension also counts the
 // commits past the tag, because its store needs each upload's version higher.
-// release:cut pushes its tag without creating it in any checkout, so read the
-// release tags from origin first; otherwise a build of a just-cut release
-// silently names the previous version.
+// release.yml creates the release tag on origin without touching local checkouts,
+// so read the release tags from origin first; otherwise a build of a just-cut
+// release silently names the previous version.
 
 /** @param {string} projectRoot @returns {{version: string, commitsSinceTag: number, commit: string}} */
 export function describeReleaseVersion(projectRoot) {
