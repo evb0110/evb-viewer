@@ -83,10 +83,12 @@
         <CompactTaskMenu
             v-if="isCompactViewport"
             v-model:open="isOpen"
-            :title="t('toolbar.moreTools')"
+            :title="compactSection ? compactSectionLabels[compactSection] : t('toolbar.moreTools')"
             :items="overflowMenuItems"
-            :document-title="documentInfo?.documentTitle"
+            :document-title="compactSection ? undefined : documentInfo?.documentTitle"
             :document-details="compactDocumentDetails"
+            :can-go-back="compactSection !== null"
+            @back="compactSection = null"
         />
     </span>
 </template>
@@ -109,6 +111,7 @@ import {
 import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { keepMovedFocus } from '@app/utils/menuFocus';
 
 const { t } = useTypedI18n();
@@ -157,9 +160,10 @@ interface IToolbarOverflowMenuCommandItem {
     slot?: string;
     disabled?: boolean;
     checked?: boolean;
-    featured?: boolean;
     class?: string;
-    onSelect: () => void;
+    isSubmenuTrigger?: boolean;
+    leading?: boolean;
+    onSelect: (event?: Event) => void;
 }
 
 interface IProps {
@@ -435,6 +439,32 @@ const compactDocumentDetails = computed(() => {
         .join(' · ');
 });
 
+type TCompactSection = (typeof COMPACT_MENU_PARTITION.documentSections)[number];
+const COMPACT_SECTION_ICONS = {
+    file: 'i-ph-file',
+    edit: 'i-ph-pencil-simple-line',
+    pages: 'i-ph-files',
+    view: 'i-ph-eye',
+} as const satisfies Readonly<Record<TCompactSection, string>>;
+const compactSection = shallowRef<TCompactSection | null>(null);
+const compactSectionLabels = computed(() => ({
+    file: t('menu.file'),
+    edit: t('menu.edit'),
+    pages: t('menu.pages'),
+    view: t('menu.view'),
+}));
+watch(isOpen, (open) => {
+    if (!open) {
+        compactSection.value = null;
+    }
+});
+useBackDismissal(
+    () => isOpen.value && compactSection.value !== null,
+    () => {
+        compactSection.value = null;
+    },
+);
+
 function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     const info = documentInfo;
     if (!info) {
@@ -534,19 +564,31 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
             }),
         ],
     };
-    const labels = {
-        file: t('menu.file'),
-        edit: t('menu.edit'),
-        tools: t('toolbar.moreTools'),
-        pages: t('menu.pages'),
-        view: t('menu.view'),
-    };
-    const featured = groups.tools.filter((item) => item.featured);
-    const remainingTools = groups.tools.filter((item) => !featured.includes(item));
+    if (compactSection.value !== null) {
+        return [groups[compactSection.value]];
+    }
+    // A phone shows what a reader reaches for first and keeps the rest one
+    // level down, as Android's settings lists do, instead of a 50-row menu.
     return [
         [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }, ...primary],
-        featured,
-        ...COMPACT_MENU_PARTITION.document.map((kind) => createMenuSection(labels[kind], kind === 'tools' ? remainingTools : groups[kind])),
+        createMenuSection(t('mobile.tools'), [
+            ...buildSidebarItems(),
+            ...groups.tools.filter((item) => item.leading),
+            ...groups.tools.filter((item) => !item.leading),
+        ]),
+        COMPACT_MENU_PARTITION.documentSections
+            .filter((kind) => groups[kind].length > 0)
+            .map((kind) =>
+                buildMenuItem(
+                    compactSectionLabels.value[kind],
+                    (event) => {
+                        event?.preventDefault();
+                        compactSection.value = kind;
+                    },
+                    COMPACT_SECTION_ICONS[kind],
+                    { submenu: true },
+                ),
+            ),
     ];
 }
 
@@ -702,13 +744,13 @@ function buildToolItems() {
                 checked: scanCleanupRunning,
                 disabled: scanCleanupDisabled,
                 slot: 'scan-cleanup',
-                featured: true,
+                leading: true,
             }),
         );
     }
 
     if (shouldShowMenuCommand('ocr', 1)) {
-        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode, featured: true }));
+        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode, leading: true }));
     }
 
     if (shouldShowMenuCommand('toggle-text-review', 1)) {
@@ -757,18 +799,8 @@ function buildViewItems() {
         );
     }
 
-    if (shouldShowMenuCommand('toggle-sidebar', 8)) {
-        items.push(
-            createReaderCommandItem(
-                'toggle-sidebar',
-                'toggle-sidebar',
-                isCompactViewport.value ? t('mobile.pagesAndBookmarks') : t('toolbar.toggleSidebar'),
-                {
-                    checked: showSidebar,
-                    disabled: !hasInteractiveDocument.value || canToggleSidebar === false,
-                },
-            ),
-        );
+    if (!compactDocumentMenu.value) {
+        items.push(...buildSidebarItems());
     }
 
     // Commands a document cannot use stay in place, disabled, so switching to
@@ -849,6 +881,23 @@ function buildViewItems() {
     return items;
 }
 
+function buildSidebarItems() {
+    if (!shouldShowMenuCommand('toggle-sidebar', 8)) {
+        return [];
+    }
+    return [
+        createReaderCommandItem(
+            'toggle-sidebar',
+            'toggle-sidebar',
+            isCompactViewport.value ? t('mobile.pagesAndBookmarks') : t('toolbar.toggleSidebar'),
+            {
+                checked: showSidebar,
+                disabled: !hasInteractiveDocument.value || canToggleSidebar === false,
+            },
+        ),
+    ];
+}
+
 function buildShellItems() {
     if (!hasShellItems.value) {
         return [];
@@ -885,12 +934,14 @@ interface IOverflowMenuItemOptions {
     checked?: boolean;
     disabled?: boolean;
     slot?: string | undefined;
-    featured?: boolean;
+    submenu?: boolean;
+    /** Listed first among a phone's tools. */
+    leading?: boolean;
 }
 
 function buildMenuItem(
     label: string,
-    onSelect: () => void,
+    onSelect: (event?: Event) => void,
     icon?: string,
     options: IOverflowMenuItemOptions = {},
 ): IToolbarOverflowMenuCommandItem {
@@ -899,7 +950,8 @@ function buildMenuItem(
         onSelect,
         ...(icon !== undefined ? { icon } : {}),
         ...(options.checked !== undefined ? { checked: options.checked } : {}),
-        ...(options.featured ? { featured: true } : {}),
+        ...(options.submenu ? { isSubmenuTrigger: true } : {}),
+        ...(options.leading ? { leading: true } : {}),
         ...(options.disabled !== undefined ? { disabled: options.disabled } : {}),
         ...(options.slot !== undefined ? { slot: options.slot } : {}),
         ...(options.checked ? { class: 'is-active' } : {}),

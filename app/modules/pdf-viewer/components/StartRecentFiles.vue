@@ -1188,6 +1188,25 @@ html.app-low-graphics .recent-skeleton-line::after {
     @include recent-single-scroll;
 }
 
+/* A phone shows Recent as a flat section on the page margin, like the open
+   actions above it, instead of a card running into the screen edges. */
+.start-recent {
+    @include app.compact-browser {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+
+        .recent-header {
+            padding-inline: var(--app-compact-page-inset);
+        }
+
+        .recent-title {
+            font-size: var(--app-compact-title-size);
+            line-height: 1.2;
+        }
+    }
+}
+
 .start-recent {
     @include app.touch-browser {
         --app-action-size-sm: var(--app-compact-touch-target);

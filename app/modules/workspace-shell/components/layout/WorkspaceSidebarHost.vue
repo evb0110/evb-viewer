@@ -32,18 +32,30 @@
                 class="sidebar-wrapper__content"
                 :style="sidebarContentStyle"
             >
-                <UButton
+                <!-- Over the page the panel is a full-screen page of its own: Close leads
+                     its title, as on every other phone page. -->
+                <div
                     v-if="isOverlay"
-                    class="sidebar-close"
-                    type="button"
-                    icon="i-ph-x"
-                    variant="ghost"
-                    color="neutral"
-                    square
-                    :aria-label="t('common.close')"
-                    :title="t('common.close')"
-                    @click="emit('dismiss')"
-                />
+                    class="sidebar-overlay-header"
+                >
+                    <UButton
+                        class="sidebar-close"
+                        type="button"
+                        icon="i-ph-x"
+                        variant="ghost"
+                        color="neutral"
+                        square
+                        :ui="{ leadingIcon: 'compact-topbar-icon' }"
+                        :aria-label="t('common.close')"
+                        :title="t('common.close')"
+                        @click="emit('dismiss')"
+                    />
+                    <span
+                        class="sidebar-overlay-title"
+                        aria-hidden="true"
+                        >{{ t('mobile.pagesAndBookmarks') }}</span
+                    >
+                </div>
                 <slot name="sidebar" />
             </div>
             <AppResizeSash
@@ -357,15 +369,34 @@ watch(
     flex-direction: column;
 }
 
+.sidebar-overlay-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--app-space-sm);
+    min-block-size: var(--app-compact-topbar-height);
+    padding-inline: var(--app-space-sm);
+}
+
 .sidebar-close {
     @include app.compact-browser {
+        justify-content: center;
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
     }
 
-    align-self: flex-end;
     flex-shrink: 0;
-    max-inline-size: 100%;
+}
+
+.sidebar-overlay-title {
+    min-inline-size: 0;
+    font-weight: var(--app-font-weight-semibold);
+    overflow-wrap: anywhere;
+
+    @include app.compact-browser {
+        font-size: var(--app-compact-title-size);
+        line-height: 1.2;
+    }
 }
 
 /* Keep the viewer's crop and snip overlays below the open sidebar. */

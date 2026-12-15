@@ -655,7 +655,7 @@ function handleConvert() {
     }
 }
 
-:deep(.convert-advanced-content [data-slot='item']) {
+.convert-advanced-content :deep([data-slot='item']) {
     @include app.compact-browser {
         min-block-size: var(--app-compact-touch-target);
     }

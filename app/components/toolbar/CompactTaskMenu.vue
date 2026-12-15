@@ -9,6 +9,15 @@
         @update:open="handleOpenChange"
         @after:enter="focusInitial"
     >
+        <template #close>
+            <UButton
+                data-slot="close"
+                color="neutral"
+                variant="ghost"
+                :icon="canGoBack ? 'i-ph-arrow-left' : 'i-ph-x'"
+                :aria-label="canGoBack ? t('common.back') : t('common.close')"
+            />
+        </template>
         <template #body>
             <div
                 ref="menu"
@@ -28,12 +37,12 @@
                 <div
                     v-for="(group, groupIndex) in items"
                     :key="groupIndex"
-                    :class="{ 'compact-task-featured-group': group.length > 0 && group.every((item) => item.featured) }"
+                    class="compact-task-group"
                 >
                     <div
                         v-for="(item, itemIndex) in group"
                         :key="item.compactTab ? `${item.compactTab.paneId}:${item.compactTab.tabId}` : itemIndex"
-                        :class="['compact-task-entry', { 'compact-task-entry--featured': item.featured }]"
+                        class="compact-task-entry"
                     >
                         <div
                             v-if="item.type === 'label' && item.slot !== 'compact-document-info'"
@@ -64,9 +73,14 @@
                                     v-else-if="item.slot === 'print-current-page'"
                                     class="compact-task-icon"
                                 />
+                                <span
+                                    v-else-if="item.slot === 'facing-first-single'"
+                                    class="compact-task-icon compact-task-icon--first-single"
+                                    ><UIcon name="i-ph-book-open" /><span aria-hidden="true">1</span></span
+                                >
                                 <UIcon
-                                    v-else-if="item.icon"
-                                    :name="item.icon"
+                                    v-else-if="item.icon || item.compactTab"
+                                    :name="item.icon ?? 'i-ph-file'"
                                     class="compact-task-icon"
                                 />
                                 <span class="overflow-menu-label compact-task-action-label">{{ item.label }}</span>
@@ -89,7 +103,9 @@
                                 class="compact-task-tab-close"
                                 :aria-label="`${closeTabLabel}: ${item.label}`"
                                 @click.stop="closeTab(item.compactTab)"
-                                ><UIcon name="i-ph-x"
+                                ><UIcon
+                                    name="i-ph-x"
+                                    class="compact-task-icon"
                             /></button>
                         </template>
                     </div>
@@ -110,7 +126,6 @@ interface ICompactMenuItem {
     slot?: string;
     disabled?: boolean;
     checked?: boolean;
-    featured?: boolean;
     class?: string;
     isSubmenuTrigger?: boolean;
     compactTab?: { paneId: string; tabId: string };
@@ -134,6 +149,7 @@ const emit = defineEmits<{
     'close-tab': [tab: { paneId: string; tabId: string }];
     back: [];
 }>();
+const { t } = useTypedI18n();
 const menu = useTemplateRef<HTMLElement>('menu');
 let trigger: HTMLElement | null = null;
 let actionChosen = false;
@@ -189,10 +205,12 @@ watch(
         }
     },
 );
+// Entering or leaving a submenu shows that page from its top, as a new page.
 watch(
     () => canGoBack,
     () => {
         if (open) {
+            menu.value?.scrollTo({ top: 0 });
             focusInitial();
         }
     },
@@ -213,8 +231,6 @@ function activate(item: ICompactMenuItem, event: MouseEvent) {
     if (!selection.defaultPrevented) {
         actionChosen = true;
         emit('update:open', false);
-    } else {
-        void nextTick(() => focusItem(0));
     }
     event.stopPropagation();
 }
@@ -257,40 +273,47 @@ function handleKeydown(event: KeyboardEvent) {
 </script>
 
 <style scoped>
+/* A Material list: 16px side insets, 56px rows, and icons the size of the top bar's,
+   so rows line up whether or not they carry an icon. */
 .compact-task-menu {
     min-height: 0;
     height: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--app-space-md);
+    padding-block: var(--app-space-3xl);
+}
+
+.compact-task-group + .compact-task-group:not(:empty) {
+    margin-block-start: var(--app-space-3xl);
+    padding-block-start: var(--app-space-3xl);
+    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+}
+
+/* A heading's own group stays with the rows that follow it. */
+.compact-task-group:not(:has(.compact-task-action)) + .compact-task-group {
+    margin-block-start: 0;
+    padding-block-start: 0;
+    border-block-start: 0;
 }
 
 .compact-task-document {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-xs);
-    padding: var(--app-space-md);
+    padding: var(--app-space-3xl) var(--app-compact-page-inset) var(--app-space-12xl);
     overflow-wrap: anywhere;
 }
 
 .compact-task-document-title {
+    font-weight: var(--app-font-weight-semibold);
     overflow-wrap: anywhere;
 }
 
 .compact-task-label {
-    padding: var(--app-space-md);
-    color: var(--ui-text-muted);
-}
-
-.compact-task-featured-group {
-    display: flex;
-    flex-wrap: wrap;
-}
-
-/* Featured tools share a row only while both names fit whole; enlarged text gives each its own row. */
-.compact-task-featured-group > .compact-task-entry {
-    flex: 1 1 0;
-    min-inline-size: min(100%, max-content);
+    padding: var(--app-space-9xl) var(--app-compact-page-inset) var(--app-space-sm);
+    color: var(--ui-primary);
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-semibold);
 }
 
 .compact-task-entry {
@@ -298,14 +321,19 @@ function handleKeydown(event: KeyboardEvent) {
     min-width: 0;
 }
 
+/* The open document is marked the way a navigation drawer marks its page. */
+.compact-task-entry:has(> .compact-task-action.is-active) {
+    background: var(--app-choice-selected-bg);
+}
+
 .compact-task-action {
     display: flex;
     min-width: 0;
-    min-height: var(--app-compact-touch-target);
+    min-height: var(--app-compact-list-row-height);
     width: 100%;
     align-items: center;
-    gap: var(--app-space-md);
-    padding: var(--app-space-md);
+    gap: var(--app-compact-page-inset);
+    padding: var(--app-space-3xl) var(--app-compact-page-inset);
     text-align: start;
 }
 
@@ -317,14 +345,37 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 .compact-task-icon {
-    width: var(--app-toolbar-icon-size);
-    height: var(--app-toolbar-icon-size);
+    width: var(--app-compact-topbar-icon-size);
+    height: var(--app-compact-topbar-icon-size);
     flex: none;
+    color: var(--ui-text-muted);
+}
+
+.compact-task-icon--first-single {
+    position: relative;
+    display: inline-grid;
+}
+
+.compact-task-icon--first-single > :first-child {
+    inline-size: 100%;
+    block-size: 100%;
+}
+
+.compact-task-icon--first-single > :last-child {
+    position: absolute;
+    inset-block-end: calc(-1 * var(--app-space-3xs));
+    inset-inline-end: calc(-1 * var(--app-space-sm));
+    font-size: calc(var(--app-text-size-micro) / var(--app-text-zoom, 1));
+    font-weight: var(--app-font-weight-semibold);
+    line-height: 1;
 }
 
 .compact-task-tab-close {
+    display: grid;
+    place-items: center;
     width: var(--app-compact-touch-target);
     min-height: var(--app-compact-touch-target);
+    margin-inline-end: var(--app-space-sm);
     flex: none;
 }
 

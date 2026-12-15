@@ -46,6 +46,7 @@ describe('compact task menu', () => {
             }),
         );
         app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+        app.component('UButton', defineComponent({ setup: () => () => h('button', { type: 'button' }) }));
         app.mount(host);
         unmount = () => app.unmount();
         await nextTick();
@@ -98,6 +99,7 @@ describe('compact task menu', () => {
             }),
         );
         app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+        app.component('UButton', defineComponent({ setup: () => () => h('button', { type: 'button' }) }));
         app.mount(host);
         unmount = () => app.unmount();
         await nextTick();

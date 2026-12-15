@@ -519,6 +519,8 @@ async function apply() {
 
 .review-header :deep(button) {
     @include app.compact-browser {
+        justify-content: center;
+        min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
     }
 }

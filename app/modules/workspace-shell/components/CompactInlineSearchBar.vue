@@ -128,13 +128,26 @@ defineExpose({ focusInput });
     color: var(--ui-text-muted);
 }
 
+/* Material's search bar: a pill on the page margin, ringed while it has focus. */
 .compact-search-field {
     display: flex;
     flex: 1;
     min-inline-size: 0;
     align-items: stretch;
-    border-radius: var(--app-radius-sm);
+    margin-inline-end: calc(var(--app-compact-page-inset) - var(--app-compact-topbar-padding-inline));
+    border-radius: var(--app-radius-full);
     background: var(--ui-bg-muted);
+}
+
+.compact-search-field:focus-within {
+    box-shadow: inset 0 0 0 2px var(--ui-primary);
+}
+
+@media (forced-colors: active) {
+    .compact-search-field:focus-within {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .compact-search input {
@@ -142,8 +155,14 @@ defineExpose({ focusInput });
     inline-size: 0;
     min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-touch-target);
-    padding-inline: var(--app-compact-topbar-padding-inline);
+    padding-inline: var(--app-compact-page-inset) var(--app-space-sm);
+    border-radius: var(--app-radius-full);
+    background: transparent;
     font-size: max(16px, var(--app-text-size-body));
+}
+
+.compact-search input:focus-visible {
+    outline: none;
 }
 
 .compact-search input::-webkit-search-cancel-button {
@@ -181,6 +200,7 @@ defineExpose({ focusInput });
     .compact-search output {
         grid-column: 1 / 3;
         max-inline-size: none;
+        margin-inline-start: calc(var(--app-compact-page-inset) - var(--app-compact-topbar-padding-inline));
         max-block-size: var(--app-compact-touch-target);
         white-space: normal;
     }
@@ -194,7 +214,7 @@ defineExpose({ focusInput });
     }
 }
 
-.compact-search :is(button, input):focus-visible {
+.compact-search button:focus-visible {
     @include app.focus-ring-inset;
 }
 </style>
