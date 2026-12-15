@@ -18,7 +18,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     private val feed by lazy { ReleaseFeed(context, Ota.verifier) }
     private val updater by lazy { ApkUpdater(activity) }
     private enum class Operation(val failure: String) {
-        STARTUP("check-failed"), CHECK("check-failed"), DOWNLOAD("download-failed"), INSTALL("install-failed"),
+        STARTUP("check-failed"), CHECK("check-failed"), INSTALL("install-failed"),
     }
     @Volatile private var operation: Operation? = null
     private val signed get() = !BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 &&
@@ -32,9 +32,30 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         if (key == "result" && hasListeners("updateStatus")) takeReport()?.let { notifyListeners("updateStatus", it) }
     }
 
+    private val onDownload: (DownloadState) -> Unit = { transfer ->
+        manual = true
+        candidate = transfer.offer
+        val reason = if (transfer.phase == "error") {
+            if (transfer.offer == null) "check-failed" else "download-failed"
+        } else null
+        val version = if (transfer.phase == "no-update" || transfer.phase == "idle") null else
+            transfer.offer?.bundle?.runtime?.version ?: transfer.request.version.ifEmpty { null }
+        publish(status(transfer.phase, reason, version, requestedHere = transfer.phase != "available").apply {
+            if (transfer.phase == "downloading") {
+                put("androidCanCancel", true)
+                put("androidPayload", if (transfer.request.apk) "apk" else "web")
+                if (transfer.total > 0) {
+                    put("percent", transfer.percent)
+                    put("bytes", JSObject().apply { put("transferred", transfer.received); put("total", transfer.total) })
+                }
+            }
+        })
+    }
+
     override fun load() {
         super.load()
         prefs.registerOnSharedPreferenceChangeListener(reportChanged)
+        if (signed) UpdateDownloads.attach(context, onDownload)
     }
 
     override fun handleOnResume() {
@@ -47,6 +68,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     }
 
     override fun handleOnDestroy() {
+        UpdateDownloads.detach(onDownload)
         prefs.unregisterOnSharedPreferenceChangeListener(reportChanged)
         super.handleOnDestroy()
     }
@@ -96,7 +118,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
 
     @Synchronized private fun launch(call: PluginCall?, request: Operation, action: () -> Unit) {
         val takeover = request == Operation.CHECK && operation == Operation.STARTUP
-        val started = signed && (operation == null || takeover)
+        val started = signed && UpdateDownloads.current == null && (operation == null || takeover)
         call?.resolve(JSObject().apply { put("started", started) })
         if (!started) {
             if (!signed) publish(status("unsupported", "signed-build-required"))
@@ -107,6 +129,8 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
             manual = request != Operation.STARTUP
             try {
                 action()
+            } catch (_: InstallDeferred) {
+                publish(status("downloaded", requestedHere = false))
             } catch (error: Exception) {
                 val reason = if (request.failure == "check-failed" && error is SocketTimeoutException) "check-timed-out" else request.failure
                 publish(status("error", reason))
@@ -120,6 +144,10 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     fun getUpdateState(call: PluginCall) {
         val first = !initialized
         initialized = true
+        if (UpdateDownloads.current != null) {
+            call.resolve(current)
+            return
+        }
         val report = takeReport()
         if (report != null) {
             call.resolve(report)
@@ -150,7 +178,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         publish(status("checking"))
         val check = UpdateCheck(Ota.store(context), feed, BuildConfig.VERSION_CODE,
             BridgeAbi.VERSION, Ota.webView, ::canTransferInBackground)
-        val offer = check.run(call == null, prefs.getString("skip", null), updater::isReady) { transfer, received, total ->
+        val offer = check.run(call == null, prefs.getString("skip", null), ApkCache(context)::isReady) { transfer, received, total ->
             candidate = transfer
             if (total == 0L) publish(status("downloading")) else progress(received, total)
         }
@@ -163,22 +191,15 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     fun checkUpdate(call: PluginCall) = checkLatest(call)
 
     @PluginMethod
-    fun downloadUpdate(call: PluginCall) = launch(call, Operation.DOWNLOAD) {
-        val offer = requireNotNull(candidate)
-        val bundle = requireNotNull(offer.bundle)
-        publish(status("downloading"))
-        if (feed.latest() != bundle.runtime.version) {
-            Ota.store(context).cancelStaged(bundle.runtime.version)
-            candidate = null
-            publish(status("no-update"))
-            return@launch
-        }
-        if (offer.apk) {
-            updater.download(bundle, feed, ::progress)
-            // Do not silently boot a web slot instead of the requested full upgrade.
-            Ota.store(context).cancelStaged(bundle.runtime.version)
-        } else Ota.store(context).stage(bundle, feed, progress = ::progress)
-        publish(status("downloaded"))
+    fun downloadUpdate(call: PluginCall) = activity.runOnUiThread { admitDownload(call) }
+
+    @Synchronized private fun admitDownload(call: PluginCall) {
+        val offer = candidate
+        val downloadable = current.optString("phase") == "available" || current.optString("reason") == "download-failed"
+        // Schedule in the tap's visible window, before any network round trip.
+        val started = signed && operation == null && downloadable && offer != null &&
+            UpdateDownloads.enqueue(activity, offer)
+        call.resolve(JSObject().put("started", started))
     }
 
     @PluginMethod
@@ -202,21 +223,29 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         } else {
             val state = Ota.store(context).state()
             require(state.candidate == bundle.runtime.version && state.pending != null)
-            activity.runOnUiThread { activity.recreate() }
+            activity.runOnUiThread {
+                if (activity.canPrompt()) activity.recreate()
+                else publish(status("downloaded", requestedHere = false))
+            }
         }
     }
 
     @PluginMethod
-    fun deferUpdate(call: PluginCall) {
-        manual = false
-        publish(status("idle"))
+    fun deferUpdate(call: PluginCall) = activity.runOnUiThread {
+        val transfer = UpdateDownloads.current
+        if (transfer != null) {
+            UpdateDownloads.cancel(context, transfer.request.id)
+        } else {
+            manual = false
+            publish(status("idle"))
+        }
         call.resolve()
     }
 
     @PluginMethod
     fun skipUpdateVersion(call: PluginCall) {
         val version = call.getString("version")
-        if (version == null || version != candidate?.bundle?.runtime?.version) {
+        if (UpdateDownloads.current != null || version == null || version != candidate?.bundle?.runtime?.version) {
             call.reject("Unknown version")
             return
         }

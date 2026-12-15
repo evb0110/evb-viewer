@@ -81,6 +81,178 @@ class OtaTest {
         allowed: () -> Boolean = { true },
     ) = UpdateCheck(store(), channel, shell, abi, webView, allowed)
 
+    @Test fun redeliveredDownloadRequiresTheSameSignedOfferAndCurrentRollout() {
+        boot()
+        val channel = SignedChannel()
+        val request = DownloadRequest.from(UpdateOffer("available", bundle, apk = true))
+        fun restore(ticket: DownloadRequest = request, abi: Int = embedded.abi, webView: Int = embedded.minWebView) =
+            ticket.resolve(store(), channel, embedded.code, abi, webView)
+        val restored = requireNotNull(restore())
+        assertTrue(restored.apk)
+        assertEquals(bundle.apk, restored.bundle?.apk)
+        assertTrue(requireNotNull(restore(abi = 2)).apk)
+        val web = request.copy(apk = false)
+        assertFalse(requireNotNull(restore(web)).apk)
+        assertNull(restore(web, abi = 2))
+        assertNull(restore(webView = 123))
+        assertNull(restore(request.copy(digest = "0".repeat(64))))
+        channel.withdrawn = true
+        assertNull(restore())
+        channel.withdrawn = false
+        val original = store().state()
+        store().persist(original.copy(quarantined = setOf(request.version)))
+        assertNull(restore())
+        store().persist(original.copy(floor = bundle.apk.code + 10))
+        assertNull(restore())
+        store().persist(original.copy(writes = setOf(123)))
+        assertNull(restore())
+        assertEquals(0, channel.requests)
+    }
+
+    @Test fun onlyNativeApkRecoveryCanReplaceAQuarantinedOrProbationaryWorkspace() {
+        boot()
+        val request = DownloadRequest.from(UpdateOffer("available", bundle, apk = true), recovery = true)
+        val channel = SignedChannel()
+        fun restore(ticket: DownloadRequest = request) =
+            ticket.resolve(store(), channel, embedded.code, embedded.abi, embedded.minWebView)
+        val original = store().state()
+        for (state in listOf(
+            original.copy(quarantined = setOf(request.version)),
+            original.copy(active = "A", pending = "A", candidate = request.version, bootAttempts = 1),
+        )) {
+            store().persist(state)
+            assertTrue(requireNotNull(restore()).apk)
+            assertNull(restore(request.copy(apk = false)))
+            assertNull(restore(request.copy(recovery = false)))
+            assertNull(restore(request.copy(digest = "0".repeat(64))))
+            store().persist(state.copy(floor = bundle.apk.code + 10))
+            assertNull(restore())
+            store().persist(state.copy(writes = setOf(123)))
+            assertNull(restore())
+        }
+    }
+
+    @Test fun cancelledOrWithdrawnManualTransferNeverPublishesAndReusesVerifiedBlobs() {
+        boot()
+        val channel = SignedChannel()
+        var cancelled = false
+        val skipped = store().stage(bundle, channel, mayPublish = { !cancelled }) { _, _ -> cancelled = true }
+        assertEquals(StageResult.WITHDRAWN, skipped)
+        assertNull(store().state().pending)
+        assertEquals(1, channel.requests)
+        assertEquals(StageResult.STAGED, store().stage(bundle, channel) { _, _ -> })
+        assertEquals(1, channel.requests)
+        assertEquals("A", store().state().pending)
+    }
+
+    @Test fun recoveryProbeBindsTheFirstSignedTargetBeforeAcceptingPayloadBytes() {
+        boot()
+        val probe = DownloadRequest.recoveryProbe()
+        val channel = SignedChannel()
+        var target: String? = null
+        var writes = 0
+        fun recover(ticket: DownloadRequest = probe) = ticket.resolve(
+            store(), channel, embedded.code, embedded.abi, embedded.minWebView,
+            recoveryTarget = target, rememberRecovery = { writes++; target = it; true },
+        )
+        assertNull(recover(probe.copy(recovery = false)))
+        assertNull(recover(probe.copy(apk = false)))
+        channel.withdrawn = true
+        assertNull(recover())
+        assertNull(target)
+        channel.withdrawn = false
+        assertEquals(bundle.apk, recover()?.bundle?.apk)
+        assertEquals(bundle.apk, recover()?.bundle?.apk)
+        assertEquals(1, writes)
+        target = probe.id + ":different-release"
+        assertNull(recover())
+        assertEquals(1, writes)
+        // Only a new explicit recovery check can bind a different target.
+        assertEquals(bundle.apk, recover(DownloadRequest.recoveryProbe())?.bundle?.apk)
+        assertEquals(2, writes)
+        assertEquals(0, channel.requests)
+    }
+
+    @Test fun cancellingAfterTheRolloutCheckWinsBeforeThePendingWrite() {
+        boot()
+        val channel = SignedChannel()
+        val cancelled = PublicationGate()
+        val result = store().stage(bundle, channel, publication = cancelled, mayPublish = {
+            assertTrue(cancelled.claim())
+            true
+        }) { _, _ -> }
+        assertEquals(StageResult.WITHDRAWN, result)
+        assertNull(store().state().pending)
+        val completed = PublicationGate()
+        assertEquals(StageResult.STAGED, store().stage(bundle, channel, publication = completed) { _, _ -> })
+        assertFalse(completed.claim())
+        assertEquals("A", store().state().pending)
+        assertEquals(1, channel.requests)
+    }
+
+    @Test fun unavailableDiskAndCompletedPartNeverStartAnotherNetworkRequest() {
+        val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
+        fun receive(file: File) = receivePackage(file, apk, { _, _ -> }) { _, _, _ -> fail("unexpected GET") }
+        assertThrows(IOException::class.java) { receive(tmp.newFolder()) }
+        val complete = tmp.newFile().apply { writeBytes(body) }
+        receive(complete)
+        assertArrayEquals(body, complete.readBytes())
+    }
+
+    @Test fun losingTheAssignedNetworkYieldsToTheSchedulerWithoutASecondConnection() {
+        val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
+        val part = tmp.newFile().apply { writeBytes(body.copyOfRange(0, 2)) }
+        val attempts = mutableListOf<Pair<Boolean, Long>>()
+        assertThrows(JobNetworkLost::class.java) {
+            receivePackage(part, apk, { _, _ -> }) { mirror, offset, _ ->
+                attempts.add(mirror to offset)
+                throw JobNetworkLost(IOException("route removed"))
+            }
+        }
+        assertEquals(listOf(false to 2L), attempts)
+        assertArrayEquals(body.copyOfRange(0, 2), part.readBytes())
+        receivePackage(part, apk, { _, _ -> }) { mirror, offset, consume ->
+            attempts.add(mirror to offset)
+            consume(body.copyOfRange(offset.toInt(), body.size).inputStream(), true)
+        }
+        assertEquals(listOf(false to 2L, false to 2L), attempts)
+        assertTrue(part.matchesDigest(apk.size, apk.hash))
+    }
+
+    @Test fun fallbackResumesOnlyAfterReceivedBytesOrReplacesThemOnFullResponse() {
+        val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
+        for (partialResponse in listOf(true, false)) {
+            val file = tmp.newFile()
+            val received = mutableListOf<Long>()
+            val offsets = mutableListOf<Long>()
+            receivePackage(file, apk, { bytes, _ -> received.add(bytes) }) { mirror, offset, consume ->
+                offsets.add(offset)
+                if (!mirror) {
+                    consume(object : java.io.ByteArrayInputStream(body, 0, 2) {
+                        override fun read(buffer: ByteArray, off: Int, len: Int): Int {
+                            if (available() == 0) throw IOException("interrupted socket")
+                            return super.read(buffer, off, len)
+                        }
+                    }, false)
+                } else {
+                    consume(body.copyOfRange(if (partialResponse) 2 else 0, body.size).inputStream(), partialResponse)
+                }
+            }
+            assertEquals(listOf(0L, 2L), offsets)
+            assertEquals(apk.size, received.last())
+            assertArrayEquals(body, file.readBytes())
+        }
+    }
+
+    @Test fun onlyAnExactPartialResponseCanAppendToTheSignedPackage() {
+        assertTrue(resumesPackage(206, 42L, 100L, "bytes 42-99/100"))
+        assertFalse(resumesPackage(200, 42L, 100L, null))
+        for (header in listOf(null, "bytes 0-99/100", "bytes 42-98/100", "bytes 42-99/101")) {
+            assertThrows(IllegalArgumentException::class.java) { resumesPackage(206, 42L, 100L, header) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { resumesPackage(206, 0L, 100L, "bytes 0-99/100") }
+    }
+
     @Test fun startupStagesVerifiedDeltaButLeavesRunningWorkspaceAloneUntilBoot() {
         boot()
         val channel = SignedChannel()

@@ -45,6 +45,18 @@ allow this source for EVB Viewer, return and tap **Install update** again.
 Review Android’s confirmation and choose **Update**. A cancelled prompt leaves
 the old app installed. Reopen EVB Viewer if Android does not return to it.
 
+After tapping **Download**, you can switch apps or lock your screen. Android
+13 and later may ask once whether to show notifications. Allow them to see
+progress and cancel from the notification, or use **Settings → Updates →
+Cancel** even if notifications are off. Tap **Download** again to retry.
+When possible the app resumes from the verified release’s partial APK or
+reuses completed web assets. Finishing a download never opens the package
+installer. Return to the app to start installation.
+
+Android can delay transfers during connectivity or system interruptions.
+Force-stopping the app or stopping it in Android’s Task Manager is not the
+same as switching apps; reopen the app and check for updates again if needed.
+
 If EVB Viewer postpones installation, save your edits and tap **Install update**
 again. Restarting alone does not install an APK. On reopening, EVB Viewer checks
 that the release is still offered and verifies the cached package before
@@ -54,7 +66,12 @@ The automatic check can stage compatible signed web bundles. Settings shows
 the transfer progress and still lets you check for a full package. **Install
 and Restart** applies a web bundle locally. **Install update** uses Android’s
 package installer. Bridge ABI 3 distinguishes these two actions, so earlier
-shells receive a full APK offer before they can use the new updater.
+shells receive a full APK offer before they can use the new updater. ABI 4
+adds cancellable transfers: a user-initiated data transfer job on Android
+14+ or a data-sync foreground service on Android 10–13. This requires a new
+APK, not just a workspace update. Automatic checks remain separate: they
+never start these transfers and can only stage small, compatible deltas on
+eligible unmetered connections.
 
 Automatic checks do not install APKs. The native installer rechecks rollout eligibility and verifies the
 signed digest, package, strictly increasing version code and pinned current

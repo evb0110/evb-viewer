@@ -14,6 +14,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
     let publish!: (value: IAppUpdateStatus) => void;
     const check = vi.fn(async () => ({ started: true }));
     const download = vi.fn(async () => ({ started: true }));
+    const defer = vi.fn(async () => {});
     const install = vi.fn(async () => ({ started: true }));
     const getState = vi.fn(async () => ({ ...base, origin: 'auto' as const }));
     setBrowserPlatformApi(
@@ -23,6 +24,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
                 check,
                 download,
                 install,
+                defer,
                 onStatus(callback: (value: IAppUpdateStatus) => void) {
                     publish = callback;
                     return () => {};
@@ -44,6 +46,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
                               onCheck: ui.checkForUpdates,
                               onDownload: ui.downloadUpdate,
                               onInstall: ui.installUpdateNow,
+                              onDefer: ui.deferUpdate,
                           })
                         : null;
             },
@@ -96,6 +99,14 @@ it('checks beyond a staged web update and leaves the system install retry under 
     await push({ phase: 'downloading', percent: 37 });
     expect(host.querySelector('progress')?.value).toBe(37);
     expect(host.querySelector('button')).toBeNull();
+    await push({ phase: 'downloading', androidPayload: 'apk', androidCanCancel: true, percent: 37 });
+    button('androidShell.cancel').click();
+    expect(defer).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+    await push({ phase: 'available', androidPayload: 'apk', requestedHere: false });
+    expect(ui.dialogOpen.value).toBe(false);
+    button('updates.downloadAction').click();
+    expect(download).toHaveBeenCalledTimes(2);
     await push({ androidPayload: 'web', origin: 'auto' });
     expect(status()).toBe('updates.readyDescription:{"version":"2.0.0"}');
     button('updates.installAction');
