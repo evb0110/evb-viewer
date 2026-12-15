@@ -700,9 +700,11 @@ struct LeafEvidence {
 impl LeafEvidence {
     /// Final Mixed renders skip publishing a recommendation, but still
     /// measure chroma for the partition. An unsafe separation must keep the
-    /// continuous composite unless the operator supplied layer boundaries.
+    /// continuous composite when layer boundaries are inferred. A validated
+    /// producer separation or manual zones already supply those boundaries.
     fn mixed_needs_color(&self, options: &CleanupOptions) -> bool {
-        options.manual_zones.picture.is_empty()
+        !options.trusted_mrc_source_available
+            && options.manual_zones.picture.is_empty()
             && options.manual_zones.fill.is_empty()
             && self
                 .recommendation
