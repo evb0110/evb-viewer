@@ -3,6 +3,7 @@ import { electronE2ETeardownTimeoutMs, unitSlowTestThresholdMs, vitestProjects }
 
 export default defineConfig({
     test: {
+        fsModuleCache: true,
         projects: vitestProjects,
         slowTestThreshold: unitSlowTestThresholdMs,
         teardownTimeout: electronE2ETeardownTimeoutMs,

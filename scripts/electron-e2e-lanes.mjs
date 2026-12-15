@@ -10,8 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // discovery against a private document corpus.
 const E2E_ROOT = 'tests/e2e/electron';
 const NOT_LANES = new Set(['helpers', 'nightly']);
-const MAX_CROSS_LANE_SHARDS = 6;
-const TARGET_SHARD_SECONDS = 385;
+const MAX_CROSS_LANE_SHARDS = 8;
+const TARGET_SHARD_SECONDS = 340;
 const DEFAULT_SPEC_SECONDS = 25;
 
 // Balanced two-shard partitions by measured verbose case durations across
@@ -60,70 +60,122 @@ const SHARD_TWO_CASE_SPLITS = new Map([
     ],
 ]);
 
-// Measured per-file durations (seconds) from CI runs 48898188596 and 48895865118
-// (see .devkit/swarm-analysis/02-browser-e2e.md) and earlier calibration runs.
+// Cross-lane CI shard case splits keyed by spec basename, balanced from
+// per-case durations in CI run 49227675988 (and medians across 49477940874,
+// 49227675988, 49306455086). Each split half occupies its own shard bucket so
+// every shard still needs at most one --testNamePattern.
+const CROSS_LANE_CASE_SPLITS = new Map([
+    [
+        'ocrJourney',
+        {
+            lane: 'e2e-annotations',
+            file: 'ocrJourney',
+            suite: 'Electron E2E - OCR journey',
+            cases: [
+                'preserves an accepted note through OCR cancel, crash recovery, resumed OCR and Save',
+                'review-b6zk preserves a label accepted during background OCR',
+                'keeps accepted bookmark and page-label edits through OCR, on screen and in the saved file',
+            ],
+            partOneSeconds: 90,
+            partTwoSeconds: 91,
+        },
+    ],
+    [
+        'annotationLifecycle',
+        {
+            lane: 'e2e-drawing',
+            file: 'annotationLifecycle',
+            suite: 'Electron E2E - Annotation Lifecycle',
+            cases: [
+                '#1686 saves a recovered note draft typed during rotation readback in the rotated page frame',
+                'creates every shape, draw preset and markup with matching styles, undo, save and hard reopen',
+            ],
+            partOneSeconds: 150,
+            partTwoSeconds: 151,
+        },
+    ],
+    [
+        'unsavedWorkAnnotationRecovery',
+        {
+            lane: 'e2e-annotations',
+            file: 'unsavedWorkAnnotationRecovery',
+            suite: 'checkpointed annotation recovery',
+            cases: [
+                'A46 restores an acknowledged note after a second crash while startup is password-gated',
+                'keeps an edit made just before SIGTERM',
+                'protects and saves a new label on a document whose annotations alone exceed the draft budget',
+                'recovers and saves an admitted large image alongside another dirty document',
+            ],
+            partOneSeconds: 98,
+            partTwoSeconds: 94,
+        },
+    ],
+]);
+
+// Measured per-file median durations (seconds) across CI runs 49477940874,
+// 49227675988, and 49306455086.
 const E2E_FILE_DURATION_SECONDS = new Map(
     Object.entries({
-        interopVpsAcceptance: 19,
-        ocrJourney: 208,
-        ocrSelectionGeometry: 9,
-        ocrSkewedColumnsDocx: 15,
-        project8RecoveryCloseAcceptance: 111,
-        squigglyMarkup: 12,
-        textSelectOverHighlight: 7,
-        unsavedWorkAnnotationRecovery: 126,
-        bookmarkRenameDestinations: 16,
-        djvuBookmarkDestinations: 14,
-        djvuConversionLifecycle: 22,
-        djvuConvertScratch: 18,
-        djvuVisiblePageIndicator: 14,
-        fileOpenLoaderContinuity: 14,
-        inactivePdfTabs: 22,
-        jp2Open: 10,
-        pdfConformanceQuiet: 10,
-        prBlockingSmoke: 14,
-        recentFiles: 59,
-        recentHistoryResume: 14,
-        annotationControls: 44,
-        annotationLifecycle: 206,
-        annotationTextInteraction: 35,
-        drawShapeLifecycle: 31,
-        sharedPdfSplit: 74,
-        compactPageLabelsStructuralOperations: 84,
-        heavyInkSave: 30,
-        moveDirtyTabSave: 16,
-        moveTabViewState: 25,
-        nativeSaveReopen: 47,
-        optimizePdfDialog: 40,
-        rendererCrashRecovery: 32,
-        savedAnnotationPageOperation: 35,
-        savePipeline: 67,
-        unsavedWorkDraftRecovery: 49,
-        unsavedWorkQuit: 33,
-        assistantDraftRevision: 5,
-        scanCleanupBornDigitalSpreads: 141,
-        scanCleanupCatalogNavigation: 18,
-        scanCleanupFinalAnnotationGraph: 16,
-        scanCleanupInkPlacement: 103,
-        scanCleanupLowDpiLargePage: 19,
-        scanCleanupTabRestore: 12,
-        scanCleanupTonalPreservation: 10,
-        scanCleanupToolbarContract: 113,
-        appUpdaterUx: 14,
-        blockingPdfSaveSmoke: 16,
-        djvuPrintHandoff: 22,
-        emptyWorkspaceToolbar: 10,
-        ocrLanguageModels: 18,
-        scanCleanupRequiredPageOps: 90,
-        startupHydration: 44,
-        userInput: 18,
-        pageNumberEditorCaret: 12,
-        pageNumberingStartLimit: 14,
-        printNativeFallback: 20,
-        rapidPdfNavigation: 18,
-        standardPdfFitModeContinuity: 14,
-        viewerInvariantJourney: 18,
-        viewerSmoke: 97,
+        interopVpsAcceptance: 42,
+        ocrJourney: 181,
+        ocrSelectionGeometry: 19,
+        ocrSkewedColumnsDocx: 34,
+        project8RecoveryCloseAcceptance: 90,
+        squigglyMarkup: 18,
+        textSelectOverHighlight: 17,
+        unsavedWorkAnnotationRecovery: 195,
+        bookmarkRenameDestinations: 61,
+        djvuBookmarkDestinations: 17,
+        djvuConversionLifecycle: 31,
+        djvuConvertScratch: 13,
+        djvuVisiblePageIndicator: 11,
+        fileOpenLoaderContinuity: 13,
+        inactivePdfTabs: 34,
+        jp2Open: 8,
+        pdfConformanceQuiet: 6,
+        prBlockingSmoke: 18,
+        recentFiles: 93,
+        recentHistoryResume: 20,
+        annotationControls: 54,
+        annotationLifecycle: 301,
+        annotationTextInteraction: 49,
+        drawShapeLifecycle: 39,
+        sharedPdfSplit: 80,
+        compactPageLabelsStructuralOperations: 36,
+        heavyInkSave: 24,
+        moveDirtyTabSave: 15,
+        moveTabViewState: 22,
+        nativeSaveReopen: 56,
+        optimizePdfDialog: 56,
+        rendererCrashRecovery: 38,
+        savedAnnotationPageOperation: 34,
+        savePipeline: 92,
+        unsavedWorkDraftRecovery: 40,
+        unsavedWorkQuit: 21,
+        assistantDraftRevision: 19,
+        scanCleanupBornDigitalSpreads: 73,
+        scanCleanupCatalogNavigation: 42,
+        scanCleanupFinalAnnotationGraph: 31,
+        scanCleanupInkPlacement: 71,
+        scanCleanupLowDpiLargePage: 18,
+        scanCleanupTabRestore: 19,
+        scanCleanupTonalPreservation: 15,
+        scanCleanupToolbarContract: 109,
+        appUpdaterUx: 22,
+        blockingPdfSaveSmoke: 53,
+        djvuPrintHandoff: 9,
+        emptyWorkspaceToolbar: 7,
+        ocrLanguageModels: 41,
+        scanCleanupRequiredPageOps: 69,
+        startupHydration: 17,
+        userInput: 7,
+        pageNumberEditorCaret: 9,
+        pageNumberingStartLimit: 22,
+        printNativeFallback: 8,
+        rapidPdfNavigation: 8,
+        standardPdfFitModeContinuity: 24,
+        viewerInvariantJourney: 17,
+        viewerSmoke: 93,
     }),
 );
 
@@ -196,7 +248,7 @@ function listLaneSpecFiles(lane) {
 
 /**
  * Plans duration-balanced cross-lane Electron E2E shards for CI, packing up to
- * 6 shards at `EVB_E2E_MAX_WORKERS=3` while spreading heavy scan-cleanup files
+ * 8 shards at `EVB_E2E_MAX_WORKERS=3` while spreading heavy scan-cleanup files
  * across separate shards and installing `imagemagick`, `xdotool`, and
  * `tessdata` only on the shards that actually need them.
  *
@@ -233,22 +285,35 @@ export function planElectronE2EShards(selectedLanes) {
     const heavyScanCount = rawFiles.filter((entry) => HEAVY_SCAN_CLEANUP_SPECS.has(entry.baseName)).length;
     const hasOcrSplit = rawFiles.some((entry) => entry.lane === 'e2e-annotations' && entry.baseName === 'ocrJourney');
     const hasDrawingSplit = rawFiles.some((entry) => entry.lane === 'e2e-drawing' && entry.baseName === 'annotationLifecycle');
+    const hasRecoverySplit = rawFiles.some(
+        (entry) => entry.lane === 'e2e-annotations' && entry.baseName === 'unsavedWorkAnnotationRecovery',
+    );
 
     const distinctToolGroups = Number(hasImageMagick) + Number(hasXdotool) + Number(hasFfmpeg);
     const minShardsForConstraints = Math.max(1, distinctToolGroups, heavyScanCount);
     const shardCount = Math.min(MAX_CROSS_LANE_SHARDS, Math.max(minShardsForConstraints, Math.ceil(totalSeconds / TARGET_SHARD_SECONDS)));
     // Keep case-split mega-files separated so each shard needs at most one --testNamePattern.
-    const splitOcr = hasOcrSplit && shardCount >= 2;
-    const splitDrawing = hasDrawingSplit && (splitOcr ? shardCount >= 4 : shardCount >= 2);
+    let availableSplitBuckets = shardCount;
+    const splitOcr = hasOcrSplit && availableSplitBuckets >= 2;
+    if (splitOcr) {
+        availableSplitBuckets -= 2;
+    }
+    const splitDrawing = hasDrawingSplit && availableSplitBuckets >= 2;
+    if (splitDrawing) {
+        availableSplitBuckets -= 2;
+    }
+    const splitRecovery = hasRecoverySplit && availableSplitBuckets >= 2;
 
     /** @type {IElectronE2EWorkUnit[]} */
     const units = [];
     for (const entry of rawFiles) {
-        const splitConfig = SHARD_TWO_CASE_SPLITS.get(entry.lane);
+        const splitConfig = CROSS_LANE_CASE_SPLITS.get(entry.baseName);
         const shouldSplit =
             splitConfig &&
-            splitConfig.file === entry.baseName &&
-            ((entry.lane === 'e2e-annotations' && splitOcr) || (entry.lane === 'e2e-drawing' && splitDrawing));
+            splitConfig.lane === entry.lane &&
+            ((entry.baseName === 'ocrJourney' && splitOcr) ||
+                (entry.baseName === 'annotationLifecycle' && splitDrawing) ||
+                (entry.baseName === 'unsavedWorkAnnotationRecovery' && splitRecovery));
         const sharedFlags = {
             lane: entry.lane,
             file: entry.file,

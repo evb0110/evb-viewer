@@ -235,9 +235,17 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         const keyStep = setupAction.runs.steps.find(({ id }) => id === 'apt_cache_key');
         const cacheStep = setupAction.runs.steps.find(({ id }) => id === 'apt-debs');
         const installStep = setupAction.runs.steps.find(({ name }) => name === 'Install Ubuntu package group');
+        const finishStepIndex = setupAction.runs.steps.findIndex(({ name }) => name === 'Finish installing Ubuntu package group');
+        const saveAptIndex = setupAction.runs.steps.findIndex(({ name }) => name === 'Save Ubuntu package archives on main');
+        const installDepsIndex = setupAction.runs.steps.findIndex(({ name }) => name === 'Install dependencies');
+        const installAptIndex = setupAction.runs.steps.findIndex(({ name }) => name === 'Install Ubuntu package group');
 
         expect(keyStep?.run).toContain('scripts/ci/apt-install.sh --print-group-manifest "$APT_GROUP"');
         expect(installStep?.run).toContain('scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --package-group "$APT_GROUP"');
+        expect(installAptIndex).toBeGreaterThan(-1);
+        expect(installAptIndex).toBeLessThan(installDepsIndex);
+        expect(finishStepIndex).toBeGreaterThan(installDepsIndex);
+        expect(finishStepIndex).toBeLessThan(saveAptIndex);
 
         const cacheKey = cacheStep?.with?.key ?? '';
         expect(cacheKey).not.toContain('.github/actions/setup-ci-env/action.yml');

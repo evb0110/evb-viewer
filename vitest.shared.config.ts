@@ -405,6 +405,7 @@ function createUnitTestProject(
             include,
             exclude: resolvedExclude,
             globals: false,
+            fsModuleCache: true,
             isolate: effectiveIsolate,
             ...(effectivePool === undefined ? {} : { pool: effectivePool }),
             ...(fileParallelism === undefined ? {} : { fileParallelism }),
