@@ -24,6 +24,9 @@
                 </ClientOnly>
             </DevOnly>
         </AppFatalRuntimeDialog>
+        <ClientOnly>
+            <AppToastDismissAll />
+        </ClientOnly>
     </UApp>
 </template>
 
@@ -38,6 +41,7 @@ const AgentationWidget = import.meta.dev ? defineAsyncComponent(() => import('@a
 <script setup lang="ts">
 import { useClipboard, useEventListener } from '@vueuse/core';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
+import AppToastDismissAll from '@app/components/AppToastDismissAll.vue';
 import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import type { IRuntimeErrorReport } from '@app/composables/useRuntimeErrorReports';
 import { useFailureToast, type IFailurePresentation } from '@app/composables/useFailureToast';

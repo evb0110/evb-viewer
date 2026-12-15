@@ -726,6 +726,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 if (!commitRaster()) {
                     return false;
                 }
+                pageRenderer.clearPageRenderFailure(pageNumber);
                 retriedContextLostPages.delete(pageNumber);
                 clearPendingContextRestore(pageNumber);
                 watchShownPageCanvases(pageNumber, prepared.render);
