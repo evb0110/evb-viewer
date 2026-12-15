@@ -190,47 +190,51 @@ fn mixed_region_processes_an_explicit_empty_picture_mask() {
     assert_eq!((result.image.width(), result.image.height()), (12, 10));
 }
 
+fn affine_planes(
+    source: &GrayImage,
+    color_source: Option<&RgbImage>,
+    region: Rect,
+    inverse: Affine,
+    output_mode: OutputMode,
+) -> RasterPlaneOutput {
+    let (width, height) = (region.width as usize, region.height as usize);
+    let forward = inverse.inverse().unwrap();
+    let output_rect = Rect::new(0.0, 0.0, region.width, region.height);
+    let plan = ComposedRenderPlan::new(region, forward, inverse, None, width, height, output_rect);
+    prepare_render_planes(RasterPlaneInput {
+        normalized: source,
+        routing_source: source,
+        routing_paper_reference: &std::sync::OnceLock::new(),
+        color_source,
+        tone_preservation_alpha: None,
+        text_tone_diagnostics: None,
+        options: &CleanupOptions {
+            output_mode,
+            ..CleanupOptions::default()
+        },
+        working_width: width,
+        working_height: height,
+        render_region: None,
+        sampled_region: None,
+        output_rect,
+        render_plan: &plan,
+        rendered_width: width,
+        rendered_height: height,
+        region,
+        local_deskew_forward: forward,
+        local_deskew_inverse: inverse,
+        dewarp_model: None,
+        timings: &mut PageStageTimings::default(),
+    })
+    .expect("affine raster plan should be valid")
+}
+
 #[test]
 fn raster_stage_preserves_grayscale_source_pixels_on_identity_plan() {
     let source = GrayImage::from_vec(4, 3, 4, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
         .expect("synthetic grayscale raster dimensions must be valid");
-    let plan = ComposedRenderPlan::new(
-        Rect::new(0.0, 0.0, 4.0, 3.0),
-        Affine::scaling(1.0, 1.0),
-        Affine::scaling(1.0, 1.0),
-        None,
-        4,
-        3,
-        Rect::new(0.0, 0.0, 4.0, 3.0),
-    );
-    let planes = |output_mode| {
-        prepare_render_planes(RasterPlaneInput {
-            normalized: &source,
-            routing_source: &source,
-            routing_paper_reference: &std::sync::OnceLock::new(),
-            color_source: None,
-            tone_preservation_alpha: None,
-            text_tone_diagnostics: None,
-            options: &CleanupOptions {
-                output_mode,
-                ..CleanupOptions::default()
-            },
-            working_width: 4,
-            working_height: 3,
-            render_region: None,
-            sampled_region: None,
-            output_rect: Rect::new(0.0, 0.0, 4.0, 3.0),
-            render_plan: &plan,
-            rendered_width: 4,
-            rendered_height: 3,
-            region: Rect::new(0.0, 0.0, 4.0, 3.0),
-            local_deskew_forward: Affine::scaling(1.0, 1.0),
-            local_deskew_inverse: Affine::scaling(1.0, 1.0),
-            dewarp_model: None,
-            timings: &mut PageStageTimings::default(),
-        })
-        .expect("identity raster plan should be valid")
-    };
+    let region = Rect::new(0.0, 0.0, 4.0, 3.0);
+    let planes = |mode| affine_planes(&source, None, region, Affine::IDENTITY, mode);
     let output = planes(OutputMode::Bw);
 
     assert_eq!(output.rendered_gray.data(), source.data());
@@ -244,6 +248,99 @@ fn raster_stage_preserves_grayscale_source_pixels_on_identity_plan() {
     let grayscale = planes(OutputMode::Grayscale);
     assert_eq!(grayscale.rendered_gray.data(), source.data());
     assert!(grayscale.rendered_source_gray.is_none());
+}
+
+#[test]
+fn continuous_deskew_preserves_thin_stems_without_ringing_or_sibling_ink() {
+    // Padded gray rows, saturated siblings and one-pixel stems on midtone paper.
+    let mut source = GrayImage::with_stride(96, 80, 100, 0);
+    let mut color = RgbImage::new(96, 80, [0; 3]);
+    let region = Rect::new(4.0, 0.0, 88.0, 80.0);
+    for y in 0..80 {
+        for x in 0..88 {
+            let stroke = x % 8 == 3 || (y == 35 && (16..84).contains(&x));
+            let value = if stroke { 48 } else { 208 };
+            source.set(x + 4, y, value);
+            color.set(x + 4, y, [value, 250 - value, 117]);
+        }
+    }
+    let render = |degrees: f64| {
+        let inverse = Affine::translation(-44.0, -40.0)
+            .then(Affine::rotation_radians(degrees.to_radians()))
+            .then(Affine::translation(44.0, 40.0));
+        let gray = affine_planes(&source, None, region, inverse, OutputMode::Grayscale);
+        let rgb = affine_planes(&source, Some(&color), region, inverse, OutputMode::Color);
+        (gray.rendered_gray, rgb.rendered_color.unwrap())
+    };
+
+    // At a quarter-pixel shift the stem should retain most of its contrast,
+    // with no light halo on its paper side. This angle matches a 150 dpi scan.
+    let (gray, rgb) = render(0.384765625);
+    for (x, y, paper_x, paper_y) in [(43, 2, 44, 2), (80, 35, 80, 36)] {
+        let stroke = gray.get(x, y);
+        assert!(
+            (65..=75).contains(&stroke),
+            "stroke at ({x}, {y}) went from 48 to {stroke}"
+        );
+        assert_eq!(gray.get(paper_x, paper_y), 208);
+        assert_eq!(rgb.get(x, y), [stroke, 250 - stroke, 117]);
+        assert_eq!(rgb.get(paper_x, paper_y), [208, 42, 117]);
+    }
+    for y in 0..80 {
+        for x in [0, 87] {
+            assert!(gray.get(x, y) >= 208);
+            let [r, g, b] = rgb.get(x, y);
+            assert!(r >= 208 && g >= 42 && b >= 117);
+        }
+    }
+    // Deskew tends continuously to the integer crop. These displacements
+    // change a pixel by less than half a level, even at the outer corners.
+    for angle in [0.0, 0.001] {
+        let (gray, rgb) = render(angle);
+        for y in 0..80 {
+            assert_eq!(gray.row(y), &source.row(y)[4..92]);
+            assert_eq!(rgb.row(y), &color.row(y)[12..276]);
+        }
+    }
+}
+
+#[test]
+fn affine_reduction_and_bilevel_thresholds_keep_antialiasing() {
+    let mut source = GrayImage::new(36, 36, 208);
+    let mut color = RgbImage::new(36, 36, [208; 3]);
+    for y in 0..36 {
+        for x in (1..36).step_by(3) {
+            source.set(x, y, 48);
+            color.set(x, y, [48; 3]);
+        }
+    }
+    let region = Rect::new(0.0, 0.0, 36.0, 36.0);
+    // A center-only sample would turn every reduced stripe into solid ink.
+    let reduced = |mode| {
+        affine_planes(
+            &source,
+            Some(&color),
+            region,
+            Affine::scaling(3.0, 3.0),
+            mode,
+        )
+    };
+    assert_eq!(reduced(OutputMode::Grayscale).rendered_gray.get(3, 3), 168);
+    assert_eq!(
+        reduced(OutputMode::Color).rendered_color.unwrap().get(3, 3),
+        [168; 3]
+    );
+
+    for mode in [OutputMode::Bw, OutputMode::Mixed] {
+        let inverse = Affine::rotation_radians(0.001_f64.to_radians());
+        let planes = affine_planes(&source, Some(&color), region, inverse, mode);
+        assert_eq!(planes.rendered_gray.get(10, 10), 88);
+        assert_eq!(planes.rendered_source_gray.unwrap().get(10, 10), 88);
+        assert_eq!(
+            planes.rendered_color.map(|rgb| rgb.get(10, 10)),
+            (mode == OutputMode::Mixed).then_some([88; 3])
+        );
+    }
 }
 
 #[test]
@@ -563,7 +660,6 @@ fn bilevel_stage_keeps_owned_pixels_through_fold_filtering() {
         suppress_bilevel_collapse: false,
         effectively_blank: false,
         pale_tonal_structure: false,
-        create_mixed_layers: false,
         timings: &mut PageStageTimings::default(),
     });
 

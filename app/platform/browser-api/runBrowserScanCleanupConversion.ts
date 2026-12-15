@@ -301,6 +301,7 @@ function planeExtension(plane: IScanCleanupWasmPlane) {
 function declaredOutputPlanes(output: PageOutput): OutputPlanes {
     const background = output.backgroundOutputPath?.split('.').pop();
     return {
+        ...(output.allowPdfPlacement === true ? { allowPdfPlacement: true } : {}),
         ...(output.bilevelOutputPath == null ? {} : { bilevel: true }),
         ...(background === 'png' || background === 'ppm' || background === 'pgm' ? { background } : {}),
         ...(output.foregroundMaskOutputPath == null ? {} : { foregroundMask: true }),
@@ -313,6 +314,7 @@ function declaredOutputPlanes(output: PageOutput): OutputPlanes {
 /** The output slots one page declares; desktop's batch gives every page two. */
 function declarePageOutputs(pageNumber: number) {
     return [0, 1].map((outputIndex) => ({
+        allowPdfPlacement: true,
         outputPath: `/browser/clean-${pageNumber}-${outputIndex}.png`,
         metadataPath: `/browser/clean-${pageNumber}-${outputIndex}.json`,
         bilevelOutputPath: `/browser/clean-${pageNumber}-${outputIndex}.pbm`,
@@ -440,7 +442,6 @@ async function runConversionWithScratch(
                     return {
                         pageSizeStore,
                         rasterSource,
-                        rasterDetectionAvailable: true,
                         ...(largeStreamingRun
                             ? {
                                   onGeometryPage: (page) => {
@@ -478,7 +479,7 @@ async function runConversionWithScratch(
                         scratch,
                         sourceBlob: null,
                     };
-                    return coordinated.qualityPlan.losslessRun
+                    return coordinated.qualityPlan.options.preserveOriginalQuality
                         ? runLosslessConversion(browserContext, coordinated.rasterSource, finalPageSizeStore)
                         : runRasterConversion(browserContext, coordinated.rasterSource, finalPageSizeStore);
                 },

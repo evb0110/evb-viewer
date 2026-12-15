@@ -1408,6 +1408,7 @@ describe('browser page-ops WASM fast path', () => {
             {
                 dpi: 72,
                 renderBox: 'cropBox',
+                preferNativeSamples: true,
                 slice: {
                     x: 2,
                     y: 1,
@@ -1421,6 +1422,7 @@ describe('browser page-ops WASM fast path', () => {
             {
                 dpi: 72,
                 renderBox: 'cropBox',
+                preferNativeSamples: true,
             },
         ],
         // JPEG samples come from the libjpeg-turbo the engine links, as Poppler's.
@@ -1458,6 +1460,26 @@ describe('browser page-ops WASM fast path', () => {
         }
         expect(rendered.report).toEqual(renderedReportOf(expected));
         expect(rendered.data).toEqual(expected);
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('keeps the decoded JPEG samples of a native-size scan, while OCR still declines the lossy source', async () => {
+        const fixture = join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-rgb');
+        const pdf = await PDFDocument.load(await readFile(join(fixture, 'input.pdf')));
+        const page = pdf.getPage(0);
+        page.setSize(8, 8);
+        page.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.stream('q 8 0 0 8 0 0 cm /I0 Do Q')));
+        const source = rangeBlob(await pdf.save());
+        const wasm = await loadRangeWasmRunner();
+        const request = { pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 64, preferNativeSamples: true } as const;
+        const rendered = await wasm.run('renderScanCleanupRaster', { source, request });
+        const expected = new Uint8Array(Buffer.concat([Buffer.from('P6\n8 8\n255\n'), await readFile(join(fixture, 'layer0.decoded'))]));
+        expect(rendered).toEqual({ report: renderedReportOf(expected), data: expected });
+        const ocr = await wasm.run('renderScanCleanupRaster', {
+            source,
+            request: { ...request, renderBox: 'viewport', nativeSamplesOnly: true },
+        });
+        expect(ocr).toMatchObject({ report: { status: 'unsupported' } });
         expect(source.log.wholeReads).toBe(0);
     });
 

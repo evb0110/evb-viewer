@@ -34,7 +34,6 @@ import {
     addScanCleanupDocumentCanvasPage,
     createScanCleanupDocumentCanvasAccumulator,
     type IScanCleanupDocumentCanvasAccumulator,
-    resolveMatchedCanvasResamplePagesFromStore,
     resolveScanCleanupDocumentCanvasDpi,
     resolveScanCleanupDocumentCanvasFromAccumulator,
     resolveScanCleanupDocumentCanvasRenderDpi,
@@ -367,8 +366,6 @@ export interface IPlanScanCleanupRunQualityInput {
     documentPageCount: number;
     pageSizeStore: IPdfPageSizeStore;
     rasterSource: IScanCleanupPageRasterSource;
-    /** Whether a structural raster probe could answer for pages geometry cannot. */
-    rasterDetectionAvailable: boolean;
     rasterMaxPixels?: number | undefined;
     signal: AbortSignal;
     warn: TWarn;
@@ -379,29 +376,26 @@ export interface IPlanScanCleanupRunQualityInput {
 
 export interface IScanCleanupRunQualityPlan {
     documentCanvas: TScanCleanupDocumentCanvas | null;
-    /** The request options with the run's single quality and matching decision applied. */
+    /** Matching is disabled only when there is no usable paper rectangle. */
     options: TScanCleanupOptions;
-    losslessRun: boolean;
 }
 
 /**
- * Decide, once for the whole document, which quality path the run takes and
- * which rectangle and grid matched pages share. Bounded children and every
- * platform execute this decision; none of them re-derive it.
+ * Plan a common paper rectangle for the whole document, including partial
+ * runs. The requested quality determines how each page occupies that paper.
  */
 export async function planScanCleanupRunQuality({
     request,
     documentPageCount,
     pageSizeStore,
     rasterSource,
-    rasterDetectionAvailable,
     rasterMaxPixels,
     signal,
     warn,
     warnEvent,
     onGeometryPage,
 }: IPlanScanCleanupRunQualityInput): Promise<IScanCleanupRunQualityPlan> {
-    let losslessRun = request.options.preserveOriginalQuality === true;
+    const losslessRun = request.options.preserveOriginalQuality;
     let documentDpi = resolveSourceDpi(rasterSource.documentDpi);
     const documentCanvasAccumulator = createScanCleanupDocumentCanvasAccumulator();
     let layoutEvidenceComplete = true;
@@ -459,7 +453,7 @@ export async function planScanCleanupRunQuality({
                 // not mistake an excluded page for a failed or out-of-order
                 // raster probe.
                 const sourceRaster = await rasterSource.getPageRaster(pageNumber);
-                if (!pageOverride.excluded) {
+                if (!losslessRun && !pageOverride.excluded) {
                     if (rasterSource.documentDpi !== undefined && rasterSource.documentDpi !== null) {
                         documentDpi = Math.max(documentDpi, resolveSourceDpi(rasterSource.documentDpi));
                     }
@@ -504,53 +498,9 @@ export async function planScanCleanupRunQuality({
                     : 'without being scaled to it on the document rectangle'),
         );
     }
-    // Matching a document onto one rectangle also means one content scale.
-    // The lossless assembler can carry a page's own objects at a different
-    // scale, but it cannot give a page that was scanned at a lower resolution
-    // the document's pixel grid without resampling it. Where the two promises
-    // collide, matched page size wins and this run renders, and it says so
-    // rather than shipping a document whose pages are the same paper at
-    // visibly different resolutions.
-    const resampleCanvas = request.options.matchPageSize
-        ? resolveScanCleanupDocumentCanvasFromAccumulator(
-              documentCanvasAccumulator,
-              SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI,
-              request.options,
-              layoutEvidenceComplete,
-          )
-        : null;
-    const resampledPages =
-        request.options.preserveOriginalQuality === true
-            ? await resolveMatchedCanvasResamplePagesFromStore({
-                  pageSizeStore,
-                  documentPageCount,
-                  canvas: resampleCanvas,
-                  options: request.options,
-                  rasterSource,
-                  rasterDetectionAvailable,
-                  // The layouts the canvas pass read.
-                  readLayouts: async (pageNumbers) =>
-                      buildBoundedDetectionRequestFields(
-                          request,
-                          await readDetectionResultsForPageNumbers(request.detectionResultStore, pageNumbers, signal),
-                          pageNumbers,
-                      ).layoutByPage ?? {},
-              })
-            : [];
-    if (resampledPages.length > 0) {
-        losslessRun = false;
-        warnEvent({
-            code: 'matched-canvas-pages-resampled',
-            pages: resampledPages.map((pageNumber) => requirePageNumber(pageNumber)),
-        });
-    }
-    // The rectangle the preview presented, on the finest resolution the
-    // *document* is rendered at, so it has one output DPI and no page is
-    // resampled below the detail it arrived with. Auto decisions are already
-    // locked at this point; canvas planning must consume those same modes or
-    // a Color/Gray book is silently allocated on the binary synthesis grid.
-    // Run scope still cannot affect the grid because decisions and source
-    // raster facts are supplied for the complete document.
+    // Original images are placed by an affine PDF transform. Their pixel
+    // dimensions are independent of the common paper size. Only rendered
+    // output needs a grid sized for the document's finest scan.
     const documentCanvas =
         request.options.matchPageSize && documentCanvasAccumulator.producedPageCount > 0
             ? resolveScanCleanupDocumentCanvasFromAccumulator(
@@ -561,11 +511,7 @@ export async function planScanCleanupRunQuality({
                   rasterMaxPixels,
               )
             : null;
-    // One page scanned far finer than the rest raises the grid the whole
-    // document is normalized onto, and the pixel budget its output modes allow
-    // is what stops that becoming a document nothing can render. That is a
-    // real loss against what the finest page asked for, so the run names the
-    // resolution it actually normalized at.
+    // Report when the shared pixel budget caps the finest requested DPI.
     const canvasDpi = documentCanvas === null ? finestCanvasDpi : resolveScanCleanupDocumentCanvasDpi(documentCanvas);
     if (!losslessRun && canvasDpi < finestCanvasDpi * 0.99) {
         warnEvent({
@@ -576,10 +522,6 @@ export async function planScanCleanupRunQuality({
     }
     const options = {
         ...request.options,
-        // One quality decision at every document size: a coordinator never
-        // enters a planner itself, and each bounded child runs the path this
-        // run decided.
-        preserveOriginalQuality: losslessRun,
         matchPageSize: documentCanvas !== null && request.options.matchPageSize,
     };
     if (request.options.matchPageSize && !options.matchPageSize) {
@@ -591,7 +533,6 @@ export async function planScanCleanupRunQuality({
     return {
         documentCanvas,
         options,
-        losslessRun,
     };
 }
 
@@ -732,18 +673,10 @@ export async function planScanCleanupFinalPages(
             guardrail,
         };
     };
-    // Native reconstructs the final uniform canvas from each page's render DPI
-    // and the document rectangle. The plan's pixel fields alone cannot
-    // constrain that reconstruction, so every page that would recreate a
-    // different grid is normalized before its raster is rendered. This raises
-    // coarse scans onto the document grid as well as capping pages that would
-    // exceed it, so a partial run cannot silently fall back to the selected
-    // page's lower resolution.
+    // Native reconstructs the common paper rectangle at the page's render
+    // DPI. Keep the source grid within the page and canvas pixel budgets.
     const capRasterPlanDpi = (plan: ReturnType<typeof resolveRasterPlan>) => {
-        // A page already lowered by its own raster guardrail cannot safely be
-        // raised again merely to reach the document grid. Native will fit that
-        // bounded raster onto the shared physical canvas.
-        const dpi = plan.dpi < plan.requestedRenderDpi ? plan.dpi : resolveScanCleanupDocumentCanvasRenderDpi(plan.dpi, documentCanvas);
+        const dpi = resolveScanCleanupDocumentCanvasRenderDpi(plan.dpi, documentCanvas);
         if (dpi < plan.dpi) {
             warnEvent({
                 code: 'matched-canvas-page-dpi-capped',

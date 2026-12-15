@@ -5,7 +5,6 @@ import { constants as fsConstants, existsSync } from 'node:fs';
 import { access, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decode as decodePng } from 'fast-png';
 import { readDesktopWasmPins } from './desktopWasmManifest.mjs';
 import {
     findExternalExecutableOnPath,
@@ -15,10 +14,6 @@ import {
 } from './externalPdfOracle.mjs';
 import { assertNever } from '@contracts/assertNever';
 import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import { admitNativeWasmTool, type INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
-import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
-import { PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME } from '@contracts/pdfImageCombineHostAbi';
-import { createImageCombineHostBinder } from '@contracts/pdfImageCombineHostImports';
 import { PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
 import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
 import { PDF_VIEWER_DATA_MAX_JSON_BYTES } from '@contracts/pdfViewerData';
@@ -290,11 +285,15 @@ export function compactScanCleanupDetectionVerdicts(
 export function compactScanCleanupBilevelMaskPath(pageSpec: string) {
     const fields = pageSpec.split('\t');
     switch (fields[0]) {
+        case 'image':
+            // Placed monochrome pages use the generic image record. The
+            // snapshotter verifies the P4 header before writing evidence.
+            return fields.length === 8 && fields[3]?.endsWith('.pbm') ? fields[3] : undefined;
         case 'image-bilevel':
         case 'mask':
             return fields.length === 4 ? fields[3] : undefined;
         case 'layered-jpeg':
-            return fields.length === 6 ? fields[5] : undefined;
+            return fields.length === 6 || fields.length === 10 ? fields[5] : undefined;
         case 'affine-masked-layered-jpeg':
             return fields.length === 13 || fields.length === 14 ? fields[6] : undefined;
         case undefined:
@@ -370,308 +369,6 @@ export function buildCliRawMaskEvidenceManifest(
             };
         }),
     };
-}
-
-type TCliPdfCombineWasmPageKind = 'image' | 'mask' | 'layered' | 'layered-color';
-
-interface ICliPdfCombineWasmInput {
-    fileName: string;
-    data: Uint8Array;
-}
-
-const CLI_PDF_COMBINE_WASM_PATH = join(
-    dirname(fileURLToPath(import.meta.url)),
-    '..',
-    'public',
-    'wasm',
-    PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME,
-);
-const CLI_PDF_COMBINE_WASM_REQUEST_MAGIC = 'EPIC';
-const CLI_PDF_COMBINE_WASM_VERSION_PAGE_SPECS = 4;
-const CLI_PDF_COMBINE_WASM_PAGE_KIND_CODES: Record<TCliPdfCombineWasmPageKind, number> = {
-    image: 1,
-    mask: 2,
-    layered: 3,
-    'layered-color': 4,
-};
-const CLI_PDF_COMBINE_WASM_REQUEST_HEADER_BYTES = 4 + 6 * 4;
-const CLI_PDF_COMBINE_WASM_PAGE_SPEC_HEADER_BYTES = 4 + 2 * 8 + 2 * 4;
-const CLI_WASM_IMAGE_SAMPLE_LIMIT = 200_000;
-let cliPdfCombineWasmExportsPromise: Promise<INativeWasmStandardExports | null> | null = null;
-
-type TCliPdfCombineWasmPageInput =
-    | {
-          kind: 'image';
-          imagePath: string;
-      }
-    | {
-          kind: 'mask';
-          imagePath: string;
-      }
-    | {
-          kind: 'layered' | 'layered-color';
-          backgroundPath: string;
-          maskPath: string;
-          foregroundColor?: readonly [number, number, number];
-      };
-
-export interface ICliPdfCombineWasmPage {
-    heightPoints: number;
-    input: TCliPdfCombineWasmPageInput;
-    jpegQuality?: number;
-    widthPoints: number;
-}
-
-function writeCliWasmU32(view: DataView, offset: number, value: number) {
-    view.setUint32(offset, value, true);
-    return offset + 4;
-}
-
-function writeCliWasmF64(view: DataView, offset: number, value: number) {
-    view.setFloat64(offset, value, true);
-    return offset + 8;
-}
-
-function cliWasmInputPaths(page: ICliPdfCombineWasmPage) {
-    const input = page.input;
-    if (input.kind === 'image' || input.kind === 'mask') {
-        return [input.imagePath];
-    }
-    return [input.backgroundPath, input.maskPath];
-}
-
-function cliWasmPageKind(page: ICliPdfCombineWasmPage) {
-    return page.input.kind;
-}
-
-async function loadCliPdfCombineWasm() {
-    const pending =
-        cliPdfCombineWasmExportsPromise ??
-        (async () => {
-            try {
-                const bytes = await readFile(CLI_PDF_COMBINE_WASM_PATH);
-                // The in-memory entry calls no host import; with no call bound, each would answer `invalid-request`.
-                const instantiated = await WebAssembly.instantiate(bytes, createImageCombineHostBinder().imports);
-                const exports = instantiated instanceof WebAssembly.Instance ? instantiated.exports : instantiated.instance.exports;
-                const admitted = admitNativeWasmTool(exports, {
-                    prefix: 'evb_pdf_image_combine',
-                    runExport: 'build_pdf',
-                    abiVersion: { export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION },
-                });
-                return admitted.ok ? admitted.tool : null;
-            } catch {
-                return null;
-            }
-        })();
-    cliPdfCombineWasmExportsPromise = pending;
-    const exports = await pending;
-    if (exports === null && cliPdfCombineWasmExportsPromise === pending) {
-        cliPdfCombineWasmExportsPromise = null;
-    }
-    return exports;
-}
-
-function cliWasmEncodedInput(path: string, data: Uint8Array) {
-    return {
-        fileName: basename(path),
-        data,
-    } satisfies ICliPdfCombineWasmInput;
-}
-
-function cliWasmPageInputs(page: ICliPdfCombineWasmPage, dataByPath: Map<string, Uint8Array>) {
-    return cliWasmInputPaths(page).map((path) => cliWasmEncodedInput(path, dataByPath.get(path)!));
-}
-
-function buildCliWasmPageRequest(page: ICliPdfCombineWasmPage, inputs: ICliPdfCombineWasmInput[]) {
-    const kind = cliWasmPageKind(page);
-    const requestLength =
-        CLI_PDF_COMBINE_WASM_REQUEST_HEADER_BYTES +
-        CLI_PDF_COMBINE_WASM_PAGE_SPEC_HEADER_BYTES +
-        inputs.reduce((total, input) => total + 8 + input.fileName.length + input.data.byteLength, 0) +
-        (kind === 'layered-color' ? 12 : 0);
-    const request = new Uint8Array(requestLength);
-    const view = new DataView(request.buffer);
-    let offset = 0;
-    request.set(Buffer.from(CLI_PDF_COMBINE_WASM_REQUEST_MAGIC, 'ascii'), offset);
-    offset += 4;
-    offset = writeCliWasmU32(view, offset, CLI_PDF_COMBINE_WASM_VERSION_PAGE_SPECS);
-    offset = writeCliWasmU32(view, offset, 0);
-    offset = writeCliWasmU32(view, offset, 500);
-    offset = writeCliWasmU32(view, offset, 80_000_000);
-    offset = writeCliWasmU32(view, offset, 250);
-    offset = writeCliWasmU32(view, offset, 1);
-    offset = writeCliWasmU32(view, offset, CLI_PDF_COMBINE_WASM_PAGE_KIND_CODES[kind]);
-    offset = writeCliWasmF64(view, offset, page.widthPoints);
-    offset = writeCliWasmF64(view, offset, page.heightPoints);
-    offset = writeCliWasmU32(view, offset, page.jpegQuality ?? 0);
-    offset = writeCliWasmU32(view, offset, 0);
-    for (const input of inputs) {
-        const name = Buffer.from(input.fileName, 'utf8');
-        offset = writeCliWasmU32(view, offset, name.byteLength);
-        offset = writeCliWasmU32(view, offset, input.data.byteLength);
-        request.set(name, offset);
-        offset += name.byteLength;
-        request.set(input.data, offset);
-        offset += input.data.byteLength;
-    }
-    if (kind === 'layered-color') {
-        const color = page.input.kind === 'layered-color' ? (page.input.foregroundColor ?? [0, 0, 0]) : [0, 0, 0];
-        for (const channel of color) {
-            offset = writeCliWasmU32(view, offset, channel);
-        }
-    }
-    return request;
-}
-
-function readCliWasmBytes(exports: INativeWasmStandardExports, pointer: number, length: number) {
-    return getCheckedWasmMemoryView(exports.memory, pointer, length, 'CLI PDF image combine WASM').slice();
-}
-
-async function normalizeCliWasmMask(
-    inputPath: string,
-    temporaryDirectory: string,
-    magickBinary: string,
-    pageIndex: number,
-    options: IScanCleanupRunCommandOptions,
-) {
-    if (inputPath.toLowerCase().endsWith('.pbm')) {
-        return inputPath;
-    }
-    const normalizedPath = join(temporaryDirectory, `wasm-mask-${String(pageIndex)}.pbm`);
-    await runCliNativeToolCommand(
-        magickBinary,
-        [inputPath, '-colorspace', 'Gray', '-threshold', '50%', '-type', 'Bilevel', normalizedPath],
-        options,
-    );
-    return normalizedPath;
-}
-
-interface ICliWasmImageTone {
-    grayscale: boolean;
-}
-
-async function inspectCliWasmPngTone(inputPath: string): Promise<ICliWasmImageTone | null> {
-    if (!inputPath.toLowerCase().endsWith('.png')) {
-        return null;
-    }
-    const decoded = decodePng(await readFile(inputPath));
-    const pixelCount = decoded.width * decoded.height;
-    const stride = Math.max(1, Math.ceil(pixelCount / CLI_WASM_IMAGE_SAMPLE_LIMIT));
-    let coloredPixels = 0;
-    for (let pixel = 0; pixel < pixelCount; pixel += stride) {
-        const offset = pixel * decoded.channels;
-        if (
-            decoded.channels >= 3 &&
-            (decoded.data[offset] !== decoded.data[offset + 1] || decoded.data[offset] !== decoded.data[offset + 2])
-        ) {
-            coloredPixels += 1;
-        }
-    }
-    const grayscale = coloredPixels === 0;
-    return { grayscale };
-}
-
-async function normalizeCliWasmImage(
-    inputPath: string,
-    temporaryDirectory: string,
-    magickBinary: string,
-    pageIndex: number,
-    options: IScanCleanupRunCommandOptions,
-): Promise<{
-    imagePath: string;
-    kind: 'image' | 'mask';
-}> {
-    const tone = await inspectCliWasmPngTone(inputPath);
-    if (tone?.grayscale === true) {
-        const normalizedPath = join(temporaryDirectory, `wasm-image-${String(pageIndex)}.pgm`);
-        await runCliNativeToolCommand(magickBinary, [inputPath, '-colorspace', 'Gray', '-depth', '8', normalizedPath], options);
-        return {
-            imagePath: normalizedPath,
-            kind: 'image',
-        };
-    }
-    if (tone !== null) {
-        const normalizedPath = join(temporaryDirectory, `wasm-image-${String(pageIndex)}.ppm`);
-        await runCliNativeToolCommand(magickBinary, [inputPath, '-depth', '8', normalizedPath], options);
-        return {
-            imagePath: normalizedPath,
-            kind: 'image',
-        };
-    }
-    return {
-        imagePath: inputPath,
-        kind: 'image',
-    };
-}
-
-export async function writeCliWasmPdfPage(
-    page: ICliPdfCombineWasmPage,
-    outputPath: string,
-    temporaryDirectory: string,
-    magickBinary: string,
-    pageIndex: number,
-    options: IScanCleanupRunCommandOptions,
-) {
-    const exports = await loadCliPdfCombineWasm();
-    if (exports === null) {
-        return false;
-    }
-    const pageInput = page.input;
-    const input =
-        pageInput.kind === 'image'
-            ? page.jpegQuality === undefined
-                ? pageInput
-                : await normalizeCliWasmImage(pageInput.imagePath, temporaryDirectory, magickBinary, pageIndex, options)
-            : pageInput.kind === 'mask'
-              ? {
-                    ...pageInput,
-                    imagePath: await normalizeCliWasmMask(pageInput.imagePath, temporaryDirectory, magickBinary, pageIndex, options),
-                }
-              : {
-                    ...pageInput,
-                    maskPath: await normalizeCliWasmMask(pageInput.maskPath, temporaryDirectory, magickBinary, pageIndex, options),
-                };
-    const normalizedPage: ICliPdfCombineWasmPage = {
-        ...page,
-        input,
-    };
-    const paths = cliWasmInputPaths(normalizedPage);
-    const dataByPath = new Map<string, Uint8Array>();
-    for (const path of paths) {
-        dataByPath.set(path, await readFile(path));
-    }
-    const request = buildCliWasmPageRequest(normalizedPage, cliWasmPageInputs(normalizedPage, dataByPath));
-    const pointer = exports.alloc(request.byteLength);
-    if (pointer === 0) {
-        throw new Error('CLI PDF image combine WASM allocation failed');
-    }
-    try {
-        const requestMemory = getCheckedWasmMemoryView(
-            exports.memory,
-            pointer,
-            request.byteLength,
-            'CLI PDF image combine WASM allocation',
-        );
-        requestMemory.set(request);
-        const resultCode = exports.run(pointer, request.byteLength);
-        if (resultCode !== 0) {
-            const errorPointer = exports.errorPtr();
-            const errorLength = exports.errorLen();
-            const error =
-                errorLength === 0
-                    ? `code ${String(resultCode)}`
-                    : new TextDecoder().decode(readCliWasmBytes(exports, errorPointer, errorLength));
-            throw new Error(`CLI PDF image combine WASM failed: ${error}`);
-        }
-        const outputLength = exports.outputLen();
-        if (outputLength === 0) {
-            throw new Error('CLI PDF image combine WASM returned an empty PDF');
-        }
-        await writeFile(outputPath, readCliWasmBytes(exports, exports.outputPtr(), outputLength));
-        return true;
-    } finally {
-        exports.free(pointer, request.byteLength);
-    }
 }
 
 function terminateCliChild(child: ChildProcess) {

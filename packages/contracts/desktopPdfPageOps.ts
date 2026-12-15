@@ -67,6 +67,7 @@ export interface IScanCleanupRasterInstructions {
     renderBox: 'cropBox' | 'mediaBox';
     includeAnnotations?: boolean;
     nativeSamplesOnly?: boolean;
+    preferNativeSamples?: boolean;
     slice?: { x: number; y: number; width: number; height: number };
     maxPixels: number;
     maxSourceImagePixels?: number;

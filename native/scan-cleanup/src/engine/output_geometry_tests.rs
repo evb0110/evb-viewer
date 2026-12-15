@@ -85,7 +85,38 @@ fn matched_canvas_for_options_uses_the_page_dpi_grid() {
 }
 
 #[test]
-fn deferred_canvas_uses_each_placement_dpi_in_both_orders() {
+fn a_placeholder_scan_uses_the_matched_papers_units_for_margins() {
+    let options = CleanupOptions {
+        dpi: 72.0,
+        source_dpi: Some(72.0),
+        margins_mm: Some(crate::MarginsMm::default()),
+        crop_content: true,
+        ..CleanupOptions::default()
+    }
+    .at_scan_resolution(1439, 2027);
+    for (width, height, margin) in [(527, 748, 14), (1439, 2027, 59)] {
+        let canvas = DocumentCanvas {
+            width_points: width as f64,
+            height_points: height as f64,
+            width_px: width,
+            height_px: height,
+        };
+        let placement = plan_canvas_placement_for(
+            1308,
+            2001,
+            1439.0,
+            2027.0,
+            true,
+            &options,
+            PageHalf::Full,
+            &canvas,
+        );
+        assert_eq!(placement.requested_margins, [margin; 4]);
+    }
+}
+
+#[test]
+fn matched_canvas_uses_each_pages_placement_dpi() {
     let canvas = DocumentCanvas {
         width_points: 612.0,
         height_points: 792.0,
@@ -97,19 +128,16 @@ fn deferred_canvas_uses_each_placement_dpi_in_both_orders() {
     scan.options.dpi = 300.0;
     let mut placeholder = scan.clone();
     placeholder.options.placement_scale = 300.0 / 72.0;
-    for outputs in [[&scan, &placeholder], [&placeholder, &scan]] {
-        let inputs = outputs.map(|output| (output, false));
-        let placements = plan_document_canvas_placements(&inputs, Some(canvas)).unwrap();
-        for (index, _, actual) in placements {
-            let dpi = outputs[index].options.placement_dpi();
-            assert_eq!(
-                (actual.width_px, actual.height_px),
-                (
-                    (612.0 * dpi / 72.0).round() as usize,
-                    (792.0 * dpi / 72.0).round() as usize
-                )
-            );
-        }
+    for output in [scan, placeholder] {
+        let actual = matched_canvas_for_options(canvas, &output.options).unwrap();
+        let dpi = output.options.placement_dpi();
+        assert_eq!(
+            (actual.width_px, actual.height_px),
+            (
+                (612.0 * dpi / 72.0).round() as usize,
+                (792.0 * dpi / 72.0).round() as usize
+            )
+        );
     }
 }
 

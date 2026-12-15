@@ -277,12 +277,6 @@ export function createScanCleanupProgressEtaEstimator(): IScanCleanupProgressEta
 }
 
 /**
- * `isLossless` is read per report rather than captured: a matched run that
- * cannot keep a page's own pixels starts on the lossless profile and then
- * renders, and a profile fixed at the first report would leave the meter frozen
- * through the longest stage of the run it actually performed. The percentage
- * only ever moves forward, so the switch can hold it but never rewind it.
- *
  * `etaSeconds` covers the reporting stage alone. The stage weights calibrate how
  * the bar is laid out, not how long a stage takes, so pricing the stages still
  * ahead at the current stage's rate invented most of the number the meter showed
@@ -292,9 +286,11 @@ export function createScanCleanupProgressEtaEstimator(): IScanCleanupProgressEta
  */
 export function createScanCleanupProgressReporter(
     callback: (progress: TScanCleanupProgress) => void,
-    isLossless: () => boolean,
+    isLossless: boolean,
     options: { now?: () => number } = {},
 ): TEmitScanCleanupProgress {
+    const weights = isLossless ? LOSSLESS_STAGE_WEIGHTS : RASTER_STAGE_WEIGHTS;
+    const bands = isLossless ? LOSSLESS_BANDS : RASTER_BANDS;
     const now = options.now ?? (() => performance.now());
     let lastPercent = 0;
     const etaEstimator = createScanCleanupProgressEtaEstimator();
@@ -335,17 +331,7 @@ export function createScanCleanupProgressReporter(
     };
     return (stage, completedUnits, totalUnits, completedPageNumbers, progressOptions) => {
         const reportedAt = now();
-        const profile = isLossless()
-            ? {
-                  bands: LOSSLESS_BANDS,
-                  weights: LOSSLESS_STAGE_WEIGHTS,
-              }
-            : {
-                  bands: RASTER_BANDS,
-                  weights: RASTER_STAGE_WEIGHTS,
-              };
-        const stageIndex = profile.weights.findIndex(([profileStage]) => profileStage === stage) + 1;
-        const bands = profile.bands;
+        const stageIndex = weights.findIndex(([profileStage]) => profileStage === stage) + 1;
         const band = bands.get(stage);
         const fraction = totalUnits > 0 ? Math.min(1, completedUnits / totalUnits) : 0;
         const percent = band === undefined ? lastPercent : band.start + band.span * fraction;
@@ -371,7 +357,7 @@ export function createScanCleanupProgressReporter(
                 ? {}
                 : {
                       stageIndex,
-                      stageCount: profile.weights.length,
+                      stageCount: weights.length,
                   }),
             ...(etaSeconds === undefined ? {} : { etaSeconds }),
             ...(rasterizedUnits === undefined ? {} : { rasterizedUnits }),

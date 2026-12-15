@@ -223,12 +223,14 @@ pub enum PageSpec<S> {
     },
     Layered {
         page_size: PdfPageSize,
+        placement: Option<PdfImagePlacement>,
         background: ImageSpec<S>,
         foreground_mask: S,
         foreground_color: Option<[u8; 3]>,
     },
     SoftLayered {
         page_size: PdfPageSize,
+        placement: Option<PdfImagePlacement>,
         background: ImageSpec<S>,
         foreground_alpha: S,
         foreground_color: Option<[u8; 3]>,
@@ -269,22 +271,26 @@ impl<S> PageSpec<S> {
             },
             Self::Layered {
                 page_size,
+                placement,
                 background,
                 foreground_mask,
                 foreground_color,
             } => PageSpec::Layered {
                 page_size,
+                placement,
                 background: background.map_source(mapper)?,
                 foreground_mask: mapper(foreground_mask)?,
                 foreground_color,
             },
             Self::SoftLayered {
                 page_size,
+                placement,
                 background,
                 foreground_alpha,
                 foreground_color,
             } => PageSpec::SoftLayered {
                 page_size,
+                placement,
                 background: background.map_source(mapper)?,
                 foreground_alpha: mapper(foreground_alpha)?,
                 foreground_color,
@@ -1582,6 +1588,7 @@ fn map_page_spec_with_kind<S, T>(
         }
         PageSpec::Layered {
             page_size,
+            placement,
             background,
             foreground_mask,
             foreground_color,
@@ -1590,6 +1597,7 @@ fn map_page_spec_with_kind<S, T>(
             let auto_unprocessed = background.visits_every_frame();
             PageSpec::Layered {
                 page_size,
+                placement,
                 background: ImageSpec {
                     source: mapper(
                         background.source,
@@ -1608,6 +1616,7 @@ fn map_page_spec_with_kind<S, T>(
         }
         PageSpec::SoftLayered {
             page_size,
+            placement,
             background,
             foreground_alpha,
             foreground_color,
@@ -1616,6 +1625,7 @@ fn map_page_spec_with_kind<S, T>(
             let auto_unprocessed = background.visits_every_frame();
             PageSpec::SoftLayered {
                 page_size,
+                placement,
                 background: ImageSpec {
                     source: mapper(
                         background.source,
@@ -2101,6 +2111,7 @@ fn prepare_loaded_page_spec(
         ),
         PageSpec::Layered {
             page_size,
+            placement,
             background,
             foreground_mask,
             foreground_color,
@@ -2109,6 +2120,7 @@ fn prepare_loaded_page_spec(
             let foreground_mask = read_loaded_mask(foreground_mask, options.max_bilevel_pixels)?;
             on_page(PreparedPage::Layered(Box::new(LayeredPdfPage {
                 page_size,
+                placement,
                 background: image_page_to_layered_image(background)?,
                 foreground_mask,
                 foreground_color,
@@ -2116,6 +2128,7 @@ fn prepare_loaded_page_spec(
         }
         PageSpec::SoftLayered {
             page_size,
+            placement,
             background,
             foreground_alpha,
             foreground_color,
@@ -2124,6 +2137,7 @@ fn prepare_loaded_page_spec(
             let foreground_alpha = read_loaded_soft_mask(foreground_alpha, options.max_pixels)?;
             on_page(PreparedPage::SoftLayered(Box::new(SoftLayeredPdfPage {
                 page_size,
+                placement,
                 background: image_page_to_layered_image(background)?,
                 foreground_alpha,
                 foreground_color,
@@ -4250,6 +4264,7 @@ mod tests {
             Vec::new(),
             [PageSpec::Layered {
                 page_size: PAGE,
+                placement: None,
                 background: ImageSpec {
                     source: InputSource::Bytes {
                         file_name: "blank.png",
@@ -4285,6 +4300,7 @@ mod tests {
                 Vec::new(),
                 [PageSpec::SoftLayered {
                     page_size: PAGE,
+                    placement: None,
                     background: ImageSpec {
                         source: InputSource::Bytes {
                             file_name: "background.pgm",
@@ -4413,6 +4429,7 @@ mod tests {
             [
                 PageSpec::Layered {
                     page_size: PAGE,
+                    placement: None,
                     background: ImageSpec {
                         source: InputSource::Bytes {
                             file_name: "background.ppm",
@@ -5881,6 +5898,7 @@ mod tests {
             let make_layered_specs = || {
                 (0..4).map(|_| PageSpec::Layered {
                     page_size: PAGE,
+                    placement: None,
                     background: ImageSpec {
                         source: InputSource::Bytes {
                             file_name,
@@ -6182,6 +6200,7 @@ mod tests {
         let alpha = b"P6\n2 1\n255\n\x00\x00\x00\x00\xff\x00";
         let soft_peak = peak(PageSpec::SoftLayered {
             page_size: PAGE,
+            placement: None,
             background: ImageSpec {
                 source: InputSource::Bytes {
                     file_name: "background.pgm",

@@ -311,8 +311,7 @@ pub struct DocumentCanvas {
 }
 
 impl DocumentCanvas {
-    /// Pixels per inch of the canvas grid, which is the one output resolution
-    /// every page of the document is resampled to.
+    /// Pixels per inch of the grid used to measure placement on this paper.
     pub fn dpi(&self) -> f64 {
         self.width_px as f64 / self.width_points * 72.0
     }
@@ -336,6 +335,9 @@ impl DocumentCanvas {
 pub struct PageOutput {
     pub output_path: PathBuf,
     pub metadata_path: PathBuf,
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_pdf_placement: bool,
     #[cfg_attr(test, ts(optional = nullable))]
     #[serde(default)]
     pub bilevel_output_path: Option<PathBuf>,

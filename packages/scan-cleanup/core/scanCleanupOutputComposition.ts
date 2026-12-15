@@ -258,28 +258,25 @@ export function resolveScanCleanupMixedLayerExpectation(
     ) {
         throw new Error(`Page ${pageNumber} mixed layer DPI metadata is invalid`);
     }
-    const matchedTarget = (points: number | null | undefined) =>
-        points !== null && points !== undefined && Number.isFinite(points) && points > 0 ? points : undefined;
-    const targetWidthPoints = matchedTarget(metadata.matchedCanvasTargetWidthPoints);
-    const targetHeightPoints = matchedTarget(metadata.matchedCanvasTargetHeightPoints);
+    // Placed layers share the intrinsic crop. A materialized page instead
+    // samples the entire sheet, including margins. The two can have very
+    // different dimensions when fitting a foldout or a placeholder-DPI scan.
+    const placed = metadata.pdfImagePlacement !== undefined;
+    const width = placed ? metadata.outputWidthPx : metadata.canvasWidthPx;
+    const height = placed ? metadata.outputHeightPx : metadata.canvasHeightPx;
+    const dimension = (pixels: number, dpi: number) => Math.max(1, Math.round((pixels * dpi) / renderDpi));
+    const backgroundDimension = (pixels: number, points: number | null | undefined) =>
+        !placed && points != null && Number.isFinite(points) && points > 0
+            ? Math.max(1, Math.round((points / 72) * backgroundDpi))
+            : dimension(pixels, backgroundDpi);
     return {
         background: {
-            width: Math.max(
-                1,
-                targetWidthPoints === undefined
-                    ? Math.round((metadata.canvasWidthPx * backgroundDpi) / renderDpi)
-                    : Math.round((targetWidthPoints / 72) * backgroundDpi),
-            ),
-            height: Math.max(
-                1,
-                targetHeightPoints === undefined
-                    ? Math.round((metadata.canvasHeightPx * backgroundDpi) / renderDpi)
-                    : Math.round((targetHeightPoints / 72) * backgroundDpi),
-            ),
+            width: backgroundDimension(width, metadata.matchedCanvasTargetWidthPoints),
+            height: backgroundDimension(height, metadata.matchedCanvasTargetHeightPoints),
         },
         foreground: {
-            width: Math.max(1, Math.round((metadata.canvasWidthPx * foregroundDpi) / renderDpi)),
-            height: Math.max(1, Math.round((metadata.canvasHeightPx * foregroundDpi) / renderDpi)),
+            width: dimension(width, foregroundDpi),
+            height: dimension(height, foregroundDpi),
         },
     };
 }
@@ -401,6 +398,7 @@ export type TScanCleanupCombinePage<TPlane> =
           quality: number;
           background: TPlane;
           foregroundAlpha: TPlane;
+          placement?: readonly number[];
       }
     | {
           kind: 'affine-masked-layered-jpeg';
@@ -418,6 +416,7 @@ export type TScanCleanupCombinePage<TPlane> =
           quality: number;
           background: TPlane;
           foregroundMask: TPlane;
+          placement?: readonly number[];
       }
     | {
           kind: 'image';
@@ -446,10 +445,16 @@ export function planScanCleanupCombinePage<TPlane>(
     const pageHeightPoints = output.metadata.matchedCanvasTargetHeightPoints ?? (output.metadata.canvasHeightPx / output.dpi) * 72;
     const pageSize = [pageWidthPoints, pageHeightPoints] as const;
     const imagePlacement = output.metadata.pdfImagePlacement;
-    if (imagePlacement !== undefined && (output.bilevelPath !== undefined || output.backgroundPath !== undefined)) {
-        throw new Error(`Page ${String(output.sourcePageNumber)} attached continuous-tone placement ` + 'to a bilevel or layered page');
-    }
+    const placement =
+        imagePlacement === undefined
+            ? undefined
+            : validatePdfImagePlacement(imagePlacement, pageWidthPoints, pageHeightPoints, output.sourcePageNumber);
     if (output.bilevelPath !== undefined) {
+        // The placed image record embeds a PBM at its native resolution. The
+        // image-bilevel record always stretches it across the entire MediaBox.
+        if (placement !== undefined) {
+            return { kind: 'image', pageSize, composite: output.bilevelPath, placement };
+        }
         return {
             kind: 'image-bilevel',
             pageSize,
@@ -464,10 +469,14 @@ export function planScanCleanupCombinePage<TPlane>(
             quality: layeredQuality,
             background: output.backgroundPath,
             foregroundAlpha: output.foregroundAlphaPath,
+            ...(placement === undefined ? {} : { placement }),
         };
     }
     if (output.backgroundPath !== undefined && output.foregroundMaskPath !== undefined) {
         if (output.metadata.layeredForegroundKind === 'source-mrc') {
+            if (placement !== undefined) {
+                throw new Error(`Page ${String(output.sourcePageNumber)} attached a second placement to a source-MRC page`);
+            }
             if (sourceMrcLayers === undefined) {
                 throw new Error(
                     `Page ${String(output.sourcePageNumber)} published source-MRC metadata ` + 'without its extracted source layers',
@@ -490,12 +499,9 @@ export function planScanCleanupCombinePage<TPlane>(
             quality: layeredQuality,
             background: output.backgroundPath,
             foregroundMask: output.foregroundMaskPath,
+            ...(placement === undefined ? {} : { placement }),
         };
     }
-    const placement =
-        imagePlacement === undefined
-            ? undefined
-            : validatePdfImagePlacement(imagePlacement, pageWidthPoints, pageHeightPoints, output.sourcePageNumber);
     const jpegQuality = resolveTonalJpegQuality(output.resolvedOutputMode);
     return jpegQuality === undefined
         ? {
@@ -521,7 +527,7 @@ export function serializeScanCleanupCombinePage(page: TScanCleanupCombinePage<st
         case 'image-bilevel':
             return [page.kind, ...pageSize, page.bilevel].join('\t');
         case 'soft-layered-jpeg':
-            return [page.kind, ...pageSize, page.quality, page.background, page.foregroundAlpha].join('\t');
+            return [page.kind, ...pageSize, page.quality, page.background, page.foregroundAlpha, ...placement(page.placement)].join('\t');
         case 'affine-masked-layered-jpeg':
             return [
                 page.kind,
@@ -534,7 +540,7 @@ export function serializeScanCleanupCombinePage(page: TScanCleanupCombinePage<st
                 page.selectionMaskDecode,
             ].join('\t');
         case 'layered-jpeg':
-            return [page.kind, ...pageSize, page.quality, page.background, page.foregroundMask].join('\t');
+            return [page.kind, ...pageSize, page.quality, page.background, page.foregroundMask, ...placement(page.placement)].join('\t');
         case 'image':
             return [page.kind, ...pageSize, page.composite, ...placement(page.placement)].join('\t');
         case 'image-jpeg':

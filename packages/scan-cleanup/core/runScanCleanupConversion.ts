@@ -680,10 +680,7 @@ async function estimateStreamingBatchScratchBytes(
                 maxPixels: resolveScanCleanupPipelineMaxPixels(),
                 guardrail,
             });
-            const renderDpi =
-                planned.dpi < planned.requestedRenderDpi
-                    ? planned.dpi
-                    : resolveScanCleanupDocumentCanvasRenderDpi(planned.dpi, documentCanvas);
+            const renderDpi = resolveScanCleanupDocumentCanvasRenderDpi(planned.dpi, documentCanvas);
             plans.push({
                 renderDpi,
                 raster: guardrail,
@@ -1545,7 +1542,6 @@ export async function runScanCleanupConversion(
                 return {
                     pageSizeStore: openedPageSizeStore,
                     rasterSource: dpiDetails,
-                    rasterDetectionAvailable: hasRasterProbe,
                     rasterMaxPixels: policy.rasterMaxPixels,
                     ...(geometrySidecarHandle === null
                         ? {}
@@ -1577,7 +1573,7 @@ export async function runScanCleanupConversion(
                     qualityPlan,
                     signal: opSignal,
                 } = context;
-                const { documentCanvas, options, losslessRun } = qualityPlan;
+                const { documentCanvas, options } = qualityPlan;
                 let cachedSourceSha256 = inputRequest.provenance?.sourceSha256;
                 let checkpointNativeToolIdentity: Record<string, string> | undefined;
                 let checkpointRasterIdentity: IScanCleanupRasterProducerIdentity | null | undefined;
@@ -1606,7 +1602,7 @@ export async function runScanCleanupConversion(
                             pageScope: pageNumbers,
                             documentPageCount,
                             documentCanvas,
-                            losslessRun,
+                            losslessRun: options.preserveOriginalQuality,
                             rasterMaxPixels: policy.rasterMaxPixels,
                             nativeToolIdentity: checkpointNativeToolIdentity,
                             rasterIdentity: checkpointRasterIdentity,
@@ -2280,6 +2276,7 @@ async function executeScanCleanupBatch({
             }),
             pageMetadataPath: join(scratch, `clean-${plan.pageNumber}-page.json`),
             outputs: [0, 1].map((outputIndex) => ({
+                allowPdfPlacement: true,
                 outputPath: join(scratch, `clean-${plan.pageNumber}-${outputIndex}.png`),
                 metadataPath: join(scratch, `clean-${plan.pageNumber}-${outputIndex}.json`),
                 bilevelOutputPath: join(scratch, `clean-${plan.pageNumber}-${outputIndex}.pbm`),

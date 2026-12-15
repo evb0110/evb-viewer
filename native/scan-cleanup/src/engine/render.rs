@@ -91,6 +91,9 @@ use std::{
     },
 };
 
+#[path = "render/affine_cubic.rs"]
+mod affine_cubic;
+use affine_cubic::{render_affine_gray_bicubic, CubicSampler};
 #[path = "render/blankness_policy.rs"]
 mod blankness_policy;
 #[path = "render/document_analysis.rs"]
@@ -365,8 +368,6 @@ pub struct CleanupMetadata {
         skip_serializing_if = "is_zero_usize"
     )]
     pub fold_clip_right: usize,
-    /// Physical PDF rectangle for a source-grid continuous-tone raster. When
-    /// absent, assemblers retain the legacy behavior of covering the MediaBox.
     /// The horizontal Ink landmark projected through this output's render
     /// plan, in intrinsic raster pixels. Present only with a horizontal
     /// anchor whose source point lands on this output.
@@ -377,6 +378,8 @@ pub struct CleanupMetadata {
     )]
     #[cfg_attr(test, ts(optional))]
     pub ink_landmark_intrinsic_x: Option<f64>,
+    // Physical PDF rectangle shared by the intrinsic image planes. When
+    // absent, the raster or layer pair covers the entire MediaBox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_image_placement: Option<PdfImagePlacement>,
     /// How the compact source page is placed when it is kept instead of this
@@ -4930,120 +4933,6 @@ use region_rendering::source_gray::{
     render_affine_gray, sample_bilinear_rgb_white, sample_bilinear_white,
 };
 
-/// Catmull-Rom (`a = -0.5`) weights for the four taps around a sample whose
-/// fractional offset past its second tap is `t`.
-fn catmull_rom_weights(t: f32) -> [f32; 4] {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    [
-        0.5 * (-t3 + 2.0 * t2 - t),
-        0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
-        0.5 * (-3.0 * t3 + 4.0 * t2 + t),
-        0.5 * (t3 - t2),
-    ]
-}
-
-/// Enlarges `source` onto an output grid finer than its own with a separable
-/// Catmull-Rom kernel. `inverse` maps output edge coordinates to source edge
-/// coordinates, as for [`render_affine_gray`]; each output pixel samples at its
-/// centre. Taps stay inside the leaf's source rectangle `leaf`, so a leaf never
-/// reads its sibling across a split gutter, and taps past the raster read white
-/// paper as every other sampler does.
-fn render_affine_gray_bicubic(
-    source: &GrayImage,
-    width: usize,
-    height: usize,
-    inverse: Affine,
-    leaf: Rect,
-    outside_fill: u8,
-) -> GrayImage {
-    let mut output = GrayImage::new(width, height, outside_fill);
-    let (source_width, source_height) = (source.width() as isize, source.height() as isize);
-    if source_width == 0 || source_height == 0 || width == 0 {
-        return output;
-    }
-    let leaf_span = |start: f64, end: f64, limit: isize| {
-        let first = (start.floor() as isize).clamp(0, limit - 1);
-        let last = ((end.ceil() as isize) - 1).clamp(first, limit - 1);
-        (first, last)
-    };
-    let (leaf_left, leaf_right) = leaf_span(leaf.x, leaf.right(), source_width);
-    let (leaf_top, leaf_bottom) = leaf_span(leaf.y, leaf.bottom(), source_height);
-    // A tap past the raster is paper; a tap inside the raster but past the
-    // leaf repeats the leaf's own edge sample.
-    let tap = |index: isize, first: isize, last: isize, limit: isize| {
-        (index >= 0 && index < limit).then(|| index.clamp(first, last) as usize)
-    };
-    let matrix = inverse.matrix;
-    let source_data = source.data();
-    let stride = source.stride();
-    output
-        .data_mut()
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let center_y = y as f64 + 0.5;
-            for (x, target) in row.iter_mut().enumerate() {
-                let center_x = x as f64 + 0.5;
-                let position_x =
-                    matrix[0][0] * center_x + matrix[0][1] * center_y + matrix[0][2] - 0.5;
-                let position_y =
-                    matrix[1][0] * center_x + matrix[1][1] * center_y + matrix[1][2] - 0.5;
-                if !position_x.is_finite() || !position_y.is_finite() {
-                    continue;
-                }
-                let base_x = position_x.floor();
-                let base_y = position_y.floor();
-                let weights_x = catmull_rom_weights((position_x - base_x) as f32);
-                let weights_y = catmull_rom_weights((position_y - base_y) as f32);
-                let first_x = base_x as isize - 1;
-                let first_y = base_y as isize - 1;
-                let interior = first_x >= leaf_left
-                    && first_x + 3 <= leaf_right
-                    && first_y >= leaf_top
-                    && first_y + 3 <= leaf_bottom;
-                let mut value = 0.0f32;
-                if interior {
-                    let origin = first_y as usize * stride + first_x as usize;
-                    for (line, weight_y) in weights_y.iter().enumerate() {
-                        let taps = &source_data[origin + line * stride..origin + line * stride + 4];
-                        let horizontal = weights_x[0] * f32::from(taps[0])
-                            + weights_x[1] * f32::from(taps[1])
-                            + weights_x[2] * f32::from(taps[2])
-                            + weights_x[3] * f32::from(taps[3]);
-                        value += weight_y * horizontal;
-                    }
-                } else {
-                    for (line, weight_y) in weights_y.iter().enumerate() {
-                        let row_index = tap(
-                            first_y + line as isize,
-                            leaf_top,
-                            leaf_bottom,
-                            source_height,
-                        );
-                        let mut horizontal = 0.0f32;
-                        for (column, weight_x) in weights_x.iter().enumerate() {
-                            let column_index = tap(
-                                first_x + column as isize,
-                                leaf_left,
-                                leaf_right,
-                                source_width,
-                            );
-                            let sample = match (column_index, row_index) {
-                                (Some(column), Some(row)) => source_data[row * stride + column],
-                                _ => outside_fill,
-                            };
-                            horizontal += weight_x * f32::from(sample);
-                        }
-                        value += weight_y * horizontal;
-                    }
-                }
-                *target = (value + 0.5).clamp(0.0, 255.0) as u8;
-            }
-        });
-    output
-}
-
 fn integer_translation(transform: Affine) -> Option<(isize, isize)> {
     let matrix = transform.matrix;
     let linear_is_identity = (matrix[0][0] - 1.0).abs() <= 1e-12
@@ -5056,15 +4945,19 @@ fn integer_translation(transform: Affine) -> Option<(isize, isize)> {
         .then_some((tx as isize, ty as isize))
 }
 
+fn needs_minification_filter(inverse: Affine) -> bool {
+    let x_footprint = inverse.matrix[0][0].hypot(inverse.matrix[1][0]);
+    let y_footprint = inverse.matrix[0][1].hypot(inverse.matrix[1][1]);
+    x_footprint.max(y_footprint) > 1.25
+}
+
 const MAX_SAMPLE_OFFSETS: usize = 4;
 
 fn adaptive_sample_offsets(inverse: Affine) -> &'static [(f64, f64)] {
     const CENTER: &[(f64, f64)] = &[(0.5, 0.5)];
     const TWO_BY_TWO: &[(f64, f64)] = &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
-    let x_footprint = inverse.matrix[0][0].hypot(inverse.matrix[1][0]);
-    let y_footprint = inverse.matrix[0][1].hypot(inverse.matrix[1][1]);
     let mixes_axes = inverse.matrix[0][1].abs() > 1e-12 || inverse.matrix[1][0].abs() > 1e-12;
-    if mixes_axes || x_footprint.max(y_footprint) > 1.25 {
+    if mixes_axes || needs_minification_filter(inverse) {
         TWO_BY_TWO
     } else {
         CENTER

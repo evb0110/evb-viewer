@@ -112,8 +112,6 @@ matchedCanvasOpticalContentLeftPx?: number, matchedCanvasOpticalContentRightPx?:
  */
 foldClipLeftPx?: number, foldClipRightPx?: number, 
 /**
- * Physical PDF rectangle for a source-grid continuous-tone raster. When
- * absent, assemblers retain the legacy behavior of covering the MediaBox.
  * The horizontal Ink landmark projected through this output's render
  * plan, in intrinsic raster pixels. Present only with a horizontal
  * anchor whose source point lands on this output.
@@ -467,7 +465,7 @@ export type OutputModeRule = "blank" | "color-text-with-pictures" | "color" | "t
  * output's paths; the browser engine off its request.
  */
 
-export type OutputPlanes = { bilevel?: boolean, background?: BackgroundFile | null, foregroundMask?: boolean, foregroundAlpha?: boolean, pictureMask?: boolean, tonePreservationAlpha?: boolean, };
+export type OutputPlanes = { allowPdfPlacement?: boolean, bilevel?: boolean, background?: BackgroundFile | null, foregroundMask?: boolean, foregroundAlpha?: boolean, pictureMask?: boolean, tonePreservationAlpha?: boolean, };
 
 /**
  * One owned ribbon: base64 of packed little-endian u16 `(y, left, right)`
@@ -517,7 +515,7 @@ export type PageAlignment = "top-left" | "top-center" | "top-right" | "center-le
 
 export type PageHalf = "full" | "left" | "right";
 
-export type PageOutput = { outputPath: string, metadataPath: string, bilevelOutputPath?: string | null, backgroundOutputPath?: string | null, foregroundMaskOutputPath?: string | null, foregroundAlphaOutputPath?: string | null, pictureMaskOutputPath?: string | null, tonePreservationAlphaOutputPath?: string | null, };
+export type PageOutput = { outputPath: string, metadataPath: string, allowPdfPlacement?: boolean, bilevelOutputPath?: string | null, backgroundOutputPath?: string | null, foregroundMaskOutputPath?: string | null, foregroundAlphaOutputPath?: string | null, pictureMaskOutputPath?: string | null, tonePreservationAlphaOutputPath?: string | null, };
 
 /**
  * One page's result metadata, as a manifest writes it to the page's metadata

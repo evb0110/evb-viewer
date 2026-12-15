@@ -139,6 +139,7 @@ impl LayeredPdfImage {
 
 pub struct LayeredPdfPage {
     pub page_size: PdfPageSize,
+    pub placement: Option<PdfImagePlacement>,
     pub background: LayeredPdfImage,
     pub foreground_mask: BilevelStream,
     pub foreground_color: Option<[u8; 3]>,
@@ -184,6 +185,7 @@ impl SoftMaskStream {
 
 pub struct SoftLayeredPdfPage {
     pub page_size: PdfPageSize,
+    pub placement: Option<PdfImagePlacement>,
     pub background: LayeredPdfImage,
     pub foreground_alpha: SoftMaskStream,
     pub foreground_color: Option<[u8; 3]>,
@@ -601,7 +603,7 @@ impl<W: IoWrite> PdfWriter<W> {
     }
 
     pub(crate) fn add_layered_page(&mut self, page: &LayeredPdfPage) -> Result<()> {
-        validate_page_size(&page.page_size)?;
+        let matrix = layered_image_matrix(&page.page_size, page.placement.as_ref())?;
         self.ensure_header_written(matches!(
             page.background.payload,
             LayeredImagePayload::Jpx { .. }
@@ -641,14 +643,7 @@ impl<W: IoWrite> PdfWriter<W> {
             "0 g\n".to_string()
         };
         let content_stream = format!(
-            "q {:.4} 0 0 {:.4} 0 0 cm /{} Do Q\n{}q {:.4} 0 0 {:.4} 0 0 cm /{} Do Q\n",
-            page_width,
-            page_height,
-            background_name,
-            foreground_fill,
-            page_width,
-            page_height,
-            mask_name
+            "q {matrix} cm /{background_name} Do Q\n{foreground_fill}q {matrix} cm /{mask_name} Do Q\n"
         );
         let content_dict = format!("<< /Length {} >>", content_stream.len());
         self.push_stream_object(
@@ -660,7 +655,7 @@ impl<W: IoWrite> PdfWriter<W> {
     }
 
     pub(crate) fn add_soft_layered_page(&mut self, page: &SoftLayeredPdfPage) -> Result<()> {
-        validate_page_size(&page.page_size)?;
+        let matrix = layered_image_matrix(&page.page_size, page.placement.as_ref())?;
         self.ensure_header_written(matches!(
             page.background.payload,
             LayeredImagePayload::Jpx { .. }
@@ -697,8 +692,7 @@ impl<W: IoWrite> PdfWriter<W> {
         self.push_soft_mask_object(alpha_object, &page.foreground_alpha)?;
 
         let content_stream = format!(
-            "q {:.4} 0 0 {:.4} 0 0 cm /{} Do Q\nq {:.4} 0 0 {:.4} 0 0 cm /{} Do Q\n",
-            page_width, page_height, background_name, page_width, page_height, foreground_name
+            "q {matrix} cm /{background_name} Do Q\nq {matrix} cm /{foreground_name} Do Q\n"
         );
         let content_dict = format!("<< /Length {} >>", content_stream.len());
         self.push_stream_object(
@@ -1482,6 +1476,26 @@ fn validate_image_placement(placement: &PdfImagePlacement, page_size: &PdfPageSi
     Ok(())
 }
 
+/// Both planes cover the same physical crop, even when their pixel grids differ.
+fn layered_image_matrix(
+    page_size: &PdfPageSize,
+    placement: Option<&PdfImagePlacement>,
+) -> Result<String> {
+    validate_page_size(page_size)?;
+    if let Some(rect) = placement {
+        validate_image_placement(rect, page_size)?;
+        Ok(format!(
+            "{:.4} 0 0 {:.4} {:.4} {:.4}",
+            rect.width_points, rect.height_points, rect.x_points, rect.y_points
+        ))
+    } else {
+        Ok(format!(
+            "{:.4} 0 0 {:.4} 0 0",
+            page_size.width_points, page_size.height_points
+        ))
+    }
+}
+
 fn validate_image_mask(mask: &PbmP4Image) -> Result<()> {
     if mask.width == 0 || mask.height == 0 {
         return Err("Layered PDF image mask dimensions must be positive".into());
@@ -1889,6 +1903,7 @@ mod tests {
     fn soft_layered_page_uses_an_eight_bit_smask_instead_of_a_binary_image_mask() {
         let background_pixels = vec![255u8; 8];
         let page = SoftLayeredPdfPage {
+            placement: None,
             page_size: PdfPageSize {
                 width_points: 4.0,
                 height_points: 2.0,
@@ -2097,6 +2112,7 @@ mod tests {
             alpha.extend(std::iter::repeat_n(255, 10));
         }
         let page = SoftLayeredPdfPage {
+            placement: None,
             page_size: PdfPageSize {
                 width_points: f64::from(WIDTH),
                 height_points: f64::from(HEIGHT),
@@ -2274,6 +2290,7 @@ mod tests {
         )
         .unwrap();
         let page = LayeredPdfPage {
+            placement: None,
             page_size: PdfPageSize {
                 width_points: 612.0,
                 height_points: 792.0,
@@ -2321,6 +2338,7 @@ mod tests {
     #[test]
     fn maps_different_background_and_mask_dimensions_to_same_page_rect() {
         let page = LayeredPdfPage {
+            placement: None,
             page_size: PdfPageSize {
                 width_points: 612.0,
                 height_points: 792.0,
@@ -3290,6 +3308,7 @@ if (budgetExceededError) {
 
     fn sample_layered_page(payload: LayeredImagePayload) -> LayeredPdfPage {
         LayeredPdfPage {
+            placement: None,
             page_size: PdfPageSize {
                 width_points: 144.0,
                 height_points: 72.0,
@@ -3760,6 +3779,7 @@ if (budgetExceededError) {
         let plain_img = vec![0xff, 0xd8, 0x99, 0xaa, 0xff, 0xd9];
 
         let layered = LayeredPdfPage {
+            placement: None,
             page_size: PdfPageSize {
                 width_points: 100.0,
                 height_points: 120.0,
@@ -3782,6 +3802,7 @@ if (budgetExceededError) {
             foreground_color: Some([10, 20, 30]),
         };
         let soft = SoftLayeredPdfPage {
+            placement: None,
             page_size: PdfPageSize {
                 width_points: 110.0,
                 height_points: 130.0,
@@ -4014,6 +4035,7 @@ if (budgetExceededError) {
 
         for (color, expected_cs, expected_colors, expected_fg_samples) in cases {
             let page = SoftLayeredPdfPage {
+                placement: None,
                 page_size: PdfPageSize {
                     width_points: 20.0,
                     height_points: 30.0,
