@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@contracts/nativeErrors';
+import { PDF_PAGE_IMAGE_MAX_PIXELS } from '@contracts/pdfPageImage';
 import type { TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
 import type { TDesktopWasmRole } from '@node-runtime/verifiedWasmLoader';
 
@@ -73,6 +74,7 @@ const DESKTOP_ENGINE_MAX_PLAIN_DATA_NODES = 20_000;
 const DESKTOP_ENGINE_MAX_NUMERIC_ARRAY_LENGTH = 120_000;
 const DESKTOP_ENGINE_MAX_TOTAL_NUMERIC_ELEMENTS = 240_000;
 const DESKTOP_ENGINE_MAX_RESOURCE_LIMIT_MB = 65_536;
+const DESKTOP_ENGINE_MAX_PAGE_IMAGE_BYTES = PDF_PAGE_IMAGE_MAX_PIXELS * 4;
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 
@@ -194,10 +196,59 @@ function isBoundedPlainRecord(value: unknown): value is Record<string, unknown> 
     return isBoundedDesktopEnginePlainData(value);
 }
 
+function isBoundedDecodePageImageReply(value: unknown): boolean {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+        return false;
+    }
+    const record = value as Record<string, unknown>;
+    if (record.kind !== 'decodePageImage' || record.ok !== true) {
+        return false;
+    }
+    const data = record.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+        return false;
+    }
+    const dataProto: unknown = Object.getPrototypeOf(data);
+    if (dataProto !== Object.prototype && dataProto !== null) {
+        return false;
+    }
+    const dataKeys = Object.keys(data);
+    if (dataKeys.length !== 1 || dataKeys[0] !== 'pixels') {
+        return false;
+    }
+    const pixels = (data as { pixels?: unknown }).pixels;
+    if (
+        pixels !== null &&
+        (!(pixels instanceof Uint8Array) ||
+            pixels.byteLength <= 0 ||
+            pixels.byteLength > DESKTOP_ENGINE_MAX_PAGE_IMAGE_BYTES ||
+            pixels.byteLength % 4 !== 0)
+    ) {
+        return false;
+    }
+    for (const [key, entry] of Object.entries(record)) {
+        if (key === 'data') {
+            continue;
+        }
+        if (key.length > DESKTOP_ENGINE_MAX_STRING_LENGTH || !isBoundedDesktopEnginePlainData(entry)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const safeIdSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(DESKTOP_ENGINE_MAX_ID));
 const exitCodeSchema = v.pipe(v.number(), v.safeInteger());
 const positiveResourceLimitSchema = v.pipe(v.number(), v.finite(), v.minValue(1), v.maxValue(DESKTOP_ENGINE_MAX_RESOURCE_LIMIT_MB));
 const boundedPlainDataSchema = v.custom<unknown>(isBoundedDesktopEnginePlainData, 'Expected bounded plain data');
+const boundedReplyMessageSchema = v.custom<unknown>(
+    (value) => isBoundedDesktopEnginePlainData(value) || isBoundedDecodePageImageReply(value),
+    'Expected bounded plain data or bounded decodePageImage reply',
+);
 const boundedPlainRecordSchema = v.custom<Record<string, unknown>>(isBoundedPlainRecord, 'Expected bounded plain record');
 
 const wasmDescriptorSchema = v.object({
@@ -272,7 +323,7 @@ const hostEventSchema = v.variant('type', [
         lane: safeIdSchema,
         requestId: v.optional(safeIdSchema),
         progress: v.optional(v.boolean()),
-        message: boundedPlainDataSchema,
+        message: boundedReplyMessageSchema,
     }),
     v.object({
         type: v.literal('error'),

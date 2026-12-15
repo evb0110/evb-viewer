@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { isConstrainedHostMemory, resolveConstrainedIdleStatefulLaneTtlMs } from '@contracts/hostResourceProfile';
 import { isAbortError } from '@contracts/isAbortError';
 import { getConfiguredHostTotalRamBytes } from '@electron/resources/hostMemoryPressureMonitor';
@@ -34,12 +35,21 @@ import { attachUnprovenTerminationMarker, markUnprovenNativeTermination } from '
 import { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_LANES = 2;
+const HIGH_SPEC_MAX_LANES = 4;
+const HIGH_SPEC_MIN_RAM_BYTES = 16 * 1024 ** 3;
+const HIGH_SPEC_MIN_CPUS = 8;
 const LANE_IDLE_TTL_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1_000;
 const MAX_DEAD_SESSIONS = 512;
 
-export function resolveDesktopWasmMaxLanes(totalRamBytes = getConfiguredHostTotalRamBytes()): number {
-    return isConstrainedHostMemory(totalRamBytes) ? 1 : MAX_LANES;
+export function resolveDesktopWasmMaxLanes(totalRamBytes = getConfiguredHostTotalRamBytes(), cpuCount = availableParallelism()): number {
+    if (isConstrainedHostMemory(totalRamBytes)) {
+        return 1;
+    }
+    if (totalRamBytes >= HIGH_SPEC_MIN_RAM_BYTES && cpuCount >= HIGH_SPEC_MIN_CPUS) {
+        return HIGH_SPEC_MAX_LANES;
+    }
+    return MAX_LANES;
 }
 
 export function resolveDesktopWasmLaneIdleTtlMs(totalRamBytes = getConfiguredHostTotalRamBytes()): number {
@@ -159,6 +169,8 @@ export interface IDesktopWasmLane {
     readonly memory: DesktopWasmLaneMemory;
     /** Session keys whose guest state lives in this lane (PageOps only). */
     readonly sessions: Set<string>;
+    /** Soft cache-affinity hints (e.g. recently read viewer documents); never block eviction or poison deadSessions. */
+    readonly affinityKeys: Set<string>;
     busy: boolean;
     detachedForCommit: boolean;
     closed: boolean;
@@ -478,6 +490,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         }
         lane.closed = true;
         lane.sessions.clear();
+        lane.affinityKeys.clear();
         clearIdleTimer(lane);
         lanes.delete(lane);
         if (!lane.exited) {
@@ -845,6 +858,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 worker: laneHandle,
                 memory: new DesktopWasmLaneMemory(task.laneBroker),
                 sessions: new Set(),
+                affinityKeys: new Set(),
                 busy: true,
                 detachedForCommit: false,
                 closed: false,

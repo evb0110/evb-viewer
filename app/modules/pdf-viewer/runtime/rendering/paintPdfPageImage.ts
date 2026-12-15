@@ -5,18 +5,16 @@ function isOpaqueBlackFillStyle(fillStyle: string | CanvasGradient | CanvasPatte
     if (typeof fillStyle !== 'string') {
         return false;
     }
-    const normalized = fillStyle.trim().toLowerCase();
-    return normalized === '#000000' || normalized === '#000' || normalized === 'rgb(0, 0, 0)' || normalized === 'rgba(0, 0, 0, 1)';
+    const normalized = fillStyle.trim().toLowerCase().replace(/\s+/g, '');
+    return normalized === '#000000' || normalized === '#000' || normalized === 'rgb(0,0,0)' || normalized === 'rgba(0,0,0,1)';
 }
 
 function isOpaqueWhiteFillStyle(fillStyle: string | CanvasGradient | CanvasPattern): boolean {
     if (typeof fillStyle !== 'string') {
         return false;
     }
-    const normalized = fillStyle.trim().toLowerCase();
-    return (
-        normalized === '#ffffff' || normalized === '#fff' || normalized === 'rgb(255, 255, 255)' || normalized === 'rgba(255, 255, 255, 1)'
-    );
+    const normalized = fillStyle.trim().toLowerCase().replace(/\s+/g, '');
+    return normalized === '#ffffff' || normalized === '#fff' || normalized === 'rgb(255,255,255)' || normalized === 'rgba(255,255,255,1)';
 }
 
 type TImage = ImageBitmap | OffscreenCanvas;
@@ -40,10 +38,10 @@ function release(image: TImage) {
 
 // Halve each axis independently until the final bilinear sample covers at
 // most two source pixels. A single large reduction loses fine scan strokes.
-function downsample(original: TImage, matrix: DOMMatrix) {
+function downsample(original: TImage, matrix: DOMMatrix, logicalWidth: number, logicalHeight: number) {
     const inverse = matrix.inverse();
-    let x = Math.hypot(inverse.a, inverse.b);
-    let y = Math.hypot(inverse.c, inverse.d);
+    let x = Math.hypot(inverse.a, inverse.b) * (original.width / logicalWidth);
+    let y = Math.hypot(inverse.c, inverse.d) * (original.height / logicalHeight);
     let image = original;
     while ((x > 2 && image.width > 1) || (y > 2 && image.height > 1)) {
         const w = x > 2 ? Math.ceil(image.width / 2) : image.width;
@@ -65,7 +63,13 @@ function downsample(original: TImage, matrix: DOMMatrix) {
 // nearest-neighbor, matching ISO 32000-1 §8.9.5.3 and the tile renderer.
 const DOWNSCALE_SMOOTH_THRESHOLD_SQ = (1 - 1e-4) ** 2;
 
-function shouldSmooth({ a, b, c, d }: DOMMatrix) {
+function shouldSmooth(matrix: DOMMatrix, logicalWidth: number, logicalHeight: number, bitmapWidth: number, bitmapHeight: number) {
+    const sx = logicalWidth / bitmapWidth;
+    const sy = logicalHeight / bitmapHeight;
+    const a = matrix.a * sx;
+    const b = matrix.b * sx;
+    const c = matrix.c * sy;
+    const d = matrix.d * sy;
     // Derive the squared minimum singular value via det(M)^2 / maxScaleSq
     // to avoid catastrophic cancellation when axis scales differ sharply.
     const x = a * a + b * b;
@@ -104,18 +108,19 @@ export function paintPdfPageImage(ctx: TCanvas2DContext, item: TPdfPageImageComm
         ctx.transform(...item.matrix);
         ctx.scale(1 / width, -1 / height);
         const matrix = ctx.getTransform();
-        reduced = downsample(bitmap, matrix);
+        reduced = downsample(bitmap, matrix, width, height);
         let source = reduced;
         // Tint a stencil mask after reduction: a 300 dpi page mask then
         // costs a canvas near the device size instead of a full-size copy.
         // Worker-decoded stencil bitmaps already carry matching white or black
-        // RGB channels, so opaque white/black stencils draw directly without
+        // RGB channels (and fallback native stencil pixels are opaque white),
+        // so matching opaque white/black stencils draw directly without
         // allocating a scratch tint canvas.
         const stencilRgb = item.mask ? getStencilBitmapRgb(bitmap) : undefined;
         const needsStencilTint =
             item.mask === true &&
             !(
-                (stencilRgb === 'white' && isOpaqueWhiteFillStyle(ctx.fillStyle)) ||
+                (stencilRgb !== 'black' && isOpaqueWhiteFillStyle(ctx.fillStyle)) ||
                 (stencilRgb === 'black' && isOpaqueBlackFillStyle(ctx.fillStyle))
             );
         if (needsStencilTint) {
@@ -127,7 +132,7 @@ export function paintPdfPageImage(ctx: TCanvas2DContext, item: TPdfPageImageComm
             stencil.fillRect(0, 0, reduced.width, reduced.height);
             source = tinted;
         }
-        ctx.imageSmoothingEnabled = item.interpolate === true || shouldSmooth(matrix);
+        ctx.imageSmoothingEnabled = item.interpolate === true || shouldSmooth(matrix, width, height, bitmap.width, bitmap.height);
         draw(ctx, source, width, height, matrix);
     } finally {
         ctx.restore();

@@ -132,24 +132,38 @@ export function getViewportVisibilityFromLayout(
     }
     const viewportLeft = Math.max(0, container.scrollLeft);
     const viewportRight = viewportLeft + container.clientWidth;
+    const trackWidth = Math.max(container.clientWidth, container.scrollWidth);
     let firstVisiblePage: TPageNumber | null = null;
     let lastVisiblePage: TPageNumber | null = null;
     let mostVisiblePage: TPageNumber | null = null;
     let maxVisibleArea = 0;
+    let firstVerticalPage: TPageNumber | null = null;
+    let lastVerticalPage: TPageNumber | null = null;
+    let mostVerticalPage: TPageNumber | null = null;
+    let maxVerticalIntersection = 0;
     const firstVisibleIndex = clamp((metrics.base.rowStartPages[firstVisibleRowIndex] ?? 1) - 1, 0, layoutPageCount - 1);
     const lastVisibleIndex = clamp((metrics.base.rowEndPages[lastVisibleRowIndex] ?? layoutPageCount) - 1, 0, layoutPageCount - 1);
     for (let index = firstVisibleIndex; index <= lastVisibleIndex; index += 1) {
         const pageTop = getLayoutPageTop(metrics, index);
         const pageHeight = getLayoutPageHeight(metrics, requirePageIndex(index));
-        const pageLeft = getLayoutPageLeft(metrics, index, container.clientWidth);
-        const pageWidth = getLayoutPageWidth(metrics, requirePageIndex(index));
-        const visibleArea =
-            getViewportIntersectionLength(pageTop, pageTop + pageHeight, viewportTop, viewportBottom) *
-            getViewportIntersectionLength(pageLeft, pageLeft + pageWidth, viewportLeft, viewportRight);
-        if (visibleArea <= 0) {
+        const verticalIntersection = getViewportIntersectionLength(pageTop, pageTop + pageHeight, viewportTop, viewportBottom);
+        if (verticalIntersection <= 0) {
             continue;
         }
         const pageNumber = requirePageNumber(index + 1, totalPages);
+        firstVerticalPage ??= pageNumber;
+        lastVerticalPage = pageNumber;
+        if (verticalIntersection > maxVerticalIntersection) {
+            maxVerticalIntersection = verticalIntersection;
+            mostVerticalPage = pageNumber;
+        }
+        const pageLeft = getLayoutPageLeft(metrics, index, trackWidth);
+        const pageWidth = getLayoutPageWidth(metrics, requirePageIndex(index));
+        const visibleArea =
+            verticalIntersection * getViewportIntersectionLength(pageLeft, pageLeft + pageWidth, viewportLeft, viewportRight);
+        if (visibleArea <= 0) {
+            continue;
+        }
         firstVisiblePage ??= pageNumber;
         lastVisiblePage = pageNumber;
         if (visibleArea > maxVisibleArea) {
@@ -157,16 +171,18 @@ export function getViewportVisibilityFromLayout(
             mostVisiblePage = pageNumber;
         }
     }
-    if (firstVisiblePage === null || lastVisiblePage === null) {
+    const resolvedFirst = firstVisiblePage ?? firstVerticalPage;
+    const resolvedLast = lastVisiblePage ?? lastVerticalPage;
+    if (resolvedFirst === null || resolvedLast === null) {
         return null;
     }
+    const resolvedMost = maxVisibleArea > 0 && mostVisiblePage !== null ? mostVisiblePage : mostVerticalPage;
     return {
         range: {
-            start: requirePageNumber(clamp(firstVisiblePage, 1, totalPages), totalPages),
-            end: requirePageNumber(clamp(lastVisiblePage, 1, totalPages), totalPages),
+            start: requirePageNumber(clamp(resolvedFirst, 1, totalPages), totalPages),
+            end: requirePageNumber(clamp(resolvedLast, 1, totalPages), totalPages),
         },
-        mostVisiblePage:
-            maxVisibleArea > 0 && mostVisiblePage !== null ? requirePageNumber(clamp(mostVisiblePage, 1, totalPages), totalPages) : null,
+        mostVisiblePage: resolvedMost !== null ? requirePageNumber(clamp(resolvedMost, 1, totalPages), totalPages) : null,
     };
 }
 
@@ -262,20 +278,29 @@ export function getViewportVisibilityFromDom(container: HTMLElement, totalPages:
 }
 
 /**
- * What of the document the viewport shows: the mounted pages decide, and the
- * page layout covers a viewport that no mounted page reaches.
+ * What of the document the viewport shows. When `preferLayout` is set (such as
+ * during continuous scrolling), pure-math layout projection runs first in
+ * O(log N) without touching DOM offset properties, falling back to mounted DOM
+ * measurement only when layout metrics are unavailable.
  */
 export function getViewportVisibility(
     container: HTMLElement | null,
     totalPages: number,
     metrics: IPdfPageLayoutMetrics | null,
     physicalScrollOrigin = 0,
+    options?: { preferLayout?: boolean },
 ): IViewportVisibilityResult {
     if (!container || totalPages <= 0) {
         return {
             range: null,
             mostVisiblePage: null,
         };
+    }
+    if (options?.preferLayout) {
+        const layoutVisibility = getViewportVisibilityFromLayout(container, totalPages, metrics, physicalScrollOrigin);
+        if (layoutVisibility && (layoutVisibility.range || layoutVisibility.mostVisiblePage !== null)) {
+            return layoutVisibility;
+        }
     }
     const domVisibility = getViewportVisibilityFromDom(container, totalPages);
     return domVisibility.range || domVisibility.mostVisiblePage !== null

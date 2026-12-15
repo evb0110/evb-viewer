@@ -3,10 +3,10 @@ import type { IPdfDocument } from '@app/types/pdfDocument';
 /**
  * Decoded display-list images shared by every view of an open document, so a
  * zoom repaint or a linked view reuses them instead of decoding the resource
- * again. One budget covers all documents; the oldest image goes first. It
- * holds the three pages a zoom repaints on a 300 dpi A4 scan (35 MB each).
+ * again. One budget covers all documents; the oldest image goes first. At
+ * device-pixel target sizes, 24 MiB holds ~3 Retina pages or ~12 1x fast-scroll pages.
  */
-export const PDF_PAGE_IMAGE_CACHE_BYTES = 128 * 1024 * 1024;
+export const PDF_PAGE_IMAGE_CACHE_BYTES = 24 * 1024 * 1024;
 
 export interface IPdfPageImageLease {
     readonly bitmap: ImageBitmap;

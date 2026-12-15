@@ -459,6 +459,138 @@ describe('annotation highlight geometry', () => {
         ).toEqual({ status: 'stale' });
     });
 
+    it('uses the registered rendered textContent when coalesced textDivs have fewer items than raw getTextContent', async () => {
+        const viewer = document.createElement('div');
+        const page = pageContainer(1);
+        page.className = 'page_container';
+        page.dataset.page = '1';
+        const textLayer = document.createElement('div');
+        textLayer.className = 'text-layer';
+        const firstSpan = document.createElement('span');
+        firstSpan.textContent = 'First line';
+        const secondSpan = document.createElement('span');
+        secondSpan.textContent = 'Second line sample';
+        textLayer.append(firstSpan, secondSpan);
+        page.append(textLayer);
+        viewer.append(page);
+        document.body.append(viewer);
+
+        const styles = {
+            font: {
+                ascent: 0.8,
+                descent: -0.2,
+                vertical: false,
+                fontFamily: 'sans-serif',
+            },
+        };
+        const coalescedTextContent: Pick<IPdfTextContent, 'items' | 'styles'> = {
+            items: [
+                {
+                    str: 'First line',
+                    dir: 'ltr',
+                    transform: [1, 0, 0, 1, 10, 80],
+                    width: 40,
+                    height: 10,
+                    fontName: 'font',
+                    hasEOL: true,
+                },
+                {
+                    str: 'Second line sample',
+                    dir: 'ltr',
+                    transform: [1, 0, 0, 1, 10, 60],
+                    width: 60,
+                    height: 10,
+                    fontName: 'font',
+                    hasEOL: false,
+                },
+            ],
+            styles,
+        };
+        const rawTextContent: IPdfTextContent = {
+            items: [
+                {
+                    str: 'First line',
+                    dir: 'ltr',
+                    transform: [1, 0, 0, 1, 10, 80],
+                    width: 40,
+                    height: 10,
+                    fontName: 'font',
+                    hasEOL: false,
+                },
+                {
+                    str: '',
+                    dir: 'ltr',
+                    transform: [1, 0, 0, 1, 50, 80],
+                    width: 0,
+                    height: 10,
+                    fontName: 'font',
+                    hasEOL: true,
+                },
+                {
+                    str: 'Second line sample',
+                    dir: 'ltr',
+                    transform: [1, 0, 0, 1, 10, 60],
+                    width: 60,
+                    height: 10,
+                    fontName: 'font',
+                    hasEOL: false,
+                },
+            ],
+            styles,
+            lang: null,
+        };
+
+        registerTextLayerTextMapping(textLayer, {
+            textDivs: [firstSpan, secondSpan],
+            textContentItemsStr: ['First line', 'Second line sample'],
+            textContent: coalescedTextContent,
+        });
+        onTestFinished(() => clearTextLayerTextMapping(textLayer));
+
+        const range = document.createRange();
+        range.setStart(firstSpan.firstChild!, 6);
+        range.setEnd(secondSpan.firstChild!, secondSpan.textContent.length);
+
+        const release = vi.fn();
+        const documentSession = cast<TPdfDocumentView>({
+            captureFence: () => ({
+                loadToken: 1,
+                documentVersion: 1,
+                documentRevision: 'test',
+                openSurfaceGeneration: 1,
+            }),
+            isCurrent: vi.fn(() => true),
+            leasePage: vi.fn(async () => ({
+                page: cast({
+                    view: [0, 0, 100, 100],
+                    rotate: 0,
+                    getTextContent: vi.fn(async () => rawTextContent),
+                    getViewport: vi.fn(() => ({
+                        transform: [1, 0, 0, 1, 0, 0],
+                        width: 100,
+                        height: 100,
+                        scale: 1,
+                    })),
+                }),
+                release,
+            })),
+        });
+
+        const result = await resolvePdfAnnotationSelectionGeometry({
+            documentSession,
+            viewerContainer: viewer,
+            range,
+        });
+
+        expect(result.status).toBe('ready');
+        if (result.status === 'ready') {
+            expect(result.pages).toHaveLength(1);
+            expect(result.pages[0]?.selectedText).toBe('line Second line sample');
+            expect(result.pages[0]?.quadPoints).toHaveLength(2);
+        }
+        expect(release).toHaveBeenCalledTimes(1);
+    });
+
     it('merges adjacent runs on one baseline but keeps separate lines', () => {
         const page = pageContainer(1);
         const first = run(page, 0, 'Hello', 0.1, 0.1, 0.2);

@@ -9,7 +9,10 @@ import { assembleSearchablePageTextItems } from '@pdf-core/pdfSearchAlgorithms';
 import {
     coalesceMirroredRtlTextContent,
     coalesceMirroredRtlTextLayerItems,
+    coalescePdfTextLayerContent,
+    coalescePdfTextLayerItems,
     createMirroredRtlTextContentTransformStream,
+    createPdfTextLayerCoalesceTransformStream,
     mergePositionedPdfGlyphItems,
     type IPositionedPdfTextItem,
     type IPdfTextLayerRawItem,
@@ -833,5 +836,84 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         expect(out[0]!.spaceWidth).toBeCloseTo(3.0, 4);
         expect(out[1]!.width).toBeCloseTo(9.0, 4);
         expect(out[2]!.spaceWidth).toBeCloseTo(3.0, 4);
+    });
+
+    it('coalesces contiguous same-font inline word+space runs while preserving gutters, font changes, and justified gaps', async () => {
+        const items: IPdfTextLayerRawItem[] = [
+            { str: 'Alpha', dir: 'ltr', transform: [10, 0, 0, 10, 50, 700], width: 28, height: 10, fontName: 'f1', hasEOL: false },
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 78, 700], width: 3.2, height: 10, fontName: 'f1', hasEOL: false },
+            { str: 'Beta', dir: 'ltr', transform: [10, 0, 0, 10, 81.2, 700], width: 22, height: 10, fontName: 'f1', hasEOL: false },
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 103.2, 700], width: 3.4, height: 10, fontName: 'f1', hasEOL: false },
+            { str: 'Gamma', dir: 'ltr', transform: [10, 0, 0, 10, 106.6, 700], width: 34, height: 10, fontName: 'f1', hasEOL: false },
+            // Wide column gutter (30 pt = 3 em) must NOT merge.
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 140.6, 700], width: 30, height: 10, fontName: 'f1', hasEOL: false },
+            { str: 'Col2', dir: 'ltr', transform: [10, 0, 0, 10, 170.6, 700], width: 22, height: 10, fontName: 'f1', hasEOL: false },
+            // Font switch must NOT merge.
+            { str: 'Bold', dir: 'ltr', transform: [10, 0, 0, 10, 193, 700], width: 24, height: 10, fontName: 'f2', hasEOL: true },
+        ];
+        const styles = {
+            f1: { vertical: false, fontFamily: 'sans-serif', charWidths: { ' ': 320, A: 600 } },
+            f2: { vertical: false, fontFamily: 'serif', charWidths: { ' ': 320, B: 600 } },
+        };
+
+        const coalesced = coalescePdfTextLayerItems(items, styles) as IPdfTextLayerRawItem[];
+        expect(coalesced.map((item) => item.str)).toEqual(['Alpha Beta Gamma', ' ', 'Col2', 'Bold']);
+        expect(coalesced[0]!.width).toBeCloseTo(90.6, 4);
+        expect(coalesced[0]!.spaceWidth).toBeCloseTo(3.3, 4);
+        expect(coalesced[0]!.hasEOL).toBe(false);
+        expect(coalesced[3]!.hasEOL).toBe(true);
+
+        // Without charWidths, items pass through untouched to preserve exact browser glyph alignment.
+        const noMetricsStyles = {
+            f1: { vertical: false, fontFamily: 'sans-serif' },
+            f2: { vertical: false, fontFamily: 'serif' },
+        };
+        expect(coalescePdfTextLayerItems(items, noMetricsStyles)).toBe(items);
+
+        // Non-uniform justified spaces (> 0.25 em variance) break the run instead of distorting word spacing.
+        const justified: IPdfTextLayerRawItem[] = [
+            { str: 'One', dir: 'ltr', transform: [10, 0, 0, 10, 10, 600], width: 18, height: 10, fontName: 'f1', hasEOL: false },
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 28, 600], width: 2.5, height: 10, fontName: 'f1', hasEOL: false },
+            { str: 'Two', dir: 'ltr', transform: [10, 0, 0, 10, 30.5, 600], width: 18, height: 10, fontName: 'f1', hasEOL: false },
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 48.5, 600], width: 9.0, height: 10, fontName: 'f1', hasEOL: false },
+            { str: 'Three', dir: 'ltr', transform: [10, 0, 0, 10, 57.5, 600], width: 26, height: 10, fontName: 'f1', hasEOL: true },
+        ];
+        const justifiedOut = coalescePdfTextLayerContent({ items: justified, styles, lang: 'en' }).items as IPdfTextLayerRawItem[];
+        expect(justifiedOut.map((item) => item.str)).toEqual(['One Two', ' ', 'Three']);
+
+        // Streaming transform matches array coalescing.
+        const stream = new ReadableStream({
+            start(controller) {
+                controller.enqueue({ items, styles, lang: 'en' });
+                controller.close();
+            },
+        }).pipeThrough(createPdfTextLayerCoalesceTransformStream());
+        const reader = stream.getReader();
+        const streamed: IPdfTextLayerRawItem[] = [];
+        for (;;) {
+            const { value, done } = await reader.read();
+            if (done) {
+                break;
+            }
+            streamed.push(...(value.items as IPdfTextLayerRawItem[]));
+        }
+        expect(streamed.map((item) => item.str)).toEqual(['Alpha Beta Gamma', ' ', 'Col2', 'Bold']);
+
+        // Balanced ID-less marked-content markers are elided without breaking coalescing, while ID-bearing MCIDs are preserved.
+        const withMarkedContent = [
+            { type: 'beginMarkedContentProps', id: 'p1_mc0' },
+            { str: 'Foo', dir: 'ltr', transform: [10, 0, 0, 10, 10, 500], width: 18, height: 10, fontName: 'f1', hasEOL: false },
+            { type: 'beginMarkedContentProps' },
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 28, 500], width: 3, height: 10, fontName: 'f1', hasEOL: false },
+            { str: 'Bar', dir: 'ltr', transform: [10, 0, 0, 10, 31, 500], width: 18, height: 10, fontName: 'f1', hasEOL: false },
+            { type: 'endMarkedContent' },
+            { type: 'endMarkedContent' },
+        ];
+        const mcOut = coalescePdfTextLayerItems(withMarkedContent, styles);
+        expect(mcOut).toEqual([
+            { type: 'beginMarkedContentProps', id: 'p1_mc0' },
+            expect.objectContaining({ str: 'Foo Bar' }),
+            { type: 'endMarkedContent' },
+        ]);
     });
 });

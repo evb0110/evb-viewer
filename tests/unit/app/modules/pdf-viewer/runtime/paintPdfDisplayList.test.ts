@@ -440,4 +440,67 @@ describe('paintPdfPageImage smoothing policy', () => {
         paintPdfPageImage(cast(extreme.ctx), scanImage({ width: 2, height: 2, matrix: [400_000_000, 0, 0, 3, 0, 0] }), fakeBitmap(2, 2));
         expect(extreme.drawn).toEqual([{ imageSmoothingEnabled: false }]);
     });
+
+    it('skips OffscreenCanvas halving when bitmap is pre-downsampled to device size', () => {
+        const offscreenSpy = vi.fn();
+        vi.stubGlobal(
+            'OffscreenCanvas',
+            class {
+                width: number;
+                height: number;
+                constructor(width: number, height: number) {
+                    this.width = width;
+                    this.height = height;
+                    offscreenSpy(width, height);
+                }
+                getContext() {
+                    return { drawImage: vi.fn(), fillRect: vi.fn(), globalCompositeOperation: 'source-over', fillStyle: '#000' };
+                }
+            },
+        );
+        // Logical image 2400x3200 drawn into 600x800 device pixels, pre-downsampled to 600x800.
+        const { ctx, drawn } = createImagePaintContext([1, 0, 0, -1, 0, 800]);
+        paintPdfPageImage(cast(ctx), scanImage({ width: 2400, height: 3200, matrix: [600, 0, 0, 800, 0, 0] }), fakeBitmap(600, 800));
+        expect(offscreenSpy).not.toHaveBeenCalled();
+        expect(drawn).toEqual([{ imageSmoothingEnabled: false }]);
+    });
+
+    it('skips OffscreenCanvas tinting for opaque white stencil masks and keeps tinting for colored masks', () => {
+        const offscreenAllocations: Array<{ width: number; height: number }> = [];
+        vi.stubGlobal(
+            'OffscreenCanvas',
+            class {
+                width: number;
+                height: number;
+                constructor(width: number, height: number) {
+                    this.width = width;
+                    this.height = height;
+                    offscreenAllocations.push({ width, height });
+                }
+                getContext() {
+                    return { drawImage: vi.fn(), fillRect: vi.fn(), globalCompositeOperation: 'source-over', fillStyle: '#000' };
+                }
+            },
+        );
+
+        for (const whiteFill of ['#ffffff', '#FFF', 'rgb(255, 255, 255)', 'RGB(255,255,255)']) {
+            const { ctx } = createImagePaintContext([1, 0, 0, -1, 0, 100]);
+            (ctx as Record<string, unknown>).fillStyle = whiteFill;
+            paintPdfPageImage(
+                cast(ctx),
+                scanImage({ width: 100, height: 100, matrix: [100, 0, 0, 100, 0, 0], mask: true }),
+                fakeBitmap(100, 100),
+            );
+        }
+        expect(offscreenAllocations).toHaveLength(0);
+
+        const colored = createImagePaintContext([1, 0, 0, -1, 0, 100]);
+        (colored.ctx as Record<string, unknown>).fillStyle = '#000000';
+        paintPdfPageImage(
+            cast(colored.ctx),
+            scanImage({ width: 100, height: 100, matrix: [100, 0, 0, 100, 0, 0], mask: true }),
+            fakeBitmap(100, 100),
+        );
+        expect(offscreenAllocations).toEqual([{ width: 100, height: 100 }]);
+    });
 });

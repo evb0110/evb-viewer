@@ -275,6 +275,17 @@ export function createPdfPageResources() {
                 update(pageNumber, { ...dropHydration(resource), job: null, shown });
             }
         },
+        /** Drops text-layer ownership while keeping the shown raster resident. */
+        demoteToCanvasOnly(pageNumber: TPageNumber) {
+            const current = get(pageNumber);
+            if (!current.shown || (current.layers === 'canvas-only' && current.hydration === null && current.text === null)) {
+                return false;
+            }
+            current.hydration?.controller.abort();
+            markTextLayerReady(current.text, null);
+            update(pageNumber, { hydration: null, layers: 'canvas-only', text: null });
+            return true;
+        },
         release(pageNumber: TPageNumber) {
             const resource = get(pageNumber);
             resource.hydration?.controller.abort();

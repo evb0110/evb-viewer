@@ -5,6 +5,7 @@ use super::{
     MAX_OPERATIONS,
 };
 use crate::pdf_source::{ByteSource, SourcePdf};
+use crate::types::PdfObjectSource;
 use crate::viewer_resources::images::{
     MAX_IMAGE_PIXELS, MAX_VIEWER_IMAGE_USES_PER_PAGE, MAX_VIEWER_UNIQUE_IMAGES_PER_PAGE,
 };
@@ -64,7 +65,9 @@ struct Page<'a, S> {
     pdf: &'a SourcePdf<S>,
     drawing: Compiler,
     fonts: Fonts<'a>,
+    font_slots: Vec<(&'a Object, Option<usize>)>,
     cursor: Option<Cursor>,
+    text_block_all_invisible: bool,
     marked: usize,
     glyphs_left: usize,
     image_uses: usize,
@@ -89,7 +92,9 @@ pub(crate) fn compile_page<'a, S: ByteSource>(
         pdf,
         drawing: Compiler::new(),
         fonts: Fonts::new(),
+        font_slots: Vec::new(),
         cursor: None,
+        text_block_all_invisible: false,
         marked: 0,
         glyphs_left: 65_536,
         image_uses: 0,
@@ -121,9 +126,45 @@ impl<'a, S: ByteSource> Page<'a, S> {
         Ok(())
     }
 
+    fn select_font_lazy(&mut self, resources: &Resources<'a>, name: &[u8]) -> Outcome<usize> {
+        let doc = &self.pdf.document;
+        let object = resources
+            .dictionary
+            .and_then(|d| d.get_deref(b"Font", doc).ok())
+            .and_then(|v| v.as_dict().ok())
+            .and_then(|fonts| fonts.get(name).ok())
+            .ok_or("missing font resource")?;
+        let resolved = doc.resolved(object).map_err(|_| "unresolved font")?;
+        if let Some(slot) = self
+            .font_slots
+            .iter()
+            .position(|(existing, _)| std::ptr::eq(*existing, resolved))
+        {
+            return Ok(slot);
+        }
+        let slot = self.font_slots.len();
+        self.font_slots.push((resolved, None));
+        Ok(slot)
+    }
+
+    fn resolve_font(&mut self, slot: usize) -> Outcome<usize> {
+        if let Some(index) = self.font_slots[slot].1 {
+            return Ok(index);
+        }
+        let object = self.font_slots[slot].0;
+        let index = self.fonts.select(&self.pdf.document, object)?;
+        self.font_slots[slot].1 = Some(index);
+        Ok(index)
+    }
+
     fn show(&mut self, bytes: &[u8]) -> Outcome<()> {
         let state = self.drawing.state.text.clone();
-        let index = state.font.ok_or("missing font selection")?;
+        let slot = state.font.ok_or("missing font selection")?;
+        let _ = self.cursor.as_ref().ok_or("text outside BT")?;
+        if self.text_block_all_invisible {
+            return Ok(());
+        }
+        let index = self.resolve_font(slot)?;
         let current = self.cursor.as_mut().ok_or("text outside BT")?;
         if bytes.len() > 2 * self.glyphs_left {
             return Err("too many glyphs");
@@ -189,13 +230,19 @@ impl<'a, S: ByteSource> Page<'a, S> {
             .ok_or("expanded content limit exceeded")?;
         let depth = self.drawing.stack.len();
         let marked = self.marked;
-        for op in operations {
+        for (index, op) in operations.iter().enumerate() {
             // No form can pop the outer q frame, or close a caller's tag,
             // even if it later pushes a replacement frame.
             if (op.operator == "Q" && self.drawing.stack.len() == depth)
                 || (op.operator == "EMC" && self.marked == marked)
             {
                 return Err("graphics state or marked content underflow");
+            }
+            if op.operator == "BT" && op.operands.is_empty() && self.cursor.is_none() {
+                self.text_block_all_invisible = text_block_is_purely_invisible(
+                    &operations[index + 1..],
+                    self.drawing.state.text.invisible,
+                );
             }
             self.execute(resources, op)?;
         }
@@ -316,16 +363,16 @@ impl<'a, S: ByteSource> Page<'a, S> {
                     line: Matrix2D::IDENTITY,
                 });
             }
-            ("ET", []) if self.cursor.is_some() => self.cursor = None,
+            ("ET", []) if self.cursor.is_some() => {
+                self.cursor = None;
+                self.text_block_all_invisible = false;
+            }
             ("Tf", [Object::Name(name), size]) => {
-                let object = resources
-                    .dictionary
-                    .and_then(|d| d.get_deref(b"Font", doc).ok())
-                    .and_then(|v| v.as_dict().ok())
-                    .and_then(|fonts| fonts.get(name).ok())
-                    .ok_or("missing font resource")?;
-                text.font = Some(self.fonts.select(doc, object)?);
-                text.size = parse_f64(size)?;
+                let slot = self.select_font_lazy(resources, name)?;
+                let size = parse_f64(size)?;
+                let text = &mut self.drawing.state.text;
+                text.font = Some(slot);
+                text.size = size;
             }
             ("Tc", [value]) => text.char_space = parse_f64(value)?,
             ("Tw", [value]) => text.word_space = parse_f64(value)?,
@@ -367,14 +414,29 @@ impl<'a, S: ByteSource> Page<'a, S> {
                 self.show(bytes)?;
             }
             ("TJ", [Object::Array(items)]) if self.cursor.is_some() && items.len() <= 65_536 => {
-                let adjust = -text.size * text.horizontal / 1000.;
-                for item in items {
-                    if let Object::String(bytes, _) = item {
-                        self.show(bytes)?;
-                    } else {
-                        self.cursor()?
-                            .text
-                            .translate(parse_f64(item)? * adjust, 0.)?;
+                if self.text_block_all_invisible {
+                    for item in items {
+                        if matches!(item, Object::String(_, _)) {
+                            let _ = self
+                                .drawing
+                                .state
+                                .text
+                                .font
+                                .ok_or("missing font selection")?;
+                        } else {
+                            let _ = parse_f64(item)?;
+                        }
+                    }
+                } else {
+                    let adjust = -text.size * text.horizontal / 1000.;
+                    for item in items {
+                        if let Object::String(bytes, _) = item {
+                            self.show(bytes)?;
+                        } else {
+                            self.cursor()?
+                                .text
+                                .translate(parse_f64(item)? * adjust, 0.)?;
+                        }
                     }
                 }
             }
@@ -433,4 +495,28 @@ impl<'a, S: ByteSource> Page<'a, S> {
         }
         Ok(())
     }
+}
+
+/// Returns `true` when the `BT..ET` block starting at `rest` contains no visible
+/// text-showing operators and no `q`/`Q` state changes that could restore a
+/// visible rendering mode.
+fn text_block_is_purely_invisible(rest: &[Operation], initial_invisible: bool) -> bool {
+    let mut invisible = initial_invisible;
+    for op in rest {
+        match op.operator.as_str() {
+            "ET" => return true,
+            "BT" | "q" | "Q" => return false,
+            "Tr" => match op.operands.as_slice() {
+                [Object::Integer(3)] => invisible = true,
+                _ => return false,
+            },
+            "Tj" | "TJ" | "'" | "\"" => {
+                if !invisible {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }

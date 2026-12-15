@@ -38,7 +38,7 @@ const MAX_ASCENDER = 1500;
 const MIN_DESCENDER = -1500;
 const MAX_DESCENDER = -50;
 const MIN_VERTICAL_SPAN = 200;
-const MAX_CACHED_FONTS = 128;
+const MAX_CACHED_FONTS = 24;
 
 interface ICachedFontEntry {
     readonly loaded: Promise<ILoadedPdfMetricsFontData | null>;

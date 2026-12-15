@@ -46,7 +46,7 @@ import {
 } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { isEligibleForStructTreeLinkOwnership } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import { PDF_PAGE_SCALE_CSS_VARS } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import { coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream } from '@pdf-core/pdfTextItems';
+import { coalescePdfTextLayerContent, createPdfTextLayerCoalesceTransformStream } from '@pdf-core/pdfTextItems';
 import { isAutomationSession } from '@app/utils/isAutomationSession';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
@@ -90,6 +90,69 @@ export const usePdfTextLayerRenderer = (deps: {
     const scrollActivity = deps.scrollActivity ?? pdfViewportScrollActivity;
     const activeDeferredStructTreeControllers = new Set<AbortController>();
     const deferredTextLayerWakers = new Map<number, Set<() => void>>();
+    let activeBackgroundTextBuilds = 0;
+    const backgroundTextBuildWaiters: Array<() => void> = [];
+
+    function releaseBackgroundTextBuildSlot() {
+        activeBackgroundTextBuilds = Math.max(0, activeBackgroundTextBuilds - 1);
+        const next = backgroundTextBuildWaiters.shift();
+        if (next) {
+            next();
+        }
+    }
+
+    function acquireBackgroundTextBuildSlot(signal?: AbortSignal): Promise<() => void> {
+        throwIfAborted(signal);
+        if (activeBackgroundTextBuilds === 0) {
+            activeBackgroundTextBuilds = 1;
+            let released = false;
+            return Promise.resolve(() => {
+                if (!released) {
+                    released = true;
+                    releaseBackgroundTextBuildSlot();
+                }
+            });
+        }
+        return new Promise<() => void>((resolve, reject) => {
+            let settled = false;
+            const onAbort = () => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                const index = backgroundTextBuildWaiters.indexOf(grant);
+                if (index !== -1) {
+                    backgroundTextBuildWaiters.splice(index, 1);
+                }
+                reject(createAbortError());
+            };
+            const grant = () => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                signal?.removeEventListener('abort', onAbort);
+                if (signal?.aborted) {
+                    const next = backgroundTextBuildWaiters.shift();
+                    if (next) {
+                        next();
+                    }
+                    reject(createAbortError());
+                    return;
+                }
+                activeBackgroundTextBuilds = 1;
+                let released = false;
+                resolve(() => {
+                    if (!released) {
+                        released = true;
+                        releaseBackgroundTextBuildSlot();
+                    }
+                });
+            };
+            backgroundTextBuildWaiters.push(grant);
+            signal?.addEventListener('abort', onAbort, { once: true });
+        });
+    }
     const { clearHighlights, highlightPage } = usePdfSearchHighlight();
     const { renderPageWordBoxes, clearWordBoxes, clearOcrDebugBoxes, renderOcrDebugBoxes } = usePdfWordBoxes();
     const { getOcrTextContent, hasPageOcrData, peekPageOcrData } = useOcrTextContent();
@@ -165,6 +228,8 @@ export const usePdfTextLayerRenderer = (deps: {
         }
         activeDeferredStructTreeControllers.clear();
         deferredTextLayerWakers.clear();
+        backgroundTextBuildWaiters.length = 0;
+        activeBackgroundTextBuilds = 0;
         pageHighlightState.pendingRoot = null;
         pageHighlightState.signatureByPage.clear();
         hasDirtyHighlights = false;
@@ -1084,48 +1149,71 @@ export const usePdfTextLayerRenderer = (deps: {
         const { pdfPage, viewport } = record;
         const wasConnected = isElementConnected(textLayerDiv);
 
-        // Connected layer promotions already show their page canvas. Defer
-        // non-essential text extraction and DOM span creation while the
+        // Defer non-essential text extraction and DOM span creation while the
         // viewport is actively scrolling/zooming so scrolled-past pages abort
-        // before reading page text or updating the DOM. Search target and prioritized pages
-        // stay eager.
-        if (wasConnected && renderOptions?.eagerTextLayer !== true && !isCurrentSearchMatchPage(pdfPage.pageNumber)) {
-            const viewportContainer = resolveViewportContainer(textLayerDiv);
-            if (scrollActivity.isMotionActive(viewportContainer)) {
-                await waitForScrollOrWake(pdfPage.pageNumber, viewportContainer, signal);
-                if (!isTextLayerRecordCurrent(record, textLayerDiv, true)) {
+        // before reading page text or updating the DOM. Serialize background
+        // text hydration (1 page at a time) so it never saturates utility
+        // worker lanes needed by raster rendering. Search target and
+        // prioritized pages stay eager and unthrottled.
+        const isBackgroundBuild = renderOptions?.eagerTextLayer !== true && !isCurrentSearchMatchPage(pdfPage.pageNumber);
+        let releaseBackgroundSlot: (() => void) | null = null;
+        if (isBackgroundBuild) {
+            for (;;) {
+                const viewportContainer = resolveViewportContainer(textLayerDiv);
+                if (viewportContainer && scrollActivity.isMotionActive(viewportContainer)) {
+                    await waitForScrollOrWake(pdfPage.pageNumber, viewportContainer, signal);
+                    if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
+                        throw createAbortError();
+                    }
+                    throwIfAborted(signal);
+                }
+                releaseBackgroundSlot = await acquireBackgroundTextBuildSlot(signal);
+                if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected) || signal?.aborted) {
+                    releaseBackgroundSlot();
+                    releaseBackgroundSlot = null;
                     throw createAbortError();
                 }
-                throwIfAborted(signal);
+                const currentViewport = resolveViewportContainer(textLayerDiv);
+                if (currentViewport && scrollActivity.isMotionActive(currentViewport)) {
+                    releaseBackgroundSlot();
+                    releaseBackgroundSlot = null;
+                    continue;
+                }
+                break;
             }
         }
 
-        const rawTextContentSource = await resolveTextContentSource(record, signal);
-        throwIfAborted(signal);
-        if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
-            throw createAbortError();
-        }
-        const textContentSource: TTextLayerTextContentSource =
-            rawTextContentSource instanceof ReadableStream
-                ? rawTextContentSource.pipeThrough(createMirroredRtlTextContentTransformStream())
-                : coalesceMirroredRtlTextContent(rawTextContentSource);
-
-        const textLayer = createPdfTextLayer({
-            textContentSource,
-            container: textLayerDiv,
-            viewport,
-        });
+        let textLayer: IPdfTextLayer | null = null;
         let textLayerPublished = false;
-        const abortTextLayer = () => {
-            textLayer.cancel();
-        };
-        signal?.addEventListener('abort', abortTextLayer, { once: true });
         try {
+            const rawTextContentSource = await resolveTextContentSource(record, signal);
+            throwIfAborted(signal);
+            if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
+                throw createAbortError();
+            }
+            const textContentSource: TTextLayerTextContentSource =
+                rawTextContentSource instanceof ReadableStream
+                    ? rawTextContentSource.pipeThrough(createPdfTextLayerCoalesceTransformStream())
+                    : coalescePdfTextLayerContent(rawTextContentSource);
+
+            const createdTextLayer = createPdfTextLayer({
+                textContentSource,
+                container: textLayerDiv,
+                viewport,
+            });
+            textLayer = createdTextLayer;
+            const abortTextLayer = () => {
+                createdTextLayer.cancel();
+            };
+            signal?.addEventListener('abort', abortTextLayer, { once: true });
             try {
-                await textLayer.render();
+                await createdTextLayer.render();
             } finally {
                 signal?.removeEventListener('abort', abortTextLayer);
             }
+            releaseBackgroundSlot?.();
+            releaseBackgroundSlot = null;
+
             throwIfAborted(signal);
             if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
                 throw createAbortError();
@@ -1175,10 +1263,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 }
                 throwIfAborted(signal);
             }
-            registerTextLayerTextMapping(textLayerDiv, {
-                textDivs: textLayer.textDivs,
-                textContentItemsStr: textLayer.textContentItemsStr,
-            });
+            registerTextLayerTextMapping(textLayerDiv, textLayer);
             record.textLayer = textLayer;
             textLayerPublished = true;
             setupTextLayer(textLayerDiv);
@@ -1190,8 +1275,10 @@ export const usePdfTextLayerRenderer = (deps: {
                 scheduleDeferredStructTreeHydration(record, textLayerDiv);
             }
         } finally {
+            releaseBackgroundSlot?.();
+            releaseBackgroundSlot = null;
             if (!textLayerPublished) {
-                textLayer.cancel();
+                textLayer?.cancel();
             }
         }
     }

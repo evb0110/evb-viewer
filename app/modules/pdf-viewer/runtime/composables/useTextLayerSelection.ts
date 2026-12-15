@@ -336,6 +336,9 @@ function ensureOverlayPath(entry: ITextLayerEntry): SVGPathElement | null {
     return entry.overlayPath;
 }
 
+let hasRenderedSelectionOverlay = false;
+let hasObservedSelectionEvent = false;
+
 function clearEntryOverlay(entry: ITextLayerEntry) {
     if (entry.overlaySvg?.parentNode) {
         entry.overlaySvg.remove();
@@ -350,6 +353,7 @@ function clearEntryOverlay(entry: ITextLayerEntry) {
 }
 
 function clearAllSelectionOverlays() {
+    hasRenderedSelectionOverlay = false;
     textLayers.forEach((entry) => {
         clearEntryOverlay(entry);
         resolveLiveSelectionLayerHost(entry);
@@ -366,10 +370,13 @@ function cancelScheduledSelectionOverlayUpdate() {
 function renderSelectionOverlays() {
     const selection = document.getSelection();
     if (!isSelectionActive(selection)) {
-        clearAllSelectionOverlays();
+        if (hasRenderedSelectionOverlay) {
+            clearAllSelectionOverlays();
+        }
         return;
     }
 
+    let renderedAny = false;
     textLayers.forEach((entry) => {
         const selectionLayerHost = resolveLiveSelectionLayerHost(entry);
         if (!selectionLayerHost || !entry.textLayer.isConnected || !selectionLayerHost.isConnected) {
@@ -408,6 +415,7 @@ function renderSelectionOverlays() {
         if (!path) {
             return;
         }
+        renderedAny = true;
         if (entry.lastPathD !== pathD) {
             path.setAttribute('d', pathD);
             entry.lastPathD = pathD;
@@ -416,6 +424,7 @@ function renderSelectionOverlays() {
         entry.lastOverlayHeight = overlayRect.height;
         observeEntryResize(entry);
     });
+    hasRenderedSelectionOverlay = renderedAny;
 }
 
 function scheduleSelectionOverlayUpdate() {
@@ -555,12 +564,14 @@ function enableGlobalSelectionListener() {
     const handleSelectionChange = () => {
         const selection = document.getSelection();
         if (!selection || selection.rangeCount === 0) {
+            hasObservedSelectionEvent = false;
             clearTrackedSelectionLayers();
             cancelScheduledSelectionOverlayUpdate();
             clearAllSelectionOverlays();
             prevRange = null;
             return;
         }
+        hasObservedSelectionEvent = true;
 
         const range = selection.getRangeAt(0);
         const nextActiveLayer =
@@ -630,9 +641,10 @@ function enableGlobalSelectionListener() {
 }
 
 export function teardownTextLayer(textLayerDiv: HTMLElement) {
-    clearPdfSelectionForLayerTeardown({ target: textLayerDiv });
-
     const entry = textLayers.get(textLayerDiv);
+    if (entry || textLayerDiv.childElementCount > 0) {
+        clearPdfSelectionForLayerTeardown({ target: textLayerDiv });
+    }
     if (entry) {
         textLayers.delete(textLayerDiv);
         textLayerDiv.classList.remove('selecting');
@@ -651,6 +663,8 @@ export function teardownTextLayer(textLayerDiv: HTMLElement) {
 
     if (textLayers.size === 0) {
         cancelScheduledSelectionOverlayUpdate();
+        hasRenderedSelectionOverlay = false;
+        hasObservedSelectionEvent = false;
         selectionResizeObserver?.disconnect();
         selectionResizeObserver = null;
         if (stopGlobalSelectionListeners) {
@@ -661,7 +675,9 @@ export function teardownTextLayer(textLayerDiv: HTMLElement) {
         return;
     }
 
-    if (!isSelectionActive(document.getSelection())) {
+    // Avoid synchronous document.getSelection().isCollapsed layout flushes when
+    // no selection overlay is active or scheduled.
+    if ((hasRenderedSelectionOverlay || pendingOverlayFrameId !== null) && !isSelectionActive(document.getSelection())) {
         cancelScheduledSelectionOverlayUpdate();
         clearAllSelectionOverlays();
     }
@@ -678,15 +694,19 @@ export function syncTextLayerSelectionHost(textLayerDiv: HTMLElement) {
         return;
     }
     const host = resolveLiveSelectionLayerHost(entry);
-    const selection = document.getSelection();
-    if (host && isSelectionActive(selection) && selectionIntersectsTrackedTextLayer(selection)) {
-        scheduleSelectionOverlayUpdate();
+    if (host && (hasObservedSelectionEvent || hasRenderedSelectionOverlay || activeSelectionLayer !== null)) {
+        const selection = document.getSelection();
+        if (isSelectionActive(selection) && selectionIntersectsTrackedTextLayer(selection)) {
+            scheduleSelectionOverlayUpdate();
+        }
     }
 }
 
 /** Selection behavior of a complete text layer; the layer's teardown ends it. */
 export function setupTextLayer(textLayerDiv: HTMLElement) {
-    teardownTextLayer(textLayerDiv);
+    if (textLayers.has(textLayerDiv)) {
+        teardownTextLayer(textLayerDiv);
+    }
     const endOfContent = document.createElement('div');
     endOfContent.className = 'end-of-content';
     textLayerDiv.appendChild(endOfContent);
@@ -723,8 +743,9 @@ export function setupTextLayer(textLayerDiv: HTMLElement) {
     });
     enableGlobalSelectionListener();
 
-    const selection = document.getSelection();
-    if (selectionLayerHost && isSelectionActive(selection) && selectionIntersectsTrackedTextLayer(selection)) {
+    // Defer selection-overlay sync to rAF when a selection may exist instead of
+    // forcing synchronous Blink layout immediately after inserting text spans.
+    if (selectionLayerHost && (hasObservedSelectionEvent || hasRenderedSelectionOverlay || activeSelectionLayer !== null)) {
         scheduleSelectionOverlayUpdate();
     }
 }

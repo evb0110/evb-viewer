@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { appendFileSync, existsSync, lstatSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -172,8 +172,12 @@ function writeFakeSink(io: IHostIoContext, bytes: Uint8Array): void {
     if (!sink) {
         throw new Error('Expected host sink');
     }
-    writeFileSync(sink.path, bytes, { mode: 0o600 });
-    sink.createdBySink = true;
+    if (sink.memoryBuffer !== undefined) {
+        sink.memoryBuffer.set(bytes, 0);
+    } else {
+        writeFileSync(sink.path, bytes, { mode: 0o600 });
+        sink.createdBySink = true;
+    }
     sink.writtenAny = true;
     sink.maxLen = bytes.byteLength;
 }
@@ -392,12 +396,40 @@ describe('desktop PageOps decodePageImage runner transport', () => {
                 maxPixels: SAMPLE_IMAGE_REQUEST.width * SAMPLE_IMAGE_REQUEST.height,
             },
             hasSink: true,
-            sinkExclusive: true,
+            sinkExclusive: false,
             sinkMaxBytes: SAMPLE_RGBA_BYTES.byteLength,
             maxOutputBytes: PDF_PAGE_IMAGE_MAX_RESPONSE_BYTES,
         });
         expect(Object.keys(frames[0]!.tailJson as Record<string, unknown>).sort()).toEqual(['maxPixels', 'pageNumber', 'resource']);
         expect(OPERATION_CODES.decodePageImageFile).toBe(53);
+
+        // Optional targetWidth/targetHeight forward into op 53 tail and size expectedByteLength from effective output pixels.
+        const downscaledBytes = new Uint8Array([1, 2, 3, 255, 4, 5, 6, 255]);
+        let targetTail: unknown;
+        const downscaleRunner = createMockRunner((frame, io) => {
+            const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+            const pageCount = view.getUint32(FILE_REQUEST_HEADER.pageCount, true);
+            targetTail = JSON.parse(textDecoder.decode(frame.subarray(FILE_REQUEST_HEADER.bytes + pageCount * 4))) as unknown;
+            writeFakeSink(io, downscaledBytes);
+            return encodeWrittenReply(
+                1,
+                downscaledBytes.byteLength,
+                JSON.stringify(makeDecodedReport({ width: 1, height: 2, byteLength: downscaledBytes.byteLength })),
+            );
+        });
+        const downscaled = executeDesktopPageOpsRequest(downscaleRunner, {
+            kind: 'decodePageImage',
+            inputPath,
+            request: { ...SAMPLE_IMAGE_REQUEST, targetWidth: 1, targetHeight: 2 },
+        });
+        expect(downscaled.pixels).toEqual(downscaledBytes);
+        expect(targetTail).toEqual({
+            pageNumber: SAMPLE_IMAGE_REQUEST.pageNumber,
+            resource: SAMPLE_IMAGE_REQUEST.resource,
+            maxPixels: SAMPLE_IMAGE_REQUEST.width * SAMPLE_IMAGE_REQUEST.height,
+            targetWidth: 1,
+            targetHeight: 2,
+        });
     });
 
     it('rejects invalid image requests before invoking WASM', () => {
@@ -685,11 +717,10 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
         return { lane, replies };
     }
 
-    it('roundtrips decoded (exact & near) and unsupported images via exclusive private files without binary utility IPC', async () => {
+    it('roundtrips decoded (exact & near) and unsupported images in memory without disk staging', async () => {
         let mode: 'exact' | 'near' | 'unsupported' = 'exact';
-        let observedStagedPath = '';
         mocks.workerRunFileRequest = (_frame, io) => {
-            observedStagedPath = io.sink!.path;
+            expect(io.sink?.memoryBuffer).toBeInstanceOf(Uint8Array);
             if (mode === 'unsupported') {
                 return encodeWrittenReply(0, 0, JSON.stringify({ status: 'unsupported', reason: 'unsupported filter' }));
             }
@@ -705,12 +736,8 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
             { maxResponseBytes: PDF_PAGE_IMAGE_MAX_REPORT_BYTES },
         );
         expect(exact.pixels).toEqual(SAMPLE_RGBA_BYTES);
-        expect(lane.messages[0]!.host.pageImageOutputPath).toBe(observedStagedPath);
-        expect(replies[0]!.data).toEqual({
-            pixelsPath: observedStagedPath,
-            byteLength: SAMPLE_RGBA_BYTES.byteLength,
-        });
-        expect(existsSync(observedStagedPath)).toBe(false);
+        expect(lane.messages[0]!.host.pageImageOutputPath).toBeUndefined();
+        expect(replies[0]!.data).toEqual({ pixels: SAMPLE_RGBA_BYTES });
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
 
         mode = 'near';
@@ -729,7 +756,7 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
             request: SAMPLE_IMAGE_REQUEST,
         });
         expect(unsupported).toEqual({ pixels: null });
-        expect(replies[2]!.data).toEqual({ pixelsPath: null, byteLength: 0 });
+        expect(replies[2]!.data).toEqual({ pixels: null });
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
 
@@ -813,70 +840,31 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
 
-    it('rejects malformed or tampered worker receipts at the client boundary and removes private scratch', async () => {
+    it('rejects malformed or tampered worker pixel replies at the client boundary without creating disk scratch', async () => {
         const cases: Array<{
             name: string;
-            expectedCode: 'native-failure' | 'io';
-            replyFor: (expectedPath: string) => unknown;
+            expectedCode: 'native-failure';
+            reply: unknown;
         }> = [
-            { name: 'null reply', expectedCode: 'native-failure', replyFor: () => null },
-            { name: 'inline pixels object', expectedCode: 'native-failure', replyFor: () => ({ pixels: null }) },
+            { name: 'null reply', expectedCode: 'native-failure', reply: null },
+            { name: 'legacy pixelsPath object', expectedCode: 'native-failure', reply: { pixelsPath: inputPath, byteLength: 24 } },
+            { name: 'pixels not a Uint8Array', expectedCode: 'native-failure', reply: { pixels: [1, 2, 3, 4] } },
+            { name: 'pixels shorter than expected', expectedCode: 'native-failure', reply: { pixels: SAMPLE_RGBA_BYTES.subarray(0, 8) } },
             {
-                name: 'wrong pixelsPath',
+                name: 'pixels larger than expected',
                 expectedCode: 'native-failure',
-                replyFor: () => ({ pixelsPath: inputPath, byteLength: SAMPLE_RGBA_BYTES.byteLength }),
-            },
-            {
-                name: 'wrong byteLength',
-                expectedCode: 'native-failure',
-                replyFor: (expectedPath) => {
-                    writeFileSync(expectedPath, SAMPLE_RGBA_BYTES);
-                    return { pixelsPath: expectedPath, byteLength: SAMPLE_RGBA_BYTES.byteLength + 4 };
-                },
-            },
-            {
-                name: 'unsupported with non-zero byteLength',
-                expectedCode: 'native-failure',
-                replyFor: () => ({ pixelsPath: null, byteLength: 4 }),
-            },
-            {
-                name: 'unsupported when worker left staged file on disk',
-                expectedCode: 'native-failure',
-                replyFor: (expectedPath) => {
-                    writeFileSync(expectedPath, SAMPLE_RGBA_BYTES);
-                    return { pixelsPath: null, byteLength: 0 };
-                },
-            },
-            {
-                name: 'file on disk shorter than receipt',
-                expectedCode: 'io',
-                replyFor: (expectedPath) => {
-                    writeFileSync(expectedPath, SAMPLE_RGBA_BYTES.subarray(0, 8));
-                    return { pixelsPath: expectedPath, byteLength: SAMPLE_RGBA_BYTES.byteLength };
-                },
-            },
-            {
-                name: 'file on disk larger than receipt',
-                expectedCode: 'io',
-                replyFor: (expectedPath) => {
-                    writeFileSync(expectedPath, new Uint8Array(SAMPLE_RGBA_BYTES.byteLength + 4));
-                    return { pixelsPath: expectedPath, byteLength: SAMPLE_RGBA_BYTES.byteLength };
-                },
+                reply: { pixels: new Uint8Array(SAMPLE_RGBA_BYTES.byteLength + 4) },
             },
         ];
 
         for (const testCase of cases) {
             const lane = createFakeWorkerLane((message, emit) => {
-                const expectedPath = String(message.host.pageImageOutputPath);
-                if (process.platform !== 'win32') {
-                    const dirStat = lstatSync(join(expectedPath, '..'));
-                    expect(dirStat.mode & 0o077).toBe(0);
-                }
+                expect(message.host.pageImageOutputPath).toBeUndefined();
                 emit({
                     id: message.id,
                     kind: 'decodePageImage',
                     ok: true,
-                    data: testCase.replyFor(expectedPath),
+                    data: testCase.reply,
                 });
             });
             setDesktopWasmOpenLaneForTests(lane.openLane);
@@ -894,8 +882,8 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
         }
     });
 
-    it('cleans up private scratch on worker native error, unexpected worker exit, and cancelGroup abort', async () => {
-        // 1. Worker native error cleans up scratch before rejecting.
+    it('leaves no disk scratch on worker native error, unexpected worker exit, and cancelGroup abort', async () => {
+        // 1. Worker native error rejects cleanly without creating scratch.
         mocks.workerRunFileRequest = (_frame, io) => {
             writeFakeSink(io, SAMPLE_RGBA_BYTES);
             throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
@@ -912,11 +900,9 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
         await shutdownPdfPageOpsWorkers();
 
-        // 2. Unexpected worker exit after creating a staged file rolls back and deletes scratch.
-        let crashedFile = '';
+        // 2. Unexpected worker exit rejects cleanly with no disk scratch created.
         const crashLane = createFakeWorkerLane((message, _emit, crash) => {
-            crashedFile = String(message.host.pageImageOutputPath);
-            writeFileSync(crashedFile, SAMPLE_RGBA_BYTES.subarray(0, 8));
+            expect(message.host.pageImageOutputPath).toBeUndefined();
             crash(137);
         });
         setDesktopWasmOpenLaneForTests(crashLane.openLane);
@@ -927,16 +913,14 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
                 request: SAMPLE_IMAGE_REQUEST,
             }),
         ).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_EXITED' });
-        expect(existsSync(crashedFile)).toBe(false);
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
         await shutdownPdfPageOpsWorkers();
 
-        // 3. In-flight cancelGroup cancellation terminates worker and removes staged scratch.
-        const posted = Promise.withResolvers<string>();
+        // 3. In-flight cancelGroup cancellation terminates worker with no disk scratch.
+        const posted = Promise.withResolvers<void>();
         const cancelLane = createFakeWorkerLane((message) => {
-            const staged = String(message.host.pageImageOutputPath);
-            writeFileSync(staged, SAMPLE_RGBA_BYTES.subarray(0, 12));
-            posted.resolve(staged);
+            expect(message.host.pageImageOutputPath).toBeUndefined();
+            posted.resolve();
         });
         setDesktopWasmOpenLaneForTests(cancelLane.openLane);
         const scope = openCommandCancellationScope({ prefix: 'page-image-test' });
@@ -946,12 +930,10 @@ describe('desktop PageOps worker client decodePageImage transport', () => {
                 { kind: 'decodePageImage', inputPath, request: SAMPLE_IMAGE_REQUEST },
                 { cancelGroup: scope.name },
             );
-            const staged = await posted.promise;
-            expect(existsSync(staged)).toBe(true);
+            await posted.promise;
             scope.cancel();
             await expect(pending).rejects.toThrow(/canceled|aborted/iu);
             expect(cancelLane.terminateCount()).toBe(1);
-            expect(existsSync(staged)).toBe(false);
             expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
         } finally {
             scope.close();

@@ -95,13 +95,24 @@ vi.mock('node:worker_threads', async (importOriginal) => {
 
 vi.mock('@wasm-runtime/pdfPageTile', async (importOriginal) => {
     const actual = await importOriginal<typeof TPdfPageTileModule>();
+    const openFakeSession = (module: WebAssembly.Module, slice: Uint8Array) => ({
+        render: (request: TPdfPageTileRequest) => mocks.renderPdfPageTile(module, slice, request),
+        close: mocks.closeTile,
+        get memory() {
+            return { buffer: { byteLength: mocks.tileMemoryBytes } } as WebAssembly.Memory;
+        },
+        get closed() {
+            return false;
+        },
+    });
     return {
         ...actual,
-        openPdfPageTileSession: (module: WebAssembly.Module, slice: Uint8Array) => ({
-            render: (request: TPdfPageTileRequest) => mocks.renderPdfPageTile(module, slice, request),
-            close: mocks.closeTile,
+        openPdfPageTileSession: openFakeSession,
+        createPdfPageTileRunner: (module: WebAssembly.Module) => ({
+            open: (slice: Uint8Array) => openFakeSession(module, slice),
+            dispose: mocks.closeTile,
             get memory() {
-                return { buffer: { byteLength: mocks.tileMemoryBytes } };
+                return { buffer: { byteLength: mocks.tileMemoryBytes } } as WebAssembly.Memory;
             },
         }),
     };
@@ -516,7 +527,7 @@ describe('desktop PageOps tile runner transport', () => {
         expect(() => paint()).toThrow('tile trap');
         paint();
         expect(read).toHaveBeenCalledTimes(6);
-        mocks.tileMemoryBytes = 17 * 1024 * 1024;
+        mocks.tileMemoryBytes = 65 * 1024 * 1024;
         paint();
         paint();
         expect(read).toHaveBeenCalledTimes(7);
@@ -529,8 +540,12 @@ describe('desktop PageOps tile runner transport', () => {
             const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
             observedOp = view.getUint32(FILE_REQUEST_HEADER.operation, true);
             observedHasSink = io.sink !== null;
-            writeFileSync(io.sink!.path, SAMPLE_RGBA_BYTES, { mode: 0o600 });
-            io.sink!.createdBySink = true;
+            if (io.sink!.memoryBuffer !== undefined) {
+                io.sink!.memoryBuffer.set(SAMPLE_RGBA_BYTES, 0);
+            } else {
+                writeFileSync(io.sink!.path, SAMPLE_RGBA_BYTES, { mode: 0o600 });
+                io.sink!.createdBySink = true;
+            }
             io.sink!.writtenAny = true;
             io.sink!.maxLen = SAMPLE_RGBA_BYTES.byteLength;
             return encodeWrittenReply(1, SAMPLE_RGBA_BYTES.byteLength, JSON.stringify(makeDecodedReport()));
@@ -755,11 +770,11 @@ describe('desktop PageOps worker & client tile transport', () => {
         return { lane, replies };
     }
 
-    it('lazily loads evb-pdf-tile.wasm on first tile request (not on op53), caches it across renders, and stages RGBA without slice IPC', async () => {
+    it('lazily loads evb-pdf-tile.wasm on first tile request (not on op53), caches it across renders, and returns RGBA in memory without disk staging', async () => {
         // First run an op53 image request through the real worker: tile loader must NOT be called.
         mocks.workerRunFileRequest = (_frame, io) => {
-            writeFileSync(io.sink!.path, SAMPLE_RGBA_BYTES, { mode: 0o600 });
-            io.sink!.createdBySink = true;
+            expect(io.sink?.memoryBuffer).toBeInstanceOf(Uint8Array);
+            io.sink!.memoryBuffer!.set(SAMPLE_RGBA_BYTES, 0);
             io.sink!.writtenAny = true;
             io.sink!.maxLen = SAMPLE_RGBA_BYTES.byteLength;
             return encodeWrittenReply(1, SAMPLE_RGBA_BYTES.byteLength, JSON.stringify(makeDecodedReport()));
@@ -794,10 +809,10 @@ describe('desktop PageOps worker & client tile transport', () => {
             expectedSha256: FAKE_TILE_SHA256,
             expectedFileIdentity: undefined,
         });
-        // IPC reply carries only the staged receipt, never the PDF slice or raw RGBA buffer.
+        // IPC reply carries the bounded binary RGBA pixels directly in RAM without disk staging.
+        expect(lane.messages[1]!.host.pageImageOutputPath).toBeUndefined();
         expect(replies[1]!.data).toEqual({
-            pixelsPath: lane.messages[1]!.host.pageImageOutputPath,
-            byteLength: SAMPLE_RGBA_BYTES.byteLength,
+            pixels: SAMPLE_RGBA_BYTES,
         });
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
 
@@ -862,13 +877,13 @@ describe('desktop PageOps worker & client tile transport', () => {
         const maxRes = resolvePageOpsWasmResources({ kind: 'decodePageImage', inputPath, request: maxTileReq });
         expect(maxRes.estimatedResidentBytes).toBe(64 * 1024 * 1024 + PDF_PAGE_IMAGE_MAX_PIXELS * 8);
 
-        // Tile requests must reject {pixelsPath: null, byteLength: 0} (unsupported) and remove scratch.
+        // Tile requests must reject {pixels: null} (unsupported).
         const lane = createFakeWorkerLane((message, emit) => {
             emit({
                 id: message.id,
                 kind: 'decodePageImage',
                 ok: true,
-                data: { pixelsPath: null, byteLength: 0 },
+                data: { pixels: null },
             });
         });
         setDesktopWasmOpenLaneForTests(lane.openLane);
@@ -904,12 +919,11 @@ describe('desktop PageOps worker & client tile transport', () => {
         mocks.loadVerifiedWasmModule.mockRejectedValueOnce(new WasmIntegrityError('pdf-tile', 'SHA-256 mismatch'));
         await expect(loadPdfTileWasmModule({ pageOpsWasmPath: WORKER_PAGE_OPS_WASM_PATH })).rejects.toBeInstanceOf(WasmIntegrityError);
 
-        // 3. In-flight cancelGroup abort terminates worker and deletes staged file and private dir.
-        const posted = Promise.withResolvers<string>();
+        // 3. In-flight cancelGroup abort terminates worker cleanly with no disk scratch.
+        const posted = Promise.withResolvers<void>();
         const cancelLane = createFakeWorkerLane((message) => {
-            const staged = String(message.host.pageImageOutputPath);
-            writeFileSync(staged, SAMPLE_RGBA_BYTES.subarray(0, 8));
-            posted.resolve(staged);
+            expect(message.host.pageImageOutputPath).toBeUndefined();
+            posted.resolve();
         });
         setDesktopWasmOpenLaneForTests(cancelLane.openLane);
         const scope = openCommandCancellationScope({ prefix: 'page-tile-test' });
@@ -919,12 +933,10 @@ describe('desktop PageOps worker & client tile transport', () => {
                 { kind: 'decodePageImage', inputPath, request: SAMPLE_TILE_REQUEST },
                 { cancelGroup: scope.name },
             );
-            const staged = await posted.promise;
-            expect(existsSync(staged)).toBe(true);
+            await posted.promise;
             scope.cancel();
             await expect(pending).rejects.toThrow(/canceled|aborted/iu);
             expect(cancelLane.terminateCount()).toBe(1);
-            expect(existsSync(staged)).toBe(false);
             expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
         } finally {
             scope.close();

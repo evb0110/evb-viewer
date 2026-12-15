@@ -48,6 +48,7 @@
         <div class="text-layer textLayer"></div>
         <div class="annotation-layer annotationLayer"></div>
         <PdfAnnotationEditorLayer
+            v-if="shouldMountAnnotationEditorLayer"
             :page-index="page - 1"
             :equalize-page-widths="equalizePageWidths"
         />
@@ -151,6 +152,22 @@ const pageSkeletonPadding = computed(() => pageSkeletonMetrics.value?.padding ??
 const pageSkeletonContentHeight = computed(() => pageSkeletonMetrics.value?.height ?? scaledPageHeight.value ?? 760);
 
 const annotationEditorSurface = inject(annotationEditorSurfaceKey, null);
+const shouldMountAnnotationEditorLayer = computed(() => {
+    if (!annotationEditorSurface) {
+        return false;
+    }
+    if (annotationEditorSurface.activeTool.value !== 'none') {
+        return true;
+    }
+    if (annotationEditorSurface.editingId.value !== null || annotationEditorSurface.selectedIds.value.size > 0) {
+        return true;
+    }
+    const pageEntities = annotationEditorSurface.entitiesByPage.value.get(page - 1);
+    if (pageEntities && pageEntities.length > 0) {
+        return true;
+    }
+    return rendered.value && !buffered;
+});
 
 function handlePageClick(event: MouseEvent) {
     if (shouldClearPdfPageSelection(event.target)) {

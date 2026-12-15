@@ -9,6 +9,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { captureRendererFailure } from '@app/utils/failureReporter';
 import { runGuardedTask } from '@app/utils/asyncGuard';
 import { usePdfTextLayerRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
+import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 import {
     usePdfAnnotationLayerRenderer,
     getParsedPageAnnotations,
@@ -213,20 +214,43 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             }),
         endSearchNavigation: () => viewport.singlePageScroll.endSearchNavigation(),
     });
+    function releasePageTextLayer(pageNumber: TPageNumber) {
+        const resource = resources.get(pageNumber);
+        if (!resource.shown || (resource.text === null && resource.hydration === null && resource.layers === 'canvas-only')) {
+            return false;
+        }
+        const root = options.container.value;
+        const container = resource.shown.container ?? getMountedPageContainer(pageNumber, root);
+        const textLayer = resource.text ?? container?.querySelector<HTMLDivElement>('.text-layer') ?? null;
+        if (textLayer?.classList.contains('selecting')) {
+            return false;
+        }
+        if (textLayer) {
+            textLayerRenderer.cleanupTextLayerDom(textLayer);
+        }
+        const demoted = resources.demoteToCanvasOnly(pageNumber);
+        if (demoted) {
+            options.onRenderedPageStateChanged?.(pageNumber);
+        }
+        return demoted;
+    }
     function releasePageLayers(pageNumber: TPageNumber) {
         const root = options.container.value;
         // The container the page published into: a view released after it unmounted finds nothing under its root,
         // and a text layer left registered for selection would keep the whole view alive.
         const container = resources.get(pageNumber).shown?.container ?? getMountedPageContainer(pageNumber, root);
-        clearPdfSelectionForLayerTeardown({
-            target: container,
-            root,
-            includeDetached: true,
-            // Without its root the view cannot tell its text from another tab's or pane's.
-            includeAnyPdfTextSelection: Boolean(root) && pageNumber === viewport.currentPage.value,
-        });
         const textLayer = container?.querySelector<HTMLDivElement>('.text-layer');
         const annotationLayer = container?.querySelector<HTMLElement>('.annotation-layer');
+        const hadTextLayer = resources.get(pageNumber).text !== null || Boolean(textLayer && textLayer.childElementCount > 0);
+        if (hadTextLayer || pageNumber === viewport.currentPage.value) {
+            clearPdfSelectionForLayerTeardown({
+                target: container,
+                root,
+                includeDetached: true,
+                // Without its root the view cannot tell its text from another tab's or pane's.
+                includeAnyPdfTextSelection: Boolean(root) && pageNumber === viewport.currentPage.value,
+            });
+        }
         if (textLayer) {
             textLayerRenderer.cleanupTextLayerDom(textLayer);
         }
@@ -332,6 +356,27 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         const annotationLayerDiv = context.container.querySelector<HTMLElement>('.annotation-layer');
         if (!annotationLayerDiv || !shouldContinue()) {
             return shouldContinue();
+        }
+        const viewportContainer = options.container.value;
+        if (
+            !context.renderResult.annotationOutput?.ownCanvases.length &&
+            viewportContainer &&
+            pdfViewportScrollActivity.isMotionActive(viewportContainer)
+        ) {
+            try {
+                await pdfViewportScrollActivity.waitUntilSettled(viewportContainer, hydration.controller.signal);
+            } catch (error) {
+                if (isRenderCancellation(error) || !shouldContinue()) {
+                    return false;
+                }
+                return {
+                    error,
+                    failure: logNonCriticalStageError(pageNumber, 'annotation layer', error),
+                };
+            }
+            if (!shouldContinue()) {
+                return false;
+            }
         }
         const controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, hydration.controller.signal]);
@@ -726,6 +771,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             clearAllPageFailureToasts();
         },
         releasePageLayers,
+        releasePageTextLayer,
         applySearchHighlights: searchController.applySearchHighlights,
         annotationProjectionReady,
         annotationPaintIdentity,
