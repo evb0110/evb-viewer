@@ -352,6 +352,7 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
         await convert.tap();
         const dialog = page.getByRole('dialog', { name: 'Convert DjVu to PDF' });
         await dialog.waitFor();
+        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Conversion method', exact: true }).count()).toBe(1);
         const geometry = await dialog.evaluate((element) => ({
             left: element.getBoundingClientRect().left,
             right: element.getBoundingClientRect().right,

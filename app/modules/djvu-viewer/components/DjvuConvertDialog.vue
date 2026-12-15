@@ -45,6 +45,7 @@
                     <URadioGroup
                         v-model="presetSelection"
                         :legend="t('djvu.convertDialog.method')"
+                        :aria-label="t('djvu.convertDialog.method')"
                         :items="recommendedPresets"
                         value-key="value"
                         variant="card"
@@ -102,6 +103,7 @@
                                 <URadioGroup
                                     v-model="presetSelection"
                                     :legend="t('djvu.convertDialog.advancedRaster')"
+                                    :aria-label="t('djvu.convertDialog.advancedRaster')"
                                     :items="advancedDirectPresets"
                                     value-key="value"
                                     variant="card"

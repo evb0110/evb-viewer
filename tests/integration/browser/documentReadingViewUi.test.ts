@@ -1404,6 +1404,8 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         await page.getByRole('menuitem', { name: 'OCR', exact: true }).tap();
         const dialog = page.getByRole('dialog', { name: 'Run OCR' });
         await dialog.waitFor();
+        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Pages', exact: true }).count()).toBe(1);
+        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Existing text', exact: true }).count()).toBe(1);
         await page.setViewportSize({ width: 320, height: 786 });
         const dictionaries = dialog.getByText('Use dictionaries', { exact: true });
         const fragments = await dictionaries.evaluate((element) => {

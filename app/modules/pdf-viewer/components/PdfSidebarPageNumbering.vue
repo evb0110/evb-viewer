@@ -34,6 +34,7 @@
                                 v-model="numberingScope"
                                 :name="scopeRadioName"
                                 :legend="t('pageNumbering.applyTo')"
+                                :aria-label="t('pageNumbering.applyTo')"
                                 :items="numberingScopeOptions"
                                 value-key="value"
                                 variant="card"
