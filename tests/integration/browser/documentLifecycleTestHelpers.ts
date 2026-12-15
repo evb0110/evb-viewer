@@ -2,8 +2,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString } from 'pdf-lib';
 import type { Browser, BrowserContext, Page, FileChooser } from 'playwright';
 import { afterAll, beforeAll, expect, inject } from 'vitest';
+import { chooseViewerFile, openBrowserViewer } from './browserViewer';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
+export { collectConsoleProblems, keepFileChooserInterceptionEnabled, settleActiveOpen, waitForOpenFileReady } from './browserViewer';
 export { clickCenter } from './clickCenter';
 export { readDownloadBytes } from './browserIntegrationChromium';
 
@@ -84,75 +86,6 @@ export async function readPersistedDocumentBytes(page: Page, ref: string, sha256
     );
 }
 
-export async function waitForOpenFileReady(page: Page) {
-    await page.waitForFunction(
-        () => {
-            const api = Reflect.get(window, '__evbTestApi') as { isStartupOpenClaimPending?: () => boolean };
-            return Boolean(api) && !api.isStartupOpenClaimPending?.();
-        },
-        undefined,
-        { timeout: 30_000 },
-    );
-}
-
-export async function settleActiveOpen(page: Page) {
-    // File chooser delivery can finish before the lazy active workspace mounts.
-    await page.waitForFunction(
-        () => {
-            const testApi = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi | undefined;
-            return Boolean(testApi?.getActiveWorkspaceHandle?.());
-        },
-        undefined,
-        { timeout: 30_000 },
-    );
-    await page.evaluate(async () => {
-        const testApi = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi | undefined;
-        if (!(await testApi?.waitForActiveDocumentOpenSettled?.())) {
-            throw new Error('PDF viewer open did not settle');
-        }
-    });
-}
-
-// Behavior contract C2: ordinary use of a well-formed document logs no console
-// error or warning and throws no page error. Only these named dev-build
-// messages are expected; every other problem fails the test.
-const EXPECTED_DEV_CONSOLE_PROBLEMS = [
-    {
-        pattern: /^warning: \[[^\]]+\] \[perf\] [\w:-]+ was slow \{/u,
-        reason: 'app/modules/pdf-viewer/engine/devPerf.ts frame-budget timing: dev builds only, fires when the host is busy',
-    },
-];
-
-export function collectConsoleProblems(page: Page) {
-    const problems: string[] = [];
-    page.on('console', (message) => {
-        const problem = `${message.type()}: ${message.text()}`;
-        if (
-            (message.type() === 'error' || message.type() === 'warning') &&
-            !EXPECTED_DEV_CONSOLE_PROBLEMS.some((expected) => expected.pattern.test(problem))
-        ) {
-            problems.push(problem);
-        }
-    });
-    page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
-    // Chromium's "Failed to load resource" console error omits the URL, so
-    // record the failed request itself. A cancelled load (an image removed
-    // before it finished, a superseded navigation) is not a resource fault.
-    page.on('requestfailed', (request) => {
-        const failureText = request.failure()?.errorText ?? 'unknown';
-        if (failureText !== 'net::ERR_ABORTED') {
-            problems.push(`requestfailed: ${failureText} ${request.resourceType()} ${request.url()}`);
-        }
-    });
-    return problems;
-}
-
-// One-shot waitForEvent listeners otherwise toggle Playwright's chooser
-// interception off and on between opens, and a quick second open can race it.
-export function keepFileChooserInterceptionEnabled(page: Page) {
-    page.on('filechooser', () => {});
-}
-
 // A structured-cloneable picker handle whose bytes and writes use real OPFS.
 // Keep this installer closure-free for page.evaluate and page.addInitScript.
 export function installPickerHandleFixture() {
@@ -184,28 +117,8 @@ export function installPickerHandleFixture() {
 }
 
 export async function openPdfFromChooser(page: Page, fixture: Parameters<FileChooser['setFiles']>[0], origin = lifecycle.origin) {
-    await page.addInitScript(() => {
-        // Only the viewer needs the picker fixture; sandboxed support frames cannot read sessionStorage.
-        if (window !== window.top) {
-            return;
-        }
-        Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
-        Reflect.set(window, 'showSaveFilePicker', undefined);
-        window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
-    });
-    await page.goto(origin, { waitUntil: 'domcontentloaded' });
-    await waitForOpenFileReady(page);
-    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-    keepFileChooserInterceptionEnabled(page);
-    const chooser = page.waitForEvent('filechooser');
-    await page
-        .getByRole('button', {
-            name: 'Open File',
-            exact: true,
-        })
-        .first()
-        .click();
-    await (await chooser).setFiles(fixture);
+    await openBrowserViewer(page, origin);
+    await chooseViewerFile(page, fixture, 'Open File');
 }
 
 // Headless pages ignore Page.setWebLifecycleState: they stay visible and keep
