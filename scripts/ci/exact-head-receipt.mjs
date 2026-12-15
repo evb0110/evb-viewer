@@ -29,7 +29,7 @@ export function getReceiptArtifactName(attempt) {
 }
 
 /**
- * @typedef {'draft_gates' | 'gates_ok'} TGateMode
+ * @typedef {'gates_ok'} TGateMode
  * @typedef {import('./classify-changed-areas.mjs').IRustShard} IRustShardReceiptEntry
  * @typedef {{
  *   schemaVersion: 1 | 2,
@@ -202,7 +202,7 @@ export function isValidExactHeadReceipt(value) {
         isSha(String(candidate.testedTreeSha ?? '')) &&
         isPositiveInteger(String(candidate.runId ?? '')) &&
         isPositiveInteger(String(candidate.runAttempt ?? '')) &&
-        (candidate.gateMode === 'draft_gates' || candidate.gateMode === 'gates_ok') &&
+        candidate.gateMode === 'gates_ok' &&
         typeof candidate.nodeVersion === 'string' &&
         candidate.nodeVersion.length > 0 &&
         isStringArray(candidate.selectedJobs) &&
@@ -783,7 +783,7 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
         const testedCommitSha = gitRevParse('HEAD^{commit}');
         const testedTreeSha = gitRevParse('HEAD^{tree}');
         const gateMode = values['gate-mode'];
-        if (gateMode !== 'draft_gates' && gateMode !== 'gates_ok') {
+        if (gateMode !== 'gates_ok') {
             throw new Error(`Invalid --gate-mode: ${gateMode}`);
         }
         const receipt = createExactHeadReceipt({

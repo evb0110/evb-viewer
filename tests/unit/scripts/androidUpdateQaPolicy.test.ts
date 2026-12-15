@@ -36,15 +36,13 @@ const fixtureStep = 'Build the synthetic .606 channel fixture after the ordinary
 const guard = "${{ env.EVB_ANDROID_CHANNEL_QA == 'true' }}";
 
 describe('hosted Android channel QA policy', () => {
-    it('adds the fixture only to an already selected, explicitly marked same-repo land build', () => {
+    it('adds the fixture only to an already selected, explicitly marked same-repo PR build', () => {
         const eligibility = [
             "github.event_name == 'pull_request'",
             '!github.event.pull_request.draft',
             "github.event.pull_request.base.ref == 'main'",
             'github.event.pull_request.head.repo.id == github.event.repository.id',
-            "contains(github.event.pull_request.labels.*.name, 'land')",
             "contains(github.event.pull_request.body, '[android-update-qa]')",
-            "(github.event.action != 'labeled' || github.event.label.name == 'land')",
         ].join(' && ');
         expect(build.env?.EVB_ANDROID_CHANNEL_QA?.replace(/\s+/gu, ' ').trim()).toBe('${{ ' + eligibility + ' }}');
         expect(step('Checkout')?.with?.['fetch-depth']).toBe("${{ env.EVB_ANDROID_CHANNEL_QA == 'true' && '0' || '1' }}");

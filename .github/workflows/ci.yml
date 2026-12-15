@@ -1,7 +1,7 @@
 name: CI
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && format('ci-noop-label-{0}', github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.event_name, (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id) }}
+  group: ${{ format('ci-{0}-{1}-{2}', github.workflow, github.event_name, (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
@@ -10,7 +10,6 @@ on:
       - opened
       - synchronize
       - reopened
-      - labeled
       - ready_for_review
   push:
     branches:
@@ -55,8 +54,8 @@ env:
 
 jobs:
   publication_policy:
-    name: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && 'publication_policy_noop_label' || 'Publication Policy' }}
-    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') }}
+    name: Publication Policy
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
 
@@ -98,7 +97,7 @@ jobs:
 
   changed_areas:
     name: ${{ github.event_name == 'pull_request' && format('Changed Area Detection (base:{0})', github.base_ref) || 'Changed Area Detection' }}
-    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -178,7 +177,6 @@ jobs:
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_FAST_GATE_ONLY: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'true' || 'false' }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -193,23 +191,21 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             base_sha="$PR_BASE_SHA"
             head_sha="$PR_HEAD_SHA"
-            if [ "$PR_FAST_GATE_ONLY" = "false" ]; then
-              reuse_json="$(node scripts/ci/exact-head-receipt.mjs --find-reusable-baseline \
-                --repo "$GITHUB_REPOSITORY" \
-                --workflow ci.yml \
-                --base-ref "$PR_BASE_REF" \
-                --pr-head-sha "$PR_HEAD_SHA" \
-                --node-version "$NODE_VERSION" \
-                --head-repo-id "$PR_HEAD_REPO_ID" \
-                --repo-id "$REPO_ID" 2>/dev/null || echo '{"reusable":false}')"
-              if [ "$(jq -r '.reusable // false' <<< "$reuse_json")" = "true" ]; then
-                reuse_args+=(
-                  "--reused-baseline-run-id=$(jq -r '.runId' <<< "$reuse_json")"
-                  "--reused-baseline-attempt=$(jq -r '.attempt' <<< "$reuse_json")"
-                  "--reused-baseline-wasm-attempt=$(jq -r '.wasmProducerAttempt // ""' <<< "$reuse_json")"
-                  "--reused-baseline-commit=$(jq -r '.testedCommitSha' <<< "$reuse_json")"
-                )
-              fi
+            reuse_json="$(node scripts/ci/exact-head-receipt.mjs --find-reusable-baseline \
+              --repo "$GITHUB_REPOSITORY" \
+              --workflow ci.yml \
+              --base-ref "$PR_BASE_REF" \
+              --pr-head-sha "$PR_HEAD_SHA" \
+              --node-version "$NODE_VERSION" \
+              --head-repo-id "$PR_HEAD_REPO_ID" \
+              --repo-id "$REPO_ID" 2>/dev/null || echo '{"reusable":false}')"
+            if [ "$(jq -r '.reusable // false' <<< "$reuse_json")" = "true" ]; then
+              reuse_args+=(
+                "--reused-baseline-run-id=$(jq -r '.runId' <<< "$reuse_json")"
+                "--reused-baseline-attempt=$(jq -r '.attempt' <<< "$reuse_json")"
+                "--reused-baseline-wasm-attempt=$(jq -r '.wasmProducerAttempt // ""' <<< "$reuse_json")"
+                "--reused-baseline-commit=$(jq -r '.testedCommitSha' <<< "$reuse_json")"
+              )
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
             proof_file="$RUNNER_TEMP/push-proof"
@@ -235,7 +231,7 @@ jobs:
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
           fi
-          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --fast-gate-only="$PR_FAST_GATE_ONLY" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
+          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
 
   build_wasm:
     name: Build Browser WASM
@@ -1529,16 +1525,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Only supplement an already selected Android Build for an explicitly
-    # marked land PR. Normal APKs and the API 35 smoke keep their original inputs.
+    # marked same-repo PR. Normal APKs and the API 35 smoke keep their original inputs.
     env:
       EVB_ANDROID_CHANNEL_QA: >-
         ${{ github.event_name == 'pull_request' &&
             !github.event.pull_request.draft &&
             github.event.pull_request.base.ref == 'main' &&
             github.event.pull_request.head.repo.id == github.event.repository.id &&
-            contains(github.event.pull_request.labels.*.name, 'land') &&
-            contains(github.event.pull_request.body, '[android-update-qa]') &&
-            (github.event.action != 'labeled' || github.event.label.name == 'land') }}
+            contains(github.event.pull_request.body, '[android-update-qa]') }}
     outputs:
       debug_apk_attempt: ${{ github.run_attempt }}
     steps:
@@ -1760,15 +1754,8 @@ jobs:
           if-no-files-found: ignore
 
   gates_ok:
-    name: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && 'gates_noop_label' || (github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok') }}
-    # Adding land can cancel a draft run after classification. Skip its verdict
-    # and receipt unless a job actually failed. Required gates always adjudicate.
-    if: >-
-      ${{ always() &&
-          !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') &&
-          !(github.event_name == 'pull_request' &&
-            (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) &&
-            !failure() && (cancelled() || contains(needs.*.result, 'cancelled'))) }}
+    name: gates_ok
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     needs:
       - publication_policy
       - changed_areas
@@ -1857,7 +1844,7 @@ jobs:
       - name: Write exact-head CI receipt
         env:
           EVENT_NAME: ${{ github.event_name }}
-          GATE_MODE: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok' }}
+          GATE_MODE: gates_ok
           BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}

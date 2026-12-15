@@ -17,6 +17,10 @@
 # as that head, or a merge/squash/rebase commit whose exact merged tree matches
 # a passing pull request receipt for the sole PR merged into the current branch,
 # the run covered the applicable PR gates for the changes since the proved base.
+# When intermediate pushes on the current branch were coalesced before their own
+# push run completed, chain the same proof step by step across the first-parent
+# merges from the nearest green ancestor (up to 10 commits and 25 API calls),
+# refusing to skip past any intermediate merge that requires Rust reruns.
 # The script prints the head itself so the classifier reuses the applicable PR
 # gates, keeps policy and `build_wasm` for publication and the main WASM cache,
 # and reruns only Rust shards or the catastrophe oracle not already proved on
@@ -27,7 +31,7 @@
 # is verified through `commits/<sha>/pulls` instead of `.pull_requests[]`, and
 # a `pull_request` run must show successful `Changed Area Detection
 # (base:<branch>)` and `gates_ok` jobs in the same run. This excludes runs
-# against a different base branch and runs that only passed `draft_gates`.
+# against a different base branch.
 #
 # Usage: push-diff-base.sh [--ancestor-only] [--proof-file <path>] <before-sha> <head-sha> [workflow-file]
 set -euo pipefail
@@ -110,31 +114,56 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
+MAX_CHAIN_COMMITS=10
+MAX_API_CALLS=25
+api_calls=1
+
+reserve_api_call() {
+    if [ "$api_calls" -ge "$MAX_API_CALLS" ]; then
+        return 1
+    fi
+    api_calls=$((api_calls + 1))
+    return 0
+}
+
 write_proof_file() {
     if [ -n "$proof_file" ]; then
         printf '%s %s %s\n' "$1" "$2" "$3" > "$proof_file"
     fi
 }
 
+step_skips_rust() {
+    local step_before="$1"
+    local step_head="$2"
+    local selection_json=""
+    selection_json="$(node "${SCRIPT_DIR}/classify-changed-areas.mjs" --event=push --base="$step_before" --head="$step_head" 2>/dev/null)" || return 1
+    jq -e '(.selected | index("rust")) == null' <<<"$selection_json" >/dev/null 2>&1
+}
+
 merged_tree_passed() {
+    local step_before="$1"
+    local step_head="$2"
+    local write_proof="$3"
     local pr_head_sha head_tree_sha fast_forward_tree matched_pr passing_runs run_event run_id run_attempt expected_job matched_jobs
-    [ "$(git rev-parse --verify --quiet "${head_sha}^1" 2>/dev/null || true)" = "$before_sha" ] || return 1
-    head_tree_sha="$(git rev-parse "${head_sha}^{tree}" 2>/dev/null)" || return 1
-    pr_head_sha="$(git rev-parse --verify --quiet "${head_sha}^2" 2>/dev/null || true)"
+    [ "$(git rev-parse --verify --quiet "${step_head}^1" 2>/dev/null || true)" = "$step_before" ] || return 1
+    head_tree_sha="$(git rev-parse "${step_head}^{tree}" 2>/dev/null)" || return 1
+    pr_head_sha="$(git rev-parse --verify --quiet "${step_head}^2" 2>/dev/null || true)"
 
     fast_forward_tree=0
     if [ -n "$pr_head_sha" ]; then
         if [ "$head_tree_sha" = "$(git rev-parse "${pr_head_sha}^{tree}" 2>/dev/null || true)" ] \
-            && git merge-base --is-ancestor "$before_sha" "$pr_head_sha" 2>/dev/null; then
+            && git merge-base --is-ancestor "$step_before" "$pr_head_sha" 2>/dev/null; then
             fast_forward_tree=1
         fi
 
-        matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
-            "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/pulls" \
+        reserve_api_call || return 1
+        matched_pr="$(HEAD_SHA="$step_head" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/commits/${step_head}/pulls" \
             -f per_page=20 \
             --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .head.sha == env.PR_HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)] | length' 2>/dev/null)" || return 1
         if [ "${matched_pr:-0}" -eq 0 ]; then
-            matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
+            reserve_api_call || return 1
+            matched_pr="$(HEAD_SHA="$step_head" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
                 "repos/${GITHUB_REPOSITORY}/commits/${pr_head_sha}/pulls" \
                 -f per_page=20 \
                 --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .head.sha == env.PR_HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)] | length' 2>/dev/null)" || return 1
@@ -143,13 +172,15 @@ merged_tree_passed() {
     else
         # Single-parent squash or rebase merge: require exactly one matching merged PR
         # across all pages and always verify the merged tree through --verify-main-merge.
+        reserve_api_call || return 1
         pr_head_sha="$(gh api --method GET --paginate --slurp \
-            "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/pulls" \
-            -f per_page=100 2>/dev/null | HEAD_SHA="$head_sha" jq -r \
+            "repos/${GITHUB_REPOSITORY}/commits/${step_head}/pulls" \
+            -f per_page=100 2>/dev/null | HEAD_SHA="$step_head" jq -r \
             'flatten(1) | map(select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)) | if length == 1 then (.[0].head.sha // "") else "" end' 2>/dev/null)" || return 1
         [[ "$pr_head_sha" =~ ^[a-f0-9]{40}$ ]] || return 1
     fi
 
+    reserve_api_call || return 1
     passing_runs="$(gh api --method GET \
         "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs" \
         -f head_sha="$pr_head_sha" \
@@ -162,25 +193,36 @@ merged_tree_passed() {
             return 0
         fi
         if [ "$run_event" = "pull_request" ] && [ -n "$run_id" ] && [ -n "$run_attempt" ]; then
+            reserve_api_call || return 1
             matched_jobs="$(EXPECTED_JOB="$expected_job" gh api --method GET \
                 "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs" \
                 -f per_page=100 \
                 --jq '[.jobs[] | select(.conclusion == "success" and (.name == env.EXPECTED_JOB or .name == "gates_ok")) | .name] | unique | length' 2>/dev/null)" || continue
             if [ "$matched_jobs" = 2 ]; then
                 if [ "$fast_forward_tree" -eq 1 ]; then
-                    write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
+                    if [ "$write_proof" -eq 1 ]; then
+                        write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
+                    fi
                     return 0
                 fi
+                # exact-head-receipt.mjs --verify-main-merge issues up to 4 API calls
+                # (run, artifacts, receipt zip, attempt jobs). Reserve budget before invoking it.
+                if [ $((api_calls + 4)) -gt "$MAX_API_CALLS" ]; then
+                    return 1
+                fi
+                api_calls=$((api_calls + 4))
                 if node "${SCRIPT_DIR}/exact-head-receipt.mjs" --verify-main-merge \
                     --repo "$GITHUB_REPOSITORY" \
                     --workflow "$workflow_file" \
                     --base-ref "$GITHUB_REF_NAME" \
                     --pr-head-sha "$pr_head_sha" \
-                    --head-sha "$head_sha" \
+                    --head-sha "$step_head" \
                     --head-tree-sha "$head_tree_sha" \
                     --run-id "$run_id" \
                     --run-attempt "$run_attempt" >/dev/null 2>&1; then
-                    write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
+                    if [ "$write_proof" -eq 1 ]; then
+                        write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
+                    fi
                     return 0
                 fi
             fi
@@ -189,8 +231,51 @@ merged_tree_passed() {
     return 1
 }
 
-if [ "$ancestor_only" -eq 0 ] && [ "$base_sha" = "$before_sha" ] && merged_tree_passed; then
-    base_sha="$head_sha"
+chain_proved() {
+    local chain=()
+    local commit=""
+    while IFS= read -r commit; do
+        [ -n "$commit" ] || continue
+        chain+=("$commit")
+    done < <(git rev-list --first-parent --reverse "${base_sha}..${head_sha}" 2>/dev/null || true)
+
+    local count="${#chain[@]}"
+    if [ "$count" -eq 0 ] || [ "$count" -gt "$MAX_CHAIN_COMMITS" ]; then
+        return 1
+    fi
+
+    local prev="$base_sha"
+    local i=0
+    local step_head=""
+    local is_last=0
+    while [ "$i" -lt "$count" ]; do
+        step_head="${chain[$i]}"
+        if [ "$i" -eq $((count - 1)) ]; then
+            is_last=1
+        else
+            is_last=0
+            # An intermediate coalesced merge that touched Rust may have run only
+            # scoped Rust shards on its PR; main must diff from the last green
+            # ancestor instead of skipping past it. Fail closed on classifier error.
+            if ! step_skips_rust "$prev" "$step_head"; then
+                return 1
+            fi
+        fi
+        if ! merged_tree_passed "$prev" "$step_head" "$is_last"; then
+            return 1
+        fi
+        prev="$step_head"
+        i=$((i + 1))
+    done
+    return 0
+}
+
+if [ "$ancestor_only" -eq 0 ]; then
+    if chain_proved; then
+        base_sha="$head_sha"
+    elif [ -n "$proof_file" ]; then
+        rm -f "$proof_file"
+    fi
 fi
 
 printf '%s\n' "$base_sha"
