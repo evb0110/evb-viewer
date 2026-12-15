@@ -2001,11 +2001,9 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                 ownedLease = null;
 
                 if (jobSession !== null) {
-                    try {
-                        await jobSession.clearStorageData();
-                    } catch {
-                        // Best-effort session storage clear.
-                    }
+                    // This profile serves only local assets and is never reused. Remove
+                    // its directory below. Chromium's separate storage wipe can stall
+                    // for minutes after renderer exit, blocking delivery of staged pages.
                     try {
                         await jobSession.closeAllConnections();
                     } catch {

@@ -62,25 +62,26 @@ export interface IWebGlProbeDocument {
  * One-shot detached 1x1 WebGL probe for browser Auto mode. Recognizes explicit
  * software renderers, returns only a coarse boolean (never logging, storing, or
  * emitting raw driver strings), and releases the WebGL context immediately.
- * Blocked, masked, or unavailable WebGL resolves to `false` (unknown).
+ * When checking an apparent software fallback, require a working context
+ * without a major performance caveat and an unmasked renderer to clear it.
  */
-export function probeBrowserSoftwareWebGl(doc?: IWebGlProbeDocument | null): boolean {
+export function probeBrowserSoftwareWebGl(doc?: IWebGlProbeDocument | null, softwareFallback = false): boolean {
     const targetDocument: IWebGlProbeDocument | null = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
     if (!targetDocument || typeof targetDocument.createElement !== 'function') {
-        return false;
+        return softwareFallback;
     }
     let canvas: HTMLCanvasElement | null = null;
     try {
         canvas = targetDocument.createElement('canvas');
         if (!canvas || typeof canvas.getContext !== 'function') {
-            return false;
+            return softwareFallback;
         }
         canvas.width = 1;
         canvas.height = 1;
         const contextOptions: WebGLContextAttributes = {
             antialias: false,
             depth: false,
-            failIfMajorPerformanceCaveat: false,
+            failIfMajorPerformanceCaveat: softwareFallback,
             preserveDrawingBuffer: false,
             stencil: false,
         };
@@ -88,7 +89,7 @@ export function probeBrowserSoftwareWebGl(doc?: IWebGlProbeDocument | null): boo
             (canvas.getContext('webgl', contextOptions) as WebGLRenderingContext | null) ??
             (canvas.getContext('webgl2', contextOptions) as WebGL2RenderingContext | null);
         if (!gl) {
-            return false;
+            return softwareFallback;
         }
         try {
             const debugInfo =
@@ -100,6 +101,9 @@ export function probeBrowserSoftwareWebGl(doc?: IWebGlProbeDocument | null): boo
                 renderer = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
             }
             if (typeof renderer !== 'string' || renderer.length === 0) {
+                if (softwareFallback) {
+                    return true;
+                }
                 renderer = typeof gl.RENDERER === 'number' ? gl.getParameter(gl.RENDERER) : null;
             }
             return isSoftwareWebGlRendererString(typeof renderer === 'string' ? renderer : null);
@@ -115,7 +119,7 @@ export function probeBrowserSoftwareWebGl(doc?: IWebGlProbeDocument | null): boo
             }
         }
     } catch {
-        return false;
+        return softwareFallback;
     } finally {
         if (canvas) {
             canvas.width = 0;
@@ -254,14 +258,14 @@ export interface IPerformanceProfile {
 let cachedPerformanceProfile: IPerformanceProfile | null = null;
 let cachedBrowserSoftwareGpu: boolean | null = null;
 
-function detectBrowserSoftwareGpu(): boolean {
+function detectBrowserSoftwareGpu(softwareFallback = false): boolean {
     if (cachedBrowserSoftwareGpu !== null) {
         return cachedBrowserSoftwareGpu;
     }
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-        return false;
+        return softwareFallback;
     }
-    cachedBrowserSoftwareGpu = probeBrowserSoftwareWebGl(document);
+    cachedBrowserSoftwareGpu = probeBrowserSoftwareWebGl(document, softwareFallback);
     return cachedBrowserSoftwareGpu;
 }
 
@@ -274,19 +278,24 @@ function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
     // Only the desktop host reports hardware; the hosted build reads navigator.
     const resourceProfile = getRawElectronPlatformApi()?.host.getResourceProfile() ?? null;
     if (resourceProfile) {
-        const electronSoftwareGpu =
-            resourceProfile.performanceMode === 'auto' &&
-            !usesSoftwareCanvasRendering(resourceProfile.gpuStatus) &&
-            typeof document !== 'undefined'
-                ? detectBrowserSoftwareGpu()
-                : false;
+        const { gpuStatus, performanceMode, safeMode } = resourceProfile;
+        const softwareCanvas = usesSoftwareCanvasRendering(gpuStatus);
+        // Window 1 can launch before Electron's first gpu-info-update. Its
+        // startup snapshot then reports every canvas feature and WebGL off.
+        // Only a live accelerated context contradicts that snapshot. Software
+        // 2D with working WebGL is a legitimate configuration.
+        const allDisabled =
+            gpuStatus?.webgl === 'disabled_off' &&
+            gpuStatus['2d_canvas'] === 'disabled_software' &&
+            gpuStatus.gpu_compositing === 'disabled_software' &&
+            gpuStatus.rasterization === 'disabled_software';
+        const probe = performanceMode === 'auto' && !safeMode && (!softwareCanvas || allDisabled);
         return {
             hardwareConcurrency: resourceProfile.logicalCpus,
             totalMemoryBytes: resourceProfile.totalRamBytes,
-            ...(resourceProfile.gpuStatus === undefined ? {} : { gpuStatus: resourceProfile.gpuStatus }),
-            ...(electronSoftwareGpu ? { softwareGpu: true } : {}),
+            softwareGpu: probe ? detectBrowserSoftwareGpu(softwareCanvas) : softwareCanvas,
             tier: resourceProfile.tier,
-            performanceMode: resourceProfile.performanceMode,
+            performanceMode,
         };
     }
 

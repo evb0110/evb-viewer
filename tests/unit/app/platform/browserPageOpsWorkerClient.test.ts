@@ -170,6 +170,38 @@ describe('browserPageOpsWorkerClient', () => {
         vi.unstubAllGlobals();
     });
 
+    it.each([8, 4])('keeps alternating Blob previews warm within the worker budget on a %i GiB browser', async (deviceMemory) => {
+        vi.stubGlobal('navigator', { deviceMemory, hardwareConcurrency: 8, userAgent: 'Chrome' });
+        FakeWorker.autoRespond = false;
+        // Imitate the one-page cache in each worker. A new Blob on that worker needs a fresh slice.
+        const previous = new Map<FakeWorker, number>();
+        let preparations = 0;
+        FakeWorker.onPostMessage = (worker) => {
+            const request = parseBrowserPageOpsWorkerRequest(worker.postMessageCalls.at(-1)!.message);
+            if (request?.type === 'decodePageImage' && request.viewerSourceId !== undefined) {
+                if (previous.get(worker) !== request.viewerSourceId) {
+                    previous.set(worker, request.viewerSourceId);
+                    preparations++;
+                }
+                worker.dispatchMessage({ id: request.id, type: request.type, ok: true, data: { pixels: new Uint8Array(4) } });
+            }
+        };
+        const first = new Blob(['A']);
+        const second = new Blob(['B']);
+        for (const source of [first, second, first, second]) {
+            await runBrowserPageOpsWorkerRequest(
+                'decodePageImage',
+                {
+                    source,
+                    request: { pageNumber: 1, width: 1, height: 1, matrix: [1, 0, 0, -1, 0, 1], opaque: true, intent: 'display' },
+                },
+                { requireWorker: true },
+            );
+        }
+        expect(previous.size).toBe(deviceMemory > 4 ? 2 : 1);
+        expect(preparations).toBe(deviceMemory > 4 ? 2 : 4);
+    });
+
     it('shares a tile only for the exact Blob and active render, releasing each session at its boundary', async () => {
         FakeWorker.autoRespond = false;
         const wires: Array<number | undefined> = [];

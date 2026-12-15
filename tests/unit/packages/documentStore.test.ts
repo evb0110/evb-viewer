@@ -406,6 +406,23 @@ describe('document directory', () => {
         expect(await readFile(destination, 'utf8')).toBe('v1');
     });
 
+    it('reads the new bytes under the new revision while the old revision file is closing', async () => {
+        const doc = await create(store(), { ext: 'pdf', source: new Blob(['old']) });
+        const file = doc.currentFile();
+        const close = file.close.bind(file);
+        let duringClose: { id: number | undefined; bytes: string } | undefined;
+        vi.spyOn(file, 'close').mockImplementationOnce(async () => {
+            try {
+                duringClose = { id: doc.state().current?.id, bytes: await currentText(doc) };
+            } finally {
+                await close();
+            }
+        });
+
+        await doc.mutate(1, rewrite('new'));
+        expect(duringClose).toEqual({ id: 2, bytes: 'new' });
+    });
+
     it('takes a file in as the first revision once the destination changed, and Save refuses to publish over it', async () => {
         const destination = path.join(workDir, 'paper.pdf');
         await writeFile(destination, 'v1');

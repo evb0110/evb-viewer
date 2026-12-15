@@ -276,6 +276,76 @@ describe('browserPageOps decodePageImage tile branch', () => {
         releaseTileRender(43);
     });
 
+    it('reuses expensive drawing geometry across independent zooms only for identical source, page and slice options', async () => {
+        const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7'));
+        let slices = 0;
+        installFakeWasmEnvironment(({ request }) => {
+            if (
+                new DataView(request.buffer, request.byteOffset).getUint32(FILE_REQUEST_HEADER.operation, true) ===
+                OPERATION_CODES.readViewerSlice
+            ) {
+                slices++;
+            }
+            return { status: 'ok', output: encodeSliceFrame(new Uint8Array([slices])) };
+        });
+        let preparedMiB = 80;
+        let paintedMiB = 200;
+        const close = vi.fn();
+        vi.doMock('@wasm-runtime/pdfPageTile', async (importOriginal) => ({
+            ...(await importOriginal<typeof import('@wasm-runtime/pdfPageTile')>()),
+            renderPdfPageTile: (_module: WebAssembly.Module, slice: Uint8Array) => new Uint8Array(16).fill(slice[0]!),
+            openPdfPageTileSession: (_module: WebAssembly.Module, slice: Uint8Array) => {
+                let memoryMiB = preparedMiB;
+                return {
+                    get memory() {
+                        return { buffer: { byteLength: memoryMiB * 1024 * 1024 } };
+                    },
+                    render() {
+                        memoryMiB = paintedMiB;
+                        return new Uint8Array(16).fill(slice[0]!);
+                    },
+                    close,
+                };
+            },
+        }));
+        const { tryRunBrowserPageOpsWithWasm, releaseTileRender } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const paint = async (sourceId: number, patch: Partial<TPdfPageTileRequest> = {}) => {
+            const request = { ...SAMPLE_TILE_REQUEST, ...patch };
+            const result = await tryRunBrowserPageOpsWithWasm(
+                'decodePageImage',
+                { source, request },
+                undefined,
+                undefined,
+                undefined,
+                sourceId,
+            );
+            if ('status' in result || !result.pixels) {
+                throw new Error('Failed to paint drawing');
+            }
+            return result.pixels[0];
+        };
+        expect(await paint(41)).toBe(1);
+        expect(await paint(41, { matrix: [2, 0, 0, -2, -1, 3] })).toBe(1);
+        expect(await paint(42)).toBe(2);
+        expect(await paint(42, { pageNumber: 4 })).toBe(3);
+        expect(await paint(42, { pageNumber: 4, hiddenAnnotationIds: ['annot-2'] })).toBe(4);
+        releaseTileRender();
+        expect(close).toHaveBeenCalledTimes(4);
+
+        // A large raster scratch allocation alone does not justify keeping the page.
+        preparedMiB = 4;
+        expect(await paint(41)).toBe(5);
+        expect(await paint(41)).toBe(6);
+        preparedMiB = 80;
+        expect(await paint(41)).toBe(7);
+        paintedMiB = 513;
+        expect(await paint(41)).toBe(7);
+        expect(await paint(41)).toBe(8);
+        paintedMiB = 200;
+        expect(await paint(41, { intent: 'print' })).toBe(9);
+        expect(await paint(41, { intent: 'print' })).toBe(10);
+    });
+
     it('never keeps a prepared page after release during load or after a render error', async () => {
         const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7'));
         const frame = encodeSliceFrame(new Uint8Array([1, 2, 3]));

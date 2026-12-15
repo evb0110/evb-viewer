@@ -300,6 +300,33 @@ describe('desktop document store', () => {
         expect((await readdir(dirname(pdf))).filter((name) => name.includes('report'))).toEqual(['report.pdf']);
     });
 
+    it('announces the committed Save revision before a page read can go stale during publication', async () => {
+        const { pdf, entry } = await openPdf();
+        const previous = store.documentRevisionToken(entry);
+        await store.setOpenDocumentDrafts(entry, previous, { annotationRecovery: {} });
+        await appendFile(await store.prepareDocumentAppend(entry), EDITED);
+        const events: string[] = [];
+        const stop = store.onDocumentRevisionChanged((event) => events.push(event.token));
+        const { publication } = entry.doc.store;
+        const publish = publication.publish.bind(publication);
+        let atPublish: string[] | undefined;
+        vi.spyOn(publication, 'publish').mockImplementationOnce(async (...args) => {
+            expect(() => store.assertWorkingCopyRevisionCurrent(entry.ref, previous, 7)).toThrow(
+                expect.objectContaining({ code: 'STALE_REVISION' }),
+            );
+            atPublish = [...events];
+            return publish(...args);
+        });
+        try {
+            expect(await store.saveOpenDocument(entry, previous, { commit: { kind: 'extend' } })).toMatchObject({ status: 'saved' });
+        } finally {
+            stop();
+        }
+        expect(atPublish).toEqual([store.documentRevisionToken(entry)]);
+        expect(events).toEqual(atPublish);
+        expect(await readFile(pdf)).toEqual(Buffer.concat([ORIGINAL, EDITED]));
+    });
+
     it('refuses a Save when the PDF changed elsewhere, keeping both the outside bytes and the work', async () => {
         const { pdf, entry } = await openPdf();
         const edited = await writeTemp('edited.pdf', EDITED);

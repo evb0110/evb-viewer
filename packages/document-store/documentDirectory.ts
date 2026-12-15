@@ -145,6 +145,8 @@ export type TReplacement =
 export type TTextIdentityChange = 'inherit' | 'refresh';
 export type TMutation = ({ kind: 'append'; bytes: Uint8Array } | TReplacement) & {
     drafts: TDraftsAfter;
+    /** Notify readers synchronously when the new revision becomes readable, before any file cleanup or publication. */
+    onCommitted?: (() => void) | undefined;
     /**
      * `'inherit'` reuses the parent revision's versioned text identity only when the writer is proven to preserve
      * extracted page text and geometry (and the parent carries a valid current-version identity). Defaults to `'refresh'`.
@@ -789,6 +791,7 @@ export class DocumentDirectory {
             { ...manifest, next: id + 1, current: revision, history, baseline: revision.witness ?? manifest.baseline, drafts: drafts.name },
             file,
             drafts.value,
+            { onCommitted: mutation.onCommitted },
         );
         return { status: 'committed', revision };
     }
@@ -1219,7 +1222,12 @@ export class DocumentDirectory {
      * since it may not be durable; or the old one, closing a new `file`. A disk that shows neither leaves the
      * directory refusing everything until it is opened again.
      */
-    async commit(next: IManifest, file: IStoreFile | null = this.file, drafts: unknown = this.drafts, initial = false) {
+    async commit(
+        next: IManifest,
+        file: IStoreFile | null = this.file,
+        drafts: unknown = this.drafts,
+        options: { initial?: boolean; onCommitted?: (() => void) | undefined } = {},
+    ) {
         const { port } = this.store;
         const before = this.manifest;
         const text = JSON.stringify(next);
@@ -1242,14 +1250,16 @@ export class DocumentDirectory {
                 throw error;
             }
         }
+        const previousFile = this.file;
+        this.file = file;
         this.manifest = next;
         this.drafts = next.drafts === undefined ? undefined : drafts;
-        if (!initial) {
+        if (!options.initial) {
             this.recordRevisionChange(before, next);
         }
-        if (file !== this.file) {
-            await this.file?.close().catch(() => undefined);
-            this.file = file;
+        options.onCommitted?.();
+        if (previousFile !== file) {
+            await previousFile?.close().catch(() => undefined);
         }
         if (failure !== undefined) {
             throw failure;
@@ -1269,7 +1279,7 @@ export class DocumentDirectory {
      */
     private async commitFirst(next: IManifest, file: IStoreFile | null, drafts: unknown) {
         try {
-            await this.commit(next, file, drafts, true);
+            await this.commit(next, file, drafts, { initial: true });
         } catch (error) {
             await this.file?.close().catch(() => undefined);
             this.file = null;

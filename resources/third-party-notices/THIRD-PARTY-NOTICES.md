@@ -13,7 +13,7 @@ texts are included in the `licenses/` directory alongside this file.
 - License: Apache License 2.0 or MIT (`licenses/Apache-2.0.txt`,
   `licenses/Hayro-and-Rust-PDF-Crates.txt`)
 - Bundled as: `evb-pdf-tile.wasm` in the application archive, consumed from
-  `evb0110/evb-pdf-rs` (`v0.1.1`, commit `6ed3997ca663713cf0d97f537e4b199be73ba424`)
+  `evb0110/evb-pdf-rs` (`v0.1.3`, commit `61e4c72312df3b658bb684c1bd3842b1edc64998`)
   with Hayro features `embed-fonts` and `embed-cmaps`.
 - Embedded third-party assets compiled into `evb-pdf-tile.wasm`:
   - **PDFium / Foxit Standard 14 Type 1 fonts** (`hayro-font` 0.6.0 `embed-fonts`:
@@ -42,7 +42,7 @@ texts are included in the `licenses/` directory alongside this file.
     `fearless_simd_macros` 0.1.0, `linebender_resource_handle` 0.1.1 (Apache-2.0 OR MIT);
     `moxcms` 0.8.2, `pic-scale` 0.7.16, `pxfm` 0.2.1 (BSD-3-Clause OR Apache-2.0);
     `ab_glyph_rasterizer` 0.1.10 (Apache-2.0); `phf` 0.13.1 crates (MIT);
-    `foldhash` 0.2.0 (Zlib); `font-types` 0.12.7, `read-fonts` 0.46.0 & 0.47.0,
+    `foldhash` 0.2.0 and `zlib-rs` 0.6.9 (Zlib); `font-types` 0.12.7, `read-fonts` 0.46.0 & 0.47.0,
     `skrifa` 0.49.0 & 0.50.0, `euclid` 0.22.14, `guillotiere` 0.7.0,
     `siphasher` 1.0.5, `arrayvec` 0.7.9, `num-traits` 0.2.19, `fastrand` 2.5.0,
     `stable_deref_trait` 1.2.1 (MIT OR Apache-2.0). Copyright and permission

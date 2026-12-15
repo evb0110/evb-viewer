@@ -1,4 +1,5 @@
 import type { TPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import type { IUsePdfPageRendererOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import type { IPdfPage } from '@app/types/pdfDocument';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { AnnotationMode } from '@app/types/pdfDocument';
@@ -13,6 +14,7 @@ import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/pub
 import {
     isCanvasContextLost,
     isNativeCanvas2dContextLost,
+    tryDownsamplePdfDrawing,
     watchCanvasContextLoss,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 
@@ -35,6 +37,7 @@ interface IPreparedPdfThumbnail {
 export async function renderPdfDocumentThumbnail(options: {
     scheduler: IPdfPageRasterScheduler;
     paintPage?: TPdfPagePainter;
+    getCommittedRender?: IUsePdfPageRendererOptions['getCommittedRender'];
     /** The view's own thumbnail source on the scheduler its linked views share. */
     sourceId: string;
     request: IDocumentPageRenderRequest;
@@ -164,7 +167,12 @@ export async function renderPdfDocumentThumbnail(options: {
                         viewport: prepared.viewport,
                         ...(hiddenAnnotationIds ? { hiddenAnnotationIds } : {}),
                     };
-                    return options.paintPage?.(page, renderOptions) ?? page.render(renderOptions);
+                    const source = page.largeContentSpan ? options.getCommittedRender?.(pageNumber) : null;
+                    return (
+                        tryDownsamplePdfDrawing(page, source, renderOptions) ??
+                        options.paintPage?.(page, renderOptions) ??
+                        page.render(renderOptions)
+                    );
                 },
                 commit(prepared) {
                     const { canvas, stopContextWatch } = prepared;
