@@ -332,6 +332,7 @@ describe('resolvePdfDetailArea', () => {
             }),
             pageResources,
             viewerContainer: ref(viewerContainer),
+            isActive: ref(true),
             getScheduler: () => scheduler,
             getDocument: () => ({ id: 'doc' }),
             getMountedTarget: () => ({ container: pageContainer, detailHost }),

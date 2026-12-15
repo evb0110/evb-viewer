@@ -1339,7 +1339,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     }
     async function cancelRasterDemand(cancelOptions?: { demoteResidents?: boolean }) {
         dropJobs();
-        await Promise.all([activeRasterScheduler?.cancelSource(viewportRasterSourceId, cancelOptions), detailRaster.cancel()]);
+        await Promise.all([activeRasterScheduler?.cancelSource(viewportRasterSourceId, cancelOptions), detailRaster.cancel(cancelOptions)]);
     }
     async function cancelInFlightRenders(cancelOptions?: { demoteResidents?: boolean }) {
         const cancellation = cancelRasterDemand(cancelOptions);
@@ -1753,6 +1753,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         canvasRenderer,
         pageResources,
         viewerContainer: options.viewerContainer,
+        isActive: options.isActive,
         getScheduler: () => documentSession.rasterScheduler,
         getDocument: () => documentSession.pdfDocument.value,
         getMountedTarget: getMountedRasterTarget,
@@ -1989,7 +1990,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         qualityRefineGate.synchronizeViewportInteractionEpoch();
         const demand = viewport.demand.value;
         if (!demand.operational) {
-            detailRaster.reconcile([], false);
+            if (options.isActive.value) {
+                detailRaster.reconcile([], false);
+            }
             if (demand.mandatoryRaster) {
                 viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
             }

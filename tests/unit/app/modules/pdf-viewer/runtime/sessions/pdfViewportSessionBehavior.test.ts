@@ -3541,6 +3541,20 @@ describe('PdfViewportSession layout placement receipt', () => {
                 expect(upscaledCanvas1).toBe(initialCanvas1);
                 await expect.poll(() => detail()?.width).toBe(560);
                 expect(detail()?.height).toBe(840);
+
+                // Returning to a warm drawing should show the sharp region
+                // immediately. While hidden it must yield to the active tab.
+                const sharp = detail()!;
+                fixture.isActive.value = false;
+                await expect.poll(() => scheduler.snapshot().residentPages.every((page) => page.lane === 'prefetch')).toBe(true);
+                expect(sharp.isConnected).toBe(true);
+                const inactive = budget.getSnapshot();
+                expect(inactive.reservedBytes).toBeGreaterThanOrEqual(sharp.width * sharp.height * 4);
+                expect(inactive.reclaimableBytes).toBe(inactive.reservedBytes);
+                fixture.isActive.value = true;
+                await expect.poll(() => scheduler.snapshot().residentPages.some((page) => page.lane === 'viewport-detail')).toBe(true);
+                expect(detail()).toBe(sharp);
+                expect(renderScalesByPage.get(1)).toHaveLength(2);
             } else {
                 expect(upscaledCanvas1).not.toBe(initialCanvas1);
                 expect(detail()).toBeNull();

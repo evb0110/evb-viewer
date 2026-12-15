@@ -204,6 +204,7 @@ export function createPdfDetailRaster(options: {
     canvasRenderer: TCanvasRenderer;
     pageResources: TPdfPageResources;
     viewerContainer: Readonly<Ref<HTMLElement | null>>;
+    isActive: Readonly<Ref<boolean>>;
     getScheduler: () => IPdfPageRasterScheduler | null;
     getDocument: () => unknown;
     getMountedTarget: (pageNumber: TPageNumber) => {
@@ -401,7 +402,7 @@ export function createPdfDetailRaster(options: {
                 return;
             }
             const evicted = shown.get(pageNumber);
-            if (reason === 'surface-budget-eviction' && evicted) {
+            if (reason === 'surface-budget-eviction' && evicted && options.isActive.value) {
                 refuse(pageNumber, evicted.demand.renderKey);
             }
             removeShown(pageNumber);
@@ -705,9 +706,22 @@ export function createPdfDetailRaster(options: {
                 clear(pageNumber);
             }
         },
-        cancel() {
+        cancel(cancelOptions?: { demoteResidents?: boolean }) {
             jobs.clear();
-            return scheduler?.cancelSource(options.sourceId) ?? Promise.resolve();
+            if (cancelOptions?.demoteResidents) {
+                // A tab switch can otherwise force a full drawing to be
+                // parsed again. Keep its detail charged and first to evict.
+                refused.clear();
+                for (const [pageNumber, detail] of shown) {
+                    if (
+                        !options.pageResources.get(pageNumber).shown?.render.preferDetail ||
+                        !isContentCurrent(pageNumber, detail.content)
+                    ) {
+                        clear(pageNumber);
+                    }
+                }
+            }
+            return scheduler?.cancelSource(options.sourceId, cancelOptions) ?? Promise.resolve();
         },
         release() {
             const release = scheduler?.releaseSource(options.sourceId) ?? Promise.resolve();
