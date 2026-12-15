@@ -5,9 +5,7 @@
             class="toolbar-btn"
             :class="{
                 'toolbar-btn--segmented': variant === 'segmented',
-                'is-toggle': active != null,
                 'is-active': active,
-                'is-grouped': grouped,
                 'is-loading': loading,
             }"
             :disabled="disabled"
@@ -51,7 +49,6 @@ const {
     active = undefined,
     disabled = false,
     loading = false,
-    grouped = false,
     variant = 'default',
     iconClass = undefined,
 } = defineProps<{
@@ -62,7 +59,6 @@ const {
     active?: boolean;
     disabled?: boolean;
     loading?: boolean;
-    grouped?: boolean;
     variant?: 'default' | 'segmented';
     iconClass?: string;
 }>();
@@ -107,17 +103,9 @@ function handleClick() {
     border-end-end-radius: var(--toolbar-segmented-radius-end, 0);
 }
 
-.toolbar-btn.is-toggle {
-    color: var(--app-toolbar-control-inactive-fg);
-}
-
 .toolbar-btn:hover {
     background: var(--app-toolbar-control-hover-bg);
     border-color: var(--app-toolbar-control-hover-border);
-    color: var(--app-toolbar-control-hover-fg);
-}
-
-.toolbar-btn.is-toggle:hover {
     color: var(--app-toolbar-control-hover-fg);
 }
 

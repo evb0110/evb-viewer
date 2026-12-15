@@ -16,15 +16,6 @@
                 data-collapse-at="8"
             >
                 <ToolbarButton
-                    v-if="isCommandInline('open-file')"
-                    :icon="getReaderCommandToolbarIcon('open-file')"
-                    :tooltip="t('toolbar.openPdf')"
-                    :shortcut="shortcutLabels.openFile"
-                    :disabled="isOpeningDocument"
-                    :loading="isOpeningDocument"
-                    @click="handleToolbarCommand('open-file')"
-                />
-                <ToolbarButton
                     v-if="isCommandInline('toggle-sidebar')"
                     :icon="getReaderCommandToolbarIcon('toggle-sidebar')"
                     :active="showSidebar"
@@ -63,17 +54,6 @@
                         :disabled="isPrintCommandDisabled"
                         @click="handleToolbarCommand('print')"
                     />
-                </div>
-                <div class="toolbar-action toolbar-action--print-current-page">
-                    <ToolbarButton
-                        v-if="isCommandInline('print-current-page')"
-                        icon="ph:printer"
-                        :tooltip="t('toolbar.printCurrentPage')"
-                        :disabled="isPrintCommandDisabled"
-                        @click="handleToolbarCommand('print-current-page')"
-                    >
-                        <PrintCurrentPageIcon class="size-full" />
-                    </ToolbarButton>
                 </div>
             </div>
 
@@ -119,7 +99,6 @@
                         :tooltip="t('toolbar.navigateBack')"
                         :shortcut="shortcutLabels.navigateBack"
                         :disabled="isNavigateBackCommandDisabled"
-                        grouped
                         variant="segmented"
                         @click="handleToolbarCommand('navigate-back')"
                     />
@@ -133,7 +112,6 @@
                         :tooltip="t('toolbar.navigateForward')"
                         :shortcut="shortcutLabels.navigateForward"
                         :disabled="isNavigateForwardCommandDisabled"
-                        grouped
                         variant="segmented"
                         @click="handleToolbarCommand('navigate-forward')"
                     />
@@ -168,7 +146,6 @@
                         :tooltip="t('zoom.fitWidth')"
                         :shortcut="shortcutLabels.fitWidth"
                         :disabled="!hasInteractiveDocument"
-                        grouped
                         @click="handleToolbarCommand('fit-width')"
                     />
                 </div>
@@ -182,7 +159,6 @@
                         :tooltip="t('zoom.fitHeight')"
                         :shortcut="shortcutLabels.fitHeight"
                         :disabled="!hasInteractiveDocument"
-                        grouped
                         @click="handleToolbarCommand('fit-height')"
                     />
                 </div>
@@ -195,7 +171,6 @@
                         :active="continuousScroll"
                         :tooltip="t('zoom.continuousScroll')"
                         :disabled="!hasInteractiveDocument || !canToggleContinuousScroll"
-                        grouped
                         @click="handleToolbarCommand('toggle-continuous-scroll')"
                     />
                 </div>
@@ -219,7 +194,6 @@
                         :active="isPlacingPageNote"
                         :tooltip="isPlacingPageNote ? t('annotations.placeHint') : t('annotations.stickyDescription')"
                         :disabled="isPdfEditCommandDisabled"
-                        grouped
                         @click="handleToolbarCommand('quick-note')"
                     />
                 </div>
@@ -232,7 +206,6 @@
                         :active="dragMode && !isPlacingPageNote"
                         :tooltip="t('zoom.handTool')"
                         :disabled="!hasInteractiveDocument"
-                        grouped
                         @click="handleToolbarCommand('enable-drag')"
                     />
                 </div>
@@ -245,7 +218,6 @@
                         :active="!dragMode && !isPlacingPageNote"
                         :tooltip="t('zoom.textSelect')"
                         :disabled="!hasInteractiveDocument"
-                        grouped
                         @click="handleToolbarCommand('disable-drag')"
                     />
                 </div>
@@ -356,7 +328,6 @@
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 import ToolbarSaveSplitButton from '@app/components/toolbar/ToolbarSaveSplitButton.vue';
 import { AssistantToolbarToggle } from '@app/modules/agent-panel/public/component-exports/assistantToolbarToggle';
-import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { useShortcutLabels } from '@app/constants/shortcuts';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { useAssistantPanel } from '@app/composables/useAssistantPanel';
@@ -427,12 +398,10 @@ const {
 }>();
 
 const emit = defineEmits<{
-    'open-file': [];
     'open-settings': [];
     save: [];
     'save-as': [];
     print: [];
-    'print-current-page': [];
     'export-docx': [];
     undo: [];
     redo: [];
@@ -452,12 +421,10 @@ const emit = defineEmits<{
 }>();
 
 type TToolbarCommand =
-    | 'open-file'
     | 'open-settings'
     | 'save'
     | 'save-as'
     | 'print'
-    | 'print-current-page'
     | 'export-docx'
     | 'undo'
     | 'redo'
@@ -499,7 +466,7 @@ const isPrintCommandDisabled = computed(() =>
         isHistoryBusy,
     }),
 );
-const showFileActionsCluster = computed(() => isCommandInline('save') || isCommandInline('print') || isCommandInline('print-current-page'));
+const showFileActionsCluster = computed(() => isCommandInline('save') || isCommandInline('print'));
 const showHistoryCluster = computed(() => isCommandInline('undo') || isCommandInline('redo'));
 const showNavigationHistoryCluster = computed(() => isCommandInline('navigate-back') || isCommandInline('navigate-forward'));
 const showRegionToolsCluster = computed(() => isCommandInline('capture-region') || isCommandInline('crop'));
@@ -523,12 +490,10 @@ const toolbarLayout = computed(() => {
 });
 
 const toolbarCommandHandlers = {
-    'open-file': () => emit('open-file'),
     'open-settings': () => emit('open-settings'),
     save: () => emit('save'),
     'save-as': () => emit('save-as'),
     print: () => emit('print'),
-    'print-current-page': () => emit('print-current-page'),
     'export-docx': () => emit('export-docx'),
     undo: () => emit('undo'),
     redo: () => emit('redo'),
@@ -566,8 +531,8 @@ function handleToolbarCommand(command: TToolbarCommand) {
  * All interactive controls share --toolbar-control-height (2rem / 32px).
  *
  * Two button types:
- *   1. ToolbarButton  — native <button> with <Icon>. Handles sizing, hover, disabled,
- *      focus, toggle (active), loading, and grouped states internally via scoped CSS.
+ *   1. ToolbarButton — wraps UButton and handles sizing, hover, focus,
+ *      disabled, active, loading and segmented styles.
  *   2. Zoom/Page controls — composite widgets in their own components, using
  *      ToolbarButton for icon buttons and native elements for displays/inputs.
  */

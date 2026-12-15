@@ -548,10 +548,6 @@ watch(
     overflow: auto;
 }
 
-.document-search-results-group + .document-search-results-group {
-    border-top: 1px solid var(--ui-border);
-}
-
 .document-search-results-group-toggle {
     display: flex;
     box-sizing: border-box;

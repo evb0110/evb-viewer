@@ -35,12 +35,10 @@
         :surface="toolbarSurface"
         :is-fullscreen="isFullscreen"
         :fullscreen-supported="fullscreenSupported"
-        @open-file="emit('open-file')"
         @open-settings="emit('open-settings')"
         @save="emit('save')"
         @save-as="emit('save-as')"
         @print="emit('print')"
-        @print-current-page="emit('print-current-page')"
         @export-docx="emit('export-docx')"
         @undo="emit('undo')"
         @redo="emit('redo')"
@@ -228,13 +226,11 @@ const emit = defineEmits<{
     'update:fitMode': [mode: TFitMode];
     'update:viewMode': [mode: TPdfViewMode];
     'update:equalizePageWidths': [value: boolean];
-    'open-file': [];
     'open-settings': [];
     'open-scan-cleanup': [];
     save: [];
     'save-as': [];
     print: [];
-    'print-current-page': [];
     'export-docx': [];
     'ocr-export-docx': [selectedLanguages: string[]];
     undo: [];

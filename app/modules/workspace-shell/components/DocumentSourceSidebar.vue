@@ -176,12 +176,6 @@ function activateBookmark(id: string) {
     height: 100%;
 }
 
-.document-source-sidebar__row {
-    padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
-    text-align: left;
-    border-radius: var(--app-radius-md);
-}
-
 .document-source-sidebar__status {
     flex: 1;
     display: grid;

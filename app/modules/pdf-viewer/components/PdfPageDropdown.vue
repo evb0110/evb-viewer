@@ -8,7 +8,6 @@
                 icon="ph:caret-double-left"
                 :tooltip="t('pageDropdown.firstPage')"
                 :disabled="disabled || commandPage <= 1"
-                grouped
                 variant="segmented"
                 @click="goToFirst"
             />
@@ -18,7 +17,6 @@
                 icon="ph:caret-left"
                 :tooltip="t('pageDropdown.previousPage')"
                 :disabled="disabled || commandPage <= 1"
-                grouped
                 variant="segmented"
                 @click="stepPage(-1)"
             />
@@ -93,7 +91,6 @@
                 icon="ph:caret-right"
                 :tooltip="t('pageDropdown.nextPage')"
                 :disabled="disabled || (totalPages > 0 && commandPage >= totalPages)"
-                grouped
                 variant="segmented"
                 @click="stepPage(1)"
             />
@@ -103,7 +100,6 @@
                 icon="ph:caret-double-right"
                 :tooltip="t('pageDropdown.lastPage')"
                 :disabled="disabled || totalPages === 0 || commandPage >= totalPages"
-                grouped
                 variant="segmented"
                 @click="goToLast"
             />

@@ -57,7 +57,6 @@
         <PdfCropDialog
             v-if="crop.cropDialogGeometry.value"
             :open="visible && crop.cropDialogOpen.value"
-            :loading="crop.cropDialogLoading.value"
             :total-pages="totalPages"
             :current-page="crop.cropDialogPageNumber.value"
             :selected-pages="selectedThumbnailPages"

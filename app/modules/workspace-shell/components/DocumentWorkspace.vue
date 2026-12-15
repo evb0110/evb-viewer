@@ -192,10 +192,7 @@
 
 <script setup lang="ts">
 import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
-import '@app/assets/css/pdf-comment-markers.scss';
-import '@app/assets/css/pdf-comment-ui.scss';
 import '@app/assets/css/pdf-search-highlights.scss';
-import '@app/assets/css/pdf-animations.scss';
 import '@app/assets/css/pdf-debug-overlays.scss';
 import { useElementSize } from '@vueuse/core';
 import { useResizablePanelWidth } from '@app/composables/useResizablePanelWidth';
@@ -583,7 +580,6 @@ const readerToolbar: IReaderToolbarBinding = {
         save: () => runToolbarAction(handleSaveWithAutomationEvent),
         'save-as': () => runToolbarAction(handleSaveAs),
         print: () => print.handlePrint(),
-        'print-current-page': () => print.handlePrintCurrentPage(),
         'export-docx': () => runToolbarAction(handleExportDocx),
         'ocr-export-docx': () => handleExportDocx(),
         undo: () => runToolbarAction(history.handleUndo),

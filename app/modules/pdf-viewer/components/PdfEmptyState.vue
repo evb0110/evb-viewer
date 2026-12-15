@@ -49,7 +49,6 @@
                         class="rail-item"
                         :class="{ 'is-active': activeSection === 'combine' }"
                         :aria-current="activeSection === 'combine' ? 'page' : undefined"
-                        :disabled="openInProgress"
                         @click="selectSection('combine')"
                     >
                         <UIcon
@@ -112,8 +111,6 @@
                             color="primary"
                             icon="i-ph-folder-open"
                             :label="t('emptyState.openFileEllipsis')"
-                            :loading="openInProgress"
-                            :disabled="openInProgress"
                             :aria-label="t('toolbar.openPdf')"
                             @click="openFile"
                         />
@@ -125,7 +122,6 @@
                             variant="outline"
                             icon="i-ph-folder"
                             :label="t('localPdf.library')"
-                            :disabled="openInProgress"
                             @click="openLibrary"
                         />
                         <UButton
@@ -136,7 +132,6 @@
                             variant="outline"
                             icon="i-ph-scan"
                             :label="t('combinePdf.scanPages')"
-                            :disabled="openInProgress"
                             @click="cameraOpen = true"
                         />
                         <CameraCaptureDialog
@@ -388,7 +383,6 @@ const {
     recentFiles,
     recentFilesResolved = true,
     recentFilesError = null,
-    openInProgress = false,
     isRecentOpenReady = () => true,
     canCombineFiles = false,
     startSection = 'recent',
@@ -399,7 +393,6 @@ const {
     recentFiles: IRecentFile[];
     recentFilesResolved?: boolean | undefined;
     recentFilesError?: string | null | undefined;
-    openInProgress?: boolean | undefined;
     isRecentOpenReady?: ((file: IRecentFile) => boolean) | undefined;
     canCombineFiles?: boolean | undefined;
     startSection?: TStartSection | undefined;

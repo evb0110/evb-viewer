@@ -129,11 +129,13 @@ describe('useShellWorkspaceToolbar', () => {
         menu.save!();
         menu['open-scan-cleanup']!();
         menu['open-ocr']!();
+        menu['print-current-page']!();
         menu['set-view-mode']!('facing');
 
         expect(listeners.save).toHaveBeenCalledOnce();
         expect(listeners['open-scan-cleanup']).toHaveBeenCalledOnce();
         expect(workspace.handleOpenOcr).toHaveBeenCalledOnce();
+        expect(workspace.handlePrintCurrentPage).toHaveBeenCalledOnce();
         expect(workspace.handleViewModeFacing).toHaveBeenCalledOnce();
         expect(menu).not.toHaveProperty('update:zoom');
     });

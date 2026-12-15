@@ -16,7 +16,6 @@
             color="neutral"
             variant="outline"
             :label="t('common.retry')"
-            :loading="settingsLoadPending"
             @click="retrySettingsLoad"
         />
     </div>

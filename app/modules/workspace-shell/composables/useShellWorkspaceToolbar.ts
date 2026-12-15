@@ -27,7 +27,6 @@ const MORE_TOOLS_READER_EVENTS = [
     'save',
     'save-as',
     'print',
-    'print-current-page',
     'undo',
     'redo',
     'navigate-back',
@@ -94,6 +93,7 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
         return {
             ...pick(readerToolbarListeners.value, MORE_TOOLS_READER_EVENTS),
             'open-ocr': () => workspace?.handleOpenOcr(),
+            'print-current-page': () => workspace?.handlePrintCurrentPage(),
             'set-view-mode': (mode: TPdfViewMode) => workspace?.[VIEW_MODE_COMMANDS[mode]](),
             'convert-to-pdf': () => workspace?.handleConvertToPdf(),
         };
