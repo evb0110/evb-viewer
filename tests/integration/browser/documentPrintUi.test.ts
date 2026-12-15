@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { decode } from 'fast-png';
 import { PDFDocument, PDFArray, PDFName, PDFString, PDFHexString, rgb } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { LOCALE_MESSAGES } from '@i18n-app';
@@ -12,6 +13,34 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('paints the selected and unselected print scope in forced colors', async () => {
+        const page = await lifecycle.browser.newPage({ forcedColors: 'active', viewport: { width: 1280, height: 800 } });
+        try {
+            await openPdfFromChooser(page, 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf');
+            await page.getByRole('button', { name: 'Print', exact: true }).click();
+            const dialog = page.getByRole('dialog', { name: 'Print', exact: true });
+            const all = dialog.getByRole('radio', { name: /^All pages/u });
+            const current = dialog.getByRole('radio', { name: /^Current page/u });
+            await current.click();
+            await page.mouse.move(0, 0);
+            expect(await current.isChecked()).toBe(true);
+            // A shadow-only ring and a background-only dot both disappear in
+            // forced colors, even when the accessibility tree is correct.
+            const sample = async (radio: typeof current) => {
+                const { data, width, height, channels } = decode(await radio.screenshot({ scale: 'css', animations: 'disabled' }));
+                const row = Math.floor(height / 2) * width;
+                const pixel = (x: number) => Array.from(data.slice((row + x) * channels, (row + x + 1) * channels));
+                return { center: pixel(Math.floor(width / 2)), diameter: Array.from({ length: width }, (_, i) => pixel(i)) };
+            };
+            const empty = await sample(all);
+            const selected = await sample(current);
+            expect(empty.diameter.some((pixel) => pixel.some((v, i) => v !== empty.center[i]))).toBe(true);
+            expect(selected.center).not.toEqual(empty.center);
+        } finally {
+            await page.close();
+        }
+    });
+
     it('paints both sides of a print transfer boundary on a poster at its original size', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 800 } });
         const problems = collectConsoleProblems(page);
