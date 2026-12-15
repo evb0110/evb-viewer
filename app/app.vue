@@ -19,17 +19,13 @@
         >
             <NuxtPage />
             <DevOnly>
-                <ClientOnly>
-                    <component
-                        :is="AgentationWidget"
-                        v-if="AgentationWidget"
-                    />
-                </ClientOnly>
+                <component
+                    :is="AgentationWidget"
+                    v-if="AgentationWidget"
+                />
             </DevOnly>
         </AppFatalRuntimeDialog>
-        <ClientOnly>
-            <AppToastDismissAll />
-        </ClientOnly>
+        <AppToastDismissAll />
     </UApp>
 </template>
 
@@ -457,9 +453,9 @@ function installViteReloadDiagnostics() {
 
 installViteReloadDiagnostics();
 
-// `settings` is seeded from the persisted locale cookie before the authoritative
-// load resolves, so the message chunk can download during the bridge/settings wait
-// instead of after it. The real switch still happens once settings are loaded.
+// `settings` is seeded from persisted client settings before the authoritative
+// load resolves, so the message chunk can download during the bridge/settings
+// wait instead of after it. The real switch still happens once settings load.
 function prefetchPersistedLocaleMessages() {
     if (locale.value === settings.value.locale) {
         return;

@@ -4,14 +4,11 @@ import { inferDocumentRefBackend, parseDocumentRef, type TDocumentBackend } from
 import { parseEpochMs } from '@contracts/timestamps';
 import { isRecord } from '@contracts/runtimeGuards';
 import { readLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
-import { BROWSER_RECENT_FILES_STORAGE_KEY, readBrowserCookieValue, writeBrowserCookie } from '@app/utils/browserRuntimePersistence';
+import { BROWSER_RECENT_FILES_STORAGE_KEY, expireBrowserCookie, readBrowserCookieValue } from '@app/utils/browserRuntimePersistence';
 import * as v from 'valibot';
 
-// DO NOT REMOVE this first-party cookie: Nuxt SSR reads it via `useCookie`
-// inside `useRecentFiles` so the Start page renders the real Recent Files list
-// on the backend without a skeleton flash or post-hydration layout jump.
+// Legacy cookie key retained for one-release read-only backfill into localStorage.
 export const RECENT_FILES_COOKIE_KEY = 'evb_viewer_recent_files';
-const RECENT_FILES_COOKIE_MAX_ENCODED_BYTES = 3_200;
 export { RECENT_FILES_LIMIT };
 // Browser lists written before Recent kept desktop's ten held up to 30. They
 // are read whole, so their documents stay protected until a change to the
@@ -262,121 +259,25 @@ export function parseRecentFilesPayload(raw: string | null | undefined) {
     }
 }
 
-export function parseRecentFilesCookieSnapshot(raw: string | null | undefined): IRecentFilesCookieSnapshot {
-    if (!raw) {
-        return {
-            recentFiles: [],
-            hasSnapshot: false,
-            truncated: false,
-        };
-    }
-
-    try {
-        const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-            return {
-                recentFiles: normalizeRecentFilesCollection(parsed),
-                hasSnapshot: true,
-                truncated: false,
-            };
-        }
-
-        if (!isRecord(parsed)) {
-            return {
-                recentFiles: [],
-                hasSnapshot: false,
-                truncated: false,
-            };
-        }
-
-        const envelope = v.safeParse(recentFilesCookieEnvelopeSchema, parsed, { abortEarly: true });
-        if (!envelope.success) {
-            return {
-                recentFiles: [],
-                hasSnapshot: false,
-                truncated: false,
-            };
-        }
-        return {
-            recentFiles: normalizeRecentFilesCollection(Array.isArray(envelope.output.f) ? envelope.output.f : envelope.output.files),
-            hasSnapshot: true,
-            truncated: envelope.output.t === true || envelope.output.truncated === true,
-        };
-    } catch {
-        return {
-            recentFiles: [],
-            hasSnapshot: false,
-            truncated: false,
-        };
-    }
-}
-
-type TCompactRecentFileTuple =
-    [string, string, number, number | null, TDocumentBackend] | [string, string, number, number | null, TDocumentBackend, number];
-
-function toCompactRecentFileTuple(file: IRecentFile): TCompactRecentFileTuple {
-    const fileSize = typeof file.fileSize === 'number' && Number.isFinite(file.fileSize) ? file.fileSize : null;
-    const backend = normalizeRecentFileBackend(file.backend, file.originalPath) ?? 'browser';
-    return file.modifiedAt === undefined
-        ? [file.originalPath, file.fileName, file.timestamp, fileSize, backend]
-        : [file.originalPath, file.fileName, file.timestamp, fileSize, backend, file.modifiedAt];
-}
-
-/**
- * Encodes the browser Recent Files list into a compact, byte-bounded SSR cookie
- * payload (`<= 3200` URI-encoded bytes) so the server renders Recent Files on
- * first paint while staying safely within standard 4 KiB cookie limits.
- */
-export function serializeRecentFilesCookieSnapshot(recentFiles: IRecentFile[], alreadyTruncated = false): string {
-    const bounded = take(recentFiles, RECENT_FILES_LIMIT);
-    const tuples: TCompactRecentFileTuple[] = [];
-    let truncated = alreadyTruncated;
-
-    for (const file of bounded) {
-        const candidateTuples = [...tuples, toCompactRecentFileTuple(file)];
-        const candidateJson = JSON.stringify({
-            v: 1,
-            t: truncated,
-            f: candidateTuples,
-        });
-        if (encodeURIComponent(candidateJson).length > RECENT_FILES_COOKIE_MAX_ENCODED_BYTES) {
-            truncated = true;
-            break;
-        }
-        tuples.push(toCompactRecentFileTuple(file));
-    }
-
-    return JSON.stringify({
-        v: 1,
-        t: truncated,
-        f: tuples,
-    });
-}
-
-export function writeRecentFilesCookieSnapshot(recentFiles: IRecentFile[], alreadyTruncated = false) {
-    const serialized = serializeRecentFilesCookieSnapshot(recentFiles, alreadyTruncated);
-    if (readBrowserCookieValue(RECENT_FILES_COOKIE_KEY) !== serialized) {
-        writeBrowserCookie(RECENT_FILES_COOKIE_KEY, serialized);
-    }
-}
-
 export function readBrowserRecentFilesSnapshot(rawCookieOverride?: string | null): IRecentFilesCookieSnapshot {
-    // On the client, localStorage is canonical (carrying full metadata and the
-    // newest mutations across tabs) while the cookie is a downstream SSR mirror.
-    // Always prefer valid localStorage and repair/backfill the cookie mirror.
+    // On the client, localStorage is canonical. A valid list resolves at once,
+    // an absent list resolves as empty (after one-release legacy cookie backfill),
+    // and any retired SSR cookie is expired.
     let backfillStorage = false;
+    let storageAbsent = false;
     if (typeof window !== 'undefined') {
         const stored = readLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY);
         if (stored.status === 'present') {
             const storageSnapshot = parseRecentFilesStorageSnapshot(stored.value);
             if (storageSnapshot.hasSnapshot) {
-                writeRecentFilesCookieSnapshot(storageSnapshot.recentFiles, storageSnapshot.truncated);
+                expireBrowserCookie(RECENT_FILES_COOKIE_KEY);
                 return storageSnapshot;
             }
         }
+        storageAbsent = stored.status === 'absent';
         // The list is what keeps Recent documents stored. A list the strict snapshot parser refuses but the
-        // store's own reader still reads is kept; the cookie replaces only an absent or empty one.
-        backfillStorage = stored.status === 'absent' || (stored.status === 'present' && parseRecentFilesPayload(stored.value).length === 0);
+        // store's own reader still reads is kept; the legacy cookie replaces only an absent or empty one.
+        backfillStorage = storageAbsent || (stored.status === 'present' && parseRecentFilesPayload(stored.value).length === 0);
     }
 
     const rawCookie = rawCookieOverride !== undefined ? rawCookieOverride : readBrowserCookieValue(RECENT_FILES_COOKIE_KEY);
@@ -393,12 +294,17 @@ export function readBrowserRecentFilesSnapshot(rawCookieOverride?: string | null
                     : serializeRecentFilesPayload(cookieSnapshot.recentFiles),
             );
         }
+        expireBrowserCookie(RECENT_FILES_COOKIE_KEY);
         return cookieSnapshot;
+    }
+
+    if (rawCookie !== null && rawCookie !== undefined) {
+        expireBrowserCookie(RECENT_FILES_COOKIE_KEY);
     }
 
     return {
         recentFiles: [],
-        hasSnapshot: false,
+        hasSnapshot: storageAbsent,
         truncated: false,
     };
 }

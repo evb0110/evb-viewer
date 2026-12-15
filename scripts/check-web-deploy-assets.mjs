@@ -4,7 +4,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS } from './web-deploy-asset-manifest.mjs';
 import { scanPublicArtifactDirectory } from './check-build-artifacts-hygiene.mjs';
 import { assertBrowserWasmImportContract } from './check-wasm-import-contracts.mjs';
@@ -313,14 +313,33 @@ export async function validateWebDeployAssets({
     };
 }
 
-export async function validateVercelFunctionBoot({ projectRoot = defaultProjectRoot } = {}) {
-    const entryPath = path.join(projectRoot, '.vercel/output/functions/__fallback.func/index.mjs');
-    await assertFileAsset(path.dirname(entryPath), 'Vercel server function', { relativePath: path.basename(entryPath) });
-
+export async function validateVercelStaticOutput({ projectRoot = defaultProjectRoot } = {}) {
+    const functionsDir = path.join(projectRoot, '.vercel/output/functions');
     try {
-        await import(`${pathToFileURL(entryPath).href}?boot-check=${Date.now()}`);
+        await stat(functionsDir);
+        throw new Error(`Vercel static output must not contain a serverless functions directory: ${functionsDir}`);
     } catch (error) {
-        throw new Error('Vercel server function failed to load', { cause: error });
+        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
+            throw error;
+        }
+    }
+
+    const configPath = path.join(projectRoot, '.vercel/output/config.json');
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const routes = Array.isArray(config?.routes) ? config.routes : [];
+    const fallbackRoute = routes.find((route) => typeof route?.dest === 'string' && route.dest.startsWith('/__fallback'));
+    if (fallbackRoute) {
+        throw new Error(`Vercel static output must not route to a fallback function: ${JSON.stringify(fallbackRoute)}`);
+    }
+
+    const wasmRoute = routes.find(
+        ({ src, headers }) =>
+            typeof src === 'string' &&
+            new RegExp(`^(?:${src})$`, 'u').test('/wasm/by-content/cohort/engine.wasm') &&
+            headers?.['cache-control'] === BROWSER_WASM_IMMUTABLE_CACHE,
+    );
+    if (!wasmRoute?.headers?.['Content-Security-Policy']) {
+        throw new Error('Vercel output has no immutable browser WASM security/cache route');
     }
 }
 
@@ -523,17 +542,7 @@ if (isDirectCliRun) {
         const options = parseWebDeployAssetOptions(process.argv.slice(2));
         const result = await validateWebDeployAssets({ outputRoots: options.outputRoots });
         if (options.vercelOutput) {
-            const { routes } = JSON.parse(await readFile(path.join(defaultProjectRoot, '.vercel/output/config.json'), 'utf8'));
-            const wasmRoute = routes.find(
-                ({ src, headers }) =>
-                    typeof src === 'string' &&
-                    new RegExp(`^(?:${src})$`, 'u').test('/wasm/by-content/cohort/engine.wasm') &&
-                    headers?.['cache-control'] === BROWSER_WASM_IMMUTABLE_CACHE,
-            );
-            if (!wasmRoute?.headers?.['Content-Security-Policy']) {
-                throw new Error('Vercel output has no immutable browser WASM security/cache route');
-            }
-            await validateVercelFunctionBoot();
+            await validateVercelStaticOutput();
         } else if (!options.desktopOnly) {
             await validateNodeServerBoot();
         }

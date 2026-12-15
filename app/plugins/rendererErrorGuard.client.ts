@@ -1,10 +1,9 @@
 import { getErrorMessage } from '@app/utils/error';
 import type { ComponentPublicInstance } from 'vue';
-import type { TLocale } from '@i18n-app';
 import { isLocaleMessageSource } from '@i18n-core';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { installConsoleErrorObserver } from '@app/utils/installConsoleErrorObserver';
-import { createPluginTranslate } from '@app/utils/createPluginTranslate';
+import { createPluginTranslate, readNuxtI18nLocale } from '@app/utils/createPluginTranslate';
 import { captureFailureForPresentation, withSuppressedCapture } from '@app/utils/failureReporter';
 import {
     notifyRendererDiagnosticNotice,
@@ -122,13 +121,12 @@ export default defineNuxtPlugin((nuxtApp) => {
     }
 
     const { reportRuntimeError } = useRuntimeErrorReports();
-    const localeCookie = useCookie<TLocale>('i18n_redirected');
     const t = createPluginTranslate(
         (locale) => {
             const composer: unknown = nuxtApp.$i18n;
             return isLocaleMessageSource(composer) ? composer.getLocaleMessage(locale) : {};
         },
-        () => localeCookie.value,
+        () => readNuxtI18nLocale(nuxtApp.$i18n),
     );
     const windowWithState = window as TRendererErrorGuardWindow;
     if (windowWithState.__evbRendererErrorGuardState) {

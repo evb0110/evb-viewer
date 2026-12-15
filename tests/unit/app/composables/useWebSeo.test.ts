@@ -4,46 +4,28 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import { useWebSeo } from '@app/composables/useWebSeo';
 
+const activeLocale = ref('en');
+
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
-        locale: ref('en'),
+        locale: activeLocale,
         t: (key: string) => key,
     }),
 }));
 
-const seoMetaInputs: Array<Record<string, unknown>> = [];
 const headInputs: unknown[] = [];
-
-function installSeoStubs(siteUrl: unknown) {
-    vi.stubGlobal('useRuntimeConfig', () => ({ public: { siteUrl } }));
-    vi.stubGlobal('useSeoMeta', (input: Record<string, unknown>) => {
-        seoMetaInputs.push(input);
-    });
-    vi.stubGlobal('useHead', (input: unknown) => {
-        headInputs.push(input);
-    });
-}
-
-function seoMeta(field: string) {
-    const input = seoMetaInputs.at(-1);
-    expect(input).toBeDefined();
-    const value = input![field];
-    return typeof value === 'function' ? value() : value;
-}
 
 interface IHeadPayload {
     htmlAttrs: { lang: string };
+    title: string;
     titleTemplate: (title?: string | null) => string;
-    link: Array<{
-        rel: string;
-        href: string;
-    }>;
-    script: Array<{
-        key: string;
-        type: string;
-        innerHTML: string;
-    }>;
+}
+
+function installHeadStub() {
+    vi.stubGlobal('useHead', (input: unknown) => {
+        headInputs.push(input);
+    });
 }
 
 function headPayload(): IHeadPayload {
@@ -54,30 +36,21 @@ function headPayload(): IHeadPayload {
 
 afterEach(() => {
     vi.unstubAllGlobals();
-    seoMetaInputs.length = 0;
     headInputs.length = 0;
+    activeLocale.value = 'en';
 });
 
 describe('useWebSeo', () => {
-    it('falls back to the default site URL when none is configured', () => {
-        installSeoStubs('');
-        useWebSeo();
-        expect(seoMeta('ogUrl')).toBe('https://web.evb-viewer.com/');
-        expect(seoMeta('ogImage')).toBe('https://web.evb-viewer.com/evb-viewer-seo.png');
-        expect(String(seoMeta('robots'))).toContain('index, follow');
-    });
+    it('tracks live locale and formats document titles without duplicating static SEO tags', () => {
+        installHeadStub();
+        activeLocale.value = 'fr';
 
-    it('normalizes a configured site URL', () => {
-        installSeoStubs(' Example.com/docs?utm=1#frag ');
         useWebSeo();
-        expect(seoMeta('ogUrl')).toBe('https://example.com/');
-        expect(seoMeta('ogImage')).toBe('https://example.com/evb-viewer-seo.png');
-    });
 
-    it('sets noindex robots and drops structured data when asked', () => {
-        installSeoStubs('');
-        useWebSeo({ noindex: true });
-        expect(seoMeta('robots')).toBe('noindex, nofollow');
-        expect(headPayload().script).toEqual([]);
+        const payload = headPayload();
+        expect(payload.htmlAttrs).toEqual({ lang: 'fr' });
+        expect(payload.title).toBe('seo.title');
+        expect(payload.titleTemplate('Document.pdf')).toBe('Document.pdf — app.webTitle');
+        expect(payload.titleTemplate('')).toBe('app.webTitle');
     });
 });

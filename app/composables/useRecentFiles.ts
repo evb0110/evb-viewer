@@ -4,8 +4,7 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { hasElectronAPI, shouldPreferDesktopPlatform } from '@app/utils/platform';
 import { take } from 'es-toolkit/array';
-import { safeDecodeURIComponent } from '@app/utils/browserSafe';
-import { readBrowserRecentFilesSnapshot, RECENT_FILES_COOKIE_KEY, RECENT_FILES_LIMIT } from '@app/utils/recentFilesPersistence';
+import { readBrowserRecentFilesSnapshot, RECENT_FILES_LIMIT } from '@app/utils/recentFilesPersistence';
 import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -21,20 +20,12 @@ export const useRecentFiles = () => {
     const { presentFailureToast, presentNoticeToast } = useFailureToast();
     const { isDesktopRuntime } = useRuntimeEnvironment();
     const route = useRoute();
-    // DO NOT REMOVE this SSR cookie read: it lets the server render the browser's
-    // Recent Files table on the first byte without skeleton rows or layout shift.
-    const recentFilesCookie =
-        typeof useCookie === 'function'
-            ? useCookie<string | null>(RECENT_FILES_COOKIE_KEY, {
-                  decode: safeDecodeURIComponent,
-                  default: () => null,
-                  watch: false,
-              })
-            : ref<string | null>(null);
-    const initialCookieSnapshot = readBrowserRecentFilesSnapshot(recentFilesCookie.value);
-    const hasResolvedCookieSnapshot = initialCookieSnapshot.hasSnapshot && !initialCookieSnapshot.truncated;
     const shouldPreferElectronRuntime = computed(() => shouldPreferDesktopPlatform(route.path, isDesktopRuntime.value));
-    const hasUsableInitialSnapshot = computed(() => !shouldPreferElectronRuntime.value && hasResolvedCookieSnapshot);
+    const initialSnapshot = shouldPreferElectronRuntime.value
+        ? { recentFiles: [], hasSnapshot: false, truncated: false }
+        : readBrowserRecentFilesSnapshot();
+    const hasResolvedInitialSnapshot = initialSnapshot.hasSnapshot && !initialSnapshot.truncated;
+    const hasUsableInitialSnapshot = computed(() => !shouldPreferElectronRuntime.value && hasResolvedInitialSnapshot);
 
     function getDocumentRecentFilesCapability() {
         if (shouldPreferElectronRuntime.value && !hasElectronAPI()) {
@@ -54,8 +45,8 @@ export const useRecentFiles = () => {
         clearRetryTimer,
     } = usePlatformHydratedState<IRecentFile[]>({
         key: 'recentFiles',
-        initialValue: () => take(initialCookieSnapshot.recentFiles, RECENT_FILES_LIMIT),
-        initialResolved: !isDesktopRuntime.value && hasResolvedCookieSnapshot,
+        initialValue: () => take(initialSnapshot.recentFiles, RECENT_FILES_LIMIT),
+        initialResolved: !shouldPreferElectronRuntime.value && hasResolvedInitialSnapshot,
         async loadValue() {
             return getDocumentRecentFilesCapability().recentFiles.get();
         },

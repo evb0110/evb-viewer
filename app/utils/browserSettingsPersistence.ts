@@ -9,17 +9,14 @@ import {
 import { isRecord } from '@contracts/runtimeGuards';
 import type { ISettingsData, TAppLocale, TAppTheme, TUiScalePreference } from '@contracts/shared';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
-import { LOCALE_CODES } from '@i18n-core';
+import { DEFAULT_LOCALE, LOCALE_CODES, resolveLocale } from '@i18n-core';
 import { safeDecodeURIComponent } from '@app/utils/browserSafe';
 import { readLocalStorageItem } from '@app/utils/localStorage';
-import { BROWSER_SETTINGS_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
+import { BROWSER_CAPABILITIES_COOKIE_KEY, BROWSER_SETTINGS_STORAGE_KEY, expireBrowserCookie } from '@app/utils/browserRuntimePersistence';
 import * as v from 'valibot';
 
+// Legacy cookie keys retained for one-release read-only migration and expiry.
 export const BROWSER_SETTINGS_COOKIE_KEY = 'evb_viewer_settings';
-export const BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180;
-// DO NOT REMOVE these first-party bootstrap cookies: Nuxt SSR reads them on the
-// backend (`useSettings`) so theme, locale, and `--app-ui-scale` paint cleanly
-// on the first byte without a post-hydration jump.
 export const BROWSER_THEME_COOKIE_KEY = 'nuxt-color-mode';
 export const BROWSER_LOCALE_COOKIE_KEY = 'i18n_redirected';
 export const BROWSER_UI_SCALE_COOKIE_KEY = 'evb_viewer_ui_scale';
@@ -208,11 +205,66 @@ export function serializeBrowserSettingsPayload(settings: ISettingsData) {
 }
 
 export function expireLegacyBrowserSettingsCookie() {
-    if (typeof document === 'undefined') {
-        return;
+    expireBrowserCookie(BROWSER_SETTINGS_COOKIE_KEY);
+}
+
+export function expireLegacyBrowserBootstrapCookies() {
+    for (const cookieKey of [
+        BROWSER_THEME_COOKIE_KEY,
+        BROWSER_LOCALE_COOKIE_KEY,
+        BROWSER_UI_SCALE_COOKIE_KEY,
+        BROWSER_CAPABILITIES_COOKIE_KEY,
+    ]) {
+        expireBrowserCookie(cookieKey);
     }
-    const secureAttribute = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `${BROWSER_SETTINGS_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax${secureAttribute}`;
+}
+
+export function resolveBrowserNavigatorLocale(): TAppLocale {
+    if (typeof navigator === 'undefined') {
+        return DEFAULT_LOCALE;
+    }
+    const candidates = Array.isArray(navigator.languages) && navigator.languages.length > 0 ? navigator.languages : [navigator.language];
+    for (const candidate of candidates) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            return resolveLocale(candidate);
+        }
+    }
+    return DEFAULT_LOCALE;
+}
+
+/**
+ * Synchronous initial browser settings snapshot read from canonical
+ * localStorage (with one-release fallback to legacy cookies and browser
+ * navigator locale) so the first rendered SPA frame uses the user's real theme,
+ * scale, and locale without waiting for async capability startup.
+ */
+export function readBrowserInitialSettingsSnapshot(): ISettingsData {
+    const storageRead = readLocalStorageItem(BROWSER_SETTINGS_STORAGE_KEY);
+    const storageSnapshot = storageRead.status === 'present' ? storageRead.value : null;
+    const cookieSnapshot = readBrowserSettingsCookies();
+    const legacyCookie = cookieSnapshot?.rawSettings ?? null;
+    // Settings a newer version wrote are not this version's to read.
+    if (isFutureBrowserSettingsPayload(storageSnapshot) || isFutureBrowserSettingsPayload(legacyCookie)) {
+        return { ...DEFAULT_SETTINGS };
+    }
+    const stored = parseStoredBrowserSettingsSnapshot(storageSnapshot);
+    if (stored) {
+        return stored;
+    }
+    if (cookieSnapshot) {
+        const fallbackSettings: Partial<ISettingsData> = {
+            ...cookieSnapshot.fallbackSettings,
+            ...(cookieSnapshot.fallbackSettings.locale === undefined ? { locale: resolveBrowserNavigatorLocale() } : {}),
+        };
+        return parseBrowserSettingsPayload(
+            legacyCookie !== null && isValidLegacyBrowserSettingsPayload(legacyCookie) ? legacyCookie : null,
+            fallbackSettings,
+        );
+    }
+    return {
+        ...DEFAULT_SETTINGS,
+        locale: resolveBrowserNavigatorLocale(),
+    };
 }
 
 export function readBrowserSettingsCookies() {

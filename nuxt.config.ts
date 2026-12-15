@@ -39,9 +39,9 @@ const EVB_CUSTOM_ICON_NAMES = [
     'evb:scan-cleanup-scissors',
 ] as const;
 
-// Nuxt Icon inlines whole Iconify collections into the Nitro server bundle (`ph` alone is
-// ~4.5 MB of JSON), so the server bundle is narrowed to the same allowlist the client ships.
-// An icon rendered without being listed here would resolve from neither bundle, hence the throw.
+// Validate every bundled icon against its Iconify JSON collection at config
+// load time and disable runtime Iconify API fetches (CSP connect-src blocks
+// api.iconify.design, and @nuxt/icon defaults to 'iconify' when ssr is false).
 function buildIconBundles(iconNames: string[]) {
     const namesByPrefix = new Map<string, string[]>();
     for (const iconName of iconNames) {
@@ -53,7 +53,7 @@ function buildIconBundles(iconNames: string[]) {
         namesByPrefix.set(prefix, [...(namesByPrefix.get(prefix) ?? []), name]);
     }
 
-    const collections = [...namesByPrefix].map(([prefix, names]) => {
+    for (const [prefix, names] of namesByPrefix) {
         const source: unknown = requireFromConfig(`@iconify-json/${prefix}/icons.json`);
         if (!isIconifyCollection(source)) {
             throw new Error(`Unreadable icon collection: @iconify-json/${prefix}`);
@@ -68,17 +68,16 @@ function buildIconBundles(iconNames: string[]) {
         if (missing.length > 0) {
             throw new Error(`Icons missing from @iconify-json/${prefix}: ${missing.join(', ')}`);
         }
-        return subset;
-    });
+    }
 
     return {
+        provider: 'none' as const,
         customCollections: [
             {
                 prefix: 'evb',
                 dir: './app/assets/icons',
             },
         ],
-        serverBundle: { collections },
         clientBundle: {
             icons: [...iconNames, ...EVB_CUSTOM_ICON_NAMES],
             includeCustomCollections: true,
@@ -143,15 +142,9 @@ const analyticsEndpoint = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTI
 const analyticsWebsiteId = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.web;
 const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
 // Release shared builds only pack `nuxt-output/public` for the Electron
-// desktop shell (`/electron`). Skipping SSR, Nitro `node-server` bundling, and
-// web-only prerendered routes avoids ~33s of unused server work on every cut;
-// exact-SHA `ci.yml` `strict_build` still gates the full SSR/Nitro web build.
+// desktop shell (`/electron`). Trimming web-only prerendered routes and Nitro
+// `node-server` bundling avoids unused work on every cut.
 const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
-// Dynamic web hosts (Nitro / Vercel) render `/` with request-time SSR using
-// first-party state cookies so menubar tools, theme, UI scale, install hint,
-// and Recent Files paint without jumps. Static-only targets (Yandex Object
-// Storage mirror and client shells) explicitly opt into prerendering `/`.
-const shouldPrerenderRoot = isClientShellBuild || (!isDesktopOnlyBuild && buildEnv.NUXT_PRERENDER_ROOT === '1');
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
 const appShellCacheHeaders = {
@@ -239,6 +232,10 @@ export default defineNuxtConfig({
     app: {
         ...(isClientShellBuild ? { buildAssetsDir: '/assets/' } : {}),
         head: {
+            htmlAttrs: {
+                lang: DEFAULT_LOCALE,
+                dir: 'ltr',
+            },
             meta: [
                 { charset: 'utf-8' },
                 {
@@ -287,15 +284,6 @@ export default defineNuxtConfig({
                     crossorigin: 'anonymous',
                 },
             ],
-            // An extension page always has sessionStorage, and the client
-            // head would add this script again as an inline one it may not run.
-            script: isBrowserExtensionBuild
-                ? []
-                : [
-                      {
-                          innerHTML: `(()=>{try{void window.sessionStorage}catch{Object.defineProperty(window,'sessionStorage',{configurable:true,value:{getItem(){return null},setItem(){},removeItem(){}}})}})();`,
-                      },
-                  ],
         },
     },
 
@@ -356,10 +344,10 @@ export default defineNuxtConfig({
         '~/assets/css/pdf-viewer.scss',
     ],
 
-    // Keep Nuxt's server renderer active so `/` renders personalized browser
-    // state directly from first-party cookies on dynamic web hosts (Vercel /
-    // Node), while static-only targets opt into prerendering via NUXT_PRERENDER_ROOT=1.
-    ssr: !isClientShellBuild && !isDesktopOnlyBuild,
+    // All viewer targets (web, mirror, Electron, Android, Chrome extension) boot
+    // as a client-only SPA without Vue SSR hydration. Static head metadata and
+    // pre-paint theme seeding are injected by server/plugins/staticDocumentHead.ts.
+    ssr: false,
     // An extension page runs no inline script, and an inline import map counts as one.
     ...(isBrowserExtensionBuild
         ? {
@@ -464,30 +452,16 @@ export default defineNuxtConfig({
                   ssr: false,
                   headers: electronShellHeaders,
               },
-              '/': shouldPrerenderRoot
-                  ? {
-                        prerender: true,
-                        headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
-                    }
-                  : {
-                        // DO NOT REVERT `/` TO PRERENDERING on dynamic web hosts:
-                        // request-time SSR reads first-party state cookies (locale,
-                        // theme, uiScale, browser capabilities, install hint, Recent
-                        // Files) to prevent menubar and Start-page jumps. `private,
-                        // no-cache` + `Vary: Cookie` prevents shared CDN caching while
-                        // keeping browser BFCache working (never use `no-store`).
-                        headers: withAppSecurityHeaders({
-                            ...appShellCacheHeaders,
-                            'cache-control': 'private, no-cache, max-age=0, must-revalidate',
-                            vary: 'Cookie',
-                            ...workspaceCameraHeaders,
-                        }),
-                    },
-              '/_payload.json': {
-                  headers: withAppSecurityHeaders(appShellCacheHeaders),
+              '/': {
+                  prerender: true,
+                  headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
               },
-              '/**/_payload.json': {
-                  headers: withAppSecurityHeaders(appShellCacheHeaders),
+              '/about': {
+                  prerender: true,
+                  headers: withAppSecurityHeaders({
+                      ...appShellCacheHeaders,
+                      'X-Robots-Tag': 'noindex, nofollow',
+                  }),
               },
               '/wasm/by-content/**': {
                   headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
@@ -496,8 +470,7 @@ export default defineNuxtConfig({
                   headers: withAppSecurityHeaders(appShellCacheHeaders),
               },
               '/workspace': {
-                  // Compatibility entry only. Keep the browser workspace SSR/SSG surface
-                  // canonical at `/` so refresh does not hit a SPA-only shell.
+                  // Compatibility entry only. Redirect to the canonical workspace root.
                   redirect: { to: '/', statusCode: 302 },
                   headers: withAppSecurityHeaders({
                       ...appShellCacheHeaders,
@@ -539,12 +512,7 @@ export default defineNuxtConfig({
         baseUrl: buildEnv.NUXT_PUBLIC_SITE_URL || 'https://web.evb-viewer.com',
         langDir: 'i18n/runtime-locales/',
         strategy: 'no_prefix',
-        detectBrowserLanguage: {
-            useCookie: true,
-            cookieKey: 'i18n_redirected',
-            cookieSecure: buildEnv.NODE_ENV === 'production',
-            redirectOn: 'root',
-        },
+        detectBrowserLanguage: false,
     },
 
     icon: buildIconBundles([
@@ -839,18 +807,18 @@ export default defineNuxtConfig({
         output: nitroOutput,
         ...(isVercelBuildOutput(buildEnv)
             ? {
-                  // Vercel's file tracer can omit modules re-exported only by this
-                  // package's barrel, which leaves the server function unable to boot.
-                  externals: { inline: ['@iconify/utils'] },
+                  // Static Build Output API deployment: routeRules headers and
+                  // redirects stay in `.vercel/output/config.json`, with no
+                  // serverless fallback function.
+                  preset: 'vercel-static',
                   // Canonical filenames are staging inputs and desktop worker resources.
                   ignore: ['**/wasm/evb-*'],
               }
-            : {}),
-        ...(isDesktopOnlyBuild ? { preset: 'static' } : {}),
+            : isDesktopOnlyBuild
+              ? { preset: 'static' }
+              : {}),
         prerender: {
-            routes: isDesktopOnlyBuild
-                ? ['/electron']
-                : [...(shouldPrerenderRoot ? ['/'] : []), '/electron', '/workspace', '/privacy', '/robots.txt', '/sitemap.xml'],
+            routes: isDesktopOnlyBuild ? ['/electron'] : ['/', '/electron', '/about', '/privacy', '/robots.txt', '/sitemap.xml'],
         },
     },
 

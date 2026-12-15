@@ -4,6 +4,6 @@
     "incremental": false,
     "noEmit": true
   },
-  "include": ["./**/*"],
+  "include": ["./**/*", "../.nuxt/types/nitro.d.ts", "../.nuxt/types/nitro-nuxt.d.ts"],
   "exclude": ["node_modules"]
 }

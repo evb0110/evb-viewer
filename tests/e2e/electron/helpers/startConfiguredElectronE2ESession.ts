@@ -1,6 +1,6 @@
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
-import { BROWSER_SETTINGS_COOKIE_KEY, serializeBrowserSettingsPayload } from '@app/utils/browserSettingsPersistence';
+import { BROWSER_SETTINGS_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { startElectronE2ESession, waitForRendererReady } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 
 // The emulation lives on the page's own session so it survives the reload
@@ -19,9 +19,9 @@ export async function startConfiguredElectronE2ESession(
     performanceMode: TPerformanceMode,
     extraEnv: Record<string, string> = {},
 ) {
-    // The env override drives the main-process profile; the settings cookie
-    // drives the renderer fallback used by harness-adopted windows that carry
-    // no host-profile launch argument.
+    // The env override drives the main-process profile; localStorage drives the
+    // renderer fallback used by harness-adopted windows that carry no
+    // host-profile launch argument.
     const session = await startElectronE2ESession(baseName, {
         clean: true,
         extraEnv: {
@@ -31,12 +31,12 @@ export async function startConfiguredElectronE2ESession(
         },
     });
     await session.page.evaluate(
-        (payload: { cookieKey: string; settingsPayload: string }) => {
-            document.cookie = `${payload.cookieKey}=${encodeURIComponent(payload.settingsPayload)}; path=/`;
+        (payload: { storageKey: string; settingsPayload: string }) => {
+            window.localStorage.setItem(payload.storageKey, payload.settingsPayload);
         },
         {
-            cookieKey: BROWSER_SETTINGS_COOKIE_KEY,
-            settingsPayload: serializeBrowserSettingsPayload({
+            storageKey: BROWSER_SETTINGS_STORAGE_KEY,
+            settingsPayload: JSON.stringify({
                 ...DEFAULT_SETTINGS,
                 performanceMode,
             }),
