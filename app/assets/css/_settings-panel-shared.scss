@@ -104,3 +104,33 @@ legend.settings-section-title {
         grid-column: 1;
     }
 }
+
+@media (pointer: coarse) {
+    html[data-shell-runtime='browser'] .settings-select-trigger,
+    html[data-shell-runtime='browser'] .settings-text-input input {
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: 100%;
+    }
+
+    html[data-shell-runtime='browser'] .settings-text-input input {
+        text-overflow: ellipsis;
+    }
+
+    html[data-shell-runtime='browser'] .settings-select-trigger :is([data-slot='value'], .truncate) {
+        min-inline-size: 0;
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: anywhere;
+        text-overflow: clip;
+    }
+
+    html[data-shell-runtime='browser'] .settings-control-label {
+        display: flex;
+        align-items: center;
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] [data-slot='root']:has(> [data-slot='wrapper'] > .settings-control-label) {
+        align-items: center;
+    }
+}

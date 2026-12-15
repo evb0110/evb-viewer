@@ -969,6 +969,27 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             timeout: 15_000,
         });
         expect(await page.evaluate(() => document.querySelectorAll('main main').length)).toBe(0);
+        const settingsTargets = [
+            page.locator('#settings-author'),
+            page.locator('.settings-select-trigger').first(),
+            page.locator('.settings-radio-item').first(),
+            page.locator('.settings-swatch').first(),
+            page.locator('.settings-privacy-link'),
+            page.locator('.settings-section-title.is-toggle'),
+        ];
+        for (const target of settingsTargets) {
+            await target.scrollIntoViewIfNeeded();
+            expect(await target.isVisible()).toBe(true);
+            expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        }
+        expect((await page.locator('.settings-swatch').first().boundingBox())!.width).toBeGreaterThanOrEqual(48);
+        const selectedValue = page.locator('.settings-select-trigger').first().locator('[data-slot="value"], .truncate').first();
+        expect(await selectedValue.count()).toBe(1);
+        expect(
+            await selectedValue.evaluate(
+                (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
+            ),
+        ).toBe(true);
         await page.locator('.start-rail button', { hasText: 'Recent' }).click();
 
         // Open a text PDF fixture on mobile.
@@ -1148,6 +1169,33 @@ it.each([
         await page.getByRole('menuitem', { name: 'Settings', exact: true }).waitFor();
         expect(await page.getByRole('menuitem', { name: 'Save', exact: true }).count()).toBe(0);
         await page.keyboard.press('Escape');
+
+        const moreTools = page.getByRole('button', { name: 'More tools' });
+        await moreTools.focus();
+        await page.keyboard.press('Enter');
+        const overflowMenu = page.getByRole('menu');
+        await overflowMenu.waitFor();
+        await page.keyboard.press('End');
+        await expect
+            .poll(() =>
+                overflowMenu.evaluate((menu) => {
+                    const enabled = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]')).filter(
+                        (item) => item.getAttribute('aria-disabled') !== 'true',
+                    );
+                    const last = enabled.at(-1);
+                    const focused = document.activeElement;
+                    if (!last || focused !== last) {
+                        return false;
+                    }
+                    const rect = last.getBoundingClientRect();
+                    const bounds = menu.getBoundingClientRect();
+                    return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+                }),
+            )
+            .toBe(true);
+        await page.keyboard.press('Escape');
+        await overflowMenu.waitFor({ state: 'hidden' });
+        await expect.poll(() => moreTools.evaluate((element) => element === document.activeElement)).toBe(true);
 
         await page.getByRole('button', { name: 'Find...' }).click();
         const search = page.locator('#editor-global-search-host input');

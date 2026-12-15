@@ -197,8 +197,8 @@ function handleSwatchKeydown(event: KeyboardEvent, index: number) {
 
 @media (pointer: coarse) {
     .settings-swatch {
-        width: var(--app-control-height-sm);
-        height: var(--app-control-height-sm);
+        width: var(--app-compact-touch-target);
+        height: var(--app-compact-touch-target);
     }
 
     .settings-swatch-track {

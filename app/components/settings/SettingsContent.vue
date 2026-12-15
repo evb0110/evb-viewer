@@ -756,7 +756,7 @@ onBeforeUnmount(() => {
 
 @media (pointer: coarse) {
     .settings-about-link {
-        min-block-size: var(--app-control-height-md);
+        min-block-size: var(--app-compact-touch-target);
     }
 }
 </style>

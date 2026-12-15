@@ -219,7 +219,7 @@ function updateUiScale(value: TUiScalePreference) {
 
 @media (pointer: coarse) {
     :deep(.settings-radio-item) {
-        min-block-size: var(--app-control-height-lg);
+        min-block-size: var(--app-compact-touch-target);
     }
 }
 </style>
