@@ -75,6 +75,25 @@ describe('resolvePerformanceProfile', () => {
         });
     });
 
+    it('prefetches like the default tier on a phone with no evidence of little RAM or few cores', () => {
+        expect(resolvePerformanceProfile({ deviceMemory: 8, hardwareConcurrency: 8, mobile: true })).toMatchObject({
+            tier: 'low',
+            pdfBufferPages: 2,
+            concurrentPdfRenders: 3,
+            maxBufferCanvasPixels: 16_777_216,
+            maxCachedPdfPages: 16,
+        });
+        expect(resolvePerformanceProfile({ hardwareConcurrency: 8, mobile: true })).toMatchObject({ pdfBufferPages: 2 });
+        expect(resolvePerformanceProfile({ deviceMemory: 2, hardwareConcurrency: 8, mobile: true })).toMatchObject({
+            pdfBufferPages: 1,
+            concurrentPdfRenders: 1,
+            maxBufferCanvasPixels: 4_194_304,
+        });
+        expect(resolvePerformanceProfile({ deviceMemory: 8, hardwareConcurrency: 2, mobile: true })).toMatchObject({
+            pdfBufferPages: 1,
+        });
+    });
+
     it.each([
         {
             name: 'iPhone Safari',

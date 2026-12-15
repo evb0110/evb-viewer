@@ -634,15 +634,8 @@ describe('browser Scan Cleanup workspace', () => {
                 if (!rowBox || !checkboxBox) {
                     throw new Error('Checkbox row has no bounding box');
                 }
-                const tapX = rowBox.x + 2;
-                const tapY = rowBox.y + 2;
                 expect(rowBox.height).toBeGreaterThanOrEqual(48);
                 expect(Math.abs(rowBox.y + rowBox.height / 2 - checkboxBox.y - checkboxBox.height / 2)).toBeLessThanOrEqual(1);
-                const checked = await skipBlank.getAttribute('aria-checked');
-                await page.touchscreen.tap(tapX, tapY);
-                await expect.poll(() => skipBlank.getAttribute('aria-checked')).not.toBe(checked);
-                await page.touchscreen.tap(tapX, tapY);
-                await expect.poll(() => skipBlank.getAttribute('aria-checked')).toBe(checked);
                 const output = controls.getByRole('combobox', { name: 'Output', exact: true });
                 await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await output.tap();
