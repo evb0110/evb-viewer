@@ -249,9 +249,19 @@ function handleScanCleanupPageOpsFileRequest(
     });
 }
 
+let activeTileRenderViewerSourceId: number | undefined;
+
 async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdentity?: TObserveWasmIdentity) {
-    if (request.type !== 'decodePageImage') {
+    const isSameDocumentViewerRead =
+        (request.type === 'readViewerData' || request.type === 'readPageDisplayList') &&
+        request.viewerSourceId !== undefined &&
+        request.viewerSourceId === activeTileRenderViewerSourceId;
+    if (request.type !== 'decodePageImage' && !isSameDocumentViewerRead) {
+        activeTileRenderViewerSourceId = undefined;
         releaseTileRender();
+    }
+    if (request.type === 'decodePageImage') {
+        activeTileRenderViewerSourceId = request.viewerSourceId;
     }
     switch (request.type) {
         case 'printAppearances':
@@ -355,6 +365,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         return;
     }
     if (v.is(TILE_RENDER_RELEASE_SCHEMA, event.data)) {
+        activeTileRenderViewerSourceId = undefined;
         releaseTileRender(event.data.id);
         return;
     }

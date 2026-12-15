@@ -378,8 +378,12 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
             deadlineMs,
         );
 
+        let postedToWorker = false;
         if (options.signal) {
-            const handleAbort = () => client.cancelPendingRequest(request.id, abortErrorFromSignal(options.signal!), { resetWorker: true });
+            const handleAbort = () =>
+                client.cancelPendingRequest(request.id, abortErrorFromSignal(options.signal!), {
+                    resetWorker: postedToWorker,
+                });
             options.signal.addEventListener('abort', handleAbort, { once: true });
             removeAbortListener = () => options.signal?.removeEventListener('abort', handleAbort);
             if (options.signal.aborted) {
@@ -391,6 +395,7 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
         void buildWorkerRequestWithTransfers(request, options)
             .then((workerRequest) => {
                 if (!settled) {
+                    postedToWorker = true;
                     worker.postMessage(workerRequest.request, workerRequest.transfer);
                 }
             })
@@ -673,10 +678,14 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
     return runAdmittedPageOperation(
         signal,
         async (client, requestId, yieldAdmitted) => {
+            const isViewerRead = type === 'readViewerData' || type === 'readPageDisplayList' || type === 'decodePageImage';
             if (isCpuPageOperation(type)) {
                 // Worker startup and the ownership-preserving copy must not extend
-                // the input event's task. Use the same scheduler as the fallback.
-                await yieldAdmitted();
+                // the input event's task. Viewer reads pass a lightweight Blob
+                // reference and skip the double macrotask stall.
+                if (!isViewerRead) {
+                    await yieldAdmitted();
+                }
                 try {
                     client.getWorker();
                 } catch (error) {
@@ -685,7 +694,9 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                     }
                     return runBrowserPageOpsWithoutWorker(type, payload, yieldAdmitted, options);
                 }
-                await yieldAdmitted();
+                if (!isViewerRead) {
+                    await yieldAdmitted();
+                }
             }
             if (openSessionKey !== undefined) {
                 recordScanCleanupSessionHolder(openSessionKey, client, client.getWorker());

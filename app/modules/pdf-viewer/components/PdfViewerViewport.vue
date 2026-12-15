@@ -231,16 +231,13 @@ const groupedVirtualPageItems = computed(() =>
     }),
 );
 
-// Defer the skeleton on a settled viewport (such as returning to an evicted
-// warm tab) and on a first navigation leaving a painted page; show it at once
-// when a navigation lands mid-transition so rapid Next clicks keep feedback.
+// Defer the skeleton only when the open surface explicitly asks for a
+// deferred placeholder (quick opens and first ticket navigations leaving a
+// painted page). During active free scrolling, mounted unrendered pages show
+// their placeholder immediately so every page shell shares one coherent state.
 const deferPageSkeleton = computed(() => {
-    const ticket = chassisAuthority?.navigationTicket.value ?? null;
-    if (ticket === null) {
-        return true;
-    }
     const visual = chassisAuthority?.openSurface.viewportSession.value.visual;
-    return visual?.kind === 'page' && visual.deferSkeleton === true;
+    return visual?.kind === 'page' && visual.presentation === 'skeleton' && visual.deferSkeleton === true;
 });
 
 const pagePaintMode = computed<TDocumentLivePagePaintMode>(() => chassisAuthority?.livePagePaintMode.value ?? 'visible');

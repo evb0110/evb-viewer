@@ -60,6 +60,7 @@ if (!runtime) {
 }
 const backdrop = runtime.viewportFlingBackdrop;
 const viewport = runtime.viewportElement;
+const navigationTicket = runtime.navigationTicket;
 
 const active = ref(false);
 const viewportWidth = ref(0);
@@ -68,7 +69,9 @@ const viewportClientLeft = ref(0);
 const viewportClientTop = ref(0);
 const stripElement = shallowRef<HTMLElement | null>(null);
 let lastScrollTop: number | null = null;
+let lastScrollEventAt = Number.NEGATIVE_INFINITY;
 let lastUserWheelAt = Number.NEGATIVE_INFINITY;
+let pointerScrolling = false;
 let binding: {
     animation: Animation;
     rowPitch: number;
@@ -150,16 +153,24 @@ function handleScroll(event: Event) {
     if (!(source instanceof HTMLElement)) {
         return;
     }
+    const now = performance.now();
     const scrollTop = source.scrollTop;
     const previousScrollTop = lastScrollTop;
+    const previousScrollEventAt = lastScrollEventAt;
     lastScrollTop = scrollTop;
+    lastScrollEventAt = now;
     if (previousScrollTop === null || viewportHeight.value <= 0) {
         return;
     }
     if (Math.abs(scrollTop - previousScrollTop) <= viewportHeight.value) {
         return;
     }
-    if (!active.value && performance.now() - lastUserWheelAt > FLING_BACKDROP_USER_WHEEL_WINDOW_MS) {
+    const hasDirectUserInput = pointerScrolling || now - lastUserWheelAt <= FLING_BACKDROP_USER_WHEEL_WINDOW_MS;
+    if (navigationTicket.value !== null && !hasDirectUserInput) {
+        return;
+    }
+    const isMomentumCoast = now - previousScrollEventAt <= FLING_BACKDROP_HOLD_MS;
+    if (!active.value && !hasDirectUserInput && !isMomentumCoast) {
         return;
     }
     showStrip();
@@ -169,9 +180,17 @@ watch(
     viewport,
     (element, _previous, onCleanup) => {
         lastScrollTop = null;
+        lastScrollEventAt = Number.NEGATIVE_INFINITY;
+        pointerScrolling = false;
         if (!element) {
             return;
         }
+        const handlePointerDown = () => {
+            pointerScrolling = true;
+        };
+        const handlePointerEnd = () => {
+            pointerScrolling = false;
+        };
         const handleWheel = (event: WheelEvent) => {
             const interaction = resolveDocumentWheelInteraction(event, element);
             if (interaction.intent === 'zoom') {
@@ -186,6 +205,9 @@ watch(
         };
         element.addEventListener('scroll', handleScroll, { passive: true });
         element.addEventListener('wheel', handleWheel, { passive: true });
+        element.addEventListener('pointerdown', handlePointerDown, { passive: true });
+        window.addEventListener('pointerup', handlePointerEnd, { passive: true });
+        window.addEventListener('pointercancel', handlePointerEnd, { passive: true });
         // The content resizes without the viewport when pages are added or
         // removed. Resize callbacks run before paint, so the iterations never lag
         // the scroll range by a visible frame.
@@ -216,8 +238,12 @@ watch(
         });
         contentObserver.observe(element, { childList: true });
         onCleanup(() => {
+            pointerScrolling = false;
             element.removeEventListener('scroll', handleScroll);
             element.removeEventListener('wheel', handleWheel);
+            element.removeEventListener('pointerdown', handlePointerDown);
+            window.removeEventListener('pointerup', handlePointerEnd);
+            window.removeEventListener('pointercancel', handlePointerEnd);
             observer.disconnect();
             contentObserver.disconnect();
         });

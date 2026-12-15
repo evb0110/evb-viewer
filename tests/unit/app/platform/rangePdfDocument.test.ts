@@ -1550,8 +1550,8 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
     });
 
     it.each([
-        { imgH: 1600, retainPageOps: true },
-        { imgH: 3072, retainPageOps: false },
+        { imgH: 3072, retainPageOps: true },
+        { imgH: 8704, retainPageOps: false },
     ])(
         'bounds page-ops WASM memory for a 2048×$imgH image and releases tile sessions on cleanup without evicting the xref cache',
         async ({ imgH, retainPageOps }) => {
@@ -1570,8 +1570,8 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 },
             );
 
-            // Framing a 9.375 MiB image in place fits under the 16 MiB retention ceiling.
-            // The larger image alone takes 18 MiB, regardless of allocation overhead.
+            // Framing an 18 MiB image fits under the 48 MiB retention ceiling.
+            // A 51 MiB image stays under the 64 MiB slice bound while exceeding the 48 MiB retention ceiling.
             const imgW = 2048;
             const rawRgb = new Uint8Array(imgW * imgH * 3);
             rawRgb.fill(0x7a);
@@ -1651,7 +1651,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 expect(afterPageCleanup.disposes).toBe(1);
                 if (retainPageOps) {
                     expect(afterRender.pageOpsLinearMemoryBytes).toBeGreaterThan(0);
-                    expect(afterRender.pageOpsLinearMemoryBytes).toBeLessThanOrEqual(16 * 1024 * 1024);
+                    expect(afterRender.pageOpsLinearMemoryBytes).toBeLessThanOrEqual(48 * 1024 * 1024);
                 } else {
                     expect(afterRender.pageOpsLinearMemoryBytes).toBe(0);
                 }

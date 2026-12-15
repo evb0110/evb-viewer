@@ -297,11 +297,24 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         numPages: documentSession.numPages,
     });
 
-    const SKELETON_BUFFER = 1;
+    const SKELETON_BUFFER = 8;
     function isPageNearVisibleAndUnrendered(pageNumber: TPageNumber) {
+        if (isPageRenderedForClass(pageNumber)) {
+            return false;
+        }
         const start = Math.max(1, viewportSession.visibleRange.value.start - SKELETON_BUFFER);
         const end = Math.min(documentSession.numPages.value, viewportSession.visibleRange.value.end + SKELETON_BUFFER);
-        return pageNumber >= start && pageNumber <= end && !isPageRenderedForClass(pageNumber);
+        if (pageNumber >= start && pageNumber <= end) {
+            return true;
+        }
+        if (viewportSession.viewModel.virtualizedContinuousMode.value) {
+            const windowStart = viewportSession.viewModel.virtualWindowStart.value;
+            const windowEnd = viewportSession.viewModel.virtualWindowEnd.value;
+            if (pageNumber >= windowStart && pageNumber <= windowEnd) {
+                return true;
+            }
+        }
+        return false;
     }
 
     const {

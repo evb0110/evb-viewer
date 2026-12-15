@@ -55,7 +55,7 @@ const MEASURE_FONT_SIZE_PX = 30;
 const SCALE_EPSILON = 1e-4;
 const WORD_SPACING_EPSILON_PX = 1e-4;
 const MAX_STANDALONE_SPACE_WIDTH_RATIO = 1.5;
-const ANGLE_EPSILON_DEG = 1e-4;
+const ANGLE_EPSILON_DEG = 0.25;
 const MAX_ASPECT_SCALE_X = 100;
 
 function createCancellationError(): DOMException {
@@ -165,6 +165,8 @@ function isMarkedContentItem(item: IPdfTextItem | IPdfMarkedContent): item is IP
 function createMeasureContext(doc: Document): CanvasRenderingContext2D | null {
     try {
         const canvas = doc.createElement('canvas');
+        canvas.width = 1;
+        canvas.height = 1;
         return canvas.getContext('2d');
     } catch {
         return null;
@@ -244,18 +246,24 @@ function formatCssNumber(value: number, decimals: number): string {
     return fixed.replace(/\.?0+$/u, '') || '0';
 }
 
-const cachedBrowserMinFontSizeByDoc = new WeakMap<Document, number>();
+const cachedBrowserMinFontSizeByDoc = new WeakMap<Document, { getComputedStyle: Window['getComputedStyle']; value: number }>();
 
 function hasInheritedTotalScale(container: HTMLElement): boolean {
-    const parent = container.parentElement;
-    if (!parent) {
+    let ancestor = container.parentElement;
+    if (!ancestor) {
         return false;
     }
-    if (parent.style.getPropertyValue('--total-scale-factor').trim().length > 0) {
-        return true;
+    // Check inline CSS variables on immediate page/viewer ancestors first to
+    // avoid triggering synchronous style recalculation via getComputedStyle.
+    for (let depth = 0; ancestor && depth < 4; depth += 1) {
+        if (ancestor.style.getPropertyValue('--total-scale-factor').trim().length > 0) {
+            return true;
+        }
+        ancestor = ancestor.parentElement;
     }
+    const parent = container.parentElement;
     const view = container.ownerDocument?.defaultView;
-    if (!view || typeof view.getComputedStyle !== 'function') {
+    if (!parent || !view || typeof view.getComputedStyle !== 'function') {
         return false;
     }
     const raw = view.getComputedStyle(parent).getPropertyValue('--total-scale-factor').trim();
@@ -264,19 +272,16 @@ function hasInheritedTotalScale(container: HTMLElement): boolean {
 
 function detectBrowserMinFontSize(container: HTMLElement): number {
     const doc = container.ownerDocument;
-    if (!doc) {
-        return 0;
-    }
-    const cached = cachedBrowserMinFontSizeByDoc.get(doc);
-    if (cached !== undefined) {
-        return cached;
-    }
-    if (!container.isConnected) {
+    if (!doc || !container.isConnected) {
         return 0;
     }
     const view = doc.defaultView;
     if (!view || typeof view.getComputedStyle !== 'function') {
         return 0;
+    }
+    const cached = cachedBrowserMinFontSizeByDoc.get(doc);
+    if (cached && cached.getComputedStyle === view.getComputedStyle) {
+        return cached.value;
     }
     const probeHost = doc.body ?? container;
     const probe = doc.createElement('span');
@@ -286,7 +291,7 @@ function detectBrowserMinFontSize(container: HTMLElement): number {
     const computed = Number.parseFloat(view.getComputedStyle(probe).fontSize);
     probe.remove();
     const resolved = isFiniteNumber(computed) && computed > 1 ? computed : 0;
-    cachedBrowserMinFontSizeByDoc.set(doc, resolved);
+    cachedBrowserMinFontSizeByDoc.set(doc, { getComputedStyle: view.getComputedStyle, value: resolved });
     return resolved;
 }
 
@@ -433,11 +438,13 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
     function syncMinFontSizeVar(viewport: IPdfViewport) {
         if (!Number.isFinite(minFontHeight) || minFontHeight <= 0) {
             container.style.removeProperty('--min-font-size');
+            delete container.dataset.hasMinFontSize;
             return;
         }
         const browserMinFontSize = detectBrowserMinFontSize(container);
         if (browserMinFontSize <= 1) {
             container.style.removeProperty('--min-font-size');
+            delete container.dataset.hasMinFontSize;
             return;
         }
         const effectiveScale = container.dataset.textLayerTransformScale === 'true' ? 1 : resolveTotalScale(viewport).totalScaleFactor;
@@ -445,8 +452,10 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         if (smallestRenderedPx > 0 && smallestRenderedPx < browserMinFontSize) {
             const factor = Math.ceil((browserMinFontSize / smallestRenderedPx) * 100) / 100;
             container.style.setProperty('--min-font-size', String(Math.max(1, factor)));
+            container.dataset.hasMinFontSize = '1';
         } else {
             container.style.removeProperty('--min-font-size');
+            delete container.dataset.hasMinFontSize;
         }
     }
 
@@ -636,8 +645,10 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                         }
 
                         const angleDeg = (angleRad * 180) / Math.PI;
+                        let hasTransform = false;
                         if (Math.abs(angleDeg) > ANGLE_EPSILON_DEG) {
                             span.style.setProperty('--rotate', `${formatCssNumber(angleDeg, 2)}deg`);
+                            hasTransform = true;
                         }
 
                         const targetAdvance = isVertical ? rawItem.height : rawItem.width;
@@ -667,6 +678,10 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
 
                         if (scaleX !== null && Math.abs(scaleX - 1) > SCALE_EPSILON) {
                             span.style.setProperty('--scale-x', formatCssNumber(scaleX, 4));
+                            hasTransform = true;
+                        }
+                        if (hasTransform) {
+                            span.className = 'has-transform';
                         }
                     }
 
