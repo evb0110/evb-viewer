@@ -360,9 +360,11 @@ jobs:
           git diff --exit-code -- \
             app/platform/generated \
             packages/contracts/firstUnsupportedAnnotationCharacter.ts \
+            packages/ocr-core/ocrLanguageProfiles.generated.ts \
             scripts/release/generated-release-targets.cjs
           test -z "$(git ls-files --others --exclude-standard -- \
             app/platform/generated \
+            packages/ocr-core/ocrLanguageProfiles.generated.ts \
             scripts/release/generated-release-targets.cjs)"
 
       # Run all six independent lint, formatting, policy, and workflow checks in

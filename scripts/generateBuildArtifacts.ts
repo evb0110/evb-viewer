@@ -1,3 +1,4 @@
+import { generateOcrLanguageProfiles } from '@scripts/build-ocr-language-profiles.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
@@ -26,6 +27,7 @@ export async function generateBuildArtifacts({
                       bundledTessdataOnly: env.EVB_RELEASE_BUNDLED_TESSDATA === '1',
                   }),
                   generateFirstUnsupportedAnnotationCharacter({ projectRoot: targetRoot }),
+                  generateOcrLanguageProfiles({ projectRoot: targetRoot }),
                   generateReleaseTargetManifest({ projectRoot: targetRoot }),
               ]),
     ]);
