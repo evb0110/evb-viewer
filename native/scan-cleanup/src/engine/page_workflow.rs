@@ -130,7 +130,6 @@ pub(crate) struct PageResultMetadata {
 }
 
 pub(crate) const MAX_DETAIL_METADATA_BYTES: usize = 16 * 1024 * 1024;
-const SOFT_FOREGROUND_MAX_DPI: f64 = 300.0;
 type DecodedPageInputs = (Option<Arc<raster::DecodedRaster>>, Option<Arc<GrayImage>>);
 
 /// The rasters a page render reads, by the role each plays.
@@ -1014,8 +1013,6 @@ struct LayerPlan {
     background_width: usize,
     background_height: usize,
     background_dpi: f64,
-    /// The soft foreground's published size when it is smaller than the page.
-    foreground_alpha_size: Option<(usize, usize)>,
     foreground_kind: LayeredForegroundKind,
     foreground_dpi: Option<f64>,
 }
@@ -1056,16 +1053,11 @@ impl LayerPlan {
         }
     }
 
-    fn foreground_plane<'a>(&self, layers: &'a MixedLayers) -> OutputPlane<'a> {
+    fn foreground_plane(layers: &MixedLayers) -> OutputPlane<'_> {
         match &layers.foreground_alpha {
             Some(alpha) => OutputPlane {
                 role: PlaneRole::ForegroundAlpha,
-                pixels: PlanePixels::Gray(match self.foreground_alpha_size {
-                    Some((width, height)) => {
-                        Cow::Owned(alpha.downscale_to_dimensions(width, height))
-                    }
-                    None => Cow::Borrowed(alpha),
-                }),
+                pixels: PlanePixels::Gray(Cow::Borrowed(alpha)),
                 file: PlaneFile::Pgm,
             },
             None => OutputPlane {
@@ -1115,6 +1107,16 @@ pub(crate) fn finish_page(
     for ((mut output, planes), matched_placement) in
         outputs.drain(..).zip(planes).zip(matched_placements)
     {
+        if !planes.foreground_alpha
+            && output
+                .mixed_layers
+                .as_ref()
+                .is_some_and(|layers| layers.foreground_alpha.is_some())
+        {
+            // A mask-only destination can still carry the exact soft composite.
+            restore_mixed_composite_from_layers(&mut output);
+            output.mixed_layers = None;
+        }
         if let Some((placement, canvas)) = matched_placement {
             apply_canvas_metadata(&mut output.metadata, placement, &canvas);
         }
@@ -1193,25 +1195,11 @@ pub(crate) fn finish_page(
                     target_width,
                     target_height,
                 );
-                let foreground_alpha_size = layers.foreground_alpha.as_ref().and_then(|alpha| {
-                    let foreground_dpi = layered_foreground_dpi(&options);
-                    (foreground_dpi < options.placement_dpi()).then(|| {
-                        (
-                            ((alpha.width() as f64 * foreground_dpi / options.placement_dpi())
-                                .round() as usize)
-                                .max(1),
-                            ((alpha.height() as f64 * foreground_dpi / options.placement_dpi())
-                                .round() as usize)
-                                .max(1),
-                        )
-                    })
-                });
                 Some(LayerPlan {
                     background_file,
                     background_width,
                     background_height,
                     background_dpi,
-                    foreground_alpha_size,
                     foreground_kind: if layers.source_mrc {
                         LayeredForegroundKind::SourceMrc
                     } else if layers.foreground_alpha.is_some() {
@@ -1219,18 +1207,10 @@ pub(crate) fn finish_page(
                     } else {
                         LayeredForegroundKind::Stencil
                     },
-                    foreground_dpi: if layers.source_mrc {
-                        // The published selection mask remains on the
-                        // rendered page grid. The original JP2's own DPI is
-                        // retained later by the PDF affine matrix and is not
-                        // this raster's metadata.
-                        Some(options.placement_dpi())
-                    } else {
-                        layers
-                            .foreground_alpha
-                            .is_some()
-                            .then(|| layered_foreground_dpi(&options))
-                    },
+                    // Both the selection mask and soft text coverage live on
+                    // the ink grid. Only the background may be subsampled.
+                    foreground_dpi: (layers.source_mrc || layers.foreground_alpha.is_some())
+                        .then(|| options.placement_dpi()),
                 })
             }
             _ => None,
@@ -1282,7 +1262,6 @@ impl FinishedOutput {
                 .mixed_layers
                 .as_ref()
                 .expect("a layer plan is made only for an output with layers");
-            // The role alone, since producing the plane downsamples the foreground.
             let foreground_role = if layers.foreground_alpha.is_some() {
                 PlaneRole::ForegroundAlpha
             } else {
@@ -1290,7 +1269,7 @@ impl FinishedOutput {
             };
             let published = sink
                 .publish(&plan.background_plane(layers))
-                .and_then(|()| sink.publish(&plan.foreground_plane(layers)));
+                .and_then(|()| sink.publish(&LayerPlan::foreground_plane(layers)));
             match published {
                 Ok(()) => {
                     result.metadata.layered_written = true;
@@ -1492,16 +1471,6 @@ fn report_in_placement_units(metadata: &mut CleanupMetadata, options: &CleanupOp
             *requested_dpi_thousandths = quantize_decimal(metadata.requested_render_dpi, 3);
         }
     }
-}
-
-/// The soft foreground's resolution in placement units, capped at a physical
-/// resolution.
-pub(crate) fn layered_foreground_dpi(options: &CleanupOptions) -> f64 {
-    options
-        .source_dpi()
-        .min(options.dpi)
-        .min(SOFT_FOREGROUND_MAX_DPI)
-        / options.placement_scale
 }
 
 pub(crate) fn normalize_trusted_foreground_selection(
@@ -1822,7 +1791,6 @@ mod moved_tests {
             background_width: 2,
             background_height: 1,
             background_dpi: 300.0,
-            foreground_alpha_size: None,
             foreground_kind: LayeredForegroundKind::Stencil,
             foreground_dpi: None,
         };
@@ -1847,7 +1815,6 @@ mod moved_tests {
             background_width: 2,
             background_height: 1,
             background_dpi: 300.0,
-            foreground_alpha_size: None,
             foreground_kind: LayeredForegroundKind::Stencil,
             foreground_dpi: None,
         };

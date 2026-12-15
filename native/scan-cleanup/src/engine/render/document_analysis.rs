@@ -697,6 +697,27 @@ struct LeafEvidence {
     chroma_mask: Option<BinaryImage>,
 }
 
+impl LeafEvidence {
+    /// Final Mixed renders skip publishing a recommendation, but still
+    /// measure chroma for the partition. An unsafe separation must keep the
+    /// continuous composite unless the operator supplied layer boundaries.
+    fn mixed_needs_color(&self, options: &CleanupOptions) -> bool {
+        options.manual_zones.picture.is_empty()
+            && options.manual_zones.fill.is_empty()
+            && self
+                .recommendation
+                .zip(self.picture_mask.as_deref())
+                .is_some_and(|(rec, picture)| {
+                    rec.mode == OutputMode::Color
+                        && crate::mode_select::color_dominates_outside_pictures(
+                            rec.diagnostics.colored_fraction,
+                            self.chroma_mask.as_ref(),
+                            picture,
+                        )
+                })
+    }
+}
+
 fn resolve_bed_mask<'a>(
     bed: &'a OnceCell<BinaryImage>,
     rotated: &GrayImage,
@@ -1617,20 +1638,17 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
         && picture_ownership_diagnostics.is_some_and(|diagnostics| {
             mixed_foreground_fidelity_veto
                 || diagnostics.bilevel_fidelity_veto
-                || diagnostics.significant_color
-                || (diagnostics.significant_picture && !refine_picture_ownership)
+                || (options.output_mode == OutputMode::Auto
+                    && (diagnostics.significant_color
+                        || (diagnostics.significant_picture && !refine_picture_ownership)))
         });
+    // A locked Auto decision describes the ink, independent of whether this
+    // render returns a composite or separable PDF planes. Discarding it here
+    // made the saved text jagged on pages that had a smooth preview.
     let use_soft_alpha_foreground = resolved_output_mode == ResolvedOutputMode::Mixed
-            && options
-                .prefer_soft_alpha_foreground
-                .unwrap_or(computed_soft_alpha_foreground)
-            // The final layered handoff is a fresh MRC composition. Its
-            // high-resolution stencil owns ink, while the calibrated plate
-            // owns continuous tone. Keeping the preview/library composite
-            // soft preserves antialiasing there; publishing an 8-bit alpha
-            // plane for final pages defeats the compact JBIG2 foreground
-            // representation and carries no additional source ownership.
-            && !render_policy.create_mixed_layers;
+        && options
+            .prefer_soft_alpha_foreground
+            .unwrap_or(computed_soft_alpha_foreground);
     if let Some(recommendation) = output_mode_recommendation.as_mut() {
         recommendation.prefer_soft_alpha_foreground |= use_soft_alpha_foreground;
         recommendation.diagnostics.bilevel_fidelity_veto |= mixed_foreground_fidelity_veto;
@@ -2238,12 +2256,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             let leaf_rec = leaf
                 .recommendation
                 .filter(|_| render_policy.recommend_output_mode);
-            let leaf_resolved: ResolvedOutputMode = if options.output_mode == OutputMode::Auto {
-                leaf_rec
+            let leaf_resolved: ResolvedOutputMode = match options.output_mode {
+                OutputMode::Auto => leaf_rec
                     .map(|recommendation| recommendation.mode)
-                    .unwrap_or(OutputMode::Bw)
-            } else {
-                options.output_mode
+                    .unwrap_or(OutputMode::Bw),
+                OutputMode::Mixed if leaf.mixed_needs_color(options) => OutputMode::Color,
+                mode => mode,
             }
             .into();
             let mode = resolve_mode_and_preservation(ModePreservationInput {
@@ -2257,29 +2275,22 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 output_mode_recommendation: leaf_rec,
                 resolved_output_mode: leaf_resolved,
             });
-            let final_rec = mode.output_mode_recommendation;
-            let final_resolved: ResolvedOutputMode = if options.output_mode == OutputMode::Auto {
-                final_rec
-                    .map(|recommendation| recommendation.mode)
-                    .unwrap_or(OutputMode::Bw)
-            } else {
-                options.output_mode
-            }
-            .into();
-            leaf_recommendations.push(final_rec);
-            leaf_resolved_output_modes.push(final_resolved);
+            leaf_recommendations.push(mode.output_mode_recommendation);
+            leaf_resolved_output_modes.push(leaf_resolved);
             mode
         })
         .collect();
     let final_recommendations: Vec<_> = leaf_recommendations.iter().flatten().copied().collect();
     let output_mode_recommendation = join_leaf_recommendations(&final_recommendations)
         .filter(|_| render_policy.recommend_output_mode);
-    let resolved_output_mode = if options.output_mode == OutputMode::Auto {
-        output_mode_recommendation
+    let resolved_output_mode = match options.output_mode {
+        OutputMode::Auto => output_mode_recommendation
             .map(|recommendation| recommendation.mode)
-            .unwrap_or(OutputMode::Bw)
-    } else {
-        options.output_mode
+            .unwrap_or(OutputMode::Bw),
+        OutputMode::Mixed if !leaf_resolved_output_modes.contains(&ResolvedOutputMode::Mixed) => {
+            OutputMode::Color
+        }
+        mode => mode,
     }
     .into();
     drop(leaf_planes);

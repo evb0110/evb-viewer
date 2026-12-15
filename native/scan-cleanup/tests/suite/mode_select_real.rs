@@ -721,9 +721,14 @@ fn a_book_fore_edge_strip_does_not_make_a_text_page_color() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/leaf-edge/prym-p00063-fore-edge-150dpi.png");
     let decoded = decode_image(&fs::read(path).unwrap(), 10_000_000, 3_000).unwrap();
-    // The fixture is a 150 dpi analysis of a ~420 dpi book. Its original
-    // strokes support a stencil, but the thumbnail alone does not.
-    for (source_dpi, expected) in [(420.0, OutputMode::Bw), (150.0, OutputMode::Grayscale)] {
+    // The same soft edges can stand for quite different stroke widths.
+    // The original ~420 dpi book supports a stencil. At 2x the analysis
+    // grid, the sampled stroke is still narrower than the print floor.
+    for (source_dpi, expected) in [
+        (420.0, OutputMode::Bw),
+        (300.0, OutputMode::Grayscale),
+        (150.0, OutputMode::Grayscale),
+    ] {
         let result = analyze_page_with_color_and_document_prior(
             &decoded.gray,
             Some(&decoded.rgb),

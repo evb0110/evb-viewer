@@ -437,24 +437,20 @@ pub(crate) fn render_page(
     render_policy.check_canceled()?;
     let requested_output_mode = options.output_mode;
     let requested_normalize_illumination = options.normalize_illumination;
-    let all_leaves_color = if prepared.leaf_resolved_output_modes.is_empty() {
-        prepared.resolved_output_mode == ResolvedOutputMode::Color
-    } else {
-        prepared
-            .leaf_resolved_output_modes
-            .iter()
-            .all(|mode| *mode == ResolvedOutputMode::Color)
-    };
-    let auto_resolved_color = requested_output_mode == OutputMode::Auto && all_leaves_color;
     let resolved_output_mode = prepared.resolved_output_mode;
+    let all_source_color = all_leaves_keep_source_color(
+        requested_output_mode,
+        resolved_output_mode,
+        &prepared.leaf_resolved_output_modes,
+    );
     let mut resolved_options;
     let options =
-        if resolved_output_mode.as_output_mode() == options.output_mode && !auto_resolved_color {
+        if resolved_output_mode.as_output_mode() == options.output_mode && !all_source_color {
             options
         } else {
             resolved_options = options.clone();
             resolved_options.output_mode = resolved_output_mode.as_output_mode();
-            if auto_resolved_color {
+            if all_source_color {
                 resolved_options.normalize_illumination = false;
             }
             &resolved_options
@@ -734,17 +730,17 @@ pub(crate) fn render_page(
                 .copied()
                 .unwrap_or(resolved_output_mode)
         };
-        let half_auto_color = requested_output_mode == OutputMode::Auto
+        let half_source_color = requested_output_mode != OutputMode::Color
             && half_resolved_output_mode == ResolvedOutputMode::Color;
         let mut half_options_owned;
         let half_options = if half_resolved_output_mode.as_output_mode() == options.output_mode
-            && half_auto_color == auto_resolved_color
+            && half_source_color == all_source_color
         {
             options
         } else {
             half_options_owned = options.clone();
             half_options_owned.output_mode = half_resolved_output_mode.as_output_mode();
-            half_options_owned.normalize_illumination = if half_auto_color {
+            half_options_owned.normalize_illumination = if half_source_color {
                 false
             } else {
                 requested_normalize_illumination
@@ -765,7 +761,7 @@ pub(crate) fn render_page(
             canonical_leaf_source,
             canonical_routing_dpi,
             calibration,
-            color_source: if half_auto_color {
+            color_source: if half_source_color {
                 raw_rotated_color.as_ref().or(rotated_color.as_ref())
             } else {
                 rotated_color.as_ref()

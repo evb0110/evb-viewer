@@ -630,6 +630,7 @@ export function buildScanCleanupRepresentationPage<TPlane>(
                 : { matchedCanvasIntrinsicOverflowTopPx: metadata.matchedCanvasIntrinsicOverflowTopPx }),
             outputHeightPx: metadata.outputHeightPx,
             outputWidthPx: metadata.outputWidthPx,
+            ...(metadata.pdfImagePlacement === undefined ? {} : { pdfImagePlacement: metadata.pdfImagePlacement }),
             placementOffsetXPx: metadata.placementOffsetXPx,
             placementOffsetYPx: metadata.placementOffsetYPx,
             sourceRegion: metadata.sourceRegion,

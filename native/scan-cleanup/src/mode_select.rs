@@ -306,7 +306,13 @@ pub(crate) fn protect_bilevel_text_fidelity(
 ) -> OutputModeRecommendation {
     let analysis_dpi = calibration.effective_dpi.max(1.0);
     let source_scale = source_dpi.max(1.0) / analysis_dpi;
-    let source_stroke_width_px = calibration.stroke_width_px * source_scale;
+    // The distance transform measures between pixel centres. Its doubled
+    // radius includes one analysis pixel from the two outer half-pixels.
+    // Scaling that extra pixel as ink inflates the estimate on thumbnails:
+    // a 2√2 px cross at half size would appear to have a 5.66 px stem.
+    // Remove the grid allowance before scaling and restore one source pixel.
+    let source_stroke_width_px =
+        (calibration.stroke_width_px * source_scale - (source_scale - 1.0).max(0.0)).max(0.0);
     let source_x_height_px = calibration.x_height_px * source_scale;
     let soft_edge_to_ink_ratio = text_soft_edge_to_ink_ratio.unwrap_or_else(|| {
         recommendation.diagnostics.relative_midtone_fraction
@@ -557,8 +563,7 @@ pub(crate) fn recommend_output_mode_with_tone(
     recommend_output_mode_with_tone_and_masks(evidence, outside_tone, ModeMaskRequest::ALL)
 }
 
-/// Evaluates mode recommendation and only constructs the optional faint-stroke
-/// and chroma binary masks requested by the caller.
+/// Evaluates the recommendation and returns only the masks requested by the caller.
 pub(crate) fn recommend_output_mode_with_tone_and_masks(
     evidence: PreparedModeEvidence<'_>,
     outside_tone: crate::text_tone::OutsideTonalEvidence,
@@ -877,6 +882,23 @@ pub(crate) fn recommend_output_mode(
     (recommendation, faint_strokes)
 }
 
+/// A large photograph beside text can be separated cleanly. Independent
+/// color outside the vetted plates can instead be the substrate of a table
+/// or illustration, whose pale rows would be lost between saturated pixels.
+/// Keep the in-sheet denominator used for the chroma census.
+pub(crate) fn color_dominates_outside_pictures(
+    colored_fraction: f64,
+    chroma: Option<&BinaryImage>,
+    pictures: &BinaryImage,
+) -> bool {
+    colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR
+        && chroma.is_some_and(|color| {
+            let outside = color.subtract(pictures).count_black();
+            colored_fraction * outside as f64
+                >= COLOR_DOMINANT_FRACTION_FLOOR * color.count_black() as f64
+        })
+}
+
 /// Auto's mode and preserved/rejected shallow masks share a census and tonal hysteresis.
 fn recommend_output_mode_and_chroma(
     evidence: PreparedModeEvidence<'_>,
@@ -903,14 +925,8 @@ fn recommend_output_mode_and_chroma(
     } else {
         evidence.text_line_count
     };
-    let (chroma, chroma_mask) = if masks.chroma_mask {
-        chroma_evidence_and_mask(evidence.analysis, evidence.analysis_rgb, chroma_text_lines)
-    } else {
-        (
-            chroma_evidence(evidence.analysis, evidence.analysis_rgb, chroma_text_lines),
-            None,
-        )
-    };
+    let (chroma, chroma_mask) =
+        chroma_evidence_and_mask(evidence.analysis, evidence.analysis_rgb, chroma_text_lines);
     let picture_fraction = if evidence.source_effectively_blank {
         0.0
     } else {
@@ -965,11 +981,17 @@ fn recommend_output_mode_and_chroma(
         let tinted_text_with_picture_owner = evidence.picture_tone_evidence
             && chroma.paper_tint >= 8.0
             && luminance.ink_fraction <= COLOR_TEXT_MAX_INK_FRACTION;
+        let dominant_color = (chroma.colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR
+            && evidence.text_line_count <= COLOR_DOMINANT_MAX_TEXT_LINES)
+            || color_dominates_outside_pictures(
+                chroma.colored_fraction,
+                chroma_mask.as_ref(),
+                evidence.picture_mask,
+            );
         if significant_color
             && (significant_picture || tinted_text_with_picture_owner)
             && has_text
-            && !(chroma.colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR
-                && evidence.text_line_count <= COLOR_DOMINANT_MAX_TEXT_LINES)
+            && !dominant_color
         {
             return (
                 OutputMode::Mixed,
@@ -1331,7 +1353,11 @@ fn recommend_output_mode_and_chroma(
             bilevel_fidelity_veto: false,
         },
     };
-    (recommendation, faint_strokes, chroma_mask)
+    (
+        recommendation,
+        faint_strokes,
+        chroma_mask.filter(|_| masks.chroma_mask),
+    )
 }
 
 /// Returns whether a bounded raw scan contains no meaningful luminance or
@@ -3058,6 +3084,65 @@ mod tests {
             recommendation.diagnostics.picture_fraction >= PICTURE_NOISE_FLOOR,
             "{recommendation:?}"
         );
+    }
+
+    #[test]
+    fn auto_preserves_colored_rows_outside_a_photo_even_on_a_dense_text_page() {
+        let (_, mut rgb) = text_page([245; 3]);
+        let mut picture = BinaryImage::new(rgb.width(), rgb.height());
+        // A well-localized plate beside eight lines of text. The plate alone
+        // covers enough of the leaf to exceed the color-dominance threshold.
+        for y in 24..236 {
+            for x in 238..342 {
+                let base = synthetic_photo_value(x, y);
+                rgb.set(
+                    x,
+                    y,
+                    [base, base.saturating_sub(20), base.saturating_add(55)],
+                );
+                picture.set(x, y, true);
+            }
+        }
+        let select = |rgb: &RgbImage, keep_mask| {
+            let gray = rgb_to_gray(rgb);
+            let (recommendation, _, chroma) = recommend_output_mode_and_chroma(
+                PreparedModeEvidence {
+                    source_effectively_blank: false,
+                    analysis: &gray,
+                    flattened: &gray,
+                    analysis_rgb: Some(rgb),
+                    picture_mask: &picture,
+                    picture_tone_evidence: true,
+                    text_line_count: 8,
+                },
+                ModeMaskRequest {
+                    faint_strokes: false,
+                    chroma_mask: keep_mask,
+                },
+            );
+            assert_eq!(chroma.is_some(), keep_mask);
+            assert!(recommendation.diagnostics.colored_fraction >= COLOR_DOMINANT_FRACTION_FLOOR);
+            recommendation.mode
+        };
+        assert_eq!(select(&rgb, true), OutputMode::Mixed);
+
+        // Tinted bands alternate with low-chroma rows that would be punched
+        // through to white if only their saturated neighbors owned tone.
+        for y in 16..240 {
+            for x in 12..222 {
+                if rgb.get(x, y) == [245; 3] {
+                    let tint = if (y / 28) % 2 == 0 {
+                        [58, 121, 45]
+                    } else {
+                        [138, 145, 133]
+                    };
+                    rgb.set(x, y, tint);
+                }
+            }
+        }
+        for keep_mask in [true, false] {
+            assert_eq!(select(&rgb, keep_mask), OutputMode::Color);
+        }
     }
 
     #[test]

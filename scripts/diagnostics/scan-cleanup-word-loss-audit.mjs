@@ -3181,6 +3181,24 @@ function readSummaryPageMapping(summary) {
     return parsedPerPageMapping;
 }
 
+// pdfimages returns the intrinsic image or stencil. For a placed image the
+// PDF draws the margins and fit, so neither is present in the samples we
+// compare. The plane's actual size determines its scale on this local grid.
+function embeddedImageGeometry(geometry) {
+    if (!geometry.pdfImagePlacement) {
+        return geometry;
+    }
+    return {
+        ...geometry,
+        canvasWidthPx: geometry.outputWidthPx,
+        canvasHeightPx: geometry.outputHeightPx,
+        matchedCanvasContentWidthPx: geometry.outputWidthPx,
+        matchedCanvasContentHeightPx: geometry.outputHeightPx,
+        placementOffsetXPx: 0,
+        placementOffsetYPx: 0,
+    };
+}
+
 function readSummaryRenderGeometry(summary) {
     const rows = summary.perPageStreamSizes ?? summary.representation?.pages;
     const geometryByOutput = new Map();
@@ -3190,7 +3208,7 @@ function readSummaryRenderGeometry(summary) {
     for (const row of rows) {
         const outputPage = row?.outputPageNumber ?? row?.outputPage;
         if (Number.isSafeInteger(outputPage) && outputPage > 0 && row.renderGeometry && typeof row.renderGeometry === 'object') {
-            geometryByOutput.set(outputPage, row.renderGeometry);
+            geometryByOutput.set(outputPage, embeddedImageGeometry(row.renderGeometry));
         }
     }
     return geometryByOutput;

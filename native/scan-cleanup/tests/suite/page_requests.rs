@@ -446,9 +446,7 @@ fn final_mixed_manifest_writes_inpainted_background_and_native_resolution_foregr
 
     let metadata: Value = serde_json::from_slice(&fs::read(&output_metadata).unwrap()).unwrap();
     assert_eq!(metadata["layeredWritten"], true);
-    // Final layered handoffs publish a compact 1-bit stencil: an 8-bit
-    // alpha plane would defeat the JBIG2 foreground representation. Soft
-    // alpha remains a preview/composite feature.
+    // The solid rules have no antialiasing to preserve. Keep a compact stencil.
     assert_eq!(metadata["layeredForegroundKind"], "stencil");
     assert_eq!(metadata["layeredBackgroundDpi"], 300.0);
     assert_eq!(metadata["matchedCanvasContentWidthPx"], 170);
@@ -525,6 +523,39 @@ fn final_mixed_manifest_writes_inpainted_background_and_native_resolution_foregr
     );
     let plate = fs::read(&background_output).unwrap();
     assert!(plate.starts_with(b"P6\n85 50\n255\n"));
+
+    // A locked soft foreground from Auto is a coverage decision. It must
+    // survive final output as well as preview, including on a fitted page.
+    for x in 16..78 {
+        image.set(x, 21, [150; 3]);
+    }
+    fs::write(&input, encode_rgb(&image).unwrap()).unwrap();
+    pdf["pages"][0]["options"]["preferSoftAlphaForeground"] = true.into();
+    pdf["pages"][0]["options"]["sourceDpi"] = 600.0.into();
+    fs::remove_file(&foreground_mask_output).unwrap();
+    capture_fixture(&pdf).unwrap();
+    let soft: Value = serde_json::from_slice(&fs::read(&output_metadata).unwrap()).unwrap();
+    assert_eq!(soft["layeredForegroundKind"], "soft-alpha");
+    assert_eq!(soft["pdfImagePlacement"], placed["pdfImagePlacement"]);
+    assert!(!foreground_mask_output.exists());
+    let alpha = fs::read(&foreground_alpha_output).unwrap();
+    let samples = alpha.strip_prefix(b"P5\n170 100\n255\n").unwrap();
+    assert_eq!(samples.len(), 170 * 100);
+    assert!(
+        (80..=140).contains(&samples[11 * 170 + 40]),
+        "the soft edge became opaque or vanished"
+    );
+
+    // An older caller may accept a stencil but no opacity plane. It must
+    // receive the continuous composite instead of silently dropping the text.
+    pdf["pages"][0]["outputs"][0]["foregroundAlphaOutputPath"] = Value::Null;
+    fs::remove_file(&foreground_alpha_output).unwrap();
+    capture_fixture(&pdf).unwrap();
+    let fallback: Value = serde_json::from_slice(&fs::read(&output_metadata).unwrap()).unwrap();
+    assert_ne!(fallback["layeredWritten"], true);
+    assert!(!foreground_mask_output.exists());
+    let composite = decode_gray(&fs::read(&output).unwrap(), 180 * 120, 200).unwrap();
+    assert!((115..=175).contains(&composite.get(40, 11)));
 }
 
 #[test]

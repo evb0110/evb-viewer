@@ -2285,7 +2285,7 @@ struct PreparedRenderPlanesInput<'a, 'b> {
     output_mode_recommendation: Option<&'b OutputModeRecommendation>,
     options: &'b CleanupOptions,
     skip_color_normalization: bool,
-    preserve_raw_color_for_auto_color_leaf: bool,
+    preserve_raw_color: bool,
     rotated_source: Cow<'a, GrayImage>,
     trusted_foreground_mask: Option<&'b BinaryImage>,
     timings: &'b mut PageStageTimings,
@@ -2305,7 +2305,7 @@ fn prepare_render_planes<'a, 'b>(
         output_mode_recommendation,
         options,
         skip_color_normalization,
-        preserve_raw_color_for_auto_color_leaf,
+        preserve_raw_color,
         rotated_source,
         trusted_foreground_mask,
         timings,
@@ -2383,7 +2383,7 @@ fn prepare_render_planes<'a, 'b>(
     let trusted_foreground_mask =
         trusted_foreground_mask.map(|mask| rotate_binary_orthogonal(mask, options.rotation));
     let normalize_color = options.normalize_illumination && !skip_color_normalization;
-    let raw_rotated_color = if preserve_raw_color_for_auto_color_leaf && normalize_color {
+    let raw_rotated_color = if preserve_raw_color && normalize_color {
         rotated_color_source
             .as_ref()
             .map(|rotated| rotated.as_ref().clone())
@@ -2464,6 +2464,22 @@ fn prepare_render_planes<'a, 'b>(
         picture_mask: picture_mask.take(),
         trusted_foreground_mask,
     }
+}
+
+// Only an explicit Color request may apply the user's paper normalization
+// to RGB. Color selected by Auto or by an unsafe Mixed separation keeps
+// source tones, independently for each half of a spread.
+fn all_leaves_keep_source_color(
+    requested: OutputMode,
+    resolved: ResolvedOutputMode,
+    leaves: &[ResolvedOutputMode],
+) -> bool {
+    requested != OutputMode::Color
+        && if leaves.is_empty() {
+            resolved == ResolvedOutputMode::Color
+        } else {
+            leaves.iter().all(|mode| *mode == ResolvedOutputMode::Color)
+        }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2593,32 +2609,24 @@ fn prepare_page<'a>(
         leaf_resolved_output_modes,
         ..
     } = prepared_analysis;
-    // Auto Color is an explicit semantic abstention from paper cleanup: the
-    // page is continuous-tone/color content, not paper plus ink. Keeping
-    // illumination normalization enabled here made preview invent a visual
-    // change while the compact PDF assembler correctly wanted to preserve the
-    // source objects. Explicit Color remains user-controlled and may normalize.
-    let all_leaves_color = if leaf_resolved_output_modes.is_empty() {
-        resolved_output_mode == ResolvedOutputMode::Color
-    } else {
-        leaf_resolved_output_modes
-            .iter()
-            .all(|mode| *mode == ResolvedOutputMode::Color)
-    };
-    let any_auto_color_leaf = options.output_mode == OutputMode::Auto
+    let all_source_color = all_leaves_keep_source_color(
+        options.output_mode,
+        resolved_output_mode,
+        &leaf_resolved_output_modes,
+    );
+    let any_source_color = options.output_mode != OutputMode::Color
         && leaf_resolved_output_modes.contains(&ResolvedOutputMode::Color);
     let any_mixed_leaf = leaf_resolved_output_modes.contains(&ResolvedOutputMode::Mixed);
-    let auto_resolved_color = options.output_mode == OutputMode::Auto && all_leaves_color;
-    let skip_color_normalization = auto_resolved_color || (any_auto_color_leaf && !any_mixed_leaf);
-    let preserve_raw_color_for_auto_color_leaf = any_auto_color_leaf && any_mixed_leaf;
+    let skip_color_normalization = all_source_color || (any_source_color && !any_mixed_leaf);
+    let preserve_raw_color = any_source_color && any_mixed_leaf;
     let mut resolved_options;
     let options =
-        if resolved_output_mode.as_output_mode() == options.output_mode && !auto_resolved_color {
+        if resolved_output_mode.as_output_mode() == options.output_mode && !all_source_color {
             options
         } else {
             resolved_options = options.clone();
             resolved_options.output_mode = resolved_output_mode.as_output_mode();
-            if auto_resolved_color {
+            if all_source_color {
                 resolved_options.normalize_illumination = false;
             }
             &resolved_options
@@ -2658,7 +2666,7 @@ fn prepare_page<'a>(
         output_mode_recommendation: output_mode_recommendation.as_ref(),
         options,
         skip_color_normalization,
-        preserve_raw_color_for_auto_color_leaf,
+        preserve_raw_color,
         rotated_source,
         trusted_foreground_mask,
         timings,
