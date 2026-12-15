@@ -43,7 +43,9 @@ class SnapshotGrantTest {
         if (root.packageName?.toString()?.endsWith(".documentsui") != true) return false
         var item = root.findAccessibilityNodeInfosByText(name).firstOrNull { it.text?.toString().equals(name, ignoreCase = true) }
         while (item != null) {
-            if (item.isClickable) return item.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (item.isClickable && item.isEnabled && item.isVisibleToUser) {
+                return item.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
             item = item.parent
         }
         return false
@@ -112,6 +114,9 @@ class SnapshotGrantTest {
                     instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 } else {
                     await("DocumentsUI Save") { select("Save") }
+                }
+                await("DocumentsUI closed: $mode") {
+                    instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") != true
                 }
                 val result = ArrayBlockingQueue<String>(1)
                 var response: String? = null
