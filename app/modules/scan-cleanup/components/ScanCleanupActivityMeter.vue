@@ -11,10 +11,14 @@
             aria-live="polite"
             >{{ announcedSentence }}</span
         >
-        <UPopover
+        <component
+            :is="compact ? modalComponent : popoverComponent"
             v-model:open="detailsOpen"
-            portal="body"
-            :content="{ side: 'bottom', align: 'center', sideOffset: 6 }"
+            v-bind="
+                compact
+                    ? { fullscreen: true, transition: false, title: t('scanCleanup.activity.title') }
+                    : { portal: 'body', content: { side: 'bottom', align: 'center', sideOffset: 6 } }
+            "
         >
             <button
                 type="button"
@@ -77,10 +81,10 @@
                     aria-hidden="true"
                 />
             </button>
-            <template #content>
+            <template #[detailsSlot]>
                 <section
                     class="scan-cleanup-activity-details"
-                    :class="{ 'is-compact app-floating-scroll-region app-scrollbar': compact }"
+                    :class="{ 'is-compact': compact }"
                     :aria-label="t('scanCleanup.activity.title')"
                     :tabindex="compact ? 0 : undefined"
                 >
@@ -131,7 +135,7 @@
                     </ol>
                 </section>
             </template>
-        </UPopover>
+        </component>
         <span
             class="scan-cleanup-activity-track"
             role="progressbar"
@@ -152,6 +156,8 @@
 
 <script setup lang="ts">
 import { useIntervalFn, useNow } from '@vueuse/core';
+import { resolveComponent } from 'vue';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import ScanCleanupStableWidthText from '@app/modules/scan-cleanup/components/ScanCleanupStableWidthText.vue';
 import type { IScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import {
@@ -178,6 +184,15 @@ const {
 }>();
 const { t } = useTypedI18n();
 const detailsOpen = ref(false);
+const modalComponent = resolveComponent('UModal');
+const popoverComponent = resolveComponent('UPopover');
+const detailsSlot = computed(() => (compact ? 'body' : 'content'));
+useBackDismissal(
+    () => compact && detailsOpen.value,
+    () => {
+        detailsOpen.value = false;
+    },
+);
 const now = useNow({ scheduler: (callback) => useIntervalFn(callback, 1000) });
 
 const STEP_ICONS: Record<TScanCleanupActivityStepState, string> = {
@@ -563,6 +578,11 @@ const steps = computed(() =>
 
 .scan-cleanup-activity.is-compact :is(.scan-cleanup-activity-dot, .scan-cleanup-activity-time) {
     display: none;
+}
+
+.scan-cleanup-activity-details.is-compact {
+    width: 100%;
+    max-width: none;
 }
 
 .scan-cleanup-activity-details.is-compact .scan-cleanup-activity-details-header {

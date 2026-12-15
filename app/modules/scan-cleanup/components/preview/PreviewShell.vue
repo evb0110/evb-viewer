@@ -73,7 +73,12 @@
                             :disabled="zoomControlsDisabled"
                             @click="toggleFitAndActualSize"
                         >
-                            {{ previewZoomLabel }}
+                            <UIcon
+                                v-if="isCompactViewport"
+                                name="i-ph-corners-out"
+                                aria-hidden="true"
+                            />
+                            <template v-else>{{ previewZoomLabel }}</template>
                         </button>
                     </AppTooltip>
                     <AppTooltip
@@ -124,8 +129,25 @@
         </header>
         <!-- One quiet line when the matched page size depends on a page that
              needs review: it names that page and goes to it. -->
+        <button
+            v-if="sizeReviewNotice && isCompactViewport"
+            type="button"
+            class="preview-size-review preview-size-review-compact"
+            :disabled="disabled"
+            data-size-review-notice
+            data-size-review-action
+            @click="emit('reviewSize', sizeReviewNotice.page)"
+        >
+            <UIcon
+                name="i-ph-warning"
+                class="preview-size-review-icon"
+                aria-hidden="true"
+            />
+            <span class="preview-size-review-text">{{ sizeReviewNotice.message }}</span>
+            <span>{{ sizeReviewNotice.action }}</span>
+        </button>
         <div
-            v-if="sizeReviewNotice"
+            v-else-if="sizeReviewNotice"
             class="preview-size-review"
             role="status"
             data-size-review-notice
@@ -796,6 +818,7 @@ const emit = defineEmits<{
     requestDetail: [viewports: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports']];
 }>();
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 const sizeReviewNotice = computed(() =>
     sizeReviewJump === null ? null : { page: sizeReviewJump.page, ...scanCleanupSizeReviewJumpText(t, sizeReviewJump) },
 );

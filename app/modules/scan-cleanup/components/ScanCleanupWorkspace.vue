@@ -46,9 +46,12 @@
         <UModal
             v-model:open="controlsOpen"
             :title="t('scanCleanup.workspaceTitle')"
+            :fullscreen="isCompactViewport"
+            :transition="!isCompactViewport"
+            :close="{ icon: 'i-ph-arrow-left', 'aria-label': t('common.back') }"
             @after:enter="focusCompactSizeFindings"
             @after:leave="focusCompactCropPreview"
-            :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none', body: 'min-h-0 flex flex-col' }"
+            :ui="{ header: 'compact-scan-controls-header', body: 'app-task-page-panel' }"
         >
             <template #body>
                 <div
@@ -61,7 +64,7 @@
                         variant="ghost"
                         class="app-choice-toggle"
                         :aria-pressed="controlsView === 'settings'"
-                        :label="t('mobile.cleanupControls')"
+                        :label="t('toolbar.settings')"
                         @click="controlsView = 'settings'"
                     />
                     <UButton
@@ -115,6 +118,7 @@
                     >
                         <ScanCleanupSettingsPanel
                             :compact="isCompactViewport"
+                            :output-estimate="outputEstimate"
                             :alignment-items="alignmentItems"
                             :apply-scope-items="applyScopeItems"
                             :blank-page-count="blankPageCount"
@@ -288,7 +292,8 @@
                 :aria-label="t('scanCleanup.workspaceTitle')"
             >
                 <UButton
-                    variant="ghost"
+                    ref="controlsTrigger"
+                    variant="outline"
                     color="neutral"
                     :label="t('mobile.cleanupControls')"
                     icon="i-ph-sliders-horizontal"
@@ -311,12 +316,6 @@
                     :title="runDisabledReason || undefined"
                     @click="run"
                 />
-                <UButton
-                    variant="ghost"
-                    color="neutral"
-                    :label="isRunning ? t('common.hide') : t('mobile.modeDone')"
-                    @click="done"
-                />
             </div>
         </Teleport>
     </main>
@@ -325,6 +324,7 @@
 <script setup lang="ts">
 import { useEventListener, useResizeObserver, whenever } from '@vueuse/core';
 import { useFailureToast } from '@app/composables/useFailureToast';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 import type { TDocumentRef } from '@contracts/documentRef';
@@ -417,7 +417,14 @@ const workspaceSurface = useTemplateRef<HTMLElement>('workspaceSurface');
 const { isCompactViewport } = useCompactViewport();
 const controlsOpen = ref(false);
 const controlsView = ref<'settings' | 'pages'>('settings');
+useBackDismissal(
+    () => isCompactViewport.value && controlsOpen.value,
+    () => {
+        controlsOpen.value = false;
+    },
+);
 const controlsTarget = useTemplateRef<HTMLElement>('controlsTarget');
+const controlsTrigger = useTemplateRef<{ $el: HTMLElement }>('controlsTrigger');
 let compactSizeFindingsPage: number | undefined;
 let compactCropPreviewHalf: TScanCleanupOutputHalf | undefined;
 watch(isCompactViewport, (compact) => {
@@ -1160,6 +1167,8 @@ function focusCompactCropPreview() {
     compactCropPreviewHalf = undefined;
     if (half !== undefined && !controlsOpen.value) {
         void previewPane.value?.focusContentBox(half);
+    } else if (isCompactViewport.value && !controlsOpen.value) {
+        controlsTrigger.value?.$el.focus();
     }
 }
 
@@ -1431,11 +1440,9 @@ whenever(isRunning, () => {
     display: none;
 
     @include app.compact-browser {
-        display: flex;
-        flex-shrink: 0;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         align-items: stretch;
-        justify-content: center;
         gap: var(--app-compact-modebar-gap);
         min-block-size: var(--app-compact-modebar-height);
         border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
@@ -1456,12 +1463,33 @@ whenever(isRunning, () => {
     }
 }
 
+.compact-scan-mode-bar :deep(button) {
+    @include app.compact-browser {
+        inline-size: 100%;
+        max-inline-size: none;
+    }
+}
+
 .compact-scan-mode-bar :deep(button [data-slot='label']),
 .compact-scan-controls-switch :deep(button [data-slot='label']) {
     @include app.compact-browser {
         overflow: visible;
         white-space: normal;
         text-overflow: clip;
+    }
+}
+
+:global(.compact-scan-controls-header) {
+    @include app.compact-browser {
+        display: flex;
+        align-items: center;
+    }
+}
+
+:global(.compact-scan-controls-header [data-slot='close']) {
+    @include app.compact-browser {
+        position: static;
+        order: -1;
     }
 }
 
@@ -1487,8 +1515,8 @@ whenever(isRunning, () => {
 }
 
 .compact-scan-controls-target :is(.scan-cleanup-options-rail, .scan-thumbnail-rail) {
-    max-block-size: min(60dvh, 38rem);
+    min-block-size: 0;
     inline-size: 100%;
-    overflow: auto;
+    overflow: hidden;
 }
 </style>

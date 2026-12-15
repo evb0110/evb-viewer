@@ -8,7 +8,7 @@
             <!-- On a phone the toolbar buttons show only their icons; the
                  name stays for assistive tech and the tooltip says it. -->
             <AppTooltip
-                :text="t('common.back')"
+                :text="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
                 usefulness="no-text"
             >
                 <UButton
@@ -17,9 +17,9 @@
                     color="neutral"
                     variant="ghost"
                     size="sm"
-                    icon="i-ph-caret-left"
-                    :label="t('common.back')"
-                    :aria-label="t('common.back')"
+                    :icon="compact ? 'i-ph-x' : 'i-ph-caret-left'"
+                    :label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
+                    :aria-label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
                     @click="emit('done')"
                 />
             </AppTooltip>
@@ -132,7 +132,7 @@
                             >{{ runDisabledReason }}</span
                         >
                         <span
-                            v-else-if="outputEstimate"
+                            v-else-if="outputEstimate && !compact"
                             class="scan-cleanup-toolbar-estimate"
                         >
                             {{ outputEstimate }}
@@ -512,8 +512,18 @@ const detectionCancelLabel = computed(() =>
     white-space: normal;
 }
 
-.scan-cleanup-toolbar.is-compact-scan-toolbar > :is(.scan-cleanup-toolbar-zone-left, .scan-cleanup-toolbar-zone-right) {
+.scan-cleanup-toolbar.is-compact-scan-toolbar > .scan-cleanup-toolbar-zone-right {
     display: none;
+}
+
+.is-compact-scan-toolbar .scan-cleanup-toolbar-title,
+.is-compact-scan-toolbar .scan-cleanup-toolbar-done :deep([data-slot='label']) {
+    display: none;
+}
+
+.is-compact-scan-toolbar .scan-cleanup-toolbar-done {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
 }
 
 .scan-cleanup-toolbar.is-compact-scan-toolbar > .scan-cleanup-toolbar-zone-center {

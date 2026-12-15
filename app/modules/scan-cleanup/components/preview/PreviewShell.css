@@ -92,6 +92,22 @@
     line-height: var(--app-line-height-body);
 }
 
+.preview-size-review-compact {
+    width: 100%;
+    border: 0;
+    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    font-family: inherit;
+    min-height: var(--app-compact-touch-target);
+    flex-wrap: nowrap;
+    text-align: start;
+    cursor: pointer;
+}
+
+.preview-size-review-compact .preview-size-review-text {
+    flex: 1 1 auto;
+    overflow-wrap: anywhere;
+}
+
 .preview-size-review-icon {
     flex: none;
     color: var(--ui-warning);

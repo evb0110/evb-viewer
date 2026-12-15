@@ -18,6 +18,11 @@
 
         <div class="scan-cleanup-settings-scroll app-scrollbar app-scroll-region--balanced">
             <div class="scan-cleanup-settings-body">
+                <p
+                    v-if="compact && outputEstimate"
+                    class="app-inspector-note"
+                    >{{ outputEstimate }}</p
+                >
                 <ScanCleanupPageFindings
                     v-if="!documentTab && pageFacts"
                     part="hints"
@@ -823,6 +828,7 @@ const {
     manualSkew,
     margins,
     marginsLinked,
+    outputEstimate,
     outputItems,
     outputModeOverride,
     outputModeOverrideItems,
@@ -863,6 +869,7 @@ const {
     /** Labels of the settings that differ from the defaults. */
     changedSettings: readonly string[];
     compact?: boolean;
+    outputEstimate?: string;
     contentBoxes: IScanCleanupMixedValue<Partial<Record<TScanCleanupOutputHalf, IScanCleanupNormalizedRect>>>;
     /** The angle detection found for the page on screen, on the Pages tab with one page. */
     detectedSkewDegrees: number | undefined;
