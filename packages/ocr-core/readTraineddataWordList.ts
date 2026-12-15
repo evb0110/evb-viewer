@@ -32,12 +32,23 @@ export function readTraineddataComponent(data: Uint8Array, index: number) {
     return data.subarray(start, end);
 }
 
-/**
- * The words of a model's LSTM dictionary, as Tesseract's `dawg2wordlist`
- * prints them: a SquishedDawg over the model's LSTM unicharset. Null when the
- * model carries no dictionary.
- */
-export function readTraineddataWordList(data: Uint8Array): string[] | null {
+/** A model's LSTM dictionary: its SquishedDawg edges over the model's LSTM unicharset. */
+interface IDawg {
+    unichars: string[];
+    view: DataView;
+    edgeCount: number;
+    /** Where an edge's flags start: the bits below hold its letter. */
+    flagStart: number;
+}
+
+/** An edge's letter, flags and next node, read as two 32-bit halves. */
+interface IDawgEdge {
+    letter: number;
+    flags: number;
+    next: number;
+}
+
+function readDawg(data: Uint8Array): IDawg | null {
     if (data.byteLength > MAX_TRAINEDDATA_BYTES) {
         throw new Error('traineddata file exceeds the size limit');
     }
@@ -61,14 +72,39 @@ export function readTraineddataWordList(data: Uint8Array): string[] | null {
     if (unicharsetSize <= 0 || edgeCount <= 0 || 10 + 8 * edgeCount > dawgBytes.byteLength) {
         throw new Error('traineddata dictionary is truncated');
     }
-    // An edge is a little-endian 64-bit record: the letter in the low
-    // `flagStart` bits, then the marker, backward and word-end flags, then the
-    // next node. A positive int32 unicharset size puts `flagStart` in 1..31,
-    // so the record reads as two 32-bit halves without BigInt.
-    const flagStart = Math.ceil(Math.log2(unicharsetSize + 1));
-    const letterMask = 2 ** flagStart - 1;
+    // A positive int32 unicharset size puts `flagStart` in 1..31.
+    return { unichars, view, edgeCount, flagStart: Math.ceil(Math.log2(unicharsetSize + 1)) };
+}
+
+/**
+ * Reads edge `index`: a little-endian 64-bit record holding the letter in the
+ * low `flagStart` bits, then the marker, backward and word-end flags, then the
+ * next node, read as two 32-bit halves without BigInt.
+ */
+function readDawgEdge({ view, flagStart }: IDawg, index: number): IDawgEdge {
+    const offset = 10 + 8 * index;
+    const low = view.getUint32(offset, true);
+    const high = view.getUint32(offset + 4, true);
     const nextNodeShift = flagStart + DAWG_FLAG_BITS;
-    const highNextScale = 2 ** (32 - nextNodeShift);
+    // Past 2^53 the product rounds, but it stays beyond any edge index.
+    const next = nextNodeShift < 32 ? high * 2 ** (32 - nextNodeShift) + (low >>> nextNodeShift) : high >>> (nextNodeShift - 32);
+    return {
+        letter: (low & (2 ** flagStart - 1)) >>> 0,
+        flags: ((low >>> flagStart) | (high << (32 - flagStart))) & 7,
+        next,
+    };
+}
+
+/**
+ * The words of a model's LSTM dictionary, as Tesseract's `dawg2wordlist`
+ * prints them. Null when the model carries no dictionary.
+ */
+export function readTraineddataWordList(data: Uint8Array): string[] | null {
+    const dawg = readDawg(data);
+    if (!dawg) {
+        return null;
+    }
+    const { unichars, edgeCount } = dawg;
 
     // Each node's forward edges are contiguous and the last one carries the
     // marker. The traversal keeps one pending sibling per depth, in increasing
@@ -89,10 +125,7 @@ export function readTraineddataWordList(data: Uint8Array): string[] | null {
         if (depth >= MAX_WORD_LENGTH || ++visits > MAX_EDGE_VISITS) {
             throw new Error('traineddata dictionary is corrupt: its words do not end');
         }
-        const offset = 10 + 8 * index;
-        const low = view.getUint32(offset, true);
-        const high = view.getUint32(offset + 4, true);
-        const flags = ((low >>> flagStart) | (high << (32 - flagStart))) & 7;
+        const { letter, flags, next } = readDawgEdge(dawg, index);
         if ((flags & MARKER_FLAG) === 0) {
             stackEdges[stackSize] = index + 1;
             stackDepths[stackSize] = depth;
@@ -101,7 +134,7 @@ export function readTraineddataWordList(data: Uint8Array): string[] | null {
         if ((flags & BACKWARD_FLAG) !== 0) {
             continue;
         }
-        const word = prefixes[depth] + (unichars[(low & letterMask) >>> 0] ?? '');
+        const word = prefixes[depth] + (unichars[letter] ?? '');
         prefixes[depth + 1] = word;
         if ((flags & WORD_END_FLAG) !== 0) {
             words.push(word);
@@ -109,8 +142,6 @@ export function readTraineddataWordList(data: Uint8Array): string[] | null {
                 throw new Error('traineddata dictionary exceeds the word limit');
             }
         }
-        // Past 2^53 the product rounds, but it stays beyond any edge index.
-        const next = nextNodeShift < 32 ? high * highNextScale + (low >>> nextNodeShift) : high >>> (nextNodeShift - 32);
         if (next !== 0) {
             stackEdges[stackSize] = next;
             stackDepths[stackSize] = depth + 1;
@@ -118,4 +149,51 @@ export function readTraineddataWordList(data: Uint8Array): string[] | null {
         }
     }
     return words;
+}
+
+/** Whether a model's dictionary holds a word, spelled exactly as given. */
+export interface ITraineddataLexicon {
+    has(word: string): boolean;
+}
+
+/** A dictionary of a few words, like the one `syr` carries, says nothing about which words exist. */
+const MIN_LEXICON_EDGES = 5_000;
+/** Bigger dictionaries (`lat` carries 87 MB) are not worth holding for a lookup. */
+const MAX_LEXICON_BYTES = 16 * 1024 * 1024;
+
+/**
+ * A model's LSTM dictionary for lookups, walked where it lies instead of
+ * listed: a copy of its edges, a few MB, and microseconds a word. Null when
+ * the model carries no dictionary worth asking.
+ */
+export function openTraineddataLexicon(data: Uint8Array): ITraineddataLexicon | null {
+    const read = readDawg(data);
+    if (!read || read.edgeCount < MIN_LEXICON_EDGES || read.view.byteLength > MAX_LEXICON_BYTES) {
+        return null;
+    }
+    // A copy lets the model's file go once the engine has it.
+    const bytes = new Uint8Array(read.view.buffer, read.view.byteOffset, read.view.byteLength).slice();
+    const dawg: IDawg = { ...read, view: new DataView(bytes.buffer) };
+    // A word reads as unichars, a few of which span several code points, so
+    // each step tries every edge of the node whose unichar continues the word.
+    const reads = (word: string, node: number, at: number, depth: number): boolean => {
+        if (node >= dawg.edgeCount || depth >= MAX_WORD_LENGTH) {
+            return false;
+        }
+        for (let index = node; index < dawg.edgeCount; index++) {
+            const { letter, flags, next } = readDawgEdge(dawg, index);
+            const unichar = dawg.unichars[letter];
+            if ((flags & BACKWARD_FLAG) === 0 && unichar && word.startsWith(unichar, at)) {
+                const end = at + unichar.length;
+                if (end === word.length ? (flags & WORD_END_FLAG) !== 0 : next !== 0 && reads(word, next, end, depth + 1)) {
+                    return true;
+                }
+            }
+            if ((flags & MARKER_FLAG) !== 0) {
+                return false;
+            }
+        }
+        return false;
+    };
+    return { has: (word) => word.length > 0 && reads(word, 0, 0, 0) };
 }

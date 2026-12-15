@@ -25,6 +25,7 @@ import {
     planOcrRasterBatches,
 } from '@ocr-core/ocrRasterBatches';
 import { resolveOcrExtractionDpi, resolveOcrPageDpi } from '@ocr-core/ocrRenderDpi';
+import type { ITraineddataLexicon } from '@ocr-core/readTraineddataWordList';
 import {
     isOcrFatalJobError,
     OcrFatalJobError,
@@ -326,6 +327,7 @@ async function recognizeOcrJobPages(stage: {
     const cleanupMode = options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(options.preprocessingMode);
     const earlyPrintModels = new Map<TOcrModelCode, Promise<void>>();
     const earlyPrintDictionaries = new Map<string, Promise<ReadonlySet<string>>>();
+    const fusionLexicons = new Map<TOcrModelCode, Promise<ITraineddataLexicon | null>>();
     const preparedLanguages = new Set<string>();
     let processedPageCount = 0;
     /** The pages this run restored or recognized and checkpointed: exactly the pages it writes. */
@@ -1489,6 +1491,7 @@ async function recognizeOcrJobPages(stage: {
                         prepareEarlyPrintModels: (codes, signal) => job.prepareEarlyPrintModels(codes, signal ?? jobSignal),
                         earlyPrintModels,
                         earlyPrintDictionaries,
+                        fusionLexicons,
                         readModel: (code: TOcrModelCode) => readFile(join(paths.tessdataPath, `${code}.traineddata`)),
                         restorePage: async (pageNumber) =>
                             restorablePages.has(pageNumber)
@@ -1548,6 +1551,7 @@ async function recognizeOcrJobPages(stage: {
         hasRecognizeFailure = true;
     } finally {
         earlyPrintDictionaries.clear();
+        fusionLexicons.clear();
         earlyPrintModels.clear();
         await pageSizeSource.close().catch(() => undefined);
         if (removeCropDerivedView !== null) {
