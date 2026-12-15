@@ -2,7 +2,7 @@ use crate::parallel::prelude::*;
 use crate::BinaryImage;
 use std::collections::VecDeque;
 
-const INF: i64 = i64::MAX / 8;
+pub(crate) const INF: i64 = i64::MAX / 8;
 const PARALLEL_PIXELS: usize = 65_536;
 const PARALLEL_BAND_ROWS: usize = 64;
 
@@ -349,6 +349,10 @@ fn transform_band<T: Lane>(
         T::min_slice_in_place(row, &scratch.nearest);
     }
     for (row, output_row) in vertical.chunks(width).zip(output.chunks_mut(width)) {
+        if row.iter().all(|&distance| distance == T::ZERO) {
+            output_row.fill(0);
+            continue;
+        }
         for (value, &distance) in scratch.values.iter_mut().zip(row) {
             *value = if distance == T::NONE {
                 INF
@@ -388,7 +392,39 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                     if is_border_maximum(Some(prev), curr, Some(next), 0, width) {
                         row_words[0] |= 1u32 << 31;
                     }
-                    for x in 1..width - 1 {
+                    let mut x = 1usize;
+                    let end_x = width - 1;
+                    while x + 4 <= end_x {
+                        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                        let all_zero = unsafe {
+                            use core::arch::wasm32::{v128, v128_any_true, v128_load};
+                            !v128_any_true(v128_load(curr.as_ptr().add(x).cast::<v128>()))
+                        };
+                        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                        let all_zero = (curr[x] | curr[x + 1] | curr[x + 2] | curr[x + 3]) == 0;
+                        if all_zero {
+                            x += 4;
+                            continue;
+                        }
+                        for ix in x..x + 4 {
+                            let value = curr[ix];
+                            if value != 0
+                                && value != u32::MAX
+                                && curr[ix - 1] <= value
+                                && curr[ix + 1] <= value
+                                && prev[ix - 1] <= value
+                                && prev[ix] <= value
+                                && prev[ix + 1] <= value
+                                && next[ix - 1] <= value
+                                && next[ix] <= value
+                                && next[ix + 1] <= value
+                            {
+                                row_words[ix >> 5] |= 1u32 << (31 - (ix & 31));
+                            }
+                        }
+                        x += 4;
+                    }
+                    while x < end_x {
                         let value = curr[x];
                         if value != 0
                             && value != u32::MAX
@@ -403,6 +439,7 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                         {
                             row_words[x >> 5] |= 1u32 << (31 - (x & 31));
                         }
+                        x += 1;
                     }
                     let last_x = width - 1;
                     if is_border_maximum(Some(prev), curr, Some(next), last_x, width) {
@@ -434,10 +471,20 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
             .for_each(scan_strip);
     }
 
+    extract_peaks_from_maxima(&maxima, distances, width, height)
+}
+
+pub(crate) fn extract_peaks_from_maxima(
+    maxima: &BinaryImage,
+    distances: &[u32],
+    width: usize,
+    height: usize,
+) -> Vec<(usize, usize)> {
     if maxima.words().iter().all(|&word| word == 0) {
         return Vec::new();
     }
 
+    let words_per_line = maxima.words_per_line();
     let mut visited = BinaryImage::new(width, height);
     let mut peaks = Vec::new();
     let mut queue = VecDeque::new();
@@ -476,7 +523,7 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
 }
 
 #[inline]
-fn is_border_maximum(
+pub(crate) fn is_border_maximum(
     prev: Option<&[u32]>,
     curr: &[u32],
     next: Option<&[u32]>,
@@ -539,17 +586,15 @@ fn square(value: usize) -> i64 {
     value * value
 }
 
-struct TransformScratch {
-    seeds: Vec<usize>,
+pub(crate) struct TransformScratch {
     envelope: Vec<usize>,
     boundaries: Vec<f64>,
-    output: Vec<i64>,
+    pub(crate) output: Vec<i64>,
 }
 
 impl TransformScratch {
-    fn new(len: usize) -> Self {
+    pub(crate) fn new(len: usize) -> Self {
         Self {
-            seeds: Vec::with_capacity(len),
             envelope: vec![0; len],
             boundaries: vec![0.0; len.saturating_add(1)],
             output: vec![0; len],
@@ -557,52 +602,57 @@ impl TransformScratch {
     }
 }
 
-fn transform_1d(values: &[i64], scratch: &mut TransformScratch) {
-    scratch.envelope.resize(values.len(), 0);
-    scratch
-        .boundaries
-        .resize(values.len().saturating_add(1), 0.0);
-    scratch.output.resize(values.len(), 0);
-    scratch.seeds.clear();
-    scratch.seeds.extend(
-        values
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &value)| (value < INF).then_some(index)),
-    );
-    if scratch.seeds.is_empty() {
-        scratch.output.fill(INF);
-        return;
-    }
-    scratch.boundaries[0] = f64::NEG_INFINITY;
+pub(crate) fn transform_1d(values: &[i64], scratch: &mut TransformScratch) {
+    let n = values.len();
+    scratch.envelope.resize(n, 0);
+    scratch.boundaries.resize(n.saturating_add(1), 0.0);
+    scratch.output.resize(n, 0);
     let mut top = 0usize;
-    scratch.envelope[0] = scratch.seeds[0];
-    scratch.boundaries[1] = f64::INFINITY;
-    for &seed in &scratch.seeds[1..] {
+    let mut has_seed = false;
+    for (seed, &seed_val) in values.iter().enumerate() {
+        if seed_val >= INF {
+            continue;
+        }
+        if !has_seed {
+            scratch.boundaries[0] = f64::NEG_INFINITY;
+            scratch.envelope[0] = seed;
+            scratch.boundaries[1] = f64::INFINITY;
+            has_seed = true;
+            continue;
+        }
+        let seed_sq = (seed as i64).wrapping_mul(seed as i64);
+        let seed_term = seed_val.wrapping_add(seed_sq);
+        let seed_f = seed as f64;
         let mut intersection;
         loop {
             let previous = scratch.envelope[top];
-            intersection = ((values[seed] + square(seed)) - (values[previous] + square(previous)))
-                as f64
-                / (2.0 * (seed as f64 - previous as f64));
+            let prev_sq = (previous as i64).wrapping_mul(previous as i64);
+            let prev_term = values[previous].wrapping_add(prev_sq);
+            intersection =
+                seed_term.wrapping_sub(prev_term) as f64 / (2.0 * (seed_f - previous as f64));
             if intersection > scratch.boundaries[top] || top == 0 {
                 break;
             }
-            top -= 1;
+            top = top.wrapping_sub(1);
         }
-        top += 1;
+        top = top.wrapping_add(1);
         scratch.envelope[top] = seed;
         scratch.boundaries[top] = intersection;
         scratch.boundaries[top + 1] = f64::INFINITY;
     }
+    if !has_seed {
+        scratch.output.fill(INF);
+        return;
+    }
     let mut candidate = 0usize;
     for (x, target) in scratch.output.iter_mut().enumerate() {
-        while scratch.boundaries[candidate + 1] < x as f64 {
-            candidate += 1;
+        let xf = x as f64;
+        while scratch.boundaries[candidate + 1] < xf {
+            candidate = candidate.wrapping_add(1);
         }
         let seed = scratch.envelope[candidate];
         let d = x.abs_diff(seed) as i64;
-        *target = d * d + values[seed];
+        *target = d.wrapping_mul(d).wrapping_add(values[seed]);
     }
 }
 

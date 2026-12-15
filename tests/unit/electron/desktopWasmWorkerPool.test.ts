@@ -412,6 +412,75 @@ describe('WASM worker JobBroker admission and settlement', () => {
         });
     });
 
+    it('reuses a warm enclosed lane against the full parent lease budget alongside sibling attached lanes', async () => {
+        const { JobBroker } = await import('@electron/resources/jobBroker');
+        const { runDesktopPageOpsWasm } = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const MIB = 1024 * 1024;
+        const broker = new JobBroker({
+            cpuTokens: 4,
+            estimatedResidentBytes: 2048 * MIB,
+            nativeProcesses: 2,
+            ioWeight: 2,
+        });
+        mocks.configuredBroker = broker;
+        await broker.run(
+            {
+                ownerId: 'enclosed-siblings',
+                kind: 'scan-cleanup-detect-all',
+                priority: 'user',
+                memoryAdmissionTimeoutMs: null,
+                resources: {
+                    cpuTokens: 4,
+                    estimatedResidentBytes: 1024 * MIB,
+                    nativeProcesses: 1,
+                    ioWeight: 2,
+                },
+            },
+            async (brokerRun) => {
+                // Attach 512 MiB of sibling engine lanes to the same parent lease before reusing an Op 47 session lane.
+                broker.attachLaneMemory(brokerRun.lease, {
+                    laneId: 'scan-cleanup-sibling-1',
+                    coveredBudgetBytes: 1024 * MIB,
+                    bytes: 256 * MIB,
+                });
+                broker.attachLaneMemory(brokerRun.lease, {
+                    laneId: 'scan-cleanup-sibling-2',
+                    coveredBudgetBytes: 1024 * MIB,
+                    bytes: 256 * MIB,
+                });
+                const first = runDesktopPageOpsWasm(
+                    '/fake/evb-pdf-page-ops.wasm',
+                    {
+                        kind: 'ocrTextVisibility',
+                        inputPath: '/fake/a.pdf',
+                        sessionId: 77,
+                        pages: [1],
+                    },
+                    { brokerRun },
+                );
+                await vi.waitFor(() => expect(mocks.workers).toHaveLength(1));
+                mocks.workers[0]!.reply(mocks.workers[0]!.messages[0]!.id, JSON.stringify({ pages: [] }));
+                await first;
+
+                // Second call on the same warm session must reuse the lane without spurious over-budget eviction.
+                const second = runDesktopPageOpsWasm(
+                    '/fake/evb-pdf-page-ops.wasm',
+                    {
+                        kind: 'ocrTextVisibility',
+                        inputPath: '/fake/a.pdf',
+                        sessionId: 77,
+                        pages: [2],
+                    },
+                    { brokerRun },
+                );
+                await vi.waitFor(() => expect(mocks.workers[0]!.messages).toHaveLength(2));
+                expect(mocks.workers).toHaveLength(1);
+                mocks.workers[0]!.reply(mocks.workers[0]!.messages[1]!.id, JSON.stringify({ pages: [] }));
+                await second;
+            },
+        );
+    });
+
     it('closes multiple visibility-session holders sequentially and collects exit proofs from every holder', async () => {
         const { JobBroker } = await import('@electron/resources/jobBroker');
         const { runDesktopPageOpsWasm } = await import('@electron/native-tools/pdfPageOpsWorkerClient');

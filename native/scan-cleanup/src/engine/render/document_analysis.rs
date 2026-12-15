@@ -4,6 +4,7 @@ use super::*;
 use crate::background::IlluminationPreparation;
 use crate::edge_artifacts::drop_acquisition_owned_components;
 use crate::protocol::manifest_v3::ContentBlockEvidence;
+use scan_primitives::threshold::{threshold_local, LocalThreshold};
 use std::cell::OnceCell;
 
 pub(crate) struct PageAnalysisInput<'a, 'p> {
@@ -711,6 +712,22 @@ fn resolve_bed_mask<'a>(
     })
 }
 
+fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'a BinaryImage {
+    cell.get_or_init(|| {
+        threshold_local(
+            image,
+            25,
+            LocalThreshold::Wolf {
+                k: 0.5,
+                deviation_floor: 3.0,
+                minimum_percentile: 0.01,
+                hard_ink: 48,
+                hard_paper: 248,
+            },
+        )
+    })
+}
+
 fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let LeafEvidenceInput {
         rotated,
@@ -732,12 +749,23 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         && options.manual_zones.picture.is_empty()
         && options.manual_zones.fill.is_empty()
         && is_blank_scan_candidate(rotated, analysis_rgb);
+    let rotated_wolf = OnceCell::new();
+    let layout_wolf_storage = OnceCell::new();
+    let layout_wolf = if std::ptr::eq(rotated, layout_plane) {
+        &rotated_wolf
+    } else {
+        &layout_wolf_storage
+    };
     let picture_mask_started = Instant::now();
     let continuous_tone_mask = compute_picture_mask.then(|| {
         Arc::new(if blank_scan_candidate {
             BinaryImage::new(rotated.width(), rotated.height())
         } else {
-            derive_halftone_zones(rotated, effective_dpi)
+            derive_halftone_zones_with_wolf(
+                rotated,
+                effective_dpi,
+                Some(resolve_wolf_25(&rotated_wolf, rotated)),
+            )
         })
     });
     // The detector returns an owner that has already passed the
@@ -747,13 +775,14 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         Arc::new(if blank_scan_candidate {
             BinaryImage::new(rotated.width(), rotated.height())
         } else {
-            let mut base = detect_picture_mask_with_continuous_tone(
+            let mut base = detect_picture_mask_with_continuous_tone_with_wolf(
                 rotated,
                 effective_dpi,
                 calibration,
                 continuous_tone_mask
                     .as_deref()
                     .expect("layout analysis must prepare continuous-tone evidence"),
+                Some(resolve_wolf_25(&rotated_wolf, rotated)),
             );
             if let Some(ptone) = perception_tone_mask {
                 let leaf_area = rotated.width() * rotated.height();
@@ -813,6 +842,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     } = prepare_content_text_evidence(ContentTextEvidenceInput {
         rotated,
         layout_normalized: layout_plane,
+        layout_wolf,
         picture_mask: picture_mask.as_deref(),
         trusted_mrc_tone_mask,
         render_policy,
@@ -835,6 +865,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         content_picture_mask,
     } = finalize_picture_ownership(FinalPictureOwnershipInput {
         rotated,
+        rotated_wolf: &rotated_wolf,
         automatic_picture_mask: automatic_picture_mask.as_deref(),
         trusted_mrc_owned_tone_mask: trusted_mrc_owned_tone_mask.as_deref(),
         text_mask: text_mask.as_deref(),
@@ -864,6 +895,8 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     } = prepare_tonal_evidence(TonalEvidenceInput {
         rotated,
         layout_normalized: layout_plane,
+        rotated_wolf: &rotated_wolf,
+        layout_wolf,
         text_vicinity_mask: text_vicinity_mask.as_deref(),
         bed: &bed,
         acquisition_edge_mask,
@@ -941,6 +974,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
 struct ContentTextEvidenceInput<'a, 'p> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
+    layout_wolf: &'a OnceCell<BinaryImage>,
     picture_mask: Option<&'a BinaryImage>,
     trusted_mrc_tone_mask: Option<&'a BinaryImage>,
     render_policy: PageRenderPolicy<'p>,
@@ -964,6 +998,7 @@ fn prepare_content_text_evidence(
     let ContentTextEvidenceInput {
         rotated,
         layout_normalized,
+        layout_wolf,
         picture_mask,
         trusted_mrc_tone_mask,
         render_policy,
@@ -979,8 +1014,14 @@ fn prepare_content_text_evidence(
                 options.output_mode,
                 OutputMode::Grayscale | OutputMode::Mixed
             ));
-    let content_evidence = should_analyze_content
-        .then(|| analyze_content_evidence_calibrated(layout_normalized, picture_mask, calibration));
+    let content_evidence = should_analyze_content.then(|| {
+        analyze_content_evidence_calibrated_with_wolf(
+            layout_normalized,
+            picture_mask,
+            calibration,
+            Some(resolve_wolf_25(layout_wolf, layout_normalized)),
+        )
+    });
     let (text_line_count, protected_text_blocks, text_mask, text_vicinity_mask) = content_evidence
         .map_or((0, Vec::new(), None, None), |evidence| {
             (
@@ -1015,6 +1056,7 @@ fn prepare_content_text_evidence(
 
 struct FinalPictureOwnershipInput<'a> {
     rotated: &'a GrayImage,
+    rotated_wolf: &'a OnceCell<BinaryImage>,
     /// The detector's owner, already through the artifact qualifier.
     automatic_picture_mask: Option<&'a BinaryImage>,
     trusted_mrc_owned_tone_mask: Option<&'a BinaryImage>,
@@ -1040,6 +1082,7 @@ fn finalize_picture_ownership(
 ) -> FinalPictureOwnershipOutput {
     let FinalPictureOwnershipInput {
         rotated,
+        rotated_wolf,
         automatic_picture_mask,
         trusted_mrc_owned_tone_mask,
         text_mask,
@@ -1063,13 +1106,14 @@ fn finalize_picture_ownership(
         let mut owner = automatic_picture_mask.map_or_else(
             || BinaryImage::new(rotated.width(), rotated.height()),
             |candidate| {
-                qualify_picture_owner(
+                qualify_picture_owner_with_wolf(
                     rotated,
                     candidate,
                     text_mask
                         .zip(text_vicinity_mask)
                         .zip(permissive_tone_mask)
                         .map(|((text, vicinity), tone)| (text, vicinity, tone)),
+                    (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
                 )
             },
         );
@@ -1132,6 +1176,8 @@ fn finalize_picture_ownership(
 struct TonalEvidenceInput<'a> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
+    rotated_wolf: &'a OnceCell<BinaryImage>,
+    layout_wolf: &'a OnceCell<BinaryImage>,
     text_vicinity_mask: Option<&'a BinaryImage>,
     bed: &'a OnceCell<BinaryImage>,
     acquisition_edge_mask: Option<&'a BinaryImage>,
@@ -1167,6 +1213,8 @@ struct TonalEvidenceOutput {
 struct TonalCandidateInput<'a> {
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
+    rotated_wolf: &'a OnceCell<BinaryImage>,
+    layout_wolf: &'a OnceCell<BinaryImage>,
     text_vicinity_mask: Option<&'a BinaryImage>,
     bed: &'a OnceCell<BinaryImage>,
     acquisition_edge_mask: Option<&'a BinaryImage>,
@@ -1189,6 +1237,8 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     let TonalCandidateInput {
         rotated,
         layout_normalized,
+        rotated_wolf,
+        layout_wolf,
         text_vicinity_mask,
         bed,
         acquisition_edge_mask,
@@ -1208,7 +1258,13 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         };
     }
     let (outside_tone, tonal_seed_mask) = text_vicinity_mask
-        .map(|mask| outside_tonal_evidence_with_mask(layout_normalized, mask))
+        .map(|mask| {
+            outside_tonal_evidence_with_mask_and_wolf(
+                layout_normalized,
+                mask,
+                Some(resolve_wolf_25(layout_wolf, layout_normalized)),
+            )
+        })
         .unwrap_or_else(|| {
             (
                 OutsideTonalEvidence::default(),
@@ -1257,7 +1313,12 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         .filter(|mask| mask.count_black() > 0)
         .map(|mask| dilate(mask, 1, 1));
     let spatial_tone_mask = flat_graphic_picture_mask.as_deref().and_then(|candidate| {
-        let mut qualified = qualify_picture_owner(rotated, candidate, None);
+        let mut qualified = qualify_picture_owner_with_wolf(
+            rotated,
+            candidate,
+            None,
+            (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
+        );
         if let Some(acq) = acq_dilated.as_ref() {
             qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
         }
@@ -1277,7 +1338,12 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         // other automatic owner crosses. A flat-shaded plate is a dense,
         // page-interior component and clears it unchanged.
         let qualified_tone_mask = structural_tone_mask.as_deref().and_then(|tone| {
-            let mut qualified = qualify_picture_owner(rotated, tone, None);
+            let mut qualified = qualify_picture_owner_with_wolf(
+                rotated,
+                tone,
+                None,
+                (tone.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
+            );
             if let Some(acq) = acq_dilated.as_ref() {
                 qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
             }
@@ -1299,6 +1365,8 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
     let TonalEvidenceInput {
         rotated,
         layout_normalized,
+        rotated_wolf,
+        layout_wolf,
         text_vicinity_mask,
         bed,
         acquisition_edge_mask,
@@ -1324,6 +1392,8 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
     } = prepare_tonal_candidates(TonalCandidateInput {
         rotated,
         layout_normalized,
+        rotated_wolf,
+        layout_wolf,
         text_vicinity_mask,
         bed,
         acquisition_edge_mask,

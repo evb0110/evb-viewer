@@ -671,7 +671,9 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 if (context !== undefined) {
                     ownLaneMemory(context.broker);
                     const enclosed = context === task.brokerRun;
-                    const budget = Math.min(engine.resources(task).estimatedResidentBytes, context.lease.resources.estimatedResidentBytes);
+                    const budget = enclosed
+                        ? context.lease.resources.estimatedResidentBytes
+                        : Math.min(engine.resources(task).estimatedResidentBytes, context.lease.resources.estimatedResidentBytes);
                     // A covered owner can take an idle lane directly, even
                     // when its previous parent still holds its own reservation.
                     if (

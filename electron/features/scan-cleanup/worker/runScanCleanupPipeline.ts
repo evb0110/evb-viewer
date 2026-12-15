@@ -33,7 +33,7 @@ import {
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
 import { readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
-import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import { runPdfImageCombineHostInWorker } from '@electron/native-tools/pdfImageCombineHostClient';
 import { getPdfImageCombineHostWasmIdentity } from '@node-runtime/pdfImageCombineHostWasmRunner';
 import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
@@ -43,13 +43,20 @@ import {
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import {
     createScanCleanupHostRenderers,
+    createScanCleanupOp47SessionPool,
     resolveScanCleanupHostRasterProducerIdentity,
+    type IScanCleanupOp47SessionPool,
 } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import {
+    createScanCleanupSharedHostJobPool,
+    type IScanCleanupSharedHostJobPool,
+} from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
 import {
     releaseScanCleanupEngineLeaseWorkers,
     resolveScanCleanupSingleWasmPath,
     resolveScanCleanupThreadsWasmPath,
     runScanCleanupEngineManifest,
+    withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import { requirePublishedRaster } from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import { readAvailableScratchBytes } from '@evb/scan-cleanup/core/resolveRasterHandoff';
@@ -148,25 +155,50 @@ interface IHeldBrokerPhase {
     release: () => Promise<void>;
 }
 
-async function acquireBrokerPhase(broker: JobBroker, request: IJobBrokerRequest): Promise<IHeldBrokerPhase> {
+async function acquireBrokerPhase(
+    broker: JobBroker,
+    request: IJobBrokerRequest,
+    withSession?: (brokerRun: IJobBrokerRunContext, hold: (scopedBrokerRun: IJobBrokerRunContext) => Promise<void>) => Promise<void>,
+): Promise<IHeldBrokerPhase> {
     let resolveAcquired!: (brokerRun: IJobBrokerRunContext) => void;
     let rejectAcquired!: (error: unknown) => void;
+    let acquiredSettled = false;
     const acquired = new Promise<IJobBrokerRunContext>((resolve, reject) => {
-        resolveAcquired = resolve;
-        rejectAcquired = reject;
+        resolveAcquired = (brokerRun) => {
+            acquiredSettled = true;
+            resolve(brokerRun);
+        };
+        rejectAcquired = (error) => {
+            acquiredSettled = true;
+            reject(error);
+        };
     });
     let releaseWork!: () => void;
     const workDone = new Promise<void>((resolve) => {
         releaseWork = resolve;
     });
+    let teardownError: unknown;
+    let hasTeardownError = false;
     const runPromise = broker.run(request, async (brokerRun) => {
-        resolveAcquired(brokerRun);
-        await workDone;
+        const hold = async (effectiveBrokerRun: IJobBrokerRunContext) => {
+            resolveAcquired(effectiveBrokerRun);
+            await workDone;
+        };
+        if (withSession !== undefined) {
+            await withSession(brokerRun, hold);
+        } else {
+            await hold(brokerRun);
+        }
     });
     const settledRun = runPromise.then(
         () => undefined,
         (error: unknown) => {
-            rejectAcquired(error);
+            if (!acquiredSettled) {
+                rejectAcquired(error);
+            } else {
+                teardownError = error;
+                hasTeardownError = true;
+            }
             return undefined;
         },
     );
@@ -180,6 +212,9 @@ async function acquireBrokerPhase(broker: JobBroker, request: IJobBrokerRequest)
                 releaseWork();
             }
             await settledRun;
+            if (hasTeardownError) {
+                throw teardownError;
+            }
         },
     };
 }
@@ -203,23 +238,30 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
     const { broker, ownerId, resolveConversionResources, logicalCpus, signal } = input;
     const brokerCapacityBytes = broker.getSnapshot().capacity.estimatedResidentBytes;
     // A long combine may outlive the memory sample used to start conversion.
+    // Hold one `withScanCleanupEngineSession` across the entire conversion phase
+    // so WASM render workers stay warm across streaming chunks instead of
+    // respawning per chunk; `release()` exits the session with K1 exit proofs.
     const acquireConversionPhase = () => {
         const resources = resolveConversionResources(resolveScanCleanupLiveBulkHeadroomBytes(readSystemMemoryInfo()));
-        return acquireBrokerPhase(broker, {
-            ownerId,
-            kind: 'scan-cleanup',
-            priority: 'user',
-            memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-            resources: {
-                ...resources,
-                estimatedResidentBytes: Math.min(
-                    brokerCapacityBytes,
-                    Math.max(resources.estimatedResidentBytes, SCAN_CLEANUP_HOST_RASTER_MIN_CONVERSION_BYTES),
-                ),
+        return acquireBrokerPhase(
+            broker,
+            {
+                ownerId,
+                kind: 'scan-cleanup',
+                priority: 'user',
+                memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                resources: {
+                    ...resources,
+                    estimatedResidentBytes: Math.min(
+                        brokerCapacityBytes,
+                        Math.max(resources.estimatedResidentBytes, SCAN_CLEANUP_HOST_RASTER_MIN_CONVERSION_BYTES),
+                    ),
+                },
+                perOwnerLimit: 1,
+                signal,
             },
-            perOwnerLimit: 1,
-            signal,
-        });
+            (brokerRun, hold) => withScanCleanupEngineSession(brokerRun, hold),
+        );
     };
     let activeConversionPhase: IHeldBrokerPhase | null = await acquireConversionPhase();
     const phaseBroker: IScanCleanupConversionPhaseBroker = {
@@ -365,6 +407,11 @@ function scopeDependenciesToLease(
     onTerminationProof: TTerminationProofSink | undefined,
     decryptScope: IPdfJobDecryptScope,
     onCombineBrokerRunChange?: (combineBrokerRun: IJobBrokerRunContext | undefined) => void,
+    rasterPools?: {
+        op47SessionPool?: IScanCleanupOp47SessionPool | undefined;
+        sharedHostJobPool?: IScanCleanupSharedHostJobPool | undefined;
+        disposeBeforeCombine?: () => Promise<void>;
+    },
 ): IRunScanCleanupPipelineDependencies {
     const getBrokerRun = phaseBroker !== undefined ? () => phaseBroker.getCurrentBrokerRun() : () => brokerRun;
     const hasBrokerContext = phaseBroker !== undefined || brokerRun !== undefined;
@@ -390,14 +437,17 @@ function scopeDependenciesToLease(
         ? createScanCleanupHostRenderers({
               getBrokerRun,
               ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
+              ...(rasterPools?.op47SessionPool === undefined ? {} : { op47SessionPool: rasterPools.op47SessionPool }),
+              ...(rasterPools?.sharedHostJobPool === undefined ? {} : { openRasterJob: rasterPools.sharedHostJobPool.openRasterJob }),
           })
         : null;
     const runWithCombineLease: IRunScanCleanupPipelineDependencies['runWithCombineLease'] =
         dependencies.runWithCombineLease ??
         (phaseBroker === undefined
             ? undefined
-            : (outputPageCount, combineSignal, work) =>
-                  phaseBroker.runWithCombineLease(outputPageCount, combineSignal, async (combineBrokerRun) => {
+            : async (outputPageCount, combineSignal, work) => {
+                  await rasterPools?.disposeBeforeCombine?.();
+                  return phaseBroker.runWithCombineLease(outputPageCount, combineSignal, async (combineBrokerRun) => {
                       onCombineBrokerRunChange?.(combineBrokerRun);
                       try {
                           return await work(
@@ -406,7 +456,8 @@ function scopeDependenciesToLease(
                       } finally {
                           onCombineBrokerRunChange?.(undefined);
                       }
-                  }));
+                  });
+              });
     return {
         ...dependencies,
         runCommand,
@@ -672,6 +723,22 @@ export async function runScanCleanupPipeline(
         ...(paths.pdfPageOpsBinary === undefined ? {} : { pageOpsBinaryPath: paths.pdfPageOpsBinary }),
         log,
     });
+    const usesDefaultHostRenderersForPooling =
+        (options?.phaseBroker !== undefined || options?.brokerRun !== undefined || options?.onTerminationProof !== undefined) &&
+        (dependencies.renderPage === defaultHostRenderers.renderPage ||
+            dependencies.renderPagePpm === defaultHostRenderers.renderPagePpm ||
+            dependencies.renderScanPage === defaultHostRenderers.renderScanPage);
+    const op47SessionPool = usesDefaultHostRenderersForPooling ? createScanCleanupOp47SessionPool() : undefined;
+    const serializeStages = (policy as IScanCleanupRuntimePolicy & { serializeStages?: boolean }).serializeStages === true;
+    const sharedHostJobPool =
+        usesDefaultHostRenderersForPooling && !serializeStages ? createScanCleanupSharedHostJobPool({ signal }) : undefined;
+    const disposeRasterPools = async (reason: string) => {
+        await op47SessionPool?.dispose({
+            brokerRun: getBrokerRun(),
+            onTerminationProof: options?.onTerminationProof,
+        });
+        await sharedHostJobPool?.dispose(reason);
+    };
     const scopedDependencies = scopeDependenciesToLease(
         dependencies,
         options?.brokerRun,
@@ -681,6 +748,13 @@ export async function runScanCleanupPipeline(
         (combineBrokerRun) => {
             activeCombineBrokerRun = combineBrokerRun;
         },
+        usesDefaultHostRenderersForPooling
+            ? {
+                  op47SessionPool,
+                  sharedHostJobPool,
+                  disposeBeforeCombine: () => disposeRasterPools('Scan cleanup conversion entering combine phase'),
+              }
+            : undefined,
     );
     const usesHostRaster = scopedDependencies.renderScanPage !== undefined;
     const resolvedSingleWasmPath = resolveScanCleanupSingleWasmPath();
@@ -737,11 +811,40 @@ export async function runScanCleanupPipeline(
     // Without the developer evidence directory, the run's compact report stays
     // beside its generated PDF and shares that output's lifetime, so a support
     // question about a finished run can still be answered from disk.
-    return runWithOwnedDecryptScope(
-        decryptScope,
-        () => runScanCleanupConversion(request, effectivePaths, signal, onProgress, policy, log, resolvedDependencies),
-        'Scan cleanup decrypt derived view disposal reported unproven termination',
-    );
+    let conversionResult: TScanCleanupSummary | undefined;
+    let conversionError: unknown;
+    let hasConversionError = false;
+    let disposeError: unknown;
+    let hasDisposeError = false;
+    try {
+        conversionResult = await runWithOwnedDecryptScope(
+            decryptScope,
+            () => runScanCleanupConversion(request, effectivePaths, signal, onProgress, policy, log, resolvedDependencies),
+            'Scan cleanup decrypt derived view disposal reported unproven termination',
+        );
+    } catch (error) {
+        conversionError = error;
+        hasConversionError = true;
+    } finally {
+        try {
+            await disposeRasterPools('Scan cleanup conversion finished');
+        } catch (error) {
+            disposeError = error;
+            hasDisposeError = true;
+        }
+    }
+    if (hasConversionError) {
+        if (hasDisposeError && getUnprovenNativeTerminationDetail(disposeError) !== undefined) {
+            if (getUnprovenNativeTerminationDetail(conversionError) === undefined) {
+                throw disposeError;
+            }
+        }
+        throw conversionError;
+    }
+    if (hasDisposeError) {
+        throw disposeError;
+    }
+    return conversionResult!;
 }
 
 export type {

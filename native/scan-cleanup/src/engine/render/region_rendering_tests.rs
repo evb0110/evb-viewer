@@ -26,6 +26,7 @@ fn cropping_confirmed_photo_at_unit_scale_preserves_full_render_pixels() {
         prepare_render_planes(RasterPlaneInput {
             normalized: &source,
             routing_source: &source,
+            routing_paper_reference: &std::sync::OnceLock::new(),
             color_source: None,
             tone_preservation_alpha: None,
             text_tone_diagnostics: None,
@@ -73,6 +74,7 @@ fn blank_single_region_has_pinned_raster_and_blankness() {
     let result = run(Input {
         source: &source,
         routing_source: &source,
+        routing_paper_reference: &std::sync::OnceLock::new(),
         normalized: &source,
         analysis_normalized: &source,
         analysis_scale_x: 1.0,
@@ -133,6 +135,7 @@ fn mixed_region_processes_an_explicit_empty_picture_mask() {
     let result = run(Input {
         source: &source,
         routing_source: &source,
+        routing_paper_reference: &std::sync::OnceLock::new(),
         normalized: &source,
         analysis_normalized: &source,
         analysis_scale_x: 1.0,
@@ -204,6 +207,7 @@ fn raster_stage_preserves_grayscale_source_pixels_on_identity_plan() {
         prepare_render_planes(RasterPlaneInput {
             normalized: &source,
             routing_source: &source,
+            routing_paper_reference: &std::sync::OnceLock::new(),
             color_source: None,
             tone_preservation_alpha: None,
             text_tone_diagnostics: None,
@@ -271,6 +275,7 @@ fn raster_stage_keeps_optional_color_and_alpha_planes_aligned() {
     let output = prepare_render_planes(RasterPlaneInput {
         normalized: &source,
         routing_source: &source,
+        routing_paper_reference: &std::sync::OnceLock::new(),
         color_source: Some(&color),
         tone_preservation_alpha: Some(&alpha),
         text_tone_diagnostics: None,
@@ -332,6 +337,7 @@ fn bw_raster_stage_skips_unused_rgb_rendering() {
     let output = prepare_render_planes(RasterPlaneInput {
         normalized: &source,
         routing_source: &source,
+        routing_paper_reference: &std::sync::OnceLock::new(),
         color_source: Some(&color),
         tone_preservation_alpha: None,
         text_tone_diagnostics: None,
@@ -383,6 +389,7 @@ fn ocr_polarity_only_bw_preserves_source_pixels_independent_of_normalized_plane(
     let result = run(Input {
         source: &source,
         routing_source: &source,
+        routing_paper_reference: &std::sync::OnceLock::new(),
         normalized: &mismatched_normalized,
         analysis_normalized: &source,
         analysis_scale_x: 1.0,

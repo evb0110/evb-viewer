@@ -663,6 +663,41 @@ fn outer_near_paper_edge_runs_with_reference(
 }
 
 pub(crate) fn paper_edge_runs(planes: &GeometryPlaneView<'_>) -> (usize, NearPaperEdgeRuns) {
+    if planes.output_mode == OutputMode::Bw {
+        if let GeometryRasterView::Bilevel(binary) = planes.image {
+            let width = binary.width();
+            let total = width.saturating_mul(binary.height());
+            let target = total.saturating_sub(1).saturating_mul(3) / 4;
+            let (left_run, right_run) = if total == 0 || binary.count_black() > target {
+                (width, width)
+            } else {
+                match binary.black_bounds() {
+                    None => (width, width),
+                    Some((min_x, _, max_x, _)) => (min_x, width - 1 - max_x),
+                }
+            };
+            let outer = match planes.half {
+                PageHalf::Left => NearPaperEdgeRuns {
+                    left: left_run,
+                    right: 0,
+                },
+                PageHalf::Right => NearPaperEdgeRuns {
+                    left: 0,
+                    right: right_run,
+                },
+                PageHalf::Full => NearPaperEdgeRuns {
+                    left: left_run,
+                    right: right_run,
+                },
+            };
+            let fold = match planes.half {
+                PageHalf::Left => right_run,
+                PageHalf::Right => left_run,
+                PageHalf::Full => 0,
+            };
+            return (fold, outer);
+        }
+    }
     let gray = planes.image.to_gray();
     let near_paper_threshold = paper_reference(&gray).min(FOLD_TAIL_NEAR_PAPER_FLOOR);
     let outer = outer_near_paper_edge_runs_with_reference(planes, &gray, near_paper_threshold);
@@ -690,8 +725,10 @@ pub(crate) fn paper_edge_runs(planes: &GeometryPlaneView<'_>) -> (usize, NearPap
 pub(crate) fn top_paper_rows(planes: &GeometryPlaneView<'_>) -> usize {
     if planes.output_mode == OutputMode::Bw {
         if let GeometryRasterView::Bilevel(binary) = planes.image {
+            let wpl = binary.words_per_line();
+            let words = binary.words();
             return (0..binary.height())
-                .take_while(|&y| (0..binary.width()).all(|x| !binary.get(x, y)))
+                .take_while(|&y| words[y * wpl..(y + 1) * wpl].iter().all(|&w| w == 0))
                 .count();
         }
     }
@@ -751,13 +788,22 @@ pub(crate) fn content_ownership(planes: &GeometryPlaneView<'_>) -> Option<Binary
 pub(crate) fn planes_optical_content_bounds_x(
     planes: &GeometryPlaneView<'_>,
 ) -> Option<(f64, f64)> {
+    if planes.output_mode == OutputMode::Bw {
+        return match &planes.image {
+            GeometryRasterView::Gray(_) => None,
+            GeometryRasterView::Bilevel(image) => optical_binary_bounds_x(image),
+        };
+    }
     content_ownership(planes)
         .as_ref()
         .and_then(optical_binary_bounds_x)
 }
 
 pub(crate) fn spread_content_top(planes: &GeometryPlaneView<'_>) -> Option<f64> {
-    let raster_top = gray_content_bounds_y(&planes.image.to_gray()).map(|(top, _)| top);
+    let raster_top = match &planes.image {
+        GeometryRasterView::Gray(gray) => gray_content_bounds_y(gray).map(|(top, _)| top),
+        GeometryRasterView::Bilevel(binary) => binary_content_top_y(binary),
+    };
     let layered_top = planes
         .mixed_layers
         .as_ref()
@@ -767,6 +813,22 @@ pub(crate) fn spread_content_top(planes: &GeometryPlaneView<'_>) -> Option<f64> 
         .flatten()
         .min_by(f64::total_cmp)
         .or(planes.fallback_content_top)
+}
+
+fn binary_content_top_y(binary: &BinaryImage) -> Option<f64> {
+    const MINIMUM_ROW_PIXELS: usize = 3;
+    let wpl = binary.words_per_line();
+    let words = binary.words();
+    for y in 0..binary.height() {
+        let mut row_pixels = 0usize;
+        for &word in &words[y * wpl..(y + 1) * wpl] {
+            row_pixels += word.count_ones() as usize;
+            if row_pixels >= MINIMUM_ROW_PIXELS {
+                return Some(y as f64);
+            }
+        }
+    }
+    None
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CanvasPlacement {
@@ -1790,13 +1852,28 @@ pub(crate) fn optical_content_center_x(raster: &CleanupRaster) -> Option<f64> {
     optical_content_bounds_x(raster).map(|(left, right)| (left + right) * 0.5)
 }
 pub(crate) fn optical_binary_bounds_x(binary: &BinaryImage) -> Option<(f64, f64)> {
-    let mut columns = vec![0usize; binary.width()];
+    let width = binary.width();
+    let wpl = binary.words_per_line();
+    let words = binary.words();
+    let mut columns = vec![0usize; width];
     let mut ink = 0usize;
     for y in 0..binary.height() {
-        for (x, column) in columns.iter_mut().enumerate() {
-            if binary.get(x, y) {
-                *column += 1;
+        let row_words = &words[y * wpl..(y + 1) * wpl];
+        for (wi, &word) in row_words.iter().enumerate() {
+            if word == 0 {
+                continue;
+            }
+            let base = wi * 32;
+            let mut w = word;
+            while w != 0 {
+                let bit = w.leading_zeros() as usize;
+                let x = base + bit;
+                if x >= width {
+                    break;
+                }
+                columns[x] += 1;
                 ink += 1;
+                w &= !(1u32 << (31 - bit));
             }
         }
     }

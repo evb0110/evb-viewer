@@ -1,4 +1,4 @@
-use crate::edge_artifacts::border_artifact_mask;
+use crate::edge_artifacts::{border_artifact_mask, border_artifact_mask_from_binary};
 use scan_primitives::parallel::prelude::*;
 use scan_primitives::{BinaryImage, ComponentMap, GrayImage};
 use serde::{Deserialize, Serialize};
@@ -56,17 +56,27 @@ pub(crate) fn outside_tonal_evidence(
     outside_tonal_evidence_with_mask(normalized, text_vicinity_mask).0
 }
 
+#[cfg(test)]
 pub(crate) fn outside_tonal_evidence_with_mask(
     normalized: &GrayImage,
     text_vicinity_mask: &BinaryImage,
 ) -> (OutsideTonalEvidence, BinaryImage) {
-    outside_tonal_evidence_excluding(normalized, text_vicinity_mask, None)
+    outside_tonal_evidence_excluding(normalized, text_vicinity_mask, None, None)
+}
+
+pub(crate) fn outside_tonal_evidence_with_mask_and_wolf(
+    normalized: &GrayImage,
+    text_vicinity_mask: &BinaryImage,
+    precomputed_wolf: Option<&BinaryImage>,
+) -> (OutsideTonalEvidence, BinaryImage) {
+    outside_tonal_evidence_excluding(normalized, text_vicinity_mask, None, precomputed_wolf)
 }
 
 fn outside_tonal_evidence_excluding(
     normalized: &GrayImage,
     text_vicinity_mask: &BinaryImage,
     protected_tone_mask: Option<&BinaryImage>,
+    precomputed_wolf: Option<&BinaryImage>,
 ) -> (OutsideTonalEvidence, BinaryImage) {
     debug_assert_eq!(
         (normalized.width(), normalized.height()),
@@ -78,50 +88,98 @@ fn outside_tonal_evidence_excluding(
             (mask.width(), mask.height()),
         );
     }
-    let border_artifacts = border_artifact_mask(normalized);
+    let border_artifacts = match precomputed_wolf {
+        Some(wolf) => border_artifact_mask_from_binary(normalized, wolf),
+        None => border_artifact_mask(normalized),
+    };
+    let mut excluded = text_vicinity_mask.or(&border_artifacts);
+    if let Some(mask) = protected_tone_mask {
+        excluded = excluded.or(mask);
+    }
     let page_pixels = normalized
         .width()
         .saturating_mul(normalized.height())
         .max(1);
     let mut outside_midtone_mask = BinaryImage::new(normalized.width(), normalized.height());
     let tile_edge = (normalized.width().min(normalized.height()) / 64).clamp(6, 24);
+    let mut histogram = [0u16; 256];
     for top in (0..normalized.height()).step_by(tile_edge) {
+        let bottom = (top + tile_edge).min(normalized.height());
         for left in (0..normalized.width()).step_by(tile_edge) {
-            let bottom = (top + tile_edge).min(normalized.height());
             let right = (left + tile_edge).min(normalized.width());
-            let mut histogram = [0usize; 256];
+            let tile_pixels = (right - left).saturating_mul(bottom - top);
+            let min_samples = tile_pixels.div_ceil(4);
             let mut sample_count = 0usize;
+            let mut min_v = 255u8;
+            let mut max_v = 0u8;
             for y in top..bottom {
+                let row = normalized.row(y);
+                let ex_words = excluded.row_words(y);
                 for x in left..right {
-                    if !text_vicinity_mask.get(x, y)
-                        && !border_artifacts.get(x, y)
-                        && !protected_tone_mask.is_some_and(|mask| mask.get(x, y))
-                    {
-                        histogram[normalized.get(x, y) as usize] += 1;
+                    if (ex_words[x >> 5] >> (31 - (x & 31))) & 1 == 0 {
+                        let v = row[x];
+                        histogram[usize::from(v)] += 1;
                         sample_count += 1;
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
                     }
                 }
             }
-            let tile_pixels = (right - left).saturating_mul(bottom - top);
-            if sample_count < tile_pixels.div_ceil(4) {
+            if sample_count == 0 {
                 continue;
             }
-            let low = percentile(&histogram, 0.10);
-            let median = percentile(&histogram, 0.50);
-            let high = percentile(&histogram, 0.90);
-            if high.saturating_sub(low) < LOCAL_TONAL_ROBUST_RANGE
-                || median.saturating_sub(low) < LOCAL_TONAL_TWO_SIDED_RANGE
-                || high.saturating_sub(median) < LOCAL_TONAL_TWO_SIDED_RANGE
-                || !(MIDTONE_LOW..=MIDTONE_HIGH).contains(&median)
+            let accepted = if sample_count >= min_samples
+                && max_v.saturating_sub(min_v) >= LOCAL_TONAL_ROBUST_RANGE
             {
+                let last = sample_count - 1;
+                let low_rank = (last as f64 * 0.10).round() as usize;
+                let med_rank = (last as f64 * 0.50).round() as usize;
+                let high_rank = (last as f64 * 0.90).round() as usize;
+                let mut cumulative = 0usize;
+                let mut low = 255u8;
+                let mut median = 255u8;
+                let mut high = 255u8;
+                let mut got_low = false;
+                let mut got_med = false;
+                for (level, &count) in histogram
+                    .iter()
+                    .enumerate()
+                    .take(usize::from(max_v) + 1)
+                    .skip(usize::from(min_v))
+                {
+                    cumulative += usize::from(count);
+                    if !got_low && cumulative > low_rank {
+                        low = level as u8;
+                        got_low = true;
+                    }
+                    if !got_med && cumulative > med_rank {
+                        median = level as u8;
+                        got_med = true;
+                    }
+                    if cumulative > high_rank {
+                        high = level as u8;
+                        break;
+                    }
+                }
+                high.saturating_sub(low) >= LOCAL_TONAL_ROBUST_RANGE
+                    && median.saturating_sub(low) >= LOCAL_TONAL_TWO_SIDED_RANGE
+                    && high.saturating_sub(median) >= LOCAL_TONAL_TWO_SIDED_RANGE
+                    && (MIDTONE_LOW..=MIDTONE_HIGH).contains(&median)
+            } else {
+                false
+            };
+            histogram[usize::from(min_v)..=usize::from(max_v)].fill(0);
+            if !accepted {
                 continue;
             }
             for y in top..bottom {
+                let ex_words = excluded.row_words(y);
                 for x in left..right {
-                    if !text_vicinity_mask.get(x, y)
-                        && !border_artifacts.get(x, y)
-                        && !protected_tone_mask.is_some_and(|mask| mask.get(x, y))
-                    {
+                    if (ex_words[x >> 5] >> (31 - (x & 31))) & 1 == 0 {
                         outside_midtone_mask.set(x, y, true);
                     }
                 }
@@ -129,6 +187,9 @@ fn outside_tonal_evidence_excluding(
         }
     }
     let pixels = outside_midtone_mask.count_black();
+    if pixels == 0 {
+        return (OutsideTonalEvidence::default(), outside_midtone_mask);
+    }
     let components = ComponentMap::from_binary(&outside_midtone_mask);
     let largest = components
         .components()
@@ -289,7 +350,8 @@ pub fn derive_text_tone_diagnostics(
     let picture_fraction = picture_mask.count_black() as f64 / page_pixels as f64;
     let text_ink_pixels = unprotected_text_mask.count_black();
     let outside_tone =
-        outside_tonal_evidence_excluding(normalized, text_vicinity_mask, Some(picture_mask)).0;
+        outside_tonal_evidence_excluding(normalized, text_vicinity_mask, Some(picture_mask), None)
+            .0;
     if text_line_count < MINIMUM_TEXT_LINES || text_ink_pixels == 0 {
         if !outside_tone.coherent() {
             if let Some((ink_anchor, fallback_ink_pixels)) =

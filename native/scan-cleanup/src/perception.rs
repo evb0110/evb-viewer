@@ -244,6 +244,24 @@ fn unletterbox_mask_128(
     if w == 0 || h == 0 {
         return BinaryImage::new(w, h);
     }
+    let mut any_above = false;
+    let mut any_below = false;
+    for &v in grid {
+        if v >= threshold {
+            any_above = true;
+        } else {
+            any_below = true;
+        }
+        if any_above && any_below {
+            break;
+        }
+    }
+    if !any_above {
+        return BinaryImage::new(w, h);
+    }
+    if !any_below {
+        return BinaryImage::new(w, h).invert();
+    }
     let sx_scale = lb.nw as f32 / w as f32;
     let sy_scale = lb.nh as f32 / h as f32;
     let mut x0_lut = Vec::with_capacity(w);
@@ -352,7 +370,26 @@ fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
         return empty;
     }
 
-    let cand = BinaryImage::from_fn_parallel(w, h, |x, y| gray.get(x, y) >= 253);
+    let cand = BinaryImage::from_row_words(w, h, |y, out_row| {
+        let row = gray.row(y);
+        let full_words = w / 32;
+        for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+            let base = wi * 32;
+            let mut word = 0u32;
+            for bit in 0..32 {
+                word |= u32::from(row[base + bit] >= 253) << (31 - bit);
+            }
+            *target = word;
+        }
+        let rem_base = full_words * 32;
+        if rem_base < w {
+            let mut word = 0u32;
+            for bit in 0..(w - rem_base) {
+                word |= u32::from(row[rem_base + bit] >= 253) << (31 - bit);
+            }
+            out_row[full_words] = word;
+        }
+    });
     let comps = ComponentMap::from_binary(&cand);
     let num_labels = comps.components().len() + 1;
     let mut is_edge = vec![false; num_labels];
@@ -372,7 +409,26 @@ fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
     // Validate flatness (>= 80% pixels >= 254) and sharp boundary drop (>= 10 levels
     // immediately outside the component) per edge-connected component so a valid white
     // strip on one side cannot smuggle a smooth scanner overexposure highlight elsewhere.
-    let flat254_mask = BinaryImage::from_fn_parallel(w, h, |x, y| gray.get(x, y) >= 254);
+    let flat254_mask = BinaryImage::from_row_words(w, h, |y, out_row| {
+        let row = gray.row(y);
+        let full_words = w / 32;
+        for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+            let base = wi * 32;
+            let mut word = 0u32;
+            for bit in 0..32 {
+                word |= u32::from(row[base + bit] >= 254) << (31 - bit);
+            }
+            *target = word;
+        }
+        let rem_base = full_words * 32;
+        if rem_base < w {
+            let mut word = 0u32;
+            for bit in 0..(w - rem_base) {
+                word |= u32::from(row[rem_base + bit] >= 254) << (31 - bit);
+            }
+            out_row[full_words] = word;
+        }
+    });
     let comp_flat254 = comps.mask_counts_by_component(&flat254_mask);
 
     let mut valid_comp = vec![false; num_labels];
@@ -455,27 +511,32 @@ pub(crate) fn run_page_perception(
 
     // Keep largest connected sheet component (if >= 20% of image), and fill interior holes
     // so only border-connected outside regions become `outside_mask`.
-    let comps = ComponentMap::from_binary(&raw_sheet);
-    let best = comps.components().iter().max_by_key(|c| c.area);
-    let sheet_mask = if let Some(main_comp) = best.filter(|c| c.area * 5 >= w * h) {
-        let main_only = comps.retain(|c| c.label == main_comp.label);
-        // Only border-connected inverted regions are outside_sheet (never punch interior holes!)
-        let inv = main_only.invert();
-        let inv_comps = ComponentMap::from_binary(&inv);
-        let mut edge_out = vec![false; inv_comps.components().len() + 1];
-        for x in 0..w {
-            edge_out[inv_comps.label_at(x, 0) as usize] = true;
-            edge_out[inv_comps.label_at(x, h - 1) as usize] = true;
-        }
-        for y in 0..h {
-            edge_out[inv_comps.label_at(0, y) as usize] = true;
-            edge_out[inv_comps.label_at(w - 1, y) as usize] = true;
-        }
-        edge_out[0] = false;
-        inv_comps.retain(|c| edge_out[c.label as usize]).invert()
+    // Fast path: when every pixel is inside the sheet, no connected-component pass is needed.
+    let sheet_mask = if raw_sheet.count_black() == w.saturating_mul(h) {
+        raw_sheet
     } else {
-        // Fallback: entire page is sheet minus exact white canvas
-        white_canvas.invert()
+        let comps = ComponentMap::from_binary(&raw_sheet);
+        let best = comps.components().iter().max_by_key(|c| c.area);
+        if let Some(main_comp) = best.filter(|c| c.area * 5 >= w * h) {
+            let main_only = comps.retain(|c| c.label == main_comp.label);
+            // Only border-connected inverted regions are outside_sheet (never punch interior holes!)
+            let inv = main_only.invert();
+            let inv_comps = ComponentMap::from_binary(&inv);
+            let mut edge_out = vec![false; inv_comps.components().len() + 1];
+            for x in 0..w {
+                edge_out[inv_comps.label_at(x, 0) as usize] = true;
+                edge_out[inv_comps.label_at(x, h - 1) as usize] = true;
+            }
+            for y in 0..h {
+                edge_out[inv_comps.label_at(0, y) as usize] = true;
+                edge_out[inv_comps.label_at(w - 1, y) as usize] = true;
+            }
+            edge_out[0] = false;
+            inv_comps.retain(|c| edge_out[c.label as usize]).invert()
+        } else {
+            // Fallback: entire page is sheet minus exact white canvas
+            white_canvas.invert()
+        }
     };
 
     // Slightly dilate outside_mask by 3px into non-edge transitions so the 255->233 canvas step

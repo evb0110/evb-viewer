@@ -691,6 +691,93 @@ fn luma(pixel: &[u8]) -> u8 {
     ((u32::from(pixel[0]) * 77 + u32::from(pixel[1]) * 150 + u32::from(pixel[2]) * 29 + 128) >> 8)
         as u8
 }
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn luma_rgb_slice_wasm_simd(dst: &mut [u8], rgb: &[u8]) -> usize {
+    use core::arch::wasm32::*;
+    let pixels = dst.len().min(rgb.len() / 3);
+    let simd_blocks = pixels / 16;
+    if simd_blocks == 0 {
+        return 0;
+    }
+    let w77 = u16x8_splat(77);
+    let w150 = u16x8_splat(150);
+    let w29 = u16x8_splat(29);
+    let w128 = u16x8_splat(128);
+    let mut src_ptr = rgb.as_ptr();
+    let mut dst_ptr = dst.as_mut_ptr();
+    for _ in 0..simd_blocks {
+        // SAFETY: `simd_blocks * 48 <= rgb.len()` and `simd_blocks * 16 <= dst.len()`.
+        unsafe {
+            let a = v128_load(src_ptr.cast());
+            let b = v128_load(src_ptr.add(16).cast());
+            let c = v128_load(src_ptr.add(32).cast());
+
+            let r_ab = i8x16_shuffle::<0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 0, 0, 0, 0, 0>(a, b);
+            let r = i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 17, 20, 23, 26, 29>(r_ab, c);
+
+            let g_ab =
+                i8x16_shuffle::<1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 0, 0, 0, 0, 0>(a, b);
+            let g = i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 21, 24, 27, 30>(g_ab, c);
+
+            let b_ab = i8x16_shuffle::<2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 0, 0, 0, 0, 0, 0>(a, b);
+            let bl = i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 19, 22, 25, 28, 31>(b_ab, c);
+
+            let lo = u16x8_shr(
+                u16x8_add(
+                    u16x8_add(
+                        u16x8_mul(u16x8_extend_low_u8x16(r), w77),
+                        u16x8_mul(u16x8_extend_low_u8x16(g), w150),
+                    ),
+                    u16x8_add(u16x8_mul(u16x8_extend_low_u8x16(bl), w29), w128),
+                ),
+                8,
+            );
+            let hi = u16x8_shr(
+                u16x8_add(
+                    u16x8_add(
+                        u16x8_mul(u16x8_extend_high_u8x16(r), w77),
+                        u16x8_mul(u16x8_extend_high_u8x16(g), w150),
+                    ),
+                    u16x8_add(u16x8_mul(u16x8_extend_high_u8x16(bl), w29), w128),
+                ),
+                8,
+            );
+            v128_store(dst_ptr.cast(), u8x16_narrow_i16x8(lo, hi));
+            src_ptr = src_ptr.add(48);
+            dst_ptr = dst_ptr.add(16);
+        }
+    }
+    simd_blocks * 16
+}
+
+#[inline]
+fn luma_rgb_slice(dst: &mut [u8], rgb: &[u8]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let done = luma_rgb_slice_wasm_simd(dst, rgb);
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let done = 0usize;
+
+    let mut dst_rem = &mut dst[done..];
+    let mut rgb_rem = &rgb[done * 3..];
+    while dst_rem.len() >= 4 && rgb_rem.len() >= 12 {
+        let p = &rgb_rem[..12];
+        dst_rem[0] = ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem[1] = ((u32::from(p[3]) * 77 + u32::from(p[4]) * 150 + u32::from(p[5]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem[2] = ((u32::from(p[6]) * 77 + u32::from(p[7]) * 150 + u32::from(p[8]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem[3] = ((u32::from(p[9]) * 77 + u32::from(p[10]) * 150 + u32::from(p[11]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem = &mut dst_rem[4..];
+        rgb_rem = &rgb_rem[12..];
+    }
+    for (target, pixel) in dst_rem.iter_mut().zip(rgb_rem.chunks_exact(3)) {
+        *target = luma(pixel);
+    }
+}
 pub fn write_png<W: Write>(writer: W, pixels: PixelBuffer<'_>) -> Result<W, RasterError> {
     write_png_impl(writer, pixels, Compression::default(), false, None)
 }
@@ -1067,9 +1154,7 @@ pub fn decode_ppm<R: Read>(
     }
     let mut gray = GrayImage::new(width, height, 255);
     for (y, rgb_row) in pixels.data.chunks_exact(pixels.row_bytes).enumerate() {
-        for (target, pixel) in gray.row_mut(y).iter_mut().zip(rgb_row.chunks_exact(3)) {
-            *target = luma(pixel);
-        }
+        luma_rgb_slice(gray.row_mut(y), rgb_row);
     }
     let rgb = RgbImage::from_vec(width, height, pixels.data)
         .expect("validated PPM P6 payload matches RGB dimensions");
@@ -1108,9 +1193,7 @@ pub fn decode_ppm_gray<R: Read>(
         let gray_row = gray.row_mut(y);
         match &lut {
             None => {
-                for (target, pixel) in gray_row.iter_mut().zip(row.chunks_exact(3)) {
-                    *target = luma(pixel);
-                }
+                luma_rgb_slice(gray_row, &row);
             }
             Some(lut) => {
                 for (target, pixel) in gray_row.iter_mut().zip(row.chunks_exact(3)) {

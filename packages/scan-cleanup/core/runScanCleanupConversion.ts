@@ -2112,9 +2112,11 @@ async function executeScanCleanupBatch({
     const readAvailableScratchBytesOnce = (directory: string) =>
         (availableScratchBytesPromise ??= dependencies.getAvailableScratchBytes(directory));
     const availableScratchBytes = await readAvailableScratchBytesOnce(scratch);
+    const streamingConsumerConcurrency = (policy as IScanCleanupRuntimePolicy & { sidecarThreads?: number }).sidecarThreads;
     const streamingBudget = resolveStreamingRasterHandoffBudget({
         availableScratchBytes,
         rasterConcurrency: policy.rasterConcurrency,
+        ...(streamingConsumerConcurrency === undefined ? {} : { consumerConcurrency: streamingConsumerConcurrency }),
         totalPages: Math.max(1, rasterPlans.length),
         ...(dependencies.streamingHandoff === undefined ? {} : { overrides: dependencies.streamingHandoff }),
     });
@@ -2489,6 +2491,7 @@ async function executeScanCleanupBatch({
         const activeStreamingBudget = resolveStreamingRasterHandoffBudget({
             availableScratchBytes,
             rasterConcurrency: policy.rasterConcurrency,
+            ...(streamingConsumerConcurrency === undefined ? {} : { consumerConcurrency: streamingConsumerConcurrency }),
             totalPages: pendingItems.length,
             serializeStages: (policy as IScanCleanupRuntimePolicy & { serializeStages?: boolean }).serializeStages === true,
             ...(requiresWholeDocumentManifest

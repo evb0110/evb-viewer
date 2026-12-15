@@ -39,7 +39,7 @@ use crate::{
     cache::{PageCache, StageCacheKey},
     calibration::{CalibrationConfig, PageCalibration},
     content::{
-        analyze_content_evidence_calibrated,
+        analyze_content_evidence_calibrated_with_wolf,
         detect_content_and_margins_calibrated_with_crop_authority,
     },
     deskew::DeskewResult,
@@ -52,11 +52,12 @@ use crate::{
     },
     ink_consistency::{stabilize_trusted_stroke_mass, InkConsistencyDiagnostics},
     io::png::RgbImage,
-    mrc::derive_halftone_zones,
+    mrc::derive_halftone_zones_with_wolf,
     picture::{
-        apply_manual_zones, detect_continuous_tone_mask, detect_picture_mask_with_continuous_tone,
-        extend_picture_mask_for_content, flat_graphic_tone_preservation_alpha,
-        photo_tone_preservation_alpha, qualify_picture_owner, rectangularize_corroborated_photos,
+        apply_manual_zones, detect_continuous_tone_mask,
+        detect_picture_mask_with_continuous_tone_with_wolf, extend_picture_mask_for_content,
+        flat_graphic_tone_preservation_alpha, photo_tone_preservation_alpha,
+        qualify_picture_owner_with_wolf, rectangularize_corroborated_photos,
         refine_line_art_preservation_alpha, refine_tone_preservation_alpha,
         resample_binary_mask_nearest, semantic_tone_preservation_alpha, veto_text_like_regions,
     },
@@ -70,7 +71,7 @@ use crate::{
     },
     text_tone::{
         apply_text_tone, apply_text_tone_excluding, derive_text_tone_diagnostics,
-        outside_tonal_evidence_with_mask, OutsideTonalEvidence, TextToneDiagnostics,
+        outside_tonal_evidence_with_mask_and_wolf, OutsideTonalEvidence, TextToneDiagnostics,
     },
     CleanupOptions, OrthogonalRotation, OutputMode, ResolvedOutputMode,
 };
@@ -2950,6 +2951,7 @@ fn enforce_source_ink_support(
         }
     }
     let components = ComponentMap::from_binary(&binary);
+    let component_runs = components.runs_by_component();
     let padding = (dpi.max(1.0) * 0.7 / 25.4).round().max(2.0) as usize;
     let accepted = components.retain(|component| {
         let left = component.left.saturating_sub(padding);
@@ -2965,9 +2967,10 @@ fn enforce_source_ink_support(
         let mut histogram = [0usize; 256];
         let mut sample_count = 0usize;
         for y in top..=bottom {
-            for x in left..=right {
-                histogram[usize::from(raw.get(x, y))] += 1;
-                sample_count += 1;
+            let row = &raw.row(y)[left..=right];
+            sample_count += row.len();
+            for &sample in row {
+                histogram[usize::from(sample)] += 1;
             }
         }
         let target = sample_count.saturating_sub(1) * 3 / 4;
@@ -2982,16 +2985,13 @@ fn enforce_source_ink_support(
         }
         let mut supported = 0usize;
         let mut total = 0usize;
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if components.label_at(x, y) != component.label {
-                    continue;
-                }
-                total += 1;
-                let sample = raw.get(x, y);
-                if sample < paper || paper == 0 && sample == 0 {
-                    supported += 1;
-                }
+        for &(ry, rx0, rx1) in component_runs.runs_for(component.label) {
+            let row = &raw.row(ry as usize)[rx0 as usize..rx1 as usize];
+            total += row.len();
+            if paper == 0 {
+                supported += row.iter().filter(|&&s| s == 0).count();
+            } else {
+                supported += row.iter().filter(|&&s| s < paper).count();
             }
         }
         supported * 100 >= total * SOURCE_SUPPORT_MINIMUM_FRACTION_PERCENT
@@ -3150,31 +3150,41 @@ fn filter_soft_shallow_bleed_components_with_shared(
     let protected_picture = precomputed_protected_picture
         .map(Cow::Borrowed)
         .or_else(|| picture_mask.map(|mask| Cow::Owned(protected_picture_mask(mask, dpi))));
-    for y in 0..binary.height() {
-        for x in 0..binary.width() {
-            if !binary.get(x, y) {
-                continue;
-            }
-            let label = components.label_at(x, y) as usize;
-            if protected_picture
-                .as_ref()
-                .is_some_and(|mask| mask.get(x, y))
+    components.for_each_run(|y, x0, x1, label_u32| {
+        let label = label_u32 as usize;
+        let raw_row = raw.row(y);
+        let max_row = raw_max.row(y);
+        let min_row = raw_min.row(y);
+        let mut deep = 0usize;
+        let mut t_overlap = 0usize;
+        let mut g_sum = 0u64;
+        let mut g_count = 0usize;
+        let mut is_prot = protected[label];
+        for x in x0..x1 {
+            if !is_prot
+                && protected_picture
+                    .as_ref()
+                    .is_some_and(|mask| mask.get(x, y))
             {
-                protected[label] = true;
+                is_prot = true;
             }
-            if raw.get(x, y) < shallow_floor {
-                deep_pixels[label] += 1;
+            if raw_row[x] < shallow_floor {
+                deep += 1;
             }
             if text_mask.is_some_and(|mask| mask.get(x, y)) {
-                text_overlap[label] += 1;
+                t_overlap += 1;
             }
             if !boundary.get(x, y) {
-                gradient_sums[label] +=
-                    u64::from(raw_max.get(x, y).saturating_sub(raw_min.get(x, y)));
-                gradient_counts[label] += 1;
+                g_sum += u64::from(max_row[x].saturating_sub(min_row[x]));
+                g_count += 1;
             }
         }
-    }
+        protected[label] = is_prot;
+        deep_pixels[label] += deep;
+        text_overlap[label] += t_overlap;
+        gradient_sums[label] += g_sum;
+        gradient_counts[label] += g_count;
+    });
     let area_ceiling = ((dpi.max(1.0) * 2.0 / 25.4).powi(2)).round().max(16.0) as usize;
     let underline_major_extent = (dpi.max(1.0) * 15.0 / 25.4).round().max(24.0) as usize;
     let underline_max_thickness = (dpi.max(1.0) * 2.0 / 25.4).round().max(2.0) as usize;
@@ -3319,10 +3329,31 @@ fn restore_genuine_horizontal_rules_with_protected(
     let picture_owner = precomputed_protected_picture
         .map(Cow::Borrowed)
         .or_else(|| picture_mask.map(|mask| Cow::Owned(protected_picture_mask(mask, dpi))));
-    let raw_candidates = BinaryImage::from_fn_parallel(raw.width(), raw.height(), |x, y| {
-        raw.get(x, y) <= raw_dark_floor
-            && !picture_owner.as_ref().is_some_and(|mask| mask.get(x, y))
-    });
+    let raw_candidates = {
+        let mut mask = BinaryImage::from_row_words(raw.width(), raw.height(), |y, out_row| {
+            let src_row = raw.row(y);
+            let mut chunks = src_row.chunks_exact(32);
+            for (target, chunk) in out_row.iter_mut().zip(&mut chunks) {
+                let mut word = 0u32;
+                for (bit, &v) in chunk.iter().enumerate() {
+                    word |= u32::from(v <= raw_dark_floor) << (31 - bit);
+                }
+                *target = word;
+            }
+            let rem = chunks.remainder();
+            if !rem.is_empty() {
+                let mut word = 0u32;
+                for (bit, &v) in rem.iter().enumerate() {
+                    word |= u32::from(v <= raw_dark_floor) << (31 - bit);
+                }
+                out_row[out_row.len() - 1] = word;
+            }
+        });
+        if let Some(owner) = picture_owner.as_deref() {
+            mask = mask.into_subtract(owner);
+        }
+        mask
+    };
     // A scanned rule thresholds into dashes, so candidacy is measured on a
     // horizontally bridged map; the pixels that are re-marked still come
     // exclusively from the unbridged raw candidates, keeping the
@@ -4006,7 +4037,10 @@ fn render_gray_field(
     map: impl Fn(Point) -> Option<Point> + Sync,
 ) -> GrayImage {
     let mut output = GrayImage::new(width, height, 0);
-    if source.width() == 0 || source.height() == 0 {
+    if source.width() == 0
+        || source.height() == 0
+        || (0..source.height()).all(|y| source.row(y).iter().all(|&v| v == 0))
+    {
         return output;
     }
     output
@@ -4034,16 +4068,25 @@ fn render_gray_field(
 /// Bilinear sample at pixel-index coordinates already inside the field. The
 /// page sampler shifts by half a pixel and treats outside as white paper; an
 /// auxiliary field such as preservation alpha has neither convention.
+#[inline]
 fn sample_bilinear_index(source: &GrayImage, x: f64, y: f64) -> u8 {
     let left = x.floor() as usize;
     let top = y.floor() as usize;
     let right = (left + 1).min(source.width() - 1);
     let bottom = (top + 1).min(source.height() - 1);
+    let row_top = source.row(top);
+    let row_bot = source.row(bottom);
+    let tl = row_top[left];
+    let tr = row_top[right];
+    let bl = row_bot[left];
+    let br = row_bot[right];
+    if ((tl ^ tr) | (tl ^ bl) | (tl ^ br)) == 0 {
+        return tl;
+    }
     let fx = x - left as f64;
     let fy = y - top as f64;
-    let sample = |sx: usize, sy: usize| f64::from(source.get(sx, sy));
-    let upper = sample(left, top) * (1.0 - fx) + sample(right, top) * fx;
-    let lower = sample(left, bottom) * (1.0 - fx) + sample(right, bottom) * fx;
+    let upper = f64::from(tl) * (1.0 - fx) + f64::from(tr) * fx;
+    let lower = f64::from(bl) * (1.0 - fx) + f64::from(br) * fx;
     (upper * (1.0 - fy) + lower * fy).round().clamp(0.0, 255.0) as u8
 }
 
@@ -4063,16 +4106,57 @@ fn suppress_scanner_edge_bands(
     let minimum_thickness = (dpi * 0.6 / 25.4).round().max(2.0) as usize;
     let maximum_thickness = (dpi * 12.0 / 25.4).round().max(3.0) as usize;
     let edge_distance = (dpi * 10.0 / 25.4).round().max(4.0) as usize;
-    let mut row_counts = vec![0usize; source.height()];
-    let mut picture_row_counts = vec![0usize; source.height()];
-    let mut column_counts = vec![0usize; source.width()];
-    let mut picture_column_counts = vec![0usize; source.width()];
-    for y in 0..source.height() {
-        for x in 0..source.width() {
-            row_counts[y] += usize::from(source.get(x, y));
-            picture_row_counts[y] += usize::from(picture_mask.get(x, y));
-            column_counts[x] += usize::from(source.get(x, y));
-            picture_column_counts[x] += usize::from(picture_mask.get(x, y));
+    let width = source.width();
+    let height = source.height();
+    let wpl = source.words_per_line();
+    let src_words = source.words();
+    let mut row_counts = vec![0usize; height];
+    let mut picture_row_counts = vec![0usize; height];
+    let mut column_counts = vec![0usize; width];
+    let mut picture_column_counts = vec![0usize; width];
+    for (y, row_count) in row_counts.iter_mut().enumerate() {
+        let word_row = &src_words[y * wpl..(y + 1) * wpl];
+        let mut r_sum = 0usize;
+        for (wx, &word) in word_row.iter().enumerate() {
+            if word == 0 {
+                continue;
+            }
+            r_sum += word.count_ones() as usize;
+            let base_x = wx * 32;
+            let mut rem = word;
+            while rem != 0 {
+                let bit = rem.leading_zeros() as usize;
+                rem &= !(1u32 << (31 - bit));
+                let x = base_x + bit;
+                if x < width {
+                    column_counts[x] += 1;
+                }
+            }
+        }
+        *row_count = r_sum;
+    }
+    if picture_mask.count_black() > 0 {
+        let pic_words = picture_mask.words();
+        for (y, pic_row_count) in picture_row_counts.iter_mut().enumerate() {
+            let word_row = &pic_words[y * wpl..(y + 1) * wpl];
+            let mut r_sum = 0usize;
+            for (wx, &word) in word_row.iter().enumerate() {
+                if word == 0 {
+                    continue;
+                }
+                r_sum += word.count_ones() as usize;
+                let base_x = wx * 32;
+                let mut rem = word;
+                while rem != 0 {
+                    let bit = rem.leading_zeros() as usize;
+                    rem &= !(1u32 << (31 - bit));
+                    let x = base_x + bit;
+                    if x < width {
+                        picture_column_counts[x] += 1;
+                    }
+                }
+            }
+            *pic_row_count = r_sum;
         }
     }
     let horizontal_bands = dense_edge_band_runs(
@@ -4491,13 +4575,7 @@ fn crop_binary(source: &BinaryImage, rect: Rect) -> BinaryImage {
     let top = rect.y.round().clamp(0.0, source.height() as f64) as usize;
     let width = rect.width.round().max(1.0) as usize;
     let height = rect.height.round().max(1.0) as usize;
-    let mut output = BinaryImage::new(width, height);
-    for y in 0..height.min(source.height().saturating_sub(top)) {
-        for x in 0..width.min(source.width().saturating_sub(left)) {
-            output.set(x, y, source.get(left + x, top + y));
-        }
-    }
-    output
+    source.crop_rect(left, top, width, height)
 }
 
 fn crop_binary_cow(source: &BinaryImage, rect: Rect) -> Cow<'_, BinaryImage> {
@@ -4526,9 +4604,7 @@ impl DomainPlane for BinaryImage {
         (self.width(), self.height())
     }
     fn copy_into(&self, canvas: &mut Self, left: usize, top: usize) {
-        for (x, y) in (0..self.height()).flat_map(|y| (0..self.width()).map(move |x| (x, y))) {
-            canvas.set(left + x, top + y, self.get(x, y));
-        }
+        self.blit_into(canvas, left, top);
     }
 }
 

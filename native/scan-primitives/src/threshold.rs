@@ -893,6 +893,46 @@ fn local_threshold<const N: usize>(
     )
 }
 
+#[inline(always)]
+fn classify_hard_ink_and_paper_32(chunk: &[u8], hard_ink: u8, hard_paper: u8) -> (u32, u32) {
+    debug_assert_eq!(chunk.len(), 32);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{i8x16_bitmask, u8x16_ge, u8x16_le, u8x16_splat, v128, v128_load};
+        let v_ink = u8x16_splat(hard_ink);
+        let v_paper = u8x16_splat(hard_paper);
+        let ptr = chunk.as_ptr();
+        // SAFETY: `chunk.len() == 32`; `v128_load` accepts unaligned pointers.
+        let (ink_lo, ink_hi, paper_lo, paper_hi) = unsafe {
+            let lo = v128_load(ptr.cast::<v128>());
+            let hi = v128_load(ptr.add(16).cast::<v128>());
+            (
+                i8x16_bitmask(u8x16_le(lo, v_ink)),
+                i8x16_bitmask(u8x16_le(hi, v_ink)),
+                i8x16_bitmask(u8x16_ge(lo, v_paper)),
+                i8x16_bitmask(u8x16_ge(hi, v_paper)),
+            )
+        };
+        let ink = (u32::from(ink_lo.reverse_bits()) << 16) | u32::from(ink_hi.reverse_bits());
+        let paper = (u32::from(paper_lo.reverse_bits()) << 16) | u32::from(paper_hi.reverse_bits());
+        (ink, paper)
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let mut ink = 0u32;
+        let mut paper = 0u32;
+        for (bit, &value) in chunk.iter().enumerate() {
+            let mask = 1u32 << (31 - bit);
+            if value <= hard_ink {
+                ink |= mask;
+            } else if value >= hard_paper {
+                paper |= mask;
+            }
+        }
+        (ink, paper)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn local_threshold_in_strips<const N: usize>(
     image: &GrayImage,
@@ -933,10 +973,16 @@ fn local_threshold_in_strips<const N: usize>(
             .map(|strip| {
                 let mut windows = RowWindows::new(statistics, image, excluded, radii);
                 let mut maxima = [1.0f64; N];
+                let mut best_num = [0u64; N];
+                let mut best_count = [0u64; N];
                 for y in strip * strip_rows..((strip + 1) * strip_rows).min(height) {
                     windows.advance_to(y);
                     for (index, maximum) in maxima.iter_mut().enumerate() {
-                        *maximum = maximum.max(windows.row_max_variance(index));
+                        *maximum = maximum.max(windows.row_max_variance_tracked(
+                            index,
+                            &mut best_num[index],
+                            &mut best_count[index],
+                        ));
                     }
                 }
                 maxima
@@ -961,10 +1007,177 @@ fn local_threshold_in_strips<const N: usize>(
         LocalThreshold::Wolf {
             k, deviation_floor, ..
         } => k >= 0.0 && bias <= 0 && max_deviations[index] >= deviation_floor,
-        LocalThreshold::Sauvola { .. } => false,
+        LocalThreshold::Sauvola { k } => k >= 0.0 && bias <= 0,
     });
     let mut output = BinaryImage::new(width, height);
     let words_per_line = output.words_per_line();
+    if N == 1 && excluded.is_none() && matches!(statistics, Statistics::Streamed) {
+        if let LocalThreshold::Wolf {
+            k,
+            deviation_floor,
+            hard_ink,
+            hard_paper,
+            ..
+        } = method
+        {
+            if !low_variance[0] {
+                let radius = radii[0];
+                let denom = max_deviations[0].max(deviation_floor);
+                let bias_f = f64::from(bias);
+                let gmin_f = f64::from(global_min);
+                let can_fast_reject = wolf_can_fast_reject_above_mean[0];
+                let interior_start = radius.min(width);
+                let interior_end = width.saturating_sub(radius).max(interior_start);
+                let span_x = if interior_start < interior_end {
+                    (2 * radius + 1) as u64
+                } else {
+                    0
+                };
+                output
+                    .words_mut()
+                    .par_chunks_mut(words_per_line * strip_rows)
+                    .enumerate()
+                    .for_each(|(strip, output_rows)| {
+                        let mut windows = StreamingWindows::new(image, None, [radius]);
+                        for (local_y, output_row) in
+                            output_rows.chunks_mut(words_per_line).enumerate()
+                        {
+                            let y = strip * strip_rows + local_y;
+                            windows.advance_to(y);
+                            let window = &windows.windows[0];
+                            let sums = &window.prefix.sums;
+                            let squares = &window.prefix.squares;
+                            let row_span = (window.end - window.first) as u64;
+                            let interior_count = span_x * row_span;
+                            let interior_count_f = interior_count as f64;
+                            let gmin_interior = u64::from(global_min) * interior_count;
+                            let source_row = image.row(y);
+
+                            let eval_pixel = |x: usize, value: u8| -> bool {
+                                if value <= hard_ink {
+                                    return true;
+                                }
+                                if value >= hard_paper {
+                                    return false;
+                                }
+                                let (sum, squared_sum, count_u64, count_f) = if x >= interior_start
+                                    && x < interior_end
+                                {
+                                    let x0 = x - radius;
+                                    let x1 = x + radius + 1;
+                                    (
+                                        sums[x1] - sums[x0],
+                                        squares[x1] - squares[x0],
+                                        interior_count,
+                                        interior_count_f,
+                                    )
+                                } else {
+                                    let x0 = x.saturating_sub(radius);
+                                    let x1 = x.saturating_add(radius).min(width - 1) + 1;
+                                    let c = (x1 - x0) as u64 * row_span;
+                                    (sums[x1] - sums[x0], squares[x1] - squares[x0], c, c as f64)
+                                };
+                                if can_fast_reject
+                                    && value >= global_min
+                                    && u64::from(value) * count_u64 > sum
+                                    && sum >= u64::from(global_min) * count_u64
+                                {
+                                    return false;
+                                }
+                                let mean = sum as f64 / count_f;
+                                let variance =
+                                    (squared_sum as f64 / count_f - mean * mean).max(0.0);
+                                let deviation = variance.sqrt();
+                                let local_deviation = if floor_local_wolf_deviation {
+                                    deviation.max(deviation_floor)
+                                } else {
+                                    deviation
+                                };
+                                let normalized = local_deviation / denom;
+                                let threshold = mean - k * (1.0 - normalized) * (mean - gmin_f);
+                                f64::from(value) < (threshold + bias_f).clamp(0.0, 255.0)
+                            };
+
+                            // Pack 32 pixels per word with an interior branch-free fast loop.
+                            let full_words = width / 32;
+                            for (wi, out_word) in output_row.iter_mut().enumerate().take(full_words)
+                            {
+                                let base_x = wi * 32;
+                                let mut word = 0u32;
+                                if base_x >= interior_start && base_x + 32 <= interior_end {
+                                    let chunk = &source_row[base_x..base_x + 32];
+                                    let (ink_mask, paper_mask) =
+                                        classify_hard_ink_and_paper_32(chunk, hard_ink, hard_paper);
+                                    word = ink_mask;
+                                    let mut remaining = !(ink_mask | paper_mask);
+                                    if remaining != 0 {
+                                        let base_x0 = base_x - radius;
+                                        let base_x1 = base_x + radius + 1;
+                                        while remaining != 0 {
+                                            let bit = remaining.leading_zeros() as usize;
+                                            let bit_mask = 1u32 << (31 - bit);
+                                            remaining &= !bit_mask;
+                                            let value = chunk[bit];
+                                            let sum = sums[base_x1 + bit]
+                                                .wrapping_sub(sums[base_x0 + bit]);
+                                            if can_fast_reject
+                                                && value >= global_min
+                                                && u64::from(value).wrapping_mul(interior_count)
+                                                    > sum
+                                                && sum >= gmin_interior
+                                            {
+                                                continue;
+                                            }
+                                            let squared_sum = squares[base_x1 + bit]
+                                                .wrapping_sub(squares[base_x0 + bit]);
+                                            let mean = sum as f64 / interior_count_f;
+                                            let variance = (squared_sum as f64 / interior_count_f
+                                                - mean * mean)
+                                                .max(0.0);
+                                            let deviation = variance.sqrt();
+                                            let local_deviation = if floor_local_wolf_deviation {
+                                                deviation.max(deviation_floor)
+                                            } else {
+                                                deviation
+                                            };
+                                            let normalized = local_deviation / denom;
+                                            let threshold =
+                                                mean - k * (1.0 - normalized) * (mean - gmin_f);
+                                            if f64::from(value)
+                                                < (threshold + bias_f).clamp(0.0, 255.0)
+                                            {
+                                                word |= bit_mask;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    for (bit, &value) in
+                                        source_row[base_x..base_x + 32].iter().enumerate()
+                                    {
+                                        if eval_pixel(base_x + bit, value) {
+                                            word |= 1u32 << (31 - bit);
+                                        }
+                                    }
+                                }
+                                *out_word = word;
+                            }
+                            let rem_base = full_words * 32;
+                            if rem_base < width {
+                                let mut word = 0u32;
+                                for (bit, &value) in source_row[rem_base..width].iter().enumerate()
+                                {
+                                    if eval_pixel(rem_base + bit, value) {
+                                        word |= 1u32 << (31 - bit);
+                                    }
+                                }
+                                output_row[full_words] = word;
+                            }
+                        }
+                    });
+                return output;
+            }
+        }
+    }
     output
         .words_mut()
         .par_chunks_mut(words_per_line * strip_rows)
@@ -1000,7 +1213,7 @@ fn local_threshold_in_strips<const N: usize>(
                             LocalThreshold::Wolf { .. } if low_variance[index] => {
                                 return false;
                             }
-                            LocalThreshold::Wolf { .. }
+                            LocalThreshold::Wolf { .. } | LocalThreshold::Sauvola { .. }
                                 if wolf_can_fast_reject_above_mean[index]
                                     && windows.is_at_or_above_mean_and_global_min(
                                         index, x, value, global_min,
@@ -1097,9 +1310,16 @@ impl<'a, const N: usize> RowWindows<'a, N> {
         }
     }
 
-    fn row_max_variance(&self, index: usize) -> f64 {
+    fn row_max_variance_tracked(
+        &self,
+        index: usize,
+        best_num: &mut u64,
+        best_count: &mut u64,
+    ) -> f64 {
         match self {
-            Self::Streamed(windows) => windows.row_max_variance(index),
+            Self::Streamed(windows) => {
+                windows.row_max_variance_tracked(index, best_num, best_count)
+            }
             Self::Table { table, radii, y } => {
                 let mut best = 0.0f64;
                 for x in 0..table.width() {
@@ -1226,6 +1446,47 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
             if (first, end) == (window.first, window.end) {
                 continue;
             }
+            if self.excluded.is_none() {
+                if window.first + 1 == first && window.end + 1 == end {
+                    let leaving = self.image.row(window.first);
+                    let entering = self.image.row(window.end);
+                    window.first = first;
+                    window.end = end;
+                    fused_slide_and_prefix(
+                        leaving,
+                        entering,
+                        &mut window.columns.sums,
+                        &mut window.columns.squares,
+                        &mut window.prefix.sums,
+                        &mut window.prefix.squares,
+                    );
+                    continue;
+                }
+                if window.first == first && window.end + 1 == end {
+                    let entering = self.image.row(window.end);
+                    window.end = end;
+                    fused_step_and_prefix::<true>(
+                        entering,
+                        &mut window.columns.sums,
+                        &mut window.columns.squares,
+                        &mut window.prefix.sums,
+                        &mut window.prefix.squares,
+                    );
+                    continue;
+                }
+                if window.first + 1 == first && window.end == end {
+                    let leaving = self.image.row(window.first);
+                    window.first = first;
+                    fused_step_and_prefix::<false>(
+                        leaving,
+                        &mut window.columns.sums,
+                        &mut window.columns.squares,
+                        &mut window.prefix.sums,
+                        &mut window.prefix.squares,
+                    );
+                    continue;
+                }
+            }
             if first >= window.end {
                 window.columns.sums.fill(0);
                 window.columns.squares.fill(0);
@@ -1234,28 +1495,23 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
                 window.end = first;
             }
             while window.first < first {
-                accumulate_row(
+                accumulate_row::<false>(
                     &mut window.columns,
                     self.image,
                     self.excluded,
                     window.first,
-                    false,
                 );
                 window.first += 1;
             }
             while window.end < end {
-                accumulate_row(
-                    &mut window.columns,
-                    self.image,
-                    self.excluded,
-                    window.end,
-                    true,
-                );
+                accumulate_row::<true>(&mut window.columns, self.image, self.excluded, window.end);
                 window.end += 1;
             }
             prefix_sums(&window.columns.sums, &mut window.prefix.sums);
             prefix_sums(&window.columns.squares, &mut window.prefix.squares);
-            prefix_sums(&window.columns.counts, &mut window.prefix.counts);
+            if self.excluded.is_some() {
+                prefix_sums(&window.columns.counts, &mut window.prefix.counts);
+            }
         }
     }
 
@@ -1293,7 +1549,12 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
     /// constant, finds the exact maximizing column with pure `u64` integer
     /// arithmetic (zero float divisions) and evaluates the exact `f64` formula
     /// only on candidates (and on partially-excluded boundary windows).
-    fn row_max_variance(&self, index: usize) -> f64 {
+    fn row_max_variance_tracked(
+        &self,
+        index: usize,
+        tracked_best_num: &mut u64,
+        tracked_best_count: &mut u64,
+    ) -> f64 {
         let width = self.image.width();
         if width == 0 {
             return 0.0;
@@ -1326,18 +1587,31 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         let sums = &window.prefix.sums;
         let squares = &window.prefix.squares;
         let span_x = 2 * radius + 1;
-        let mut best_num = 0u64;
+        let mut best_num = if *tracked_best_count == interior_count {
+            *tracked_best_num
+        } else {
+            0u64
+        };
         let full_row_included = self.excluded.is_none()
             || window.prefix.counts[width] == (width as u64).saturating_mul(row_span as u64);
         if full_row_included {
             let count_f = interior_count as f64;
-            for x in interior_start..interior_end {
-                let x0 = x - radius;
-                let x1 = x0 + span_x;
-                let s = sums[x1] - sums[x0];
-                let sq = squares[x1] - squares[x0];
-                let num = sq.saturating_mul(interior_count).saturating_sub(s * s);
-                if num >= best_num {
+            let len = interior_end - interior_start;
+            let s0_slice = &sums[..len];
+            let s1_slice = &sums[span_x..span_x + len];
+            let q0_slice = &squares[..len];
+            let q1_slice = &squares[span_x..span_x + len];
+            for (((&s0, &s1), &q0), &q1) in
+                s0_slice.iter().zip(s1_slice).zip(q0_slice).zip(q1_slice)
+            {
+                let s = s1.wrapping_sub(s0);
+                let sq = q1.wrapping_sub(q0);
+                // `interior_count <= 16_000_000` guarantees `sq * count <= 1.66e19 < u64::MAX`,
+                // and Cauchy-Schwarz guarantees `sq * count >= s * s`.
+                let num = sq
+                    .wrapping_mul(interior_count)
+                    .wrapping_sub(s.wrapping_mul(s));
+                if num > best_num {
                     best_num = num;
                     let mean = s as f64 / count_f;
                     let v = (sq as f64 / count_f - mean * mean).max(0.0);
@@ -1350,26 +1624,34 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
             for x in interior_start..interior_end {
                 let x0 = x - radius;
                 let x1 = x0 + span_x;
-                let count = counts[x1] - counts[x0];
+                let count = counts[x1].wrapping_sub(counts[x0]);
                 if count == interior_count {
-                    let s = sums[x1] - sums[x0];
-                    let sq = squares[x1] - squares[x0];
-                    let num = sq.saturating_mul(interior_count).saturating_sub(s * s);
-                    if num >= best_num {
+                    let s = sums[x1].wrapping_sub(sums[x0]);
+                    let sq = squares[x1].wrapping_sub(squares[x0]);
+                    let num = sq
+                        .wrapping_mul(interior_count)
+                        .wrapping_sub(s.wrapping_mul(s));
+                    if num > best_num {
                         best_num = num;
                         let mean = s as f64 / interior_count_f;
                         let v = (sq as f64 / interior_count_f - mean * mean).max(0.0);
                         best = best.max(v);
                     }
                 } else if count > 0 {
-                    let s = sums[x1] - sums[x0];
-                    let sq = squares[x1] - squares[x0];
+                    let s = sums[x1].wrapping_sub(sums[x0]);
+                    let sq = squares[x1].wrapping_sub(squares[x0]);
                     let count_f = count as f64;
                     let mean = s as f64 / count_f;
                     let v = (sq as f64 / count_f - mean * mean).max(0.0);
                     best = best.max(v);
                 }
             }
+        }
+        if *tracked_best_count == interior_count {
+            *tracked_best_num = best_num;
+        } else if interior_count > *tracked_best_count {
+            *tracked_best_count = interior_count;
+            *tracked_best_num = best_num;
         }
         for x in interior_end..width {
             if let Some((_, v)) = self.mean_and_variance(index, x) {
@@ -1418,12 +1700,11 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
     }
 }
 
-fn accumulate_row(
+fn accumulate_row<const ADD: bool>(
     columns: &mut WindowSums,
     image: &GrayImage,
     excluded: Option<&BinaryImage>,
     y: usize,
-    add: bool,
 ) {
     let row = image.row(y);
     match excluded {
@@ -1431,33 +1712,148 @@ fn accumulate_row(
             for ((sum, square), &value) in
                 columns.sums.iter_mut().zip(&mut columns.squares).zip(row)
             {
-                let value = u64::from(value);
-                if add {
-                    *sum += value;
-                    *square += value * value;
+                let v = u64::from(value);
+                let v2 = v.wrapping_mul(v);
+                if ADD {
+                    *sum = sum.wrapping_add(v);
+                    *square = square.wrapping_add(v2);
                 } else {
-                    *sum -= value;
-                    *square -= value * value;
+                    *sum = sum.wrapping_sub(v);
+                    *square = square.wrapping_sub(v2);
                 }
             }
         }
         Some(excluded) => {
-            for (x, &value) in row.iter().enumerate() {
-                if excluded.get(x, y) {
+            let width = row.len();
+            let wpl = excluded.words_per_line();
+            let word_row = &excluded.words()[y * wpl..(y + 1) * wpl];
+            for (word_idx, &word) in word_row.iter().enumerate() {
+                if word == u32::MAX {
                     continue;
                 }
-                let value = u64::from(value);
-                if add {
-                    columns.sums[x] += value;
-                    columns.squares[x] += value * value;
-                    columns.counts[x] += 1;
+                let x0 = word_idx * 32;
+                let x1 = (x0 + 32).min(width);
+                if word == 0 {
+                    for (x, &byte) in row.iter().enumerate().take(x1).skip(x0) {
+                        let v = u64::from(byte);
+                        if ADD {
+                            columns.sums[x] += v;
+                            columns.squares[x] += v * v;
+                            columns.counts[x] += 1;
+                        } else {
+                            columns.sums[x] -= v;
+                            columns.squares[x] -= v * v;
+                            columns.counts[x] -= 1;
+                        }
+                    }
                 } else {
-                    columns.sums[x] -= value;
-                    columns.squares[x] -= value * value;
-                    columns.counts[x] -= 1;
+                    let valid_bits = x1 - x0;
+                    let valid_mask = if valid_bits == 32 {
+                        u32::MAX
+                    } else {
+                        !0u32 << (32 - valid_bits)
+                    };
+                    let mut included = (!word) & valid_mask;
+                    while included != 0 {
+                        let bit = included.leading_zeros() as usize;
+                        included &= !(1u32 << (31 - bit));
+                        let x = x0 + bit;
+                        let v = u64::from(row[x]);
+                        if ADD {
+                            columns.sums[x] += v;
+                            columns.squares[x] += v * v;
+                            columns.counts[x] += 1;
+                        } else {
+                            columns.sums[x] -= v;
+                            columns.squares[x] -= v * v;
+                            columns.counts[x] -= 1;
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+fn fused_slide_and_prefix(
+    leaving: &[u8],
+    entering: &[u8],
+    col_sums: &mut [u64],
+    col_squares: &mut [u64],
+    pre_sums: &mut [u64],
+    pre_squares: &mut [u64],
+) {
+    let Some((_, pre_s)) = pre_sums.split_first_mut() else {
+        return;
+    };
+    let Some((_, pre_sq)) = pre_squares.split_first_mut() else {
+        return;
+    };
+    let mut run_s = 0u64;
+    let mut run_sq = 0u64;
+    for (((((cs, csq), ps), psq), &sub_b), &add_b) in col_sums
+        .iter_mut()
+        .zip(col_squares.iter_mut())
+        .zip(pre_s.iter_mut())
+        .zip(pre_sq.iter_mut())
+        .zip(leaving.iter())
+        .zip(entering.iter())
+    {
+        let sub = u64::from(sub_b);
+        let add = u64::from(add_b);
+        let ns = cs.wrapping_add(add).wrapping_sub(sub);
+        let nsq = csq
+            .wrapping_add(add.wrapping_mul(add))
+            .wrapping_sub(sub.wrapping_mul(sub));
+        *cs = ns;
+        *csq = nsq;
+        run_s = run_s.wrapping_add(ns);
+        run_sq = run_sq.wrapping_add(nsq);
+        *ps = run_s;
+        *psq = run_sq;
+    }
+}
+
+fn fused_step_and_prefix<const ADD: bool>(
+    row: &[u8],
+    col_sums: &mut [u64],
+    col_squares: &mut [u64],
+    pre_sums: &mut [u64],
+    pre_squares: &mut [u64],
+) {
+    let Some((_, pre_s)) = pre_sums.split_first_mut() else {
+        return;
+    };
+    let Some((_, pre_sq)) = pre_squares.split_first_mut() else {
+        return;
+    };
+    let mut run_s = 0u64;
+    let mut run_sq = 0u64;
+    for ((((cs, csq), ps), psq), &b) in col_sums
+        .iter_mut()
+        .zip(col_squares.iter_mut())
+        .zip(pre_s.iter_mut())
+        .zip(pre_sq.iter_mut())
+        .zip(row.iter())
+    {
+        let v = u64::from(b);
+        let v2 = v.wrapping_mul(v);
+        let ns = if ADD {
+            cs.wrapping_add(v)
+        } else {
+            cs.wrapping_sub(v)
+        };
+        let nsq = if ADD {
+            csq.wrapping_add(v2)
+        } else {
+            csq.wrapping_sub(v2)
+        };
+        *cs = ns;
+        *csq = nsq;
+        run_s = run_s.wrapping_add(ns);
+        run_sq = run_sq.wrapping_add(nsq);
+        *ps = run_s;
+        *psq = run_sq;
     }
 }
 

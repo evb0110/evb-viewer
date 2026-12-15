@@ -82,7 +82,7 @@ const MAX_MANIFEST_PAGES_PER_BATCH = 20_000;
 const MAX_MANIFEST_PATH_BYTES = 4_096;
 const MAX_MANIFEST_BYTES = MAX_MANIFEST_PAGES_PER_BATCH * 8 * 1024;
 const MAX_STAGED_INPUT_WINDOW = 16;
-const STAGED_INPUT_POLL_INTERVAL_MS = 20;
+const STAGED_INPUT_POLL_INTERVAL_MS = 5;
 const STAGED_INPUT_WAIT_TIMEOUT_MS = 15 * 60 * 1_000;
 const DEFAULT_MAX_PIXELS = 160_000_000;
 const DEFAULT_MAX_DIMENSION_PX = 40_000;
@@ -93,10 +93,13 @@ export interface IRunScanCleanupEngineManifestOptions {
     timeoutMs?: number;
     allowedPathRoot?: string;
     /**
-     * Explicit opt-in when `allowedPathRoot` is a fresh, private, disposable
-     * run scratch directory owned as a single disposable unit.
+     * Explicit opt-in when `disposableScratchRoot` (or `allowedPathRoot`) is a
+     * fresh, private, disposable run scratch directory owned as a single
+     * disposable unit.
      */
     disposableScratchPublication?: boolean;
+    /** Private per-run scratch root containing the manifest and destinations when narrower than `allowedPathRoot`. */
+    disposableScratchRoot?: string;
     onRecoveryPending?: (recovery: Promise<boolean>) => void | Promise<void>;
     onResult?: (result: IScanCleanupSidecarResult) => void | Promise<void>;
     brokerRun?: IJobBrokerRunContext;
@@ -1738,6 +1741,7 @@ async function executeAnalyzeManifest(
     }));
 
     const analyses: WasmPageAnalysisV3[] = [];
+    const committedMetadataJsonByIndex = new Map<number, string>();
     let isPrimaryPass = true;
     let completedPages = 0;
     const getPrimaryLimit = () => {
@@ -1897,8 +1901,11 @@ async function executeAnalyzeManifest(
                     throw abortErrorFromSignal(signal);
                 }
                 const page = manifest.pages[index]!;
-                const staged = await publication.stageJsonFile(page.pageMetadataPath, pageMetadataJson);
-                await publication.commitPageFiles([staged]);
+                if (committedMetadataJsonByIndex.get(index) !== pageMetadataJson) {
+                    const staged = await publication.stageJsonFile(page.pageMetadataPath, pageMetadataJson);
+                    await publication.commitPageFiles([staged]);
+                    committedMetadataJsonByIndex.set(index, pageMetadataJson);
+                }
                 const metadataFields = buildPageProgressMetadataFields(pageMetadata);
                 await emitter.enqueue({
                     stage: 'page-complete',
@@ -1947,6 +1954,7 @@ async function executeAnalyzeManifest(
                 }
                 const staged = await publication.stageJsonFile(page.pageMetadataPath, analyzed.pageMetadataJson);
                 await publication.commitPageFiles([staged]);
+                committedMetadataJsonByIndex.set(job.index, analyzed.pageMetadataJson);
                 const metadataFields = buildPageProgressMetadataFields(decodeNativeScanCleanupPageMetadataJson(analyzed.pageMetadataJson));
                 completedPages += 1;
                 await emitter.enqueue({
@@ -2195,13 +2203,14 @@ export async function runScanCleanupEngineManifest(
             throwIfPreflightAborted();
             let publication: ScanCleanupEnginePublicationTransaction;
             try {
+                const resolvedDisposableScratchRoot = options.disposableScratchRoot ?? options.allowedPathRoot;
                 publication = await ScanCleanupEnginePublicationTransaction.begin(
                     manifestPath,
                     destinationPaths,
                     options.disposableScratchPublication === true &&
-                        options.allowedPathRoot !== undefined &&
-                        manifest.operation === 'render'
-                        ? { disposableScratchRoot: options.allowedPathRoot }
+                        resolvedDisposableScratchRoot !== undefined &&
+                        (manifest.operation === 'render' || manifest.operation === 'analyze')
+                        ? { disposableScratchRoot: resolvedDisposableScratchRoot }
                         : undefined,
                 );
             } catch (error) {

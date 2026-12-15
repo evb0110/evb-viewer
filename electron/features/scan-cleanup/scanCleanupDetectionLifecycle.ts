@@ -73,7 +73,7 @@ import {
     createScanCleanupHostRasterBatchRenderer,
     type IScanCleanupHostRasterBatchPageReceipt,
 } from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
-import { createScanCleanupHostRenderers } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import { createScanCleanupHostRenderers, createScanCleanupOp47SessionPool } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
 import { retainScanCleanupRasterWithReceipt } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
 import { createScanCleanupSharedHostJobPool } from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
 import { readFileIdentity } from '@electron/utils/fileIdentity';
@@ -481,12 +481,14 @@ export function scanCleanupDetectionOwner(
                                 const sharedHostJobPool = allowSharedHostJobPool
                                     ? createScanCleanupSharedHostJobPool({ signal: job.signal })
                                     : undefined;
+                                const op47SessionPool = usesHostRaster ? createScanCleanupOp47SessionPool() : undefined;
                                 const hostDetectionRenderers = usesHostRaster
                                     ? createScanCleanupHostRenderers({
                                           getBrokerRun: () => brokerRun,
                                           resolvePageGeometry,
                                           legacyPositionalDpiIncludesUserUnit: true,
                                           ...(sharedHostJobPool === undefined ? {} : { openRasterJob: sharedHostJobPool.openRasterJob }),
+                                          ...(op47SessionPool === undefined ? {} : { op47SessionPool }),
                                       })
                                     : null;
                                 const hostDetectionBatchRenderer =
@@ -502,9 +504,12 @@ export function scanCleanupDetectionOwner(
                                                   pendingReceiptsByScratchPath.set(receipt.outputPath, receipt);
                                               },
                                               ...(allowSharedHostJobPool ? {} : { disableHostJobPool: true }),
-                                              ...(sharedHostJobPool === undefined
-                                                  ? {}
-                                                  : { hostOptions: { openRasterJob: sharedHostJobPool.openRasterJob } }),
+                                              hostOptions: {
+                                                  ...(sharedHostJobPool === undefined
+                                                      ? {}
+                                                      : { openRasterJob: sharedHostJobPool.openRasterJob }),
+                                                  ...(op47SessionPool === undefined ? {} : { op47SessionPool }),
+                                              },
                                           })
                                         : dependencies.renderPageBatch;
                                 const detectionDependencies: IScanCleanupDetectionDependencies = bindScanCleanupTerminationProof(
@@ -620,11 +625,13 @@ export function scanCleanupDetectionOwner(
                                                 detectionRetention,
                                                 {
                                                     ...detectionDependencies,
-                                                    ...(sharedHostJobPool === undefined
+                                                    ...(sharedHostJobPool === undefined && op47SessionPool === undefined
                                                         ? {}
                                                         : {
-                                                              finalizeRasterSession: () =>
-                                                                  sharedHostJobPool.dispose('Scan cleanup detection finished'),
+                                                              finalizeRasterSession: async () => {
+                                                                  await op47SessionPool?.dispose({ brokerRun });
+                                                                  await sharedHostJobPool?.dispose('Scan cleanup detection finished');
+                                                              },
                                                           }),
                                                     onResultStoreReady: (store) => detectionLifecycle.ownResultStore(jobId, store),
                                                 },
@@ -648,6 +655,9 @@ export function scanCleanupDetectionOwner(
                                     hasDetectionError = true;
                                 } finally {
                                     pendingReceiptsByScratchPath.clear();
+                                    if (op47SessionPool !== undefined) {
+                                        await op47SessionPool.dispose({ brokerRun }).catch(() => undefined);
+                                    }
                                     if (sharedHostJobPool !== undefined) {
                                         try {
                                             await sharedHostJobPool.dispose('Scan cleanup detection finished');

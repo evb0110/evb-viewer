@@ -72,12 +72,6 @@ impl SurfaceBasis {
             y: precompute_chebyshev::<Y_TERMS>(height),
         }
     }
-
-    fn at(&self, x: usize, y: usize) -> [f64; SURFACE_TERMS] {
-        let mut basis = [0.0; SURFACE_TERMS];
-        fill_surface_basis(&mut basis, &self.x[x], &self.y[y], SURFACE_TERMS);
-        basis
-    }
 }
 
 pub fn normalize_illumination(source: &GrayImage, dpi: f64) -> GrayImage {
@@ -801,7 +795,7 @@ fn normalize_with_model_target(
     }
     match model {
         BackgroundModel::Surface(coefficients) => {
-            let x_basis = precompute_chebyshev::<X_TERMS>(width);
+            let x_basis_soa = transpose_chebyshev(&precompute_chebyshev::<X_TERMS>(width));
             let y_basis = precompute_chebyshev::<Y_TERMS>(height);
             normalized
                 .data_mut()
@@ -819,7 +813,7 @@ fn normalize_with_model_target(
                     normalize_surface_row(
                         output_row,
                         source_row,
-                        &x_basis,
+                        &x_basis_soa,
                         &row_coefficients,
                         white_target,
                     );
@@ -827,23 +821,44 @@ fn normalize_with_model_target(
         }
         BackgroundModel::Reconstruction { image, floor } => {
             let floor = *floor;
+            let bg_w = image.width();
+            let bg_h = image.height();
+            let max_x = bg_w.saturating_sub(1);
+            let max_y = bg_h.saturating_sub(1);
+            let x_interp: Vec<(usize, usize, f64, f64)> = (0..width)
+                .map(|x| {
+                    let sx = source_coordinate(x, width, bg_w);
+                    let x0 = sx.floor().clamp(0.0, max_x as f64) as usize;
+                    let x1 = (x0 + 1).min(max_x);
+                    let fx = sx - x0 as f64;
+                    (x0, x1, 1.0 - fx, fx)
+                })
+                .collect();
+            let bg_floor = floor.max(32.0);
             normalized
                 .data_mut()
                 .par_chunks_mut(width)
                 .enumerate()
                 .for_each(|(y, output_row)| {
-                    let sy = source_coordinate(y, height, image.height());
+                    let sy = source_coordinate(y, height, bg_h);
+                    let y0 = sy.floor().clamp(0.0, max_y as f64) as usize;
+                    let y1 = (y0 + 1).min(max_y);
+                    let fy = sy - y0 as f64;
+                    let omfy = 1.0 - fy;
+                    let row0 = image.row(y0);
+                    let row1 = image.row(y1);
                     let source_row = source.row(y);
-                    for (x, (target, &sample)) in output_row.iter_mut().zip(source_row).enumerate()
-                    {
-                        let background =
-                            sample_bilinear(image, source_coordinate(x, width, image.width()), sy)
-                                .max(floor)
-                                .clamp(32.0, 255.0);
-                        *target = (f64::from(sample) * white_target / background)
-                            .round()
-                            .clamp(0.0, 255.0) as u8;
-                    }
+                    normalize_reconstruction_row(
+                        output_row,
+                        source_row,
+                        row0,
+                        row1,
+                        &x_interp,
+                        omfy,
+                        fy,
+                        bg_floor,
+                        white_target,
+                    );
                 });
         }
     }
@@ -851,50 +866,136 @@ fn normalize_with_model_target(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
+fn normalize_reconstruction_row(
+    output_row: &mut [u8],
+    source_row: &[u8],
+    bg_row0: &[u8],
+    bg_row1: &[u8],
+    x_interp: &[(usize, usize, f64, f64)],
+    omfy: f64,
+    fy: f64,
+    bg_floor: f64,
+    white_target: f64,
+) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{
+            f64x2, f64x2_add, f64x2_div, f64x2_extract_lane, f64x2_ge, f64x2_max, f64x2_min,
+            f64x2_mul, f64x2_splat, f64x2_sub, f64x2_trunc, v128_and,
+        };
+        let len = output_row.len();
+        let v_omfy = f64x2_splat(omfy);
+        let v_fy = f64x2_splat(fy);
+        let v_floor = f64x2_splat(bg_floor);
+        let v_255 = f64x2_splat(255.0);
+        let v_white = f64x2_splat(white_target);
+        let v_half = f64x2_splat(0.5);
+        let v_one = f64x2_splat(1.0);
+        let mut x = 0usize;
+        while x + 2 <= len {
+            let (a0, a1, a_omfx, a_fx) = x_interp[x];
+            let (b0, b1, b_omfx, b_fx) = x_interp[x + 1];
+            let omfx = f64x2(a_omfx, b_omfx);
+            let fx = f64x2(a_fx, b_fx);
+            let tl = f64x2(f64::from(bg_row0[a0]), f64::from(bg_row0[b0]));
+            let tr = f64x2(f64::from(bg_row0[a1]), f64::from(bg_row0[b1]));
+            let bl = f64x2(f64::from(bg_row1[a0]), f64::from(bg_row1[b0]));
+            let br = f64x2(f64::from(bg_row1[a1]), f64::from(bg_row1[b1]));
+            let top = f64x2_add(f64x2_mul(tl, omfx), f64x2_mul(tr, fx));
+            let bottom = f64x2_add(f64x2_mul(bl, omfx), f64x2_mul(br, fx));
+            let interp = f64x2_add(f64x2_mul(top, v_omfy), f64x2_mul(bottom, v_fy));
+            let bg = f64x2_min(f64x2_max(interp, v_floor), v_255);
+            let samples = f64x2(f64::from(source_row[x]), f64::from(source_row[x + 1]));
+            let scaled = f64x2_div(f64x2_mul(samples, v_white), bg);
+            let trunc = f64x2_trunc(scaled);
+            let carry = v128_and(f64x2_ge(f64x2_sub(scaled, trunc), v_half), v_one);
+            let rounded = f64x2_min(f64x2_add(trunc, carry), v_255);
+            output_row[x] = f64x2_extract_lane::<0>(rounded) as u8;
+            output_row[x + 1] = f64x2_extract_lane::<1>(rounded) as u8;
+            x += 2;
+        }
+        if x < len {
+            let (x0, x1, omfx, fx) = x_interp[x];
+            let top = f64::from(bg_row0[x0]) * omfx + f64::from(bg_row0[x1]) * fx;
+            let bottom = f64::from(bg_row1[x0]) * omfx + f64::from(bg_row1[x1]) * fx;
+            let bg = (top * omfy + bottom * fy).max(bg_floor).min(255.0);
+            let scaled = f64::from(source_row[x]) * white_target / bg;
+            let trunc = scaled.trunc();
+            let rounded = if scaled - trunc >= 0.5 {
+                trunc + 1.0
+            } else {
+                trunc
+            };
+            output_row[x] = rounded.min(255.0) as u8;
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for ((target, &sample), &(x0, x1, omfx, fx)) in
+        output_row.iter_mut().zip(source_row).zip(x_interp)
+    {
+        let top = f64::from(bg_row0[x0]) * omfx + f64::from(bg_row0[x1]) * fx;
+        let bottom = f64::from(bg_row1[x0]) * omfx + f64::from(bg_row1[x1]) * fx;
+        let bg = (top * omfy + bottom * fy).clamp(bg_floor, 255.0);
+        *target = (f64::from(sample) * white_target / bg)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline]
 fn normalize_surface_row(
     output_row: &mut [u8],
     source_row: &[u8],
-    x_basis: &[[f64; X_TERMS]],
+    x_basis: &[Vec<f64>; X_TERMS],
     row_coefficients: &[f64; X_TERMS],
     white_target: f64,
 ) {
     debug_assert_eq!(output_row.len(), source_row.len());
-    debug_assert_eq!(output_row.len(), x_basis.len());
+    debug_assert_eq!(output_row.len(), x_basis[0].len());
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
         use core::arch::wasm32::{
-            f64x2, f64x2_add, f64x2_div, f64x2_extract_lane, f64x2_max, f64x2_min, f64x2_mul,
-            f64x2_splat,
+            f64x2, f64x2_add, f64x2_div, f64x2_extract_lane, f64x2_ge, f64x2_max, f64x2_min,
+            f64x2_mul, f64x2_splat, f64x2_sub, f64x2_trunc, v128, v128_and, v128_load,
         };
         let len = output_row.len();
         let coeffs = std::array::from_fn::<_, X_TERMS, _>(|i| f64x2_splat(row_coefficients[i]));
+        let ptrs: [*const f64; X_TERMS] = std::array::from_fn(|i| x_basis[i].as_ptr());
         let v32 = f64x2_splat(32.0);
         let v255 = f64x2_splat(255.0);
         let v_white = f64x2_splat(white_target);
+        let v_half = f64x2_splat(0.5);
+        let v_one = f64x2_splat(1.0);
         let mut x = 0usize;
         while x + 2 <= len {
-            let b0 = &x_basis[x];
-            let b1 = &x_basis[x + 1];
             let mut sum = f64x2_splat(0.0);
-            for term in 0..X_TERMS {
-                let basis_pair = f64x2(b0[term], b1[term]);
-                sum = f64x2_add(sum, f64x2_mul(coeffs[term], basis_pair));
+            // SAFETY: `x + 2 <= len == x_basis[term].len()`, so loading two
+            // contiguous `f64`s (16 bytes) at `ptrs[term].add(x)` is in bounds.
+            unsafe {
+                for term in 0..X_TERMS {
+                    let basis_pair = v128_load(ptrs[term].add(x).cast::<v128>());
+                    sum = f64x2_add(sum, f64x2_mul(coeffs[term], basis_pair));
+                }
             }
             let bg = f64x2_min(f64x2_max(sum, v32), v255);
             let samples = f64x2(f64::from(source_row[x]), f64::from(source_row[x + 1]));
             let scaled = f64x2_div(f64x2_mul(samples, v_white), bg);
-            output_row[x] = f64x2_extract_lane::<0>(scaled).round().clamp(0.0, 255.0) as u8;
-            output_row[x + 1] = f64x2_extract_lane::<1>(scaled).round().clamp(0.0, 255.0) as u8;
+            let trunc = f64x2_trunc(scaled);
+            let carry = v128_and(f64x2_ge(f64x2_sub(scaled, trunc), v_half), v_one);
+            let rounded = f64x2_min(f64x2_add(trunc, carry), v255);
+            output_row[x] = f64x2_extract_lane::<0>(rounded) as u8;
+            output_row[x + 1] = f64x2_extract_lane::<1>(rounded) as u8;
             x += 2;
         }
         if x < len {
-            let background = row_coefficients
-                .iter()
-                .zip(&x_basis[x])
-                .map(|(coefficient, basis)| coefficient * basis)
-                .sum::<f64>()
-                .clamp(32.0, 255.0);
+            let mut sum = 0.0;
+            for term in 0..X_TERMS {
+                sum += row_coefficients[term] * x_basis[term][x];
+            }
+            let background = sum.clamp(32.0, 255.0);
             output_row[x] = (f64::from(source_row[x]) * white_target / background)
                 .round()
                 .clamp(0.0, 255.0) as u8;
@@ -903,10 +1004,9 @@ fn normalize_surface_row(
 
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     for (x, (target, &sample)) in output_row.iter_mut().zip(source_row).enumerate() {
-        let b = &x_basis[x];
         let mut sum = 0.0;
         for term in 0..X_TERMS {
-            sum += row_coefficients[term] * b[term];
+            sum += row_coefficients[term] * x_basis[term][x];
         }
         let background = sum.clamp(32.0, 255.0);
         *target = (f64::from(sample) * white_target / background)
@@ -1233,6 +1333,51 @@ fn calibrate_paper_field(
             .for_each(|row| {
                 for pixel in row.iter_mut() {
                     *pixel = lut[usize::from(*pixel)];
+                }
+            });
+    } else if let Some(mask) =
+        paper_shoulder_protection_mask.filter(|m| m.width() == width && m.height() == height)
+    {
+        normalized_luminance
+            .data_mut()
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let mask_words = mask.row_words(y);
+                let full_words = width / 32;
+                for (wi, &word) in mask_words.iter().enumerate().take(full_words) {
+                    let base = wi * 32;
+                    let slice = &mut row[base..base + 32];
+                    if word == 0 {
+                        for pixel in slice.iter_mut() {
+                            *pixel = shoulder_lut[usize::from(*pixel)];
+                        }
+                    } else if word == u32::MAX {
+                        for pixel in slice.iter_mut() {
+                            *pixel = scaled_lut[usize::from(*pixel)];
+                        }
+                    } else {
+                        for (bit, pixel) in slice.iter_mut().enumerate() {
+                            let idx = usize::from(*pixel);
+                            *pixel = if (word & (1u32 << (31 - bit))) != 0 {
+                                scaled_lut[idx]
+                            } else {
+                                shoulder_lut[idx]
+                            };
+                        }
+                    }
+                }
+                let rem_base = full_words * 32;
+                if rem_base < width {
+                    let word = mask_words[full_words];
+                    for (bit, pixel) in row[rem_base..width].iter_mut().enumerate() {
+                        let idx = usize::from(*pixel);
+                        *pixel = if (word & (1u32 << (31 - bit))) != 0 {
+                            scaled_lut[idx]
+                        } else {
+                            shoulder_lut[idx]
+                        };
+                    }
                 }
             });
     } else {
@@ -1886,6 +2031,26 @@ fn drop_sparse_lines(mask: &mut [bool], width: usize, height: usize, columns: bo
     }
 }
 
+fn row_surface_coefficients(coefficients: &[f64], y_values: &[f64; Y_TERMS]) -> [f64; X_TERMS] {
+    let mut row = [0.0f64; X_TERMS];
+    for (j, &yv) in y_values.iter().enumerate() {
+        let coeff_row = &coefficients[j * X_TERMS..(j + 1) * X_TERMS];
+        for i in 0..X_TERMS {
+            row[i] += coeff_row[i] * yv;
+        }
+    }
+    row
+}
+
+#[inline]
+fn eval_row_surface(row_coeffs: &[f64; X_TERMS], x_values: &[f64; X_TERMS]) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..X_TERMS {
+        sum += row_coeffs[i] * x_values[i];
+    }
+    sum
+}
+
 fn update_huber_weights(
     target: &GrayImage,
     mask: &[bool],
@@ -1900,14 +2065,15 @@ fn update_huber_weights(
         .zip(target.data().par_chunks(target.width()))
         .enumerate()
         .for_each(|(y, ((weight_row, mask_row), target_row))| {
+            let row_coeffs = row_surface_coefficients(coefficients, &surface_basis.y[y]);
+            let x_basis = &surface_basis.x;
             for x in 0..target.width() {
                 if !mask_row[x] {
                     weight_row[x] = 0.0;
                     continue;
                 }
-                let basis = surface_basis.at(x, y);
                 let residual =
-                    (evaluate_surface(coefficients, &basis) - f64::from(target_row[x])).abs();
+                    (eval_row_surface(&row_coeffs, &x_basis[x]) - f64::from(target_row[x])).abs();
                 weight_row[x] = if residual <= HUBER_DELTA {
                     1.0
                 } else {
@@ -1930,14 +2096,16 @@ fn masked_model_residual(
     let source_data = source.data();
     match coefficients {
         Some(coefficients) => {
+            let x_basis = &surface_basis.x;
             for y in 0..source.height() {
-                for x in 0..width {
-                    let index = y * width + x;
+                let row_coeffs = row_surface_coefficients(coefficients, &surface_basis.y[y]);
+                let row_offset = y * width;
+                for (x, x_values) in x_basis.iter().enumerate().take(width) {
+                    let index = row_offset + x;
                     if !mask[index] {
                         continue;
                     }
-                    let basis = surface_basis.at(x, y);
-                    let model_value = evaluate_surface(coefficients, &basis);
+                    let model_value = eval_row_surface(&row_coeffs, x_values);
                     residual_sum += (model_value - f64::from(source_data[index])).abs();
                     count += 1;
                 }
@@ -1963,19 +2131,16 @@ fn masked_model_residual(
 
 /// One flat allocation for the whole normal system: row-major, `SURFACE_TERMS` rows of
 /// `SURFACE_STRIDE` columns, with the right-hand side living in the last column.
-/// `SURFACE_TERMS` separate heap rows were the difference between a bounds-checked
-/// scalar accumulation and a vectorised one.
 const SURFACE_STRIDE: usize = SURFACE_TERMS + 1;
 const SURFACE_SYSTEM_LEN: usize = SURFACE_TERMS * SURFACE_STRIDE;
-const SURFACE_SAMPLE_CHUNK: usize = 1_024;
 
 /// Accumulates the weighted normal equations for the tensor Chebyshev surface.
 ///
-/// Fixed sample chunks keep the forty-term basis in cache while accumulating the
-/// symmetric normal matrix. Parallel collection preserves chunk order, and the ordered
-/// reduction below makes the result deterministic regardless of the Rayon thread count.
-/// The previous matrix-row parallelism reread a large per-pixel basis forty times per
-/// robust-fit pass, turning a small least-squares problem into gigabytes of memory traffic.
+/// Exploits the Kronecker factorization `phi_{j,i}(x, y) = T_j(y) * T_i(x)`:
+/// each row accumulates only an `X_TERMS x X_TERMS` Gram matrix (`36` FMAs per
+/// pixel instead of `820`) and an `X_TERMS` right-hand side, then projects the
+/// row summary across `Y_TERMS` once per row. Ordered row reduction preserves
+/// determinism regardless of Rayon thread count.
 fn accumulate_surface_system(
     target: &GrayImage,
     mask: &[bool],
@@ -1984,52 +2149,68 @@ fn accumulate_surface_system(
 ) -> Vec<f64> {
     debug_assert_eq!(target.data().len(), mask.len());
     debug_assert_eq!(mask.len(), robust_weights.len());
-    let border_x = target.width() / 30;
-    let partials = target
-        .data()
-        .par_chunks(SURFACE_SAMPLE_CHUNK)
-        .zip(mask.par_chunks(SURFACE_SAMPLE_CHUNK))
-        .zip(robust_weights.par_chunks(SURFACE_SAMPLE_CHUNK))
-        .enumerate()
-        .map(
-            |(chunk_index, ((target_chunk, mask_chunk), weight_chunk))| {
-                let mut partial = vec![0.0; SURFACE_SYSTEM_LEN];
-                let width = target.width();
-                let base = chunk_index * SURFACE_SAMPLE_CHUNK;
-                let mut x = base % width;
-                let mut y = base / width;
-                for offset in 0..target_chunk.len() {
-                    if mask_chunk[offset] {
-                        let border_weight = if x < border_x || x + border_x >= width {
-                            0.4
-                        } else {
-                            1.0
-                        };
-                        let sample_weight = border_weight * weight_chunk[offset];
-                        let basis = surface_basis.at(x, y);
-                        let target_val = f64::from(target_chunk[offset]);
-                        for row in 0..SURFACE_TERMS {
-                            let slots =
-                                &mut partial[row * SURFACE_STRIDE..(row + 1) * SURFACE_STRIDE];
-                            let weighted = sample_weight * basis[row];
-                            add_scaled_f64_slice(&mut slots[..=row], &basis[..=row], weighted);
-                            slots[SURFACE_TERMS] += weighted * target_val;
-                        }
-                    }
-                    x += 1;
-                    if x == width {
-                        x = 0;
-                        y += 1;
-                    }
-                }
-                partial
-            },
-        )
-        .collect::<Vec<_>>();
+    let width = target.width();
+    let height = target.height();
     let mut system = vec![0.0; SURFACE_SYSTEM_LEN];
-    for partial in partials {
-        for (accumulated, value) in system.iter_mut().zip(partial) {
-            *accumulated += value;
+    if width == 0 || height == 0 {
+        return system;
+    }
+    let border_x = width / 30;
+    let x_basis = &surface_basis.x;
+    let row_summaries: Vec<([[f64; X_TERMS]; X_TERMS], [f64; X_TERMS])> = target
+        .data()
+        .par_chunks(width)
+        .zip(mask.par_chunks(width))
+        .zip(robust_weights.par_chunks(width))
+        .map(|((target_row, mask_row), weight_row)| {
+            let mut gx = [[0.0f64; X_TERMS]; X_TERMS];
+            let mut bx = [0.0f64; X_TERMS];
+            for x in 0..width {
+                if !mask_row[x] {
+                    continue;
+                }
+                let border_weight = if x < border_x || x + border_x >= width {
+                    0.4
+                } else {
+                    1.0
+                };
+                let sample_weight = border_weight * weight_row[x];
+                let xv = &x_basis[x];
+                let weighted_target = sample_weight * f64::from(target_row[x]);
+                for i1 in 0..X_TERMS {
+                    let w_xi = sample_weight * xv[i1];
+                    add_scaled_f64_slice(&mut gx[i1][..=i1], &xv[..=i1], w_xi);
+                    bx[i1] += weighted_target * xv[i1];
+                }
+            }
+            #[allow(clippy::needless_range_loop)]
+            for i1 in 0..X_TERMS {
+                for i2 in 0..i1 {
+                    gx[i2][i1] = gx[i1][i2];
+                }
+            }
+            (gx, bx)
+        })
+        .collect();
+
+    for (y, (gx, bx)) in row_summaries.iter().enumerate() {
+        let yv = &surface_basis.y[y];
+        for j1 in 0..Y_TERMS {
+            let y1 = yv[j1];
+            for i1 in 0..X_TERMS {
+                let row = j1 * X_TERMS + i1;
+                let slots = &mut system[row * SURFACE_STRIDE..(row + 1) * SURFACE_STRIDE];
+                slots[SURFACE_TERMS] += y1 * bx[i1];
+                let gx_row = &gx[i1];
+                for (j2, &y2) in yv.iter().enumerate().take(j1) {
+                    let y12 = y1 * y2;
+                    let col_base = j2 * X_TERMS;
+                    add_scaled_f64_slice(&mut slots[col_base..col_base + X_TERMS], gx_row, y12);
+                }
+                let y11 = y1 * y1;
+                let col_base = j1 * X_TERMS;
+                add_scaled_f64_slice(&mut slots[col_base..col_base + i1 + 1], &gx_row[..=i1], y11);
+            }
         }
     }
     for row in 0..SURFACE_TERMS {
@@ -2149,13 +2330,14 @@ pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
     {
         case_id += 1;
         let witness_basis = precompute_chebyshev::<X_TERMS>(3);
+        let witness_basis_soa = transpose_chebyshev(&witness_basis);
         let witness_coeffs = [64.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let witness_source = [32u8, 64, 255];
         let mut witness_output = [0u8; 3];
         normalize_surface_row(
             &mut witness_output,
             &witness_source,
-            &witness_basis,
+            &witness_basis_soa,
             &witness_coeffs,
             128.0,
         );
@@ -2183,6 +2365,7 @@ pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
 
     for width in [1usize, 2, 3, 7, 8, 9] {
         let x_basis = precompute_chebyshev::<X_TERMS>(width);
+        let x_basis_soa = transpose_chebyshev(&x_basis);
         let source_row: Vec<u8> = (0..width).map(|x| ((x * 53 + 19) % 256) as u8).collect();
         let mut actual_row = vec![0u8; width];
         for &(row_coefficients, white_target) in &surface_regimes {
@@ -2191,7 +2374,7 @@ pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
             normalize_surface_row(
                 &mut actual_row,
                 &source_row,
-                &x_basis,
+                &x_basis_soa,
                 &row_coefficients,
                 white_target,
             );
@@ -2237,16 +2420,6 @@ pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
     Ok(())
 }
 
-fn evaluate_surface_at(
-    coefficients: &[f64],
-    surface_basis: &SurfaceBasis,
-    x: usize,
-    y: usize,
-) -> f64 {
-    let basis = surface_basis.at(x, y);
-    evaluate_surface(coefficients, &basis)
-}
-
 fn surface_residuals(
     target: &GrayImage,
     mask: &[bool],
@@ -2254,14 +2427,17 @@ fn surface_residuals(
     coefficients: &[f64],
 ) -> Vec<f64> {
     let mut residuals = Vec::new();
+    let width = target.width();
+    let x_basis = &surface_basis.x;
     for y in 0..target.height() {
-        for x in 0..target.width() {
-            let index = y * target.width() + x;
+        let row_coeffs = row_surface_coefficients(coefficients, &surface_basis.y[y]);
+        let row_offset = y * width;
+        for (x, x_values) in x_basis.iter().enumerate().take(width) {
+            let index = row_offset + x;
             if mask[index] {
                 residuals.push(
-                    (evaluate_surface_at(coefficients, surface_basis, x, y)
-                        - f64::from(target.data()[index]))
-                    .abs(),
+                    (eval_row_surface(&row_coeffs, x_values) - f64::from(target.data()[index]))
+                        .abs(),
                 );
             }
         }
@@ -2269,31 +2445,14 @@ fn surface_residuals(
     residuals
 }
 
-fn fill_surface_basis(
-    basis: &mut [f64; SURFACE_TERMS],
-    x_values: &[f64; X_TERMS],
-    y_values: &[f64; Y_TERMS],
-    terms: usize,
-) {
-    for (term, value) in basis[..terms].iter_mut().enumerate() {
-        *value = x_values[term % X_TERMS] * y_values[term / X_TERMS];
-    }
-}
-
-fn evaluate_surface(coefficients: &[f64], basis: &[f64; SURFACE_TERMS]) -> f64 {
-    coefficients
-        .iter()
-        .zip(basis)
-        .map(|(coefficient, value)| coefficient * value)
-        .sum()
-}
-
 fn surface_range(surface_basis: &SurfaceBasis, coefficients: &[f64]) -> (f64, f64) {
     let mut minimum = f64::INFINITY;
     let mut maximum = f64::NEG_INFINITY;
-    for y in 0..surface_basis.y.len() {
-        for x in 0..surface_basis.x.len() {
-            let value = evaluate_surface_at(coefficients, surface_basis, x, y);
+    let x_basis = &surface_basis.x;
+    for y_values in &surface_basis.y {
+        let row_coeffs = row_surface_coefficients(coefficients, y_values);
+        for x_values in x_basis {
+            let value = eval_row_surface(&row_coeffs, x_values);
             minimum = minimum.min(value);
             maximum = maximum.max(value);
         }
@@ -2440,6 +2599,18 @@ fn precompute_chebyshev<const TERMS: usize>(length: usize) -> Vec<[f64; TERMS]> 
     (0..length)
         .map(|value| chebyshev_basis(normalized_coordinate(value, length)))
         .collect()
+}
+
+fn transpose_chebyshev<const TERMS: usize>(basis: &[[f64; TERMS]]) -> [Vec<f64>; TERMS] {
+    let mut columns = [const { Vec::new() }; TERMS];
+    for term in 0..TERMS {
+        let mut col = Vec::with_capacity(basis.len());
+        for entry in basis {
+            col.push(entry[term]);
+        }
+        columns[term] = col;
+    }
+    columns
 }
 
 /// Gauss-Jordan with partial pivoting over a row-major augmented matrix of `size` rows

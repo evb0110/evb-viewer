@@ -3,96 +3,289 @@ use scan_primitives::{
     threshold::{threshold_local, LocalThreshold},
     BinaryImage, Component, ComponentMap, GrayImage,
 };
-use std::collections::VecDeque;
 
 fn fill_enclosed_holes(mask: &BinaryImage) -> BinaryImage {
-    if mask.width() == 0 || mask.height() == 0 {
+    let width = mask.width();
+    let height = mask.height();
+    if width == 0 || height == 0 {
         return mask.clone();
     }
-    let mut exterior = vec![false; mask.width().saturating_mul(mask.height())];
-    let mut queue = VecDeque::new();
-    let enqueue =
-        |x: usize, y: usize, exterior: &mut [bool], queue: &mut VecDeque<(usize, usize)>| {
-            let index = y * mask.width() + x;
-            if !mask.get(x, y) && !exterior[index] {
-                exterior[index] = true;
-                queue.push_back((x, y));
+    let words = mask.words();
+    let wpl = mask.words_per_line();
+    let mut min_x = width;
+    let mut max_x = 0usize;
+    let mut min_y = height;
+    let mut max_y = 0usize;
+    let mut any = false;
+    for y in 0..height {
+        let row = &words[y * wpl..(y + 1) * wpl];
+        let mut row_first: Option<usize> = None;
+        let mut row_last = 0usize;
+        for (wi, &word) in row.iter().enumerate() {
+            if word != 0 {
+                if row_first.is_none() {
+                    row_first = Some(wi * 32 + word.leading_zeros() as usize);
+                }
+                row_last = wi * 32 + 31 - word.trailing_zeros() as usize;
             }
-        };
-    for x in 0..mask.width() {
-        enqueue(x, 0, &mut exterior, &mut queue);
-        enqueue(x, mask.height() - 1, &mut exterior, &mut queue);
-    }
-    for y in 0..mask.height() {
-        enqueue(0, y, &mut exterior, &mut queue);
-        enqueue(mask.width() - 1, y, &mut exterior, &mut queue);
-    }
-    while let Some((x, y)) = queue.pop_front() {
-        if x > 0 {
-            enqueue(x - 1, y, &mut exterior, &mut queue);
         }
-        if x + 1 < mask.width() {
-            enqueue(x + 1, y, &mut exterior, &mut queue);
-        }
-        if y > 0 {
-            enqueue(x, y - 1, &mut exterior, &mut queue);
-        }
-        if y + 1 < mask.height() {
-            enqueue(x, y + 1, &mut exterior, &mut queue);
+        if let Some(first) = row_first {
+            if !any {
+                min_y = y;
+                any = true;
+            }
+            max_y = y;
+            min_x = min_x.min(first);
+            max_x = max_x.max(row_last.min(width - 1));
         }
     }
-    BinaryImage::from_fn_parallel(mask.width(), mask.height(), |x, y| {
-        mask.get(x, y) || !exterior[y * mask.width() + x]
+    if !any {
+        return mask.clone();
+    }
+
+    // Every pixel strictly outside [min_x..=max_x, min_y..=max_y] is white and
+    // 4-connected to the image border, so flood-filling exterior white pixels
+    // from the perimeter of the 1-pixel expanded box yields the exact same
+    // enclosed-hole classification as flooding the full image.
+    let bx0 = min_x.saturating_sub(1);
+    let by0 = min_y.saturating_sub(1);
+    let bx1 = (max_x + 1).min(width - 1);
+    let by1 = (max_y + 1).min(height - 1);
+    let bw = bx1 - bx0 + 1;
+    let bh = by1 - by0 + 1;
+
+    // 0 = unvisited white, 1 = mask black (wall), 2 = visited exterior white.
+    let mut state = vec![0u8; bw * bh];
+    for ly in 0..bh {
+        let sy = by0 + ly;
+        let row_words = &words[sy * wpl..(sy + 1) * wpl];
+        let dst = &mut state[ly * bw..(ly + 1) * bw];
+        let start_word = bx0 / 32;
+        let end_word = (bx1 + 1).div_ceil(32);
+        for (wi, &src_word) in row_words.iter().enumerate().take(end_word).skip(start_word) {
+            let mut word = src_word;
+            if word == 0 {
+                continue;
+            }
+            let base_x = wi * 32;
+            while word != 0 {
+                let bit = word.leading_zeros() as usize;
+                word &= !(1u32 << (31 - bit));
+                let sx = base_x + bit;
+                if sx >= bx0 && sx <= bx1 {
+                    dst[sx - bx0] = 1;
+                }
+            }
+        }
+    }
+
+    let mut stack: Vec<u32> = Vec::with_capacity((bw + bh) * 2);
+    let seed = |idx: usize, state: &mut [u8], stack: &mut Vec<u32>| {
+        if state[idx] == 0 {
+            state[idx] = 2;
+            stack.push(idx as u32);
+        }
+    };
+    let last_row_offset = (bh - 1) * bw;
+    for lx in 0..bw {
+        seed(lx, &mut state, &mut stack);
+        seed(last_row_offset + lx, &mut state, &mut stack);
+    }
+    for ly in 1..bh.saturating_sub(1) {
+        let row_offset = ly * bw;
+        seed(row_offset, &mut state, &mut stack);
+        seed(row_offset + bw - 1, &mut state, &mut stack);
+    }
+
+    let bw_m1 = bw - 1;
+    let bh_m1 = bh - 1;
+    while let Some(idx_u32) = stack.pop() {
+        let idx = idx_u32 as usize;
+        let ly = idx / bw;
+        let lx = idx - ly * bw;
+        if lx > 0 {
+            let left = idx - 1;
+            if state[left] == 0 {
+                state[left] = 2;
+                stack.push(left as u32);
+            }
+        }
+        if lx < bw_m1 {
+            let right = idx + 1;
+            if state[right] == 0 {
+                state[right] = 2;
+                stack.push(right as u32);
+            }
+        }
+        if ly > 0 {
+            let up = idx - bw;
+            if state[up] == 0 {
+                state[up] = 2;
+                stack.push(up as u32);
+            }
+        }
+        if ly < bh_m1 {
+            let down = idx + bw;
+            if state[down] == 0 {
+                state[down] = 2;
+                stack.push(down as u32);
+            }
+        }
+    }
+
+    BinaryImage::from_row_words(width, height, |y, row_words| {
+        if y < by0 || y > by1 {
+            return;
+        }
+        let ly = y - by0;
+        let row_state = &state[ly * bw..(ly + 1) * bw];
+        let first_word = bx0 / 32;
+        let last_word = (bx1 + 1).div_ceil(32);
+        for (wi, dst_word) in row_words
+            .iter_mut()
+            .enumerate()
+            .take(last_word)
+            .skip(first_word)
+        {
+            let base_x = wi * 32;
+            let bit_start = bx0.saturating_sub(base_x);
+            let bit_end = (bx1 + 1 - base_x).min(32);
+            let mut word = 0u32;
+            for bit in bit_start..bit_end {
+                let lx = base_x + bit - bx0;
+                if row_state[lx] != 2 {
+                    word |= 1u32 << (31 - bit);
+                }
+            }
+            *dst_word = word;
+        }
     })
+}
+
+#[inline(always)]
+fn pack_even_bits_msb(x: u32) -> u16 {
+    let mut v = x & 0xAAAA_AAAA;
+    v = (v | (v << 1)) & 0xCCCC_CCCC;
+    v = (v | (v << 2)) & 0xF0F0_F0F0;
+    v = (v | (v << 4)) & 0xFF00_FF00;
+    ((v | (v << 8)) >> 16) as u16
 }
 
 fn reduce_rank4(mask: &BinaryImage) -> BinaryImage {
     let width = mask.width().div_ceil(2);
     let height = mask.height().div_ceil(2);
-    BinaryImage::from_fn_parallel(width, height, |x, y| {
-        let source_x = x * 2;
-        let source_y = y * 2;
-        source_x + 1 < mask.width()
-            && source_y + 1 < mask.height()
-            && mask.get(source_x, source_y)
-            && mask.get(source_x + 1, source_y)
-            && mask.get(source_x, source_y + 1)
-            && mask.get(source_x + 1, source_y + 1)
+    let src_h = mask.height();
+    let src_wpl = mask.words_per_line();
+    BinaryImage::from_row_words(width, height, |y, out_row| {
+        let sy = y * 2;
+        if sy + 1 >= src_h {
+            return;
+        }
+        let r0 = mask.row_words(sy);
+        let r1 = mask.row_words(sy + 1);
+        for (wi, target) in out_row.iter_mut().enumerate() {
+            let s0 = wi * 2;
+            let a0 = r0[s0] & r1[s0];
+            let hi = pack_even_bits_msb(a0 & (a0 << 1));
+            let lo = if s0 + 1 < src_wpl {
+                let a1 = r0[s0 + 1] & r1[s0 + 1];
+                pack_even_bits_msb(a1 & (a1 << 1))
+            } else {
+                0
+            };
+            *target = (u32::from(hi) << 16) | u32::from(lo);
+        }
     })
 }
 
 fn expand_replicate(mask: &BinaryImage, width: usize, height: usize, factor: usize) -> BinaryImage {
-    if mask.width() == 0 || mask.height() == 0 {
+    if mask.width() == 0 || mask.height() == 0 || mask.count_black() == 0 {
         return BinaryImage::new(width, height);
     }
-    BinaryImage::from_fn_parallel(width, height, |x, y| {
-        mask.get(
-            (x / factor).min(mask.width() - 1),
-            (y / factor).min(mask.height() - 1),
-        )
-    })
+    let mw = mask.width();
+    let mh = mask.height();
+    let mut out = BinaryImage::new(width, height);
+    for sy in 0..mh {
+        let row_words = mask.row_words(sy);
+        if row_words.iter().all(|&w| w == 0) {
+            continue;
+        }
+        let dy0 = sy * factor;
+        let dy1 = if sy + 1 == mh {
+            height
+        } else {
+            ((sy + 1) * factor).min(height)
+        };
+        if dy0 >= dy1 {
+            continue;
+        }
+        for (wi, &word) in row_words.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.leading_zeros() as usize;
+                bits &= !(1u32 << (31 - bit));
+                let sx = wi * 32 + bit;
+                if sx >= mw {
+                    break;
+                }
+                let dx0 = sx * factor;
+                let dx1 = if sx + 1 == mw {
+                    width
+                } else {
+                    ((sx + 1) * factor).min(width)
+                };
+                if dx0 < dx1 {
+                    for dy in dy0..dy1 {
+                        out.set_row_range(dy, dx0, dx1);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn luminance_percentile(image: &GrayImage, numerator: usize, denominator: usize) -> u8 {
     debug_assert!(denominator > 0 && numerator <= denominator);
-    let mut histogram = [0usize; 256];
-    for &sample in image.data() {
-        histogram[usize::from(sample)] += 1;
+    let mut h0 = [0u32; 256];
+    let mut h1 = [0u32; 256];
+    let mut h2 = [0u32; 256];
+    let mut h3 = [0u32; 256];
+    let data = image.data();
+    let chunks = data.chunks_exact(8);
+    let remainder = chunks.remainder();
+    for chunk in chunks {
+        let i0 = chunk[0] as usize;
+        let i1 = chunk[1] as usize;
+        let i2 = chunk[2] as usize;
+        let i3 = chunk[3] as usize;
+        h0[i0] = h0[i0].wrapping_add(1);
+        h1[i1] = h1[i1].wrapping_add(1);
+        h2[i2] = h2[i2].wrapping_add(1);
+        h3[i3] = h3[i3].wrapping_add(1);
+        let i4 = chunk[4] as usize;
+        let i5 = chunk[5] as usize;
+        let i6 = chunk[6] as usize;
+        let i7 = chunk[7] as usize;
+        h0[i4] = h0[i4].wrapping_add(1);
+        h1[i5] = h1[i5].wrapping_add(1);
+        h2[i6] = h2[i6].wrapping_add(1);
+        h3[i7] = h3[i7].wrapping_add(1);
     }
-    let target = image
-        .data()
-        .len()
-        .saturating_sub(1)
-        .saturating_mul(numerator)
-        / denominator;
+    for &sample in remainder {
+        let idx = sample as usize;
+        h0[idx] = h0[idx].wrapping_add(1);
+    }
+    let target = data.len().saturating_sub(1).saturating_mul(numerator) / denominator;
     let mut cumulative = 0usize;
-    histogram
-        .iter()
-        .position(|count| {
-            cumulative += count;
-            cumulative > target
-        })
-        .unwrap_or(255) as u8
+    for level in 0..256 {
+        cumulative +=
+            h0[level] as usize + h1[level] as usize + h2[level] as usize + h3[level] as usize;
+        if cumulative > target {
+            return level as u8;
+        }
+    }
+    255
 }
 
 /// Completes an accepted photo zone across a dark glossy continuation.
@@ -230,22 +423,38 @@ fn complete_adjacent_dark_zones(
     accepted.or(&recovered)
 }
 
+#[cfg(test)]
 pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
+    derive_halftone_zones_with_wolf(gray, dpi, None)
+}
+
+pub(crate) fn derive_halftone_zones_with_wolf(
+    gray: &GrayImage,
+    dpi: f64,
+    precomputed_wolf: Option<&BinaryImage>,
+) -> BinaryImage {
     if gray.width() == 0 || gray.height() == 0 {
         return BinaryImage::new(gray.width(), gray.height());
     }
-    let binary = threshold_local(
-        gray,
-        25,
-        LocalThreshold::Wolf {
-            k: 0.5,
-            deviation_floor: 3.0,
-            minimum_percentile: 0.01,
-            hard_ink: 48,
-            hard_paper: 248,
-        },
-    );
-    let reduced = reduce_rank4(&reduce_rank4(&binary));
+    let owned_binary;
+    let binary = match precomputed_wolf {
+        Some(wolf) => wolf,
+        None => {
+            owned_binary = threshold_local(
+                gray,
+                25,
+                LocalThreshold::Wolf {
+                    k: 0.5,
+                    deviation_floor: 3.0,
+                    minimum_percentile: 0.01,
+                    hard_ink: 48,
+                    hard_paper: 248,
+                },
+            );
+            &owned_binary
+        }
+    };
+    let reduced = reduce_rank4(&reduce_rank4(binary));
     let mass_seed = expand_replicate(&open(&reduced, 2, 2), gray.width(), gray.height(), 4);
     // A photograph at analysis scale offers one of two signals: dense dark
     // MASS (shadows, printed halftone) that survives the rank cascade, or
@@ -290,31 +499,88 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
     // reconstruct across its caption into the text column, where typeset
     // labels then misclassify the merged region as a map. Photo mottle
     // stays below this gradient almost everywhere, so photos keep seeding.
-    let smooth_candidates = BinaryImage::from_fn_parallel(gray.width(), gray.height(), |x, y| {
-        let value = gray.get(x, y);
-        value > 8
-            && value < smooth_ceiling
-            && local_max.get(x, y).saturating_sub(local_min.get(x, y)) < 48
-    });
+    let smooth_candidates =
+        BinaryImage::from_row_words(gray.width(), gray.height(), |y, out_row| {
+            let g_row = gray.row(y);
+            let max_row = local_max.row(y);
+            let min_row = local_min.row(y);
+            let width = g_row.len();
+            let full_words = width / 32;
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                use core::arch::wasm32::{
+                    i8x16_bitmask, u8x16_gt, u8x16_lt, u8x16_splat, u8x16_sub_sat, v128, v128_and,
+                    v128_load,
+                };
+                let v_lo = u8x16_splat(8);
+                let v_hi = u8x16_splat(smooth_ceiling);
+                let v_edge = u8x16_splat(48);
+                let gp = g_row.as_ptr();
+                let mxp = max_row.as_ptr();
+                let mnp = min_row.as_ptr();
+                for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+                    let base = wi * 32;
+                    let (m0, m1) = unsafe {
+                        let g0 = v128_load(gp.add(base).cast::<v128>());
+                        let g1 = v128_load(gp.add(base + 16).cast::<v128>());
+                        let mx0 = v128_load(mxp.add(base).cast::<v128>());
+                        let mx1 = v128_load(mxp.add(base + 16).cast::<v128>());
+                        let mn0 = v128_load(mnp.add(base).cast::<v128>());
+                        let mn1 = v128_load(mnp.add(base + 16).cast::<v128>());
+                        let ok0 = v128_and(
+                            v128_and(u8x16_gt(g0, v_lo), u8x16_lt(g0, v_hi)),
+                            u8x16_lt(u8x16_sub_sat(mx0, mn0), v_edge),
+                        );
+                        let ok1 = v128_and(
+                            v128_and(u8x16_gt(g1, v_lo), u8x16_lt(g1, v_hi)),
+                            u8x16_lt(u8x16_sub_sat(mx1, mn1), v_edge),
+                        );
+                        (i8x16_bitmask(ok0), i8x16_bitmask(ok1))
+                    };
+                    *target = (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits());
+                }
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+                let base = wi * 32;
+                let mut word = 0u32;
+                for bit in 0..32 {
+                    let x = base + bit;
+                    let value = g_row[x];
+                    let ok = value > 8
+                        && value < smooth_ceiling
+                        && max_row[x].saturating_sub(min_row[x]) < 48;
+                    word |= u32::from(ok) << (31 - bit);
+                }
+                *target = word;
+            }
+            let rem_base = full_words * 32;
+            if rem_base < width {
+                let mut word = 0u32;
+                for bit in 0..(width - rem_base) {
+                    let x = rem_base + bit;
+                    let value = g_row[x];
+                    let ok = value > 8
+                        && value < smooth_ceiling
+                        && max_row[x].saturating_sub(min_row[x]) < 48;
+                    word |= u32::from(ok) << (31 - bit);
+                }
+                out_row[full_words] = word;
+            }
+        });
     let density_radius = (dpi * 2.0 / 25.4).round().clamp(2.0, 16.0) as usize;
-    let smooth_seed = filter_dense_regions(&smooth_candidates, density_radius, 1, 3);
-    let seed = mass_seed.or(&smooth_seed);
-    // Reconstruction recovers the photo's bright remainder through the
-    // closed binary, but each seed CLUSTER grows inside its own clipped
-    // neighborhood and is judged alone: a photograph two text lines away
-    // from a show-through field must not share a verdict with it, and a
-    // chain of incidental bridges must never merge a picture with a text
-    // column before the tonal tests run.
-    // Depth seeds cover a photograph densely, so the recovery halo only
-    // needs to bridge highlight gaps, not span the whole subject the way
-    // the old sparse flat-field seeds required. A tight halo matters: body
-    // text starts 3-4 mm below a plate, and a wider halo lets the closed
-    // binary flood the region across that gap, after which the absorbed
-    // words read as typeset labels and the map rule binarizes the photo.
-    // Enclosed highlights are recovered by the hole fill below instead.
+    let seed = if smooth_candidates.count_black() == 0 {
+        mass_seed
+    } else {
+        let smooth_seed = filter_dense_regions(&smooth_candidates, density_radius, 1, 3);
+        mass_seed.or(&smooth_seed)
+    };
+    if seed.count_black() == 0 {
+        return BinaryImage::new(gray.width(), gray.height());
+    }
     let growth_radius = (dpi * 3.0 / 25.4).round().clamp(4.0, 64.0) as usize;
     let cluster_radius = (dpi * 2.0 / 25.4).round().clamp(2.0, 24.0) as usize;
-    let closed = close(&binary, 4, 4);
+    let closed = close(binary, 4, 4);
     let clusters = ComponentMap::from_binary(&dilate(&seed, cluster_radius, cluster_radius));
     let cluster_count = clusters.components().len();
     let minimum_span = (dpi * 12.0 / 25.4).round().max(8.0) as usize;
@@ -339,11 +605,17 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
             }
         }
     }
+    if candidates.count_black() == 0 {
+        return candidates;
+    }
     let sized = ComponentMap::from_binary(&candidates).retain(|component| {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
         width >= minimum_span && height >= minimum_span
     });
+    if sized.count_black() == 0 {
+        return sized;
+    }
     let candidates = fill_enclosed_holes(&sized);
     // Two verdicts separate photographs from line art that also carries
     // mass or smooth fields. SPREAD: a photograph's tones scatter away
@@ -357,18 +629,23 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
     let mut histograms = vec![[0usize; 256]; regions.components().len() + 1];
     let mut edge_counts = vec![0usize; regions.components().len() + 1];
     let mut lgm_counts = vec![0usize; regions.components().len() + 1];
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            let label = regions.label_at(x, y) as usize;
-            if label > 0 {
-                histograms[label][usize::from(gray.get(x, y))] += 1;
-                if local_max.get(x, y).saturating_sub(local_min.get(x, y)) >= 48 {
-                    edge_counts[label] += 1;
-                }
-                lgm_counts[label] += usize::from(lgm_mask.get(x, y));
-            }
+    regions.for_each_run(|y, start, end, label_u32| {
+        let label = label_u32 as usize;
+        let g_row = gray.row(y);
+        let max_row = local_max.row(y);
+        let min_row = local_min.row(y);
+        let lgm_words = lgm_mask.row_words(y);
+        let hist = &mut histograms[label];
+        let mut edges = 0usize;
+        let mut lgm = 0usize;
+        for x in start..end {
+            hist[usize::from(g_row[x])] += 1;
+            edges += usize::from(max_row[x].saturating_sub(min_row[x]) >= 48);
+            lgm += ((lgm_words[x >> 5] >> (31 - (x & 31))) & 1) as usize;
         }
-    }
+        edge_counts[label] += edges;
+        lgm_counts[label] += lgm;
+    });
     let accepted = regions.retain(|component| {
         let histogram = &histograms[component.label as usize];
         let total: usize = histogram.iter().sum();
@@ -412,7 +689,7 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
             spread_fraction >= 0.18 && edge_fraction < 0.30
         }
     });
-    complete_adjacent_dark_zones(gray, &accepted, &binary, &closed, dpi)
+    complete_adjacent_dark_zones(gray, &accepted, binary, &closed, dpi)
 }
 
 fn box_mean_gray(image: &GrayImage, radius: usize) -> GrayImage {
@@ -421,28 +698,103 @@ fn box_mean_gray(image: &GrayImage, radius: usize) -> GrayImage {
     if width == 0 || height == 0 {
         return image.clone();
     }
-    let mut integral = vec![0u64; (width + 1) * (height + 1)];
+    // Zero-allocation sliding 3x3 fast path for the common `radius == 1` blur
+    // (100% of 150 DPI analysis calls). Exact reciprocal multiply `(sum * 7282) >> 16`
+    // is bit-identical to `sum / 9` for all `sum in 0..=2295`.
+    if radius == 1 && width >= 3 && height >= 3 {
+        let mut output = GrayImage::new(width, height, 0);
+        let out_data = output.data_mut();
+        // Top row (y = 0, 2 rows high: y = 0..=1)
+        {
+            let r0 = image.row(0);
+            let r1 = image.row(1);
+            let dst = &mut out_data[0..width];
+            let mut c_prev = u32::from(r0[0]).wrapping_add(u32::from(r1[0]));
+            let mut c_curr = u32::from(r0[1]).wrapping_add(u32::from(r1[1]));
+            dst[0] = (c_prev.wrapping_add(c_curr) >> 2) as u8;
+            for x in 1..width - 1 {
+                let c_next = u32::from(r0[x + 1]).wrapping_add(u32::from(r1[x + 1]));
+                let sum = c_prev.wrapping_add(c_curr).wrapping_add(c_next);
+                // Exact `sum / 6` for `sum in 0..=1530`: `(sum * 10923) >> 16`.
+                dst[x] = ((sum.wrapping_mul(10923)) >> 16) as u8;
+                c_prev = c_curr;
+                c_curr = c_next;
+            }
+            dst[width - 1] = (c_prev.wrapping_add(c_curr) >> 2) as u8;
+        }
+        // Interior rows (y = 1..height-1, 3 rows high)
+        for y in 1..height - 1 {
+            let r0 = image.row(y - 1);
+            let r1 = image.row(y);
+            let r2 = image.row(y + 1);
+            let dst = &mut out_data[y * width..(y + 1) * width];
+            let mut c_prev = u32::from(r0[0])
+                .wrapping_add(u32::from(r1[0]))
+                .wrapping_add(u32::from(r2[0]));
+            let mut c_curr = u32::from(r0[1])
+                .wrapping_add(u32::from(r1[1]))
+                .wrapping_add(u32::from(r2[1]));
+            dst[0] = ((c_prev.wrapping_add(c_curr).wrapping_mul(10923)) >> 16) as u8;
+            for x in 1..width - 1 {
+                let c_next = u32::from(r0[x + 1])
+                    .wrapping_add(u32::from(r1[x + 1]))
+                    .wrapping_add(u32::from(r2[x + 1]));
+                let sum = c_prev.wrapping_add(c_curr).wrapping_add(c_next);
+                dst[x] = ((sum.wrapping_mul(7282)) >> 16) as u8;
+                c_prev = c_curr;
+                c_curr = c_next;
+            }
+            dst[width - 1] = ((c_prev.wrapping_add(c_curr).wrapping_mul(10923)) >> 16) as u8;
+        }
+        // Bottom row (y = height - 1, 2 rows high: height-2..=height-1)
+        {
+            let r0 = image.row(height - 2);
+            let r1 = image.row(height - 1);
+            let dst = &mut out_data[(height - 1) * width..height * width];
+            let mut c_prev = u32::from(r0[0]).wrapping_add(u32::from(r1[0]));
+            let mut c_curr = u32::from(r0[1]).wrapping_add(u32::from(r1[1]));
+            dst[0] = (c_prev.wrapping_add(c_curr) >> 2) as u8;
+            for x in 1..width - 1 {
+                let c_next = u32::from(r0[x + 1]).wrapping_add(u32::from(r1[x + 1]));
+                let sum = c_prev.wrapping_add(c_curr).wrapping_add(c_next);
+                dst[x] = ((sum.wrapping_mul(10923)) >> 16) as u8;
+                c_prev = c_curr;
+                c_curr = c_next;
+            }
+            dst[width - 1] = (c_prev.wrapping_add(c_curr) >> 2) as u8;
+        }
+        return output;
+    }
+    let stride = width + 1;
+    let mut integral = vec![0u64; stride * (height + 1)];
     for y in 0..height {
+        let src_row = image.row(y);
         let mut row_sum = 0u64;
-        for x in 0..width {
-            row_sum += u64::from(image.get(x, y));
-            integral[(y + 1) * (width + 1) + x + 1] = integral[y * (width + 1) + x + 1] + row_sum;
+        let prev_off = y * stride;
+        let curr_off = (y + 1) * stride;
+        for (x, &px) in src_row.iter().enumerate() {
+            row_sum = row_sum.wrapping_add(u64::from(px));
+            integral[curr_off + x + 1] = integral[prev_off + x + 1].wrapping_add(row_sum);
         }
     }
-    // Every visible output sample is overwritten below. Avoid copying the
-    // complete source raster (and any hidden stride padding) before doing so.
     let mut output = GrayImage::new(width, height, 0);
+    let out_data = output.data_mut();
     for y in 0..height {
-        for x in 0..width {
+        let top = y.saturating_sub(radius);
+        let bottom = (y + radius + 1).min(height);
+        let top_off = top * stride;
+        let bot_off = bottom * stride;
+        let dy = (bottom - top) as u64;
+        let dst = &mut out_data[y * width..(y + 1) * width];
+        for (x, out_px) in dst.iter_mut().enumerate() {
             let left = x.saturating_sub(radius);
-            let top = y.saturating_sub(radius);
             let right = (x + radius + 1).min(width);
-            let bottom = (y + radius + 1).min(height);
-            let sum = integral[bottom * (width + 1) + right] + integral[top * (width + 1) + left]
-                - integral[top * (width + 1) + right]
-                - integral[bottom * (width + 1) + left];
-            let window = ((right - left) * (bottom - top)) as u64;
-            output.set(x, y, (sum / window.max(1)) as u8);
+            let sum = integral[bot_off + right]
+                .wrapping_add(integral[top_off + left])
+                .wrapping_sub(integral[top_off + right])
+                .wrapping_sub(integral[bot_off + left]);
+            let window = ((right - left) as u64) * dy;
+            *out_px = (sum / window.max(1)) as u8;
         }
     }
     output
@@ -509,27 +861,71 @@ fn filter_dense_regions(
     if width == 0 || height == 0 {
         return mask.clone();
     }
-    let mut integral = vec![0u64; (width + 1) * (height + 1)];
+    let stride = width + 1;
+    let mut integral = vec![0u32; stride * (height + 1)];
     for y in 0..height {
-        let mut row_sum = 0u64;
-        for x in 0..width {
-            row_sum += u64::from(mask.get(x, y));
-            integral[(y + 1) * (width + 1) + x + 1] = integral[y * (width + 1) + x + 1] + row_sum;
+        let mask_words = mask.row_words(y);
+        let (prev_part, next_part) = integral.split_at_mut((y + 1) * stride);
+        let prev_row = &prev_part[y * stride..(y + 1) * stride];
+        let curr_row = &mut next_part[..stride];
+        let mut row_sum = 0u32;
+        let full_words = width / 32;
+        for (wi, &w) in mask_words.iter().enumerate().take(full_words) {
+            let base = wi * 32;
+            if w == 0 {
+                for bit in 0..32 {
+                    let x = base + bit;
+                    curr_row[x + 1] = prev_row[x + 1] + row_sum;
+                }
+            } else {
+                for bit in 0..32 {
+                    let x = base + bit;
+                    row_sum += (w >> (31 - bit)) & 1;
+                    curr_row[x + 1] = prev_row[x + 1] + row_sum;
+                }
+            }
+        }
+        let rem_base = full_words * 32;
+        if rem_base < width {
+            let w = mask_words[full_words];
+            for bit in 0..(width - rem_base) {
+                let x = rem_base + bit;
+                row_sum += (w >> (31 - bit)) & 1;
+                curr_row[x + 1] = prev_row[x + 1] + row_sum;
+            }
         }
     }
-    BinaryImage::from_fn_parallel(width, height, |x, y| {
-        if !mask.get(x, y) {
-            return false;
-        }
-        let left = x.saturating_sub(radius);
+    BinaryImage::from_row_words(width, height, |y, out_row| {
+        let mask_words = mask.row_words(y);
         let top = y.saturating_sub(radius);
-        let right = (x + radius + 1).min(width);
         let bottom = (y + radius + 1).min(height);
-        let count = integral[bottom * (width + 1) + right] + integral[top * (width + 1) + left]
-            - integral[top * (width + 1) + right]
-            - integral[bottom * (width + 1) + left];
-        let window = ((right - left) * (bottom - top)) as u64;
-        count.saturating_mul(denominator) >= window.saturating_mul(numerator)
+        let row_h = (bottom - top) as u64;
+        let top_row = &integral[top * stride..(top + 1) * stride];
+        let bot_row = &integral[bottom * stride..(bottom + 1) * stride];
+        for (wi, (&mw, target)) in mask_words.iter().zip(out_row.iter_mut()).enumerate() {
+            if mw == 0 {
+                *target = 0;
+                continue;
+            }
+            let base = wi * 32;
+            let mut bits = mw;
+            let mut kept = 0u32;
+            while bits != 0 {
+                let bit = bits.leading_zeros() as usize;
+                let bit_mask = 1u32 << (31 - bit);
+                bits &= !bit_mask;
+                let x = base + bit;
+                let left = x.saturating_sub(radius);
+                let right = (x + radius + 1).min(width);
+                let count =
+                    u64::from(bot_row[right] + top_row[left] - top_row[right] - bot_row[left]);
+                let window = ((right - left) as u64) * row_h;
+                if count.saturating_mul(denominator) >= window.saturating_mul(numerator) {
+                    kept |= bit_mask;
+                }
+            }
+            *target = kept;
+        }
     })
 }
 

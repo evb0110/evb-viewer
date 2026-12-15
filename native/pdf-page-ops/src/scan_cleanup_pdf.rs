@@ -2097,6 +2097,11 @@ pub(crate) struct ScanRasterRequest {
     #[serde(default)]
     pub(crate) slice: Option<ScanRasterSlice>,
     pub(crate) max_pixels: u64,
+    /// Optional pixel ceiling for embedded source images when downscaling a
+    /// high-DPI scan or MRC stencil onto a smaller output grid (e.g. 400 DPI
+    /// stencil rendered at 150 DPI for analysis). Defaults to `max_pixels`.
+    #[serde(default)]
+    pub(crate) max_source_image_pixels: Option<u64>,
 }
 
 #[derive(serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -2592,6 +2597,9 @@ fn scan_paint_program_read<'d>(
                 } else {
                     None
                 };
+                let source_image_max_pixels = request
+                    .max_source_image_pixels
+                    .unwrap_or(request.max_pixels);
                 let paint = match image_paint_read(
                     document,
                     stream,
@@ -2599,7 +2607,7 @@ fn scan_paint_program_read<'d>(
                     &scope,
                     placement,
                     state.fill,
-                    request.max_pixels,
+                    source_image_max_pixels,
                     &mut compatibility,
                     &read_stream,
                 )? {
@@ -3358,10 +3366,35 @@ fn unpack_bits(
 ) -> scan_primitives::source_raster::Plane {
     let (width, height) = (samples.width as usize, samples.height as usize);
     let stride = width.div_ceil(8);
-    let mut unpacked = Vec::with_capacity(width * height);
-    for row in samples.data.chunks_exact(stride).take(height) {
-        for x in 0..width {
-            unpacked.push(map(row[x / 8] & (0x80 >> (x % 8)) != 0));
+    let zero = map(false);
+    let one = map(true);
+    let mut lut = [[zero; 8]; 256];
+    for (byte, entry) in lut.iter_mut().enumerate() {
+        for (bit, slot) in entry.iter_mut().enumerate() {
+            if (byte & (0x80 >> bit)) != 0 {
+                *slot = one;
+            }
+        }
+    }
+    let full_bytes = width / 8;
+    let tail_bits = width % 8;
+    let mut unpacked = vec![0u8; width * height];
+    for (src_row, dst_row) in samples
+        .data
+        .chunks_exact(stride)
+        .take(height)
+        .zip(unpacked.chunks_exact_mut(width))
+    {
+        let (dst_full, dst_tail) = dst_row.split_at_mut(full_bytes * 8);
+        for (&byte, dst8) in src_row[..full_bytes]
+            .iter()
+            .zip(dst_full.chunks_exact_mut(8))
+        {
+            dst8.copy_from_slice(&lut[byte as usize]);
+        }
+        if tail_bits > 0 {
+            let entry = &lut[src_row[full_bytes] as usize];
+            dst_tail.copy_from_slice(&entry[..tail_bits]);
         }
     }
     scan_primitives::source_raster::Plane {
@@ -5501,6 +5534,7 @@ mod tests {
             native_samples_only: false,
             slice: None,
             max_pixels: 1 << 20,
+            max_source_image_pixels: None,
         };
         assert!(matches!(
             render_scan_cleanup_raster(&document, request()),
@@ -5553,6 +5587,7 @@ mod tests {
                 height: 6,
             }),
             max_pixels: 1 << 20,
+            max_source_image_pixels: None,
         };
         let ScanRaster::Raster { rgb, .. } =
             render_scan_cleanup_raster(&document, request).unwrap()
@@ -5612,6 +5647,7 @@ mod tests {
                 native_samples_only: false,
                 slice: region,
                 max_pixels: 1 << 20,
+                max_source_image_pixels: None,
             };
             let document =
                 Document::load_mem(&std::fs::read(directory.join("input.pdf")).unwrap()).unwrap();
@@ -5668,6 +5704,7 @@ mod tests {
             native_samples_only: false,
             slice: None,
             max_pixels: 1 << 20,
+            max_source_image_pixels: None,
         }
     }
 
@@ -8277,6 +8314,7 @@ mod tests {
                 native_samples_only: false,
                 slice: None,
                 max_pixels: 64,
+                max_source_image_pixels: None,
             },
         )
         .unwrap();
@@ -8296,6 +8334,90 @@ mod tests {
         let mut expected_ppm = b"P6\n4 2\n255\n".to_vec();
         expected_ppm.extend_from_slice(&rgb);
         assert_eq!(ppm, expected_ppm);
+    }
+
+    #[test]
+    fn max_source_image_pixels_admits_high_res_image_at_low_output_dpi() {
+        // 72x72 pt page (72x72 = 5,184 px output at 72 DPI) containing a 200x200
+        // (40,000 px) embedded grayscale scan.
+        let (doc, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 200,
+                "Height" => 200,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![180; 200 * 200],
+            b"q 72 0 0 72 0 0 cm /Scan Do Q",
+            Dictionary::new(),
+        );
+        let base_request = ScanRasterRequest {
+            page_number: 1,
+            dpi: 72.0,
+            scale_to: None,
+            render_box: ScanRasterBox::CropBox,
+            include_annotations: false,
+            native_samples_only: false,
+            slice: Some(ScanRasterSlice {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            }),
+            max_pixels: 16,
+            max_source_image_pixels: None,
+        };
+        // Without `max_source_image_pixels`, the 40,000-px source exceeds `max_pixels = 16`.
+        assert!(render_scan_cleanup_raster(&doc, base_request).is_err());
+
+        // Tighter than 40,000 still rejects.
+        assert!(render_scan_cleanup_raster(
+            &doc,
+            ScanRasterRequest {
+                max_source_image_pixels: Some(39_999),
+                ..base_request
+            },
+        )
+        .is_err());
+
+        // Admitting the 40,000-px source while capping output to 16 px renders cleanly.
+        let rendered = render_scan_cleanup_raster(
+            &doc,
+            ScanRasterRequest {
+                max_source_image_pixels: Some(40_000),
+                ..base_request
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            rendered,
+            ScanRaster::Raster {
+                width: 4,
+                height: 4,
+                compatibility: SampleCompatibility::Exact,
+                ..
+            }
+        ));
+
+        // Output budget `max_pixels` is still strictly enforced even when
+        // `max_source_image_pixels` is large.
+        assert!(render_scan_cleanup_raster(
+            &doc,
+            ScanRasterRequest {
+                slice: Some(ScanRasterSlice {
+                    x: 0,
+                    y: 0,
+                    width: 5,
+                    height: 5,
+                }),
+                max_pixels: 16,
+                max_source_image_pixels: Some(100_000),
+                ..base_request
+            },
+        )
+        .is_err());
     }
 
     #[test]

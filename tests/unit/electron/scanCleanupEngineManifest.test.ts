@@ -849,10 +849,27 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         const sOut = await freshTx.stageJsonFile(freshOut, 'fresh-png-bytes');
         const sMeta = await freshTx.stageJsonFile(freshMeta, '{"ok":true}');
         await freshTx.commitPageFiles([sOut, sMeta]);
+        // Updating a destination already published by THIS transaction (e.g., reconciled
+        // analyze page metadata) atomically replaces our own file without EEXIST failure.
+        const sMetaUpdated = await freshTx.stageJsonFile(freshMeta, '{"ok":true,"reconciled":true}');
+        await freshTx.commitPageFiles([sMetaUpdated]);
         await freshTx.commit();
         expect(existsSync(journalPath)).toBe(false);
         expect(await readFile(freshOut, 'utf8')).toBe('fresh-png-bytes');
-        expect(await readFile(freshMeta, 'utf8')).toBe('{"ok":true}');
+        expect(await readFile(freshMeta, 'utf8')).toBe('{"ok":true,"reconciled":true}');
+
+        // 1b. A file created externally after begin() on an unpublished scratch destination MUST fail with EEXIST.
+        const raceManifest = join(scratchDir, 'cleanup-manifest-race.json');
+        const raceOut = join(scratchDir, 'clean-race-0.png');
+        const raceTx = await ScanCleanupEnginePublicationTransaction.begin(raceManifest, [raceOut], {
+            disposableScratchRoot: scratchDir,
+        });
+        expect(raceTx.isJournalElided).toBe(true);
+        await writeFile(raceOut, 'external-file');
+        const sRace = await raceTx.stageJsonFile(raceOut, 'staged-file');
+        await expect(raceTx.commitPageFiles([sRace])).rejects.toThrow(/Destination file appeared unexpectedly during scratch publication/);
+        await raceTx.rollback();
+        expect(await readFile(raceOut, 'utf8')).toBe('external-file');
 
         // 2. Rollback on an elided fresh scratch transaction still removes newly published destinations and staged files.
         const rollbackManifest = join(scratchDir, 'cleanup-manifest-1.json');

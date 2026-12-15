@@ -61,7 +61,11 @@ import type { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 const MIB = 1024 * 1024;
 const PAGE_OPS_RASTER_BASE_RESIDENT_BYTES = 64 * MIB;
 // Measured 8,000 x 6,000 grayscale scan at 72 DPI: 324 MiB Wasm linear memory, 394 MiB RSS peak (~8.5 B/px).
-const PAGE_OPS_OP47_BYTES_PER_PIXEL = 9;
+// Split into output staging (6 B/px) and decoded source image (3 B/px) so
+// downscaling a high-DPI scan/MRC stencil onto a smaller analysis grid accounts
+// for source pixels accurately while keeping output==source identical at 9 B/px.
+const PAGE_OPS_OP47_OUTPUT_BYTES_PER_PIXEL = 6;
+const PAGE_OPS_OP47_SOURCE_BYTES_PER_PIXEL = 3;
 const PAGE_OPS_OP47_FALLBACK_MAX_PIXELS = 48_000_000;
 const PAGE_OPS_OP47_MAX_BOUND_PIXELS = 1_000_000_000;
 const PAGE_OPS_OP48_BYTES_PER_PIXEL = 9;
@@ -557,9 +561,16 @@ export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest): Re
     switch (request.kind) {
         case 'renderScanCleanupRaster': {
             const requestedMaxPixels = readPositiveFiniteNumber(request.instructions.maxPixels) ?? PAGE_OPS_OP47_FALLBACK_MAX_PIXELS;
+            const boundedOutputPixels = Math.min(requestedMaxPixels, PAGE_OPS_OP47_MAX_BOUND_PIXELS);
+            const requestedSourcePixels = readPositiveFiniteNumber(request.instructions.maxSourceImagePixels);
+            const boundedSourcePixels =
+                requestedSourcePixels === undefined
+                    ? boundedOutputPixels
+                    : Math.max(boundedOutputPixels, Math.min(requestedSourcePixels, PAGE_OPS_OP47_MAX_BOUND_PIXELS));
             return withResidentBytes(
                 PAGE_OPS_RASTER_BASE_RESIDENT_BYTES +
-                    Math.min(requestedMaxPixels, PAGE_OPS_OP47_MAX_BOUND_PIXELS) * PAGE_OPS_OP47_BYTES_PER_PIXEL,
+                    boundedOutputPixels * PAGE_OPS_OP47_OUTPUT_BYTES_PER_PIXEL +
+                    boundedSourcePixels * PAGE_OPS_OP47_SOURCE_BYTES_PER_PIXEL,
             );
         }
         case 'extractMrcDecoded':

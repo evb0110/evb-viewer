@@ -71,7 +71,14 @@ import {
 
 export const SCAN_CLEANUP_HOST_RASTER_TIMEOUT_MS = 3 * 60 * 1_000;
 const OP47_BASE_RESIDENT_BYTES = 64 * 1024 * 1024;
-const OP47_BYTES_PER_PIXEL = 9;
+const OP47_OUTPUT_BYTES_PER_PIXEL = 6;
+const OP47_SOURCE_BYTES_PER_PIXEL = 3;
+const OP47_BYTES_PER_PIXEL = OP47_OUTPUT_BYTES_PER_PIXEL + OP47_SOURCE_BYTES_PER_PIXEL;
+// Covers embedded 400-600 DPI scan/MRC stencils (up to 64 MP) when downscaled to 150 DPI for analysis.
+const OP47_DEFAULT_MAX_SOURCE_IMAGE_PIXELS = 64_000_000;
+const OP47_SESSION_ID_BASE = 100_000;
+const OP47_MAX_CONCURRENT_SESSIONS_PER_SOURCE = 4;
+let nextOp47SessionId = OP47_SESSION_ID_BASE;
 const I1_COMPLEXITY_TIMEOUT_MS = 60_000;
 const I1_COMPLEXITY_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const I1_COMPLEXITY_CACHE_MAX_ENTRIES = 64;
@@ -106,6 +113,107 @@ export class ScanCleanupHostRasterError extends Error {
     }
 }
 
+export interface IScanCleanupOp47SessionLease {
+    readonly sessionId: number;
+    release: (failed?: boolean) => void;
+}
+
+export interface IScanCleanupOp47SessionPool {
+    acquire: (pageOpsWasmPath: string, sourcePdfPath: string) => IScanCleanupOp47SessionLease | undefined;
+    dispose: (options?: {
+        brokerRun?: IJobBrokerRunContext | undefined;
+        onTerminationProof?: TTerminationProofSink | undefined;
+    }) => Promise<void>;
+}
+
+/**
+ * Bounded pool of Op 47 `ScanCleanupSourceSession` IDs so multi-page detection
+ * and conversion reuse each worker lane's parsed PDF xref/page tree instead of
+ * re-parsing the source document on every page.
+ */
+export function createScanCleanupOp47SessionPool(poolOptions?: {
+    runPageOps?: TRunDesktopPageOps | undefined;
+    maxConcurrentSessionsPerSource?: number | undefined;
+}): IScanCleanupOp47SessionPool {
+    const runPageOps = poolOptions?.runPageOps ?? runDesktopPageOpsWasm;
+    const maxSessions = Math.max(1, poolOptions?.maxConcurrentSessionsPerSource ?? OP47_MAX_CONCURRENT_SESSIONS_PER_SOURCE);
+    const freeByKey = new Map<string, number[]>();
+    const countByKey = new Map<string, number>();
+    const opened: Array<{ pageOpsWasmPath: string; sessionId: number }> = [];
+    let disposed = false;
+
+    return {
+        acquire(pageOpsWasmPath, sourcePdfPath) {
+            if (disposed) {
+                return undefined;
+            }
+            const key = `${pageOpsWasmPath}\0${sourcePdfPath}`;
+            const free = freeByKey.get(key);
+            let sessionId: number;
+            if (free !== undefined && free.length > 0) {
+                sessionId = free.pop()!;
+            } else {
+                const count = countByKey.get(key) ?? 0;
+                if (count >= maxSessions) {
+                    return undefined;
+                }
+                sessionId = nextOp47SessionId;
+                nextOp47SessionId += 1;
+                countByKey.set(key, count + 1);
+                opened.push({ pageOpsWasmPath, sessionId });
+            }
+            let released = false;
+            return {
+                sessionId,
+                release(failed = false) {
+                    if (released) {
+                        return;
+                    }
+                    released = true;
+                    if (failed || disposed) {
+                        return;
+                    }
+                    let list = freeByKey.get(key);
+                    if (list === undefined) {
+                        list = [];
+                        freeByKey.set(key, list);
+                    }
+                    list.push(sessionId);
+                },
+            };
+        },
+        async dispose(disposeOptions) {
+            if (disposed) {
+                return;
+            }
+            disposed = true;
+            freeByKey.clear();
+            countByKey.clear();
+            const toClose = opened.splice(0);
+            if (toClose.length === 0) {
+                return;
+            }
+            await Promise.all(
+                toClose.map(({ pageOpsWasmPath, sessionId }) =>
+                    runPageOps(
+                        pageOpsWasmPath,
+                        { kind: 'closeScanCleanupSession', sessionId },
+                        {
+                            timeoutMs: 10_000,
+                            maxResponseBytes: 4 * 1024,
+                            commandLabel: `evb-pdf-page-ops(close-scan-cleanup-session,session=${String(sessionId)})`,
+                            ...(disposeOptions?.brokerRun === undefined ? {} : { brokerRun: disposeOptions.brokerRun }),
+                            ...(disposeOptions?.onTerminationProof === undefined
+                                ? {}
+                                : { onTerminationProof: disposeOptions.onTerminationProof }),
+                        },
+                    ).catch(() => undefined),
+                ),
+            );
+        },
+    };
+}
+
 export interface IScanCleanupHostRasterOptions {
     brokerRun?: IJobBrokerRunContext | undefined;
     onTerminationProof?: TTerminationProofSink | undefined;
@@ -119,6 +227,8 @@ export interface IScanCleanupHostRasterOptions {
     createDerivedView?: typeof createPdfDerivedView | undefined;
     /** Optional existing open `pdfRasterHost` job for sequential batch reuse. */
     sharedHostJob?: IPdfRasterJob | undefined;
+    /** Optional Op 47 source-session pool to reuse parsed PDF xref/page trees across pages. */
+    op47SessionPool?: IScanCleanupOp47SessionPool | undefined;
 }
 
 interface IFileDigestCacheEntry {
@@ -732,6 +842,28 @@ function doesOp47FitBrokerLease(scopedBrokerRun: IJobBrokerRunContext | undefine
     return activeLease === undefined || op47EstimatedBytes <= activeLease.resources.estimatedResidentBytes;
 }
 
+function resolveOp47MaxSourceImagePixels(
+    scopedBrokerRun: IJobBrokerRunContext | undefined,
+    expectedPixels: number,
+    boundsMaxPixels: number,
+): number {
+    const target = Math.min(
+        SCAN_CLEANUP_MAX_BILEVEL_PIXELS,
+        Math.max(boundsMaxPixels, expectedPixels, OP47_DEFAULT_MAX_SOURCE_IMAGE_PIXELS),
+    );
+    const activeLease = getActiveJobBrokerLease(scopedBrokerRun);
+    if (activeLease === undefined) {
+        return target;
+    }
+    const availableForSource =
+        activeLease.resources.estimatedResidentBytes - OP47_BASE_RESIDENT_BYTES - expectedPixels * OP47_OUTPUT_BYTES_PER_PIXEL;
+    if (availableForSource <= 0) {
+        return expectedPixels;
+    }
+    const maxSourceFittingLease = Math.floor(availableForSource / OP47_SOURCE_BYTES_PER_PIXEL);
+    return Math.max(expectedPixels, Math.min(target, maxSourceFittingLease));
+}
+
 /**
  * Probes which raster backend (`'exact-scan'` vs `'host'`) will execute for a
  * single Scan Cleanup plane without full-page rendering.
@@ -747,7 +879,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
     input: Parameters<TScanCleanupResolveExpectedRasterBackend>[0],
     options?: Pick<
         IScanCleanupHostRasterOptions,
-        'brokerRun' | 'onTerminationProof' | 'scratchRoot' | 'pageOpsWasmPath' | 'paintPolicy' | 'runPageOps'
+        'brokerRun' | 'onTerminationProof' | 'scratchRoot' | 'pageOpsWasmPath' | 'paintPolicy' | 'runPageOps' | 'op47SessionPool'
     >,
 ): Promise<TScanCleanupRasterBackend | null> {
     input.signal?.throwIfAborted();
@@ -837,18 +969,29 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         options?.onTerminationProof?.(proof);
     };
     const op47BrokerRun = chainJobBrokerRunContext(options?.brokerRun, trackOp47Proof);
+    const sessionLease = options?.op47SessionPool?.acquire(pageOpsWasmPath, input.sourcePdfPath);
+    let sessionFailed = false;
     try {
+        const op47MaxPixels = Math.min(bounds.maxPixels, expectedPixels);
+        const op47MaxSourceImagePixels = resolveOp47MaxSourceImagePixels(scopedBrokerRun, expectedPixels, bounds.maxPixels);
         const op47Payload = {
             pageNumber: input.pageNumber,
             dpi: op47Dpi,
             renderBox: op47RenderBox,
             includeAnnotations: false,
             slice: probeSlice,
-            maxPixels: Math.min(bounds.maxPixels, expectedPixels),
+            maxPixels: op47MaxPixels,
+            ...(op47MaxSourceImagePixels > op47MaxPixels ? { maxSourceImagePixels: op47MaxSourceImagePixels } : {}),
         };
         const op47Result = await runPageOps(
             pageOpsWasmPath,
-            { kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: op47TempPath, instructions: op47Payload },
+            {
+                kind: 'renderScanCleanupRaster',
+                inputPath: input.sourcePdfPath,
+                outputPath: op47TempPath,
+                instructions: op47Payload,
+                ...(sessionLease === undefined ? {} : { sessionId: sessionLease.sessionId }),
+            },
             {
                 timeoutMs: SCAN_CLEANUP_HOST_RASTER_TIMEOUT_MS,
                 maxResponseBytes: 64 * 1024,
@@ -866,6 +1009,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         }
         return 'host';
     } catch (error) {
+        sessionFailed = true;
         const normalized = normalizeUnprovenTerminationError(error);
         if (getUnprovenNativeTerminationDetail(normalized) !== undefined) {
             op47Unproven = true;
@@ -880,6 +1024,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         }
         return null;
     } finally {
+        sessionLease?.release(sessionFailed);
         if (!op47Unproven) {
             await rm(op47TempPath, { force: true }).catch(() => undefined);
         }
@@ -920,6 +1065,7 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
     onTerminationProof?: TTerminationProofSink | undefined;
     signal?: AbortSignal | undefined;
     log?: TScanCleanupLog | undefined;
+    op47SessionPool?: IScanCleanupOp47SessionPool | undefined;
 }): Promise<TScanCleanupExactOp47P6Result> {
     input.signal?.throwIfAborted();
     const paintPolicy: IScanCleanupRasterPaintPolicy = {
@@ -960,18 +1106,29 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
         input.onTerminationProof?.(proof);
     };
     const op47BrokerRun = chainJobBrokerRunContext(input.brokerRun, trackOp47Proof);
+    const sessionLease = input.op47SessionPool?.acquire(pageOpsWasmPath, input.sourcePdfPath);
+    let sessionFailed = false;
     try {
+        const op47MaxPixels = Math.min(input.maxPixels, expectedPixels);
+        const op47MaxSourceImagePixels = resolveOp47MaxSourceImagePixels(scopedBrokerRun, expectedPixels, input.maxPixels);
         const op47Payload = {
             pageNumber: input.pageNumber,
             dpi: input.plan.physicalDpi,
             renderBox: input.plan.grid === 'cropbox' ? ('cropBox' as const) : ('mediaBox' as const),
             includeAnnotations: false,
             ...(input.composed.region === undefined ? {} : { slice: input.composed.region }),
-            maxPixels: Math.min(input.maxPixels, expectedPixels),
+            maxPixels: op47MaxPixels,
+            ...(op47MaxSourceImagePixels > op47MaxPixels ? { maxSourceImagePixels: op47MaxSourceImagePixels } : {}),
         };
         const op47Result = await runPageOps(
             pageOpsWasmPath,
-            { kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: input.outputPath, instructions: op47Payload },
+            {
+                kind: 'renderScanCleanupRaster',
+                inputPath: input.sourcePdfPath,
+                outputPath: input.outputPath,
+                instructions: op47Payload,
+                ...(sessionLease === undefined ? {} : { sessionId: sessionLease.sessionId }),
+            },
             {
                 timeoutMs,
                 maxResponseBytes: 64 * 1024,
@@ -1010,6 +1167,7 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
             byteLength: fileStat.size,
         };
     } catch (error) {
+        sessionFailed = true;
         const normalized = normalizeUnprovenTerminationError(error);
         if (getUnprovenNativeTerminationDetail(normalized) !== undefined) {
             op47Unproven = true;
@@ -1023,6 +1181,7 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
         input.log?.('debug', `Exact scan raster kernel declined page ${String(input.pageNumber)} (${reason})`);
         return { status: 'declined', reason };
     } finally {
+        sessionLease?.release(sessionFailed);
         if (!op47KeepOutput && !op47Unproven) {
             await rm(input.outputPath, { force: true }).catch(() => undefined);
         }
@@ -1173,6 +1332,7 @@ export async function renderScanCleanupHostPage(
         onTerminationProof: combinedProofSink,
         signal: request.signal,
         log: request.log,
+        ...(options?.op47SessionPool === undefined ? {} : { op47SessionPool: options.op47SessionPool }),
     });
     if (op47Outcome.status === 'rendered') {
         try {
@@ -1415,6 +1575,7 @@ export interface ICreateScanCleanupHostRenderersOptions {
     runPageOps?: TRunDesktopPageOps | undefined;
     openRasterJob?: typeof openPdfRasterJob | undefined;
     createDerivedView?: typeof createPdfDerivedView | undefined;
+    op47SessionPool?: IScanCleanupOp47SessionPool | undefined;
 }
 
 function unscaleLegacyPopplerDpi(dpi: number, userUnit: number): number {
@@ -1455,6 +1616,7 @@ export function createScanCleanupHostRenderers(options?: ICreateScanCleanupHostR
             ...(options?.runPageOps === undefined ? {} : { runPageOps: options.runPageOps }),
             ...(options?.openRasterJob === undefined ? {} : { openRasterJob: options.openRasterJob }),
             ...(options?.createDerivedView === undefined ? {} : { createDerivedView: options.createDerivedView }),
+            ...(options?.op47SessionPool === undefined ? {} : { op47SessionPool: options.op47SessionPool }),
         };
     };
 

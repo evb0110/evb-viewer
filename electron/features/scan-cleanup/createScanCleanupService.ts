@@ -306,7 +306,7 @@ function validateScanCleanupDetectionRecord(result: unknown, expectedPageNumber:
 async function admitScanCleanupDetectionStore(
     request: IScanCleanupStartRequest,
     store: NonNullable<ReturnType<typeof claimScanCleanupDetectionResultStore>>['resultStore'],
-) {
+): Promise<{ hasResolvedMixedPage: boolean }> {
     if (!Number.isSafeInteger(store.pageCount) || store.pageCount < 1 || store.resultCount !== store.pageCount) {
         throw new Error('Scan cleanup detection store is incomplete');
     }
@@ -326,47 +326,48 @@ async function admitScanCleanupDetectionStore(
             request.options.pageOverrideDefaults,
             request.options.marginsMm,
         );
-    const validate = async (pageNumber: number) => {
-        const record = validateScanCleanupDetectionRecord(await store.getPage(pageNumber), pageNumber);
+    let hasResolvedMixedPage = false;
+    const validateRecord = (rawRecord: unknown, pageNumber: number) => {
+        const record = validateScanCleanupDetectionRecord(rawRecord, pageNumber);
         const override = pageOverride(pageNumber);
-        const automatic =
-            request.options.preserveOriginalQuality !== true &&
-            !override.excluded &&
-            (override.outputModeOverride ?? request.options.outputMode) === 'auto';
-        if (automatic && record.recommendedOutputMode === undefined) {
-            throw new Error(`Scan cleanup detection store has no automatic recommendation for page ${String(pageNumber)}`);
+        if (request.options.preserveOriginalQuality === true || override.excluded) {
+            return;
+        }
+        const configuredMode = override.outputModeOverride ?? request.options.outputMode;
+        if (configuredMode === 'auto') {
+            if (record.recommendedOutputMode === undefined) {
+                throw new Error(`Scan cleanup detection store has no automatic recommendation for page ${String(pageNumber)}`);
+            }
+            if (record.recommendedOutputMode === 'mixed') {
+                hasResolvedMixedPage = true;
+            }
+        } else if (configuredMode === 'mixed') {
+            hasResolvedMixedPage = true;
         }
     };
     if (selectedPages !== null) {
         if (Array.isArray(selectedPages)) {
             for (const pageNumber of selectedPages) {
-                await validate(pageNumber);
+                validateRecord(await store.getPage(pageNumber), pageNumber);
             }
         } else {
             for (let pageNumber = selectedPages.startPageNumber; pageNumber <= selectedPages.endPageNumber; pageNumber += 1) {
-                await validate(pageNumber);
+                validateRecord(await store.getPage(pageNumber), pageNumber);
             }
         }
-        return;
+        return { hasResolvedMixedPage };
     }
     let expectedPageNumber = 1;
     await store.forEachChunk((results) => {
         for (const result of results) {
-            validateScanCleanupDetectionRecord(result, expectedPageNumber);
-            const override = pageOverride(expectedPageNumber);
-            const automatic =
-                request.options.preserveOriginalQuality !== true &&
-                !override.excluded &&
-                (override.outputModeOverride ?? request.options.outputMode) === 'auto';
-            if (automatic && (result as { recommendedOutputMode?: unknown }).recommendedOutputMode === undefined) {
-                throw new Error(`Scan cleanup detection store has no automatic recommendation for page ${String(expectedPageNumber)}`);
-            }
+            validateRecord(result, expectedPageNumber);
             expectedPageNumber += 1;
         }
     });
     if (expectedPageNumber !== store.pageCount + 1) {
         throw new Error('Scan cleanup detection store is incomplete');
     }
+    return { hasResolvedMixedPage };
 }
 
 function completedProgress(latest: TScanCleanupJobState, result: IScanCleanupJobResult): TScanCleanupJobState {
@@ -827,9 +828,11 @@ export function createScanCleanupService(
                         errorCode: 'too-large',
                     };
                 }
+                let detectionHasResolvedMixedPage: boolean | undefined;
                 if (detectionResultStoreLease !== null) {
                     try {
-                        await admitScanCleanupDetectionStore(request, detectionResultStoreLease.resultStore);
+                        const admission = await admitScanCleanupDetectionStore(request, detectionResultStoreLease.resultStore);
+                        detectionHasResolvedMixedPage = admission.hasResolvedMixedPage;
                     } catch {
                         await detectionResultStoreLease.release();
                         detectionResultStoreLease = null;
@@ -964,7 +967,9 @@ export function createScanCleanupService(
                                             rasterSlotResidentBytes: plannedHostRasterSlotResidentBytes,
                                             rasterMaxPixels: plannedPeakPixels,
                                             wasmLanes: runtimePolicy.sidecarThreads ?? 1,
-                                            mayProduceLayeredFinalOutput: mayScanCleanupOptionsProduceLayeredFinalOutput(request.options),
+                                            mayProduceLayeredFinalOutput:
+                                                detectionHasResolvedMixedPage ??
+                                                mayScanCleanupOptionsProduceLayeredFinalOutput(request.options),
                                             serializeStages: runtimePolicy.serializeStages === true,
                                             ...(effectivePageCount === undefined ? {} : { pageCount: effectivePageCount }),
                                             ...(liveMemoryHeadroomBytes === undefined ? {} : { liveMemoryHeadroomBytes }),

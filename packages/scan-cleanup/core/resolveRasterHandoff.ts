@@ -340,9 +340,12 @@ export function logRasterHandoff(log: TScanCleanupLog, scope: string, handoff: A
 
 const DEFAULT_STREAMING_MAX_IN_FLIGHT_BYTES = 512 * 1024 * 1024;
 const MAX_DISK_DERIVED_IN_FLIGHT_BYTES = 1024 * 1024 * 1024;
+const MAX_CONSUMER_SCALED_IN_FLIGHT_BYTES = 2 * 1024 * 1024 * 1024;
 const DEFAULT_MIN_CHUNK_PAGES = 4;
 const DEFAULT_MAX_CHUNK_PAGES = 8;
+const DEFAULT_CONSUMER_SCALED_MAX_CHUNK_PAGES = 24;
 const DEFAULT_MAX_IN_FLIGHT_PAGES = 32;
+const DEFAULT_CONSUMER_SCALED_MAX_IN_FLIGHT_PAGES = 48;
 
 function normalizePositiveInteger(value: number | undefined, fallback: number) {
     if (value === undefined || !Number.isFinite(value)) {
@@ -390,15 +393,28 @@ export function partitionScanCleanupCpuBudget(cpuBudget: number, maxProducers = 
 export function resolveStreamingRasterHandoffBudget(input: {
     availableScratchBytes: number | null;
     rasterConcurrency: number;
+    /** Optional consumer worker concurrency (e.g. WASM sidecar threads) so chunks keep all workers saturated. */
+    consumerConcurrency?: number;
     totalPages: number;
     serializeStages?: boolean;
     overrides?: IScanCleanupStreamingHandoffLimits;
 }): IResolvedStreamingRasterHandoffBudget {
     const totalPages = Math.max(1, Math.floor(input.totalPages));
     const producerConcurrency = normalizePositiveInteger(input.rasterConcurrency, 1);
-    const defaultChunkPages = Math.max(DEFAULT_MIN_CHUNK_PAGES, Math.min(DEFAULT_MAX_CHUNK_PAGES, producerConcurrency * 2));
+    const defaultChunkPages =
+        input.consumerConcurrency !== undefined
+            ? Math.max(
+                  DEFAULT_MIN_CHUNK_PAGES,
+                  Math.min(
+                      DEFAULT_CONSUMER_SCALED_MAX_CHUNK_PAGES,
+                      Math.max(producerConcurrency, normalizePositiveInteger(input.consumerConcurrency, 1)) * 3,
+                  ),
+              )
+            : Math.max(DEFAULT_MIN_CHUNK_PAGES, Math.min(DEFAULT_MAX_CHUNK_PAGES, producerConcurrency * 2));
     const requestedChunkPages = normalizePositiveInteger(input.overrides?.maxChunkPages, defaultChunkPages);
-    const defaultInFlightPages = Math.min(DEFAULT_MAX_IN_FLIGHT_PAGES, Math.max(requestedChunkPages, requestedChunkPages * 2));
+    const inFlightCeiling =
+        input.consumerConcurrency !== undefined ? DEFAULT_CONSUMER_SCALED_MAX_IN_FLIGHT_PAGES : DEFAULT_MAX_IN_FLIGHT_PAGES;
+    const defaultInFlightPages = Math.min(inFlightCeiling, Math.max(requestedChunkPages, requestedChunkPages * 2));
     const maxInFlightPages = Math.min(totalPages, normalizePositiveInteger(input.overrides?.maxInFlightPages, defaultInFlightPages));
     const maxChunkPages = Math.min(maxInFlightPages, requestedChunkPages);
     const minChunkPages =
@@ -406,10 +422,12 @@ export function resolveStreamingRasterHandoffBudget(input: {
             ? undefined
             : Math.min(maxChunkPages, Math.max(2, producerConcurrency));
     const scratchBudgetBytes = resolveRasterBudgetBytes(input.availableScratchBytes);
+    const maxDiskDerivedBytes =
+        input.consumerConcurrency !== undefined ? MAX_CONSUMER_SCALED_IN_FLIGHT_BYTES : MAX_DISK_DERIVED_IN_FLIGHT_BYTES;
     const derivedInFlightBytes =
         input.availableScratchBytes === null
             ? DEFAULT_STREAMING_MAX_IN_FLIGHT_BYTES
-            : Math.max(1, Math.min(MAX_DISK_DERIVED_IN_FLIGHT_BYTES, scratchBudgetBytes));
+            : Math.max(1, Math.min(maxDiskDerivedBytes, scratchBudgetBytes));
     const maxInFlightBytes = normalizePositiveInteger(input.overrides?.maxInFlightBytes, derivedInFlightBytes);
     return {
         producerConcurrency: Math.min(producerConcurrency, maxInFlightPages),

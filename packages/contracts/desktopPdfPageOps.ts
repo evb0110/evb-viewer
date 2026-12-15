@@ -69,6 +69,7 @@ export interface IScanCleanupRasterInstructions {
     nativeSamplesOnly?: boolean;
     slice?: { x: number; y: number; width: number; height: number };
     maxPixels: number;
+    maxSourceImagePixels?: number;
 }
 
 /** `ExtractMrcLayerRequest` in `native/pdf-page-ops/src/scan_cleanup_pdf.rs`. */

@@ -85,6 +85,9 @@ fn rectangular_gray_banded(
     if radius_x == 0 && radius_y == 0 {
         return pack_gray(source);
     }
+    if radius_x == 1 && radius_y == 1 && width >= 3 && height >= 3 {
+        return rectangular_gray_3x3(source, maximum, parallel);
+    }
 
     let horizontal_owned;
     let horizontal: &GrayImage = if radius_x == 0 {
@@ -150,6 +153,59 @@ fn rectangular_gray_banded(
             .chunks_mut(width * band_rows)
             .enumerate()
             .for_each(|item| vertical_band(&mut scratch, item));
+    }
+    output
+}
+
+/// Single-pass L1-resident 3x3 grayscale extreme (eliminates the full-image
+/// horizontal intermediate buffer and van Herk suffix allocation for radius 1).
+fn rectangular_gray_3x3(source: &GrayImage, maximum: bool, parallel: bool) -> GrayImage {
+    let width = source.width();
+    let height = source.height();
+    let mut output = GrayImage::new(width, height, 0);
+    let process_row = |v_row: &mut Vec<u8>, (y, dst): (usize, &mut [u8])| {
+        v_row.resize(width, 0);
+        let top = source.row(y.saturating_sub(1));
+        let mid = source.row(y);
+        let bot = source.row((y + 1).min(height - 1));
+        combine_gray_into(v_row, top, mid, maximum);
+        combine_gray_in_place(v_row, bot, maximum);
+        let v = v_row.as_slice();
+        if maximum {
+            dst[0] = v[0].max(v[1]);
+            combine_gray_into(
+                &mut dst[1..width - 1],
+                &v[..width - 2],
+                &v[1..width - 1],
+                true,
+            );
+            combine_gray_in_place(&mut dst[1..width - 1], &v[2..width], true);
+            dst[width - 1] = v[width - 2].max(v[width - 1]);
+        } else {
+            dst[0] = v[0].min(v[1]);
+            combine_gray_into(
+                &mut dst[1..width - 1],
+                &v[..width - 2],
+                &v[1..width - 1],
+                false,
+            );
+            combine_gray_in_place(&mut dst[1..width - 1], &v[2..width], false);
+            dst[width - 1] = v[width - 2].min(v[width - 1]);
+        }
+    };
+    if parallel {
+        output
+            .data_mut()
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each_init(|| Vec::with_capacity(width), process_row);
+    } else {
+        let mut v_row = Vec::with_capacity(width);
+        output
+            .data_mut()
+            .chunks_mut(width)
+            .enumerate()
+            .for_each(|item| process_row(&mut v_row, item));
     }
     output
 }
@@ -577,6 +633,10 @@ fn horizontal_binary_words(source: &BinaryImage, radius_x: usize, any: bool) -> 
         .words_mut()
         .par_chunks_mut(words_per_line)
         .for_each(|row| {
+            // An all-zero row stays all-zero under both horizontal dilation and erosion.
+            if row.iter().all(|&word| word == 0) {
+                return;
+            }
             // Combining `in[x..=x+r]` (rightward) followed by `buf[x-r..=x]`
             // (leftward) with an idempotent associative op (`|` or `&`) and
             // zero-padded boundaries yields the exact symmetric window
@@ -598,36 +658,38 @@ fn horizontal_double_right(row: &mut [u32], len: usize, any: bool) {
         let word_shift = step / 32;
         let bit_shift = (step % 32) as u32;
         if bit_shift == 0 {
-            for w in 0..words_per_line {
-                let shifted = if w + word_shift < words_per_line {
-                    row[w + word_shift]
-                } else {
-                    0
-                };
-                if any {
-                    row[w] |= shifted;
-                } else {
-                    row[w] &= shifted;
+            let limit = words_per_line.saturating_sub(word_shift);
+            if any {
+                for w in 0..limit {
+                    row[w] |= row[w + word_shift];
                 }
+            } else {
+                for w in 0..limit {
+                    row[w] &= row[w + word_shift];
+                }
+                row[limit..].fill(0);
             }
         } else {
             let inv_shift = 32 - bit_shift;
-            for w in 0..words_per_line {
-                let hi = if w + word_shift < words_per_line {
-                    row[w + word_shift] << bit_shift
+            let limit = words_per_line.saturating_sub(word_shift + 1);
+            if any {
+                for w in 0..limit {
+                    row[w] |=
+                        (row[w + word_shift] << bit_shift) | (row[w + word_shift + 1] >> inv_shift);
+                }
+                if word_shift < words_per_line {
+                    row[limit] |= row[words_per_line - 1] << bit_shift;
+                }
+            } else {
+                for w in 0..limit {
+                    row[w] &=
+                        (row[w + word_shift] << bit_shift) | (row[w + word_shift + 1] >> inv_shift);
+                }
+                if word_shift < words_per_line {
+                    row[limit] &= row[words_per_line - 1] << bit_shift;
+                    row[limit + 1..].fill(0);
                 } else {
-                    0
-                };
-                let lo = if w + word_shift + 1 < words_per_line {
-                    row[w + word_shift + 1] >> inv_shift
-                } else {
-                    0
-                };
-                let shifted = hi | lo;
-                if any {
-                    row[w] |= shifted;
-                } else {
-                    row[w] &= shifted;
+                    row.fill(0);
                 }
             }
         }
@@ -645,36 +707,36 @@ fn horizontal_double_left(row: &mut [u32], len: usize, any: bool) {
         let word_shift = step / 32;
         let bit_shift = (step % 32) as u32;
         if bit_shift == 0 {
-            for w in (0..words_per_line).rev() {
-                let shifted = if w >= word_shift {
-                    row[w - word_shift]
-                } else {
-                    0
-                };
-                if any {
-                    row[w] |= shifted;
-                } else {
-                    row[w] &= shifted;
+            if any {
+                for w in (word_shift..words_per_line).rev() {
+                    row[w] |= row[w - word_shift];
                 }
+            } else {
+                for w in (word_shift..words_per_line).rev() {
+                    row[w] &= row[w - word_shift];
+                }
+                row[..word_shift.min(words_per_line)].fill(0);
             }
         } else {
             let inv_shift = 32 - bit_shift;
-            for w in (0..words_per_line).rev() {
-                let lo = if w >= word_shift {
-                    row[w - word_shift] >> bit_shift
+            if any {
+                for w in (word_shift + 1..words_per_line).rev() {
+                    row[w] |=
+                        (row[w - word_shift] >> bit_shift) | (row[w - word_shift - 1] << inv_shift);
+                }
+                if word_shift < words_per_line {
+                    row[word_shift] |= row[0] >> bit_shift;
+                }
+            } else {
+                for w in (word_shift + 1..words_per_line).rev() {
+                    row[w] &=
+                        (row[w - word_shift] >> bit_shift) | (row[w - word_shift - 1] << inv_shift);
+                }
+                if word_shift < words_per_line {
+                    row[word_shift] &= row[0] >> bit_shift;
+                    row[..word_shift].fill(0);
                 } else {
-                    0
-                };
-                let hi = if w > word_shift {
-                    row[w - word_shift - 1] << inv_shift
-                } else {
-                    0
-                };
-                let shifted = hi | lo;
-                if any {
-                    row[w] |= shifted;
-                } else {
-                    row[w] &= shifted;
+                    row.fill(0);
                 }
             }
         }
@@ -1164,39 +1226,64 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
 
     // Two causal + anti-causal sweeps on the 1-pixel sentinel-bordered buffer
     // settle the vast majority of pixels without touching the hierarchical queue.
+    // Row slices carry the horizontal neighbor in a register and let LLVM drop
+    // bounds checks inside both passes.
     for _ in 0..2 {
         let mut changed = false;
         for y in 1..=height {
-            let row = y * stride;
-            let up_row = (y - 1) * stride;
-            for x in 1..=width {
-                let idx = row + x;
-                let cur = out[idx];
-                let next = if EROSION {
-                    cur.min(out[idx - 1]).min(out[up_row + x]).max(msk[idx])
-                } else {
-                    cur.max(out[idx - 1]).max(out[up_row + x]).min(msk[idx])
-                };
-                if next != cur {
-                    out[idx] = next;
-                    changed = true;
+            let up_start = (y - 1) * stride;
+            let (before, rest) = out.split_at_mut(y * stride);
+            let up = &before[up_start..up_start + stride];
+            let cur_row = &mut rest[..stride];
+            let msk_row = &msk[y * stride..(y + 1) * stride];
+            let mut left = cur_row[0];
+            if EROSION {
+                for x in 1..=width {
+                    let cur = cur_row[x];
+                    let next = cur.min(left).min(up[x]).max(msk_row[x]);
+                    if next != cur {
+                        cur_row[x] = next;
+                        changed = true;
+                    }
+                    left = next;
+                }
+            } else {
+                for x in 1..=width {
+                    let cur = cur_row[x];
+                    let next = cur.max(left).max(up[x]).min(msk_row[x]);
+                    if next != cur {
+                        cur_row[x] = next;
+                        changed = true;
+                    }
+                    left = next;
                 }
             }
         }
         for y in (1..=height).rev() {
-            let row = y * stride;
-            let dn_row = (y + 1) * stride;
-            for x in (1..=width).rev() {
-                let idx = row + x;
-                let cur = out[idx];
-                let next = if EROSION {
-                    cur.min(out[idx + 1]).min(out[dn_row + x]).max(msk[idx])
-                } else {
-                    cur.max(out[idx + 1]).max(out[dn_row + x]).min(msk[idx])
-                };
-                if next != cur {
-                    out[idx] = next;
-                    changed = true;
+            let (before, after) = out.split_at_mut((y + 1) * stride);
+            let cur_row = &mut before[y * stride..(y + 1) * stride];
+            let dn = &after[..stride];
+            let msk_row = &msk[y * stride..(y + 1) * stride];
+            let mut right = cur_row[width + 1];
+            if EROSION {
+                for x in (1..=width).rev() {
+                    let cur = cur_row[x];
+                    let next = cur.min(right).min(dn[x]).max(msk_row[x]);
+                    if next != cur {
+                        cur_row[x] = next;
+                        changed = true;
+                    }
+                    right = next;
+                }
+            } else {
+                for x in (1..=width).rev() {
+                    let cur = cur_row[x];
+                    let next = cur.max(right).max(dn[x]).min(msk_row[x]);
+                    if next != cur {
+                        cur_row[x] = next;
+                        changed = true;
+                    }
+                    right = next;
                 }
             }
         }
@@ -1213,25 +1300,36 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
 
     // Vincent's 256-bucket hierarchical queue: monotonic level order guarantees
     // every remaining pixel settles on its first pop (O(N), bit-exact).
-    let mut buckets: [Vec<usize>; 256] = std::array::from_fn(|_| Vec::new());
+    let mut buckets: [Vec<u32>; 256] = std::array::from_fn(|_| Vec::new());
     for y in 1..=height {
         let row = y * stride;
-        for x in 1..=width {
-            let idx = row + x;
-            let v = out[idx];
-            let can_improve = if EROSION {
-                (v.max(msk[idx - 1]) < out[idx - 1])
-                    || (v.max(msk[idx + 1]) < out[idx + 1])
-                    || (v.max(msk[idx - stride]) < out[idx - stride])
-                    || (v.max(msk[idx + stride]) < out[idx + stride])
-            } else {
-                (v.min(msk[idx - 1]) > out[idx - 1])
-                    || (v.min(msk[idx + 1]) > out[idx + 1])
-                    || (v.min(msk[idx - stride]) > out[idx - stride])
-                    || (v.min(msk[idx + stride]) > out[idx + stride])
-            };
-            if can_improve {
-                buckets[usize::from(v)].push(idx);
+        let up_out = &out[(y - 1) * stride..row];
+        let cur_out = &out[row..row + stride];
+        let dn_out = &out[(y + 1) * stride..(y + 2) * stride];
+        let up_msk = &msk[(y - 1) * stride..row];
+        let cur_msk = &msk[row..row + stride];
+        let dn_msk = &msk[(y + 1) * stride..(y + 2) * stride];
+        if EROSION {
+            for x in 1..=width {
+                let v = cur_out[x];
+                if (v.max(cur_msk[x - 1]) < cur_out[x - 1])
+                    || (v.max(cur_msk[x + 1]) < cur_out[x + 1])
+                    || (v.max(up_msk[x]) < up_out[x])
+                    || (v.max(dn_msk[x]) < dn_out[x])
+                {
+                    buckets[usize::from(v)].push((row + x) as u32);
+                }
+            }
+        } else {
+            for x in 1..=width {
+                let v = cur_out[x];
+                if (v.min(cur_msk[x - 1]) > cur_out[x - 1])
+                    || (v.min(cur_msk[x + 1]) > cur_out[x + 1])
+                    || (v.min(up_msk[x]) > up_out[x])
+                    || (v.min(dn_msk[x]) > dn_out[x])
+                {
+                    buckets[usize::from(v)].push((row + x) as u32);
+                }
             }
         }
     }
@@ -1239,7 +1337,8 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
     if EROSION {
         for level in 0..256usize {
             let v = level as u8;
-            while let Some(idx) = buckets[level].pop() {
+            while let Some(idx_u32) = buckets[level].pop() {
+                let idx = idx_u32 as usize;
                 if out[idx] != v {
                     continue;
                 }
@@ -1247,7 +1346,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
                     let cand = v.max(msk[nidx]);
                     if cand < out[nidx] {
                         out[nidx] = cand;
-                        buckets[usize::from(cand)].push(nidx);
+                        buckets[usize::from(cand)].push(nidx as u32);
                     }
                 }
             }
@@ -1255,7 +1354,8 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
     } else {
         for level in (0..256usize).rev() {
             let v = level as u8;
-            while let Some(idx) = buckets[level].pop() {
+            while let Some(idx_u32) = buckets[level].pop() {
+                let idx = idx_u32 as usize;
                 if out[idx] != v {
                     continue;
                 }
@@ -1263,7 +1363,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
                     let cand = v.min(msk[nidx]);
                     if cand > out[nidx] {
                         out[nidx] = cand;
-                        buckets[usize::from(cand)].push(nidx);
+                        buckets[usize::from(cand)].push(nidx as u32);
                     }
                 }
             }

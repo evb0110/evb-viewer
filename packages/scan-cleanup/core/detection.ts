@@ -1124,6 +1124,8 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 {
                     priority: 'background',
                     allowedPathRoot: dependencies.getTempDir(),
+                    disposableScratchPublication: true,
+                    disposableScratchRoot: scratch,
                     maxThreads:
                         canPrestageBatch || rasterScope.length === 0
                             ? Math.max(
@@ -1138,9 +1140,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 },
             );
             batchRecorder.end();
-            for (const page of manifestPages) {
-                await fileSystem.rm(page.pageMetadataPath, { force: true });
-            }
+            await Promise.all(manifestPages.map((page) => fileSystem.rm(page.pageMetadataPath, { force: true })));
             batchCompleted = true;
         } catch (error) {
             batchFailure = stagingError === undefined ? error : new AggregateError([stagingError, error], getErrorMessage(stagingError));

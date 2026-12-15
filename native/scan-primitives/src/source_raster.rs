@@ -649,11 +649,6 @@ impl Target {
         self.visible_x.len() * self.visible_y.len()
     }
 
-    /// The page pixel index of a visible rectangle-local pixel.
-    fn page_index(&self, page_width: usize, x: usize, y: usize) -> usize {
-        (self.top + y as i64) as usize * page_width + (self.left + x as i64) as usize
-    }
-
     /// The visible rows, counted from the first, that fall in the page rows `band`.
     fn rows_within(&self, band: std::ops::Range<usize>) -> std::ops::Range<usize> {
         let first = self.top + self.visible_y.start as i64;
@@ -822,24 +817,85 @@ impl<'p> Scaler<'p> {
                 columns,
                 numerator,
             } => {
-                let mut sums = vec![0u64; channels];
-                for (out_y, row_group) in row_groups[rows].iter().enumerate() {
-                    for (out_x, column_group) in columns.iter().enumerate() {
-                        let count = (row_group.len() * column_group.len()) as u64;
-                        sums.fill(0);
-                        for source_y in row_group.clone() {
-                            let row = &plane.samples[source_y * plane.width * channels..];
-                            for source_x in column_group.clone() {
-                                for channel in 0..channels {
-                                    sums[channel] += u64::from(row[source_x * channels + channel]);
+                let row_stride = plane.width * channels;
+                if channels == 1 {
+                    for (out_y, row_group) in row_groups[rows].iter().enumerate() {
+                        let rh = row_group.len() as u64;
+                        let out_row =
+                            &mut output[out_y * visible_width..(out_y + 1) * visible_width];
+                        let mut cached_cw = 0usize;
+                        let mut cached_div = 0u64;
+                        for (out_x, column_group) in columns.iter().enumerate() {
+                            let cw = column_group.len();
+                            if cw != cached_cw {
+                                cached_cw = cw;
+                                cached_div = numerator / (rh * cw as u64);
+                            }
+                            let c_start = column_group.start;
+                            let c_end = column_group.end;
+                            let mut sum = 0u32;
+                            for source_y in row_group.clone() {
+                                let row = &plane.samples[source_y * row_stride + c_start
+                                    ..source_y * row_stride + c_end];
+                                for &sample in row {
+                                    sum += u32::from(sample);
                                 }
                             }
+                            out_row[out_x] = ((u64::from(sum) * cached_div) >> 23) as u8;
                         }
-                        let divisor = numerator / count;
-                        let base = (out_y * visible_width + out_x) * channels;
-                        for channel in 0..channels {
-                            output[base + channel] =
-                                ((sums[channel] * divisor) / FIXED_POINT_ONE) as u8;
+                    }
+                } else if channels == 3 {
+                    for (out_y, row_group) in row_groups[rows].iter().enumerate() {
+                        let rh = row_group.len() as u64;
+                        let out_row =
+                            &mut output[out_y * visible_width * 3..(out_y + 1) * visible_width * 3];
+                        let mut cached_cw = 0usize;
+                        let mut cached_div = 0u64;
+                        for (out_x, column_group) in columns.iter().enumerate() {
+                            let cw = column_group.len();
+                            if cw != cached_cw {
+                                cached_cw = cw;
+                                cached_div = numerator / (rh * cw as u64);
+                            }
+                            let c_start = column_group.start * 3;
+                            let c_end = column_group.end * 3;
+                            let (mut s0, mut s1, mut s2) = (0u32, 0u32, 0u32);
+                            for source_y in row_group.clone() {
+                                let row = &plane.samples[source_y * row_stride + c_start
+                                    ..source_y * row_stride + c_end];
+                                for px in row.chunks_exact(3) {
+                                    s0 += u32::from(px[0]);
+                                    s1 += u32::from(px[1]);
+                                    s2 += u32::from(px[2]);
+                                }
+                            }
+                            let base = out_x * 3;
+                            out_row[base] = ((u64::from(s0) * cached_div) >> 23) as u8;
+                            out_row[base + 1] = ((u64::from(s1) * cached_div) >> 23) as u8;
+                            out_row[base + 2] = ((u64::from(s2) * cached_div) >> 23) as u8;
+                        }
+                    }
+                } else {
+                    let mut sums = vec![0u64; channels];
+                    for (out_y, row_group) in row_groups[rows].iter().enumerate() {
+                        for (out_x, column_group) in columns.iter().enumerate() {
+                            let count = (row_group.len() * column_group.len()) as u64;
+                            sums.fill(0);
+                            for source_y in row_group.clone() {
+                                let row = &plane.samples[source_y * row_stride..];
+                                for source_x in column_group.clone() {
+                                    for channel in 0..channels {
+                                        sums[channel] +=
+                                            u64::from(row[source_x * channels + channel]);
+                                    }
+                                }
+                            }
+                            let divisor = numerator / count;
+                            let base = (out_y * visible_width + out_x) * channels;
+                            for channel in 0..channels {
+                                output[base + channel] =
+                                    ((sums[channel] * divisor) / FIXED_POINT_ONE) as u8;
+                            }
                         }
                     }
                 }
@@ -849,12 +905,57 @@ impl<'p> Scaler<'p> {
                 columns,
                 gain,
             } => {
-                for (out_y, &source_y) in sources[rows].iter().enumerate() {
-                    let row = &plane.samples[source_y * plane.width * channels..];
-                    for (out_x, &source_x) in columns.iter().enumerate() {
-                        let base = (out_y * visible_width + out_x) * channels;
-                        for channel in 0..channels {
-                            output[base + channel] = row[source_x * channels + channel] * gain;
+                let row_stride = plane.width * channels;
+                if channels == 1 {
+                    let gain = *gain;
+                    for (out_y, &source_y) in sources[rows].iter().enumerate() {
+                        let row =
+                            &plane.samples[source_y * row_stride..(source_y + 1) * row_stride];
+                        let out_row =
+                            &mut output[out_y * visible_width..(out_y + 1) * visible_width];
+                        if gain == 1 {
+                            for (dst, &source_x) in out_row.iter_mut().zip(columns.iter()) {
+                                *dst = row[source_x];
+                            }
+                        } else {
+                            for (dst, &source_x) in out_row.iter_mut().zip(columns.iter()) {
+                                *dst = row[source_x] * gain;
+                            }
+                        }
+                    }
+                } else if channels == 3 {
+                    let gain = *gain;
+                    for (out_y, &source_y) in sources[rows].iter().enumerate() {
+                        let row =
+                            &plane.samples[source_y * row_stride..(source_y + 1) * row_stride];
+                        let out_row =
+                            &mut output[out_y * visible_width * 3..(out_y + 1) * visible_width * 3];
+                        if gain == 1 {
+                            for (dst, &source_x) in out_row.chunks_exact_mut(3).zip(columns.iter())
+                            {
+                                let src = source_x * 3;
+                                dst[0] = row[src];
+                                dst[1] = row[src + 1];
+                                dst[2] = row[src + 2];
+                            }
+                        } else {
+                            for (dst, &source_x) in out_row.chunks_exact_mut(3).zip(columns.iter())
+                            {
+                                let src = source_x * 3;
+                                dst[0] = row[src] * gain;
+                                dst[1] = row[src + 1] * gain;
+                                dst[2] = row[src + 2] * gain;
+                            }
+                        }
+                    }
+                } else {
+                    for (out_y, &source_y) in sources[rows].iter().enumerate() {
+                        let row = &plane.samples[source_y * row_stride..];
+                        for (out_x, &source_x) in columns.iter().enumerate() {
+                            let base = (out_y * visible_width + out_x) * channels;
+                            for channel in 0..channels {
+                                output[base + channel] = row[source_x * channels + channel] * gain;
+                            }
                         }
                     }
                 }
@@ -863,21 +964,69 @@ impl<'p> Scaler<'p> {
                 rows: positions,
                 columns,
             } => {
+                let row_bytes = visible_width * channels;
+                let src_stride = plane.width * channels;
+                let identity_cols = columns.len() == plane.width
+                    && columns
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &(idx, _, frac))| idx == i && frac == 0.0);
                 let expand = |source_y: usize, into: &mut Vec<u8>| {
                     into.clear();
-                    let row = &plane.samples[source_y * plane.width * channels
-                        ..(source_y + 1) * plane.width * channels];
-                    for &(index, next, fraction) in columns {
-                        for channel in 0..channels {
-                            into.push(weighted(
-                                row[index * channels + channel],
-                                row[next * channels + channel],
-                                fraction,
-                            ));
+                    let row = &plane.samples[source_y * src_stride..(source_y + 1) * src_stride];
+                    if identity_cols {
+                        into.extend_from_slice(row);
+                        return;
+                    }
+                    into.reserve(row_bytes);
+                    if channels == 1 {
+                        for &(index, next, fraction) in columns {
+                            into.push(weighted_fast(row[index], row[next], fraction));
+                        }
+                    } else if channels == 3 {
+                        for &(index, next, fraction) in columns {
+                            if fraction == 0.0 {
+                                let i3 = index * 3;
+                                into.extend_from_slice(&row[i3..i3 + 3]);
+                            } else {
+                                let i3 = index * 3;
+                                let n3 = next * 3;
+                                let (omf, omf_hi, omf_lo) = split_omf(fraction);
+                                into.push(weighted_split(
+                                    row[i3], row[n3], omf, omf_hi, omf_lo, fraction,
+                                ));
+                                into.push(weighted_split(
+                                    row[i3 + 1],
+                                    row[n3 + 1],
+                                    omf,
+                                    omf_hi,
+                                    omf_lo,
+                                    fraction,
+                                ));
+                                into.push(weighted_split(
+                                    row[i3 + 2],
+                                    row[n3 + 2],
+                                    omf,
+                                    omf_hi,
+                                    omf_lo,
+                                    fraction,
+                                ));
+                            }
+                        }
+                    } else {
+                        for &(index, next, fraction) in columns {
+                            for channel in 0..channels {
+                                into.push(weighted_fast(
+                                    row[index * channels + channel],
+                                    row[next * channels + channel],
+                                    fraction,
+                                ));
+                            }
                         }
                     }
                 };
-                let (mut upper, mut lower) = (Vec::new(), Vec::new());
+                let (mut upper, mut lower) =
+                    (Vec::with_capacity(row_bytes), Vec::with_capacity(row_bytes));
                 let (mut upper_row, mut lower_row) = (usize::MAX, usize::MAX);
                 for (out_y, &(index, next, fraction)) in positions[rows].iter().enumerate() {
                     if upper_row != index {
@@ -889,13 +1038,19 @@ impl<'p> Scaler<'p> {
                         }
                         upper_row = index;
                     }
+                    let base = out_y * row_bytes;
+                    if fraction == 0.0 {
+                        output[base..base + row_bytes].copy_from_slice(&upper);
+                        continue;
+                    }
                     if lower_row != next {
                         expand(next, &mut lower);
                         lower_row = next;
                     }
-                    let base = out_y * visible_width * channels;
-                    for byte in 0..visible_width * channels {
-                        output[base + byte] = weighted(upper[byte], lower[byte], fraction);
+                    let (omf, omf_hi, omf_lo) = split_omf(fraction);
+                    let dst = &mut output[base..base + row_bytes];
+                    for ((d, &u), &l) in dst.iter_mut().zip(&upper).zip(&lower) {
+                        *d = weighted_split(u, l, omf, omf_hi, omf_lo, fraction);
                     }
                 }
             }
@@ -975,10 +1130,75 @@ fn positions(
     sampled
 }
 
-/// `first * (1 - fraction) + second * fraction` with `1 - fraction` and
-/// `second * fraction` each rounded, the remaining multiply-add fused into
-/// one rounding, and the result truncated to a byte.
-fn weighted(first: u8, second: u8, fraction: f64) -> u8 {
+/// Splits `1.0 - fraction` into `omf_hi + omf_lo` where `omf_hi` has at most
+/// 45 mantissa bits so `f64::from(u8) * omf_hi` and `f64::from(u8) * omf_lo`
+/// are both exact IEEE-754 products with zero rounding error.
+#[inline(always)]
+fn split_omf(fraction: f64) -> (f64, f64, f64) {
+    let omf = 1.0 - fraction;
+    let omf_hi = f64::from_bits(omf.to_bits() & !0xff_u64);
+    let omf_lo = omf - omf_hi;
+    (omf, omf_hi, omf_lo)
+}
+
+#[inline(always)]
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    let e = (a - (s - v)) + (b - v);
+    (s, e)
+}
+
+/// Bit-identical to `f64::from(first).mul_add(1.0 - fraction, f64::from(second) * fraction) as u8`,
+/// avoiding `wasm32`'s software `libm::fma` call on every pixel.
+#[inline(always)]
+fn weighted_split(first: u8, second: u8, omf: f64, omf_hi: f64, omf_lo: f64, fraction: f64) -> u8 {
+    if fraction == 0.0 {
+        return first;
+    }
+    let u = f64::from(first);
+    let b = f64::from(second) * fraction;
+    let sum = u * omf + b;
+    let trunc = sum.trunc();
+    let frac = sum - trunc;
+    if frac > 1e-11 && frac < (1.0 - 1e-11) {
+        return trunc as u8;
+    }
+    // Near an integer boundary `k`: compute exact residual `R - k` using the
+    // exact decomposition `u * omf = (u * omf_hi) + (u * omf_lo)` and round
+    // `k + residual` with IEEE-754 round-to-nearest-even, matching `mul_add`.
+    let k = if frac >= 0.5 { trunc + 1.0 } else { trunc };
+    let p_hi = u * omf_hi;
+    let p_lo = u * omf_lo;
+    let (s, e) = two_sum(p_hi, b);
+    let (t1, t2) = two_sum(s - k, p_lo);
+    let (u1, u2) = two_sum(t1, e);
+    let residual = u1 + (u2 + t2);
+    // Double rounding can only occur if `residual` sits within 1e-22 of the
+    // midpoint `-0.5 * ulp_below(k)`; fall back to `mul_add` only in that band.
+    let half_ulp = if k > 0.0 {
+        (k - f64::from_bits(k.to_bits() - 1)) * 0.5
+    } else {
+        0.0
+    };
+    if (residual + half_ulp).abs() > 1e-22 {
+        (k + residual) as u8
+    } else {
+        u.mul_add(omf, b) as u8
+    }
+}
+
+#[inline(always)]
+fn weighted_fast(first: u8, second: u8, fraction: f64) -> u8 {
+    if fraction == 0.0 {
+        return first;
+    }
+    let (omf, omf_hi, omf_lo) = split_omf(fraction);
+    weighted_split(first, second, omf, omf_hi, omf_lo, fraction)
+}
+
+#[cfg(test)]
+fn weighted_reference(first: u8, second: u8, fraction: f64) -> u8 {
     let value = f64::from(first).mul_add(1.0 - fraction, f64::from(second) * fraction);
     value as u8
 }
@@ -996,11 +1216,6 @@ struct Band {
 }
 
 impl Band {
-    /// The band pixel index of a visible rectangle-local pixel.
-    fn index(&self, target: &Target, x: usize, y: usize) -> usize {
-        target.page_index(self.width, x, y) - self.top * self.width
-    }
-
     /// Paints visible rows `rows` of `target` from `values`, scaled rows of
     /// those rows only.
     fn paint_opaque(
@@ -1011,13 +1226,48 @@ impl Band {
         channels: usize,
     ) {
         let visible_width = target.visible_x.len();
-        for (y, row) in rows.enumerate() {
-            let local_y = target.visible_y.start + row;
-            for (x, local_x) in target.visible_x.clone().enumerate() {
-                let pixel = self.index(target, local_x, local_y);
-                let color = pixel_color(values, channels, y * visible_width + x);
-                self.color[pixel * 3..pixel * 3 + 3].copy_from_slice(&color);
-                self.alpha[pixel] = 255;
+        let x_offset = (target.left + target.visible_x.start as i64) as usize;
+        let first_band_y =
+            (target.top + (target.visible_y.start + rows.start) as i64) as usize - self.top;
+        let row_count = rows.len();
+        if visible_width == self.width && x_offset == 0 {
+            let start_px = first_band_y * self.width;
+            let end_px = start_px + row_count * self.width;
+            self.alpha[start_px..end_px].fill(255);
+            if channels == 3 {
+                self.color[start_px * 3..end_px * 3]
+                    .copy_from_slice(&values[..row_count * self.width * 3]);
+            } else {
+                let dst = &mut self.color[start_px * 3..end_px * 3];
+                for (px, &gray) in dst
+                    .chunks_exact_mut(3)
+                    .zip(&values[..row_count * self.width])
+                {
+                    px[0] = gray;
+                    px[1] = gray;
+                    px[2] = gray;
+                }
+            }
+            return;
+        }
+        for y in 0..row_count {
+            let band_row_px = (first_band_y + y) * self.width + x_offset;
+            self.alpha[band_row_px..band_row_px + visible_width].fill(255);
+            if channels == 3 {
+                let src = y * visible_width * 3;
+                self.color[band_row_px * 3..(band_row_px + visible_width) * 3]
+                    .copy_from_slice(&values[src..src + visible_width * 3]);
+            } else {
+                let src = y * visible_width;
+                let dst = &mut self.color[band_row_px * 3..(band_row_px + visible_width) * 3];
+                for (px, &gray) in dst
+                    .chunks_exact_mut(3)
+                    .zip(&values[src..src + visible_width])
+                {
+                    px[0] = gray;
+                    px[1] = gray;
+                    px[2] = gray;
+                }
             }
         }
     }
@@ -1030,27 +1280,45 @@ impl Band {
         color: impl Fn(usize) -> [u8; 3],
     ) -> Result<()> {
         let visible_width = target.visible_x.len();
-        for (y, row) in rows.enumerate() {
-            let local_y = target.visible_y.start + row;
-            for (x, local_x) in target.visible_x.clone().enumerate() {
-                let index = y * visible_width + x;
-                let coverage = alpha[index];
+        let x_offset = (target.left + target.visible_x.start as i64) as usize;
+        let first_band_y =
+            (target.top + (target.visible_y.start + rows.start) as i64) as usize - self.top;
+        for y in 0..rows.len() {
+            let src_row_base = y * visible_width;
+            let dst_row_base = (first_band_y + y) * self.width + x_offset;
+            let alpha_row = &alpha[src_row_base..src_row_base + visible_width];
+            let band_alpha = &mut self.alpha[dst_row_base..dst_row_base + visible_width];
+            let band_color = &mut self.color[dst_row_base * 3..(dst_row_base + visible_width) * 3];
+            for x in 0..visible_width {
+                let coverage = alpha_row[x];
                 if coverage == 0 {
                     continue;
                 }
-                let pixel = self.index(target, local_x, local_y);
-                let foreground = color(index);
-                match self.alpha[pixel] {
+                let foreground = color(src_row_base + x);
+                let c = x * 3;
+                match band_alpha[x] {
                     0 => {
-                        self.color[pixel * 3..pixel * 3 + 3].copy_from_slice(&foreground);
-                        self.alpha[pixel] = coverage;
+                        band_color[c] = foreground[0];
+                        band_color[c + 1] = foreground[1];
+                        band_color[c + 2] = foreground[2];
+                        band_alpha[x] = coverage;
                     }
                     255 => {
-                        let inverse = u32::from(255 - coverage);
-                        for (channel, &value) in foreground.iter().enumerate() {
-                            let background = &mut self.color[pixel * 3 + channel];
-                            *background = ((inverse * u32::from(*background)
-                                + u32::from(coverage) * u32::from(value))
+                        if coverage == 255 {
+                            band_color[c] = foreground[0];
+                            band_color[c + 1] = foreground[1];
+                            band_color[c + 2] = foreground[2];
+                        } else {
+                            let cov = u32::from(coverage);
+                            let inv = 255 - cov;
+                            band_color[c] = ((inv * u32::from(band_color[c])
+                                + cov * u32::from(foreground[0]))
+                                / 255) as u8;
+                            band_color[c + 1] = ((inv * u32::from(band_color[c + 1])
+                                + cov * u32::from(foreground[1]))
+                                / 255) as u8;
+                            band_color[c + 2] = ((inv * u32::from(band_color[c + 2])
+                                + cov * u32::from(foreground[2]))
                                 / 255) as u8;
                         }
                     }
@@ -1407,5 +1675,40 @@ mod tests {
             directories.len(),
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn weighted_fast_is_bit_identical_to_fma_reference() {
+        let fractions = [
+            0.0,
+            f64::MIN_POSITIVE,
+            1e-12,
+            1.0 / 3.0,
+            2.0 / 3.0,
+            1.0 / 7.0,
+            3.0 / 7.0,
+            0.25,
+            0.5,
+            f64::from_bits(0.5_f64.to_bits() - 1),
+            f64::from_bits(0.5_f64.to_bits() + 1),
+            1102.0 / 1653.0,
+            (1102.0_f64 / 1653.0 * 2.0).fract(),
+            787.0 / 1180.0,
+            0.999_999_999_999,
+            f64::from_bits(1.0_f64.to_bits() - 1),
+        ];
+        for &fraction in &fractions {
+            let (omf, omf_hi, omf_lo) = split_omf(fraction);
+            for first in 0u8..=255 {
+                for second in 0u8..=255 {
+                    let actual = weighted_split(first, second, omf, omf_hi, omf_lo, fraction);
+                    let expected = weighted_reference(first, second, fraction);
+                    assert_eq!(
+                        actual, expected,
+                        "mismatch for first={first} second={second} fraction={fraction:.17}"
+                    );
+                }
+            }
+        }
     }
 }

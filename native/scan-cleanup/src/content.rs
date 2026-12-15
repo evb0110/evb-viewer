@@ -2,8 +2,8 @@ use crate::{
     bw::{despeckle_connected_calibrated, rescue_component_scoped_faint_strokes},
     calibration::{CalibrationConfig, PageCalibration},
     edge_artifacts::{
-        border_artifact_mask_from_binary, horizontal_edge_rails, is_scanner_border_shadow,
-        scanner_bed_labels, side_edge_rails, touches_raster_edge,
+        border_artifact_mask_from_binary, is_scanner_border_shadow, scanner_bed_labels,
+        touches_raster_edge,
     },
     engine::prepare::build_analysis_level,
     protocol::manifest_v3::{
@@ -13,7 +13,7 @@ use crate::{
     BinarizationMode,
 };
 use scan_primitives::{
-    distance::{find_peaks, squared_euclidean_distance},
+    distance::squared_euclidean_distance,
     morphology::{dilate, open},
     threshold::{threshold_local, LocalThreshold},
     BinaryImage, Component, ComponentMap, GrayImage, Rect,
@@ -94,6 +94,7 @@ pub fn detect_content_and_margins_with_calibration_config(
             acquisition_artifacts: None,
         },
         calibration,
+        None,
     )
     .crop();
     let content = detected.map(|content| {
@@ -152,6 +153,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
             acquisition_artifacts,
         },
         calibration,
+        None,
     )
     .crop();
     let mut result = content_with_margins(source, dpi, content, margins_mm, margins_pixels);
@@ -159,16 +161,18 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     result
 }
 
-pub(crate) fn analyze_content_evidence_calibrated(
+pub(crate) fn analyze_content_evidence_calibrated_with_wolf(
     source: &GrayImage,
     picture_mask: Option<&BinaryImage>,
     calibration: PageCalibration,
+    precomputed_wolf: Option<&BinaryImage>,
 ) -> ContentAnalysisEvidence {
     match detect_content_at_analysis_scale(
         source,
         picture_mask,
         ContentAnalysisPurpose::Semantic,
         calibration,
+        precomputed_wolf,
     ) {
         ContentScan::Semantic(evidence) => evidence,
         ContentScan::Crop(..) => unreachable!("a semantic scan reports text evidence"),
@@ -180,6 +184,7 @@ fn detect_content_at_analysis_scale(
     picture_mask: Option<&BinaryImage>,
     purpose: ContentAnalysisPurpose<'_>,
     calibration: PageCalibration,
+    precomputed_wolf: Option<&BinaryImage>,
 ) -> ContentScan {
     let (manual_picture_authority, [preserved_strokes, rejected_strokes], acquisition_artifacts) =
         match purpose {
@@ -280,17 +285,24 @@ fn detect_content_at_analysis_scale(
         })
     });
     let crop_working = working_owned.as_ref().unwrap_or(working);
-    let raw_binary = threshold_local(
-        crop_working,
-        25,
-        LocalThreshold::Wolf {
-            k: 0.5,
-            deviation_floor: 3.0,
-            minimum_percentile: 0.01,
-            hard_ink: 48,
-            hard_paper: 248,
-        },
-    );
+    let owned_raw_binary;
+    let raw_binary: &BinaryImage = match precomputed_wolf.filter(|_| working_owned.is_none()) {
+        Some(wolf) => wolf,
+        None => {
+            owned_raw_binary = threshold_local(
+                crop_working,
+                25,
+                LocalThreshold::Wolf {
+                    k: 0.5,
+                    deviation_floor: 3.0,
+                    minimum_percentile: 0.01,
+                    hard_ink: 48,
+                    hard_paper: 248,
+                },
+            );
+            &owned_raw_binary
+        }
+    };
     // Reject shallow show-through (< 28 gray levels below interior paper) that
     // Wolf promotes inside blank margins (e.g. reverse-page illustration ghosts),
     // but only on pages that actually have dark printed ink inside the sheet
@@ -322,33 +334,98 @@ fn detect_content_at_analysis_scale(
     };
     let binary = if crop_paper >= 180 && has_strong_ink {
         let show_through_ceiling = crop_paper.saturating_sub(28);
-        BinaryImage::from_fn_parallel(raw_binary.width(), raw_binary.height(), |x, y| {
-            raw_binary.get(x, y) && crop_working.get(x, y) <= show_through_ceiling
+        BinaryImage::from_row_words(raw_binary.width(), raw_binary.height(), |y, out_row| {
+            let raw_words = raw_binary.row_words(y);
+            let gray_row = crop_working.row(y);
+            let width = gray_row.len();
+            for (wi, (&rw, target)) in raw_words.iter().zip(out_row.iter_mut()).enumerate() {
+                if rw == 0 {
+                    *target = 0;
+                    continue;
+                }
+                let base = wi * 32;
+                let mut bits = rw;
+                let mut kept = 0u32;
+                while bits != 0 {
+                    let bit = bits.leading_zeros() as usize;
+                    let mask = 1u32 << (31 - bit);
+                    bits &= !mask;
+                    let x = base + bit;
+                    if x < width && gray_row[x] <= show_through_ceiling {
+                        kept |= mask;
+                    }
+                }
+                *target = kept;
+            }
         })
     } else {
-        raw_binary
+        raw_binary.clone()
     };
     // Include dark acquisition rails (masked out before illumination normalization)
     // in edge-rail reach measurement, while keeping bright white-canvas surrounds
     // out of `rail_reach` so picture bounds inside white canvases stay unclamped.
     let rail_binary = effective_acquisition.as_ref().map(|acq| {
         let bright_cutoff = fill_paper_ref.saturating_add(8);
-        BinaryImage::from_fn_parallel(binary.width(), binary.height(), |x, y| {
-            binary.get(x, y) || (acq.get(x, y) && working.get(x, y) < bright_cutoff)
+        BinaryImage::from_row_words(binary.width(), binary.height(), |y, out_row| {
+            let bin_words = binary.row_words(y);
+            let acq_words = acq.row_words(y);
+            let gray_row = working.row(y);
+            let width = gray_row.len();
+            for (wi, ((&bw, &aw), target)) in bin_words
+                .iter()
+                .zip(acq_words.iter())
+                .zip(out_row.iter_mut())
+                .enumerate()
+            {
+                let mut extra = aw & !bw;
+                if extra == 0 {
+                    *target = bw;
+                    continue;
+                }
+                let base = wi * 32;
+                let mut kept = bw;
+                while extra != 0 {
+                    let bit = extra.leading_zeros() as usize;
+                    let mask = 1u32 << (31 - bit);
+                    extra &= !mask;
+                    let x = base + bit;
+                    if x < width && gray_row[x] < bright_cutoff {
+                        kept |= mask;
+                    }
+                }
+                *target = kept;
+            }
         })
     });
     let rail_source = rail_binary.as_ref().unwrap_or(&binary);
-    let (rails, side_rail_reach) = side_edge_rails(rail_source, None);
-    let (horizontal_rails, horizontal_rail_reach) = horizontal_edge_rails(rail_source);
+    let rail_map = ComponentMap::from_binary(rail_source);
+    let (rails, side_rail_reach) = crate::edge_artifacts::side_edge_rails_with_map(
+        rail_source.width(),
+        rail_source.height(),
+        &rail_map,
+        None,
+    );
+    let (horizontal_rails, horizontal_rail_reach) =
+        crate::edge_artifacts::horizontal_edge_rails_with_map(
+            rail_source.width(),
+            rail_source.height(),
+            &rail_map,
+        );
+    drop(rail_map);
     let rail_reach = [
         side_rail_reach[0],
         horizontal_rail_reach[0],
         side_rail_reach[1],
         horizontal_rail_reach[1],
     ];
-    let borders = border_artifact_mask_from_binary(working, &binary)
-        .or(&rails)
-        .or(&horizontal_rails);
+    let base_borders = if rail_binary.is_none() {
+        crate::edge_artifacts::border_artifact_mask_from_binary_without_horizontal_rails(
+            working, &binary,
+        )
+    } else {
+        border_artifact_mask_from_binary(working, &binary)
+    };
+    let borders = base_borders.or(&rails).or(&horizontal_rails);
     let borders = match effective_acquisition.as_ref() {
         Some(acq) => borders.or(acq),
         None => borders,
@@ -377,28 +454,30 @@ fn detect_content_at_analysis_scale(
             // a rejected frame rail. Keep that island out of picture bounds,
             // but do not let the rail veto erase its underlying glyph ink
             // before content blocks can recognize it.
-            let faint_stroke_binary = rescue_component_scoped_faint_strokes(
-                &binary,
-                working,
-                Some(&qualification.included),
-                None,
-                Some(&qualification.excluded),
-                BinarizationMode::Wolf,
-                BinarizationMode::Wolf,
-                calibration.content_despeckle_dpi(),
-                false,
-            );
-            let structured_text = restore_structured_text_from_rejected_picture_rail(
-                &faint_stroke_binary.subtract(&qualification.included),
-                &qualification.excluded,
-                calibration,
-            );
-            qualification.structured_text = structured_text;
-            qualification.structured_text_edge_sides = structured_text_edge_sides(
-                &qualification.excluded,
-                &qualification.structured_text,
-                calibration,
-            );
+            if qualification.excluded.count_black() > 0 {
+                let faint_stroke_binary = rescue_component_scoped_faint_strokes(
+                    &binary,
+                    working,
+                    Some(&qualification.included),
+                    None,
+                    Some(&qualification.excluded),
+                    BinarizationMode::Wolf,
+                    BinarizationMode::Wolf,
+                    calibration.content_despeckle_dpi(),
+                    false,
+                );
+                let structured_text = restore_structured_text_from_rejected_picture_rail(
+                    &faint_stroke_binary.subtract(&qualification.included),
+                    &qualification.excluded,
+                    calibration,
+                );
+                qualification.structured_text = structured_text;
+                qualification.structured_text_edge_sides = structured_text_edge_sides(
+                    &qualification.excluded,
+                    &qualification.structured_text,
+                    calibration,
+                );
+            }
             qualification
         }),
     };
@@ -466,7 +545,11 @@ fn detect_content_at_analysis_scale(
     let map = ComponentMap::from_binary(&cleaned);
     let rejected_overlap = rejected_strokes.map(|mask| map.mask_counts_by_component(mask));
     let preserved_overlap = preserved_strokes.map(|mask| map.mask_counts_by_component(mask));
-    let distance_to_white = squared_euclidean_distance(&cleaned.invert());
+    let distance_to_white = map.squared_euclidean_distance_to_white(&cleaned);
+    let inscribed_maxima = map.maximum_values_by_component(&distance_to_white);
+    let distance_peaks = map.find_distance_peaks(&distance_to_white);
+    let picture_overlap_counts =
+        analysis_picture_mask.map(|mask| map.mask_counts_by_component(mask));
     let mut candidates = Vec::new();
     let (neighborhood_x, neighborhood_y) = calibration.content_neighborhood();
     let dirt_radius_squared = calibration.content_dirt_radius_squared();
@@ -478,22 +561,15 @@ fn detect_content_at_analysis_scale(
         let solid_rule =
             (width > height * 25 && height <= 3) || (height > width * 25 && width <= 3);
         let nearby_components = centers.neighbor_count(map.components(), index);
-        let mut maximum_inscribed_radius_squared = 0u32;
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if map.label_at(x, y) == component.label {
-                    maximum_inscribed_radius_squared = maximum_inscribed_radius_squared
-                        .max(distance_to_white[y * working.width() + x]);
-                }
-            }
-        }
+        let maximum_inscribed_radius_squared = inscribed_maxima[component.label as usize];
         let isolated_thick_dirt = nearby_components == 0
             && maximum_inscribed_radius_squared > dirt_radius_squared
             && component.area < working.width().saturating_mul(working.height()) / 20;
         let border_shadow = beds[component.label as usize]
             || is_scanner_border_shadow(component, working.width(), working.height());
-        let picture_mask_overlap_pixels =
-            component_mask_overlap(&map, component, analysis_picture_mask);
+        let picture_mask_overlap_pixels = picture_overlap_counts
+            .as_ref()
+            .map_or(0, |counts| counts[component.label as usize]);
         let grayscale_supported = (solid_rule || isolated_thick_dirt)
             && !touches_raster_edge(component, working.width(), working.height())
             && grayscale_structure_evidence(working, component);
@@ -513,19 +589,31 @@ fn detect_content_at_analysis_scale(
         &map,
         &candidates,
         analysis_picture_mask,
-        &distance_to_white,
+        &distance_peaks,
         calibration,
     );
     let mut retained = clustered.retained;
-    let (mut blocks, mut component_blocks) = retained_content_blocks(
-        &map,
-        &candidates,
-        &retained,
-        analysis_picture_mask,
-        calibration,
-    );
+    let all_candidates_retained = clustered.all_candidates_retained;
+    let (mut blocks, mut component_blocks, reused_image, reused_text) = if all_candidates_retained {
+        (
+            clustered.blocks,
+            clustered.component_blocks,
+            Some(clustered.candidate_image),
+            Some(clustered.text_lines),
+        )
+    } else {
+        let (blocks, component_blocks, retained_image) = retained_content_blocks(
+            &map,
+            &candidates,
+            &retained,
+            analysis_picture_mask,
+            calibration,
+        );
+        (blocks, component_blocks, Some(retained_image), None)
+    };
     // Only multi-line shallow blocks lose crop authority; compact furniture
     // and any block intersecting the veto's coherent stroke remain candidates.
+    let mut rejected_any = false;
     if let Some(overlap) = rejected_overlap.as_ref() {
         for block in blocks.iter_mut().filter(|block| {
             block.component_count >= 3
@@ -538,6 +626,7 @@ fn detect_content_at_analysis_scale(
                             .is_none_or(|counts| counts[label as usize] == 0)
                 })
         }) {
+            rejected_any = true;
             for &label in &block.labels {
                 retained[label as usize] = false;
                 component_blocks[label as usize] = 0;
@@ -545,16 +634,25 @@ fn detect_content_at_analysis_scale(
             *block = BlockStats::default();
         }
     }
-    let candidate_image = map.retain(|component| retained[component.label as usize]);
+    let candidate_image = if !rejected_any {
+        reused_image.expect("retained image available when no blocks rejected")
+    } else {
+        map.retain(|component| retained[component.label as usize])
+    };
     annotate_heading_evidence(&map, &mut blocks, calibration);
-    let text = build_text_line_mask(&candidate_image, &blocks, &distance_to_white, calibration);
-    annotate_text_evidence(
-        &map,
-        &component_blocks,
-        &mut blocks,
-        &text.mask,
-        calibration,
-    );
+    let text = if let Some(text) = reused_text.filter(|_| !rejected_any) {
+        text
+    } else {
+        let text = build_text_line_mask(&candidate_image, &blocks, &distance_peaks, calibration);
+        annotate_text_evidence(
+            &map,
+            &component_blocks,
+            &mut blocks,
+            &text.mask,
+            calibration,
+        );
+        text
+    };
     let protected_blocks = blocks
         .iter()
         .filter(|block| block.initialized && block.protected(calibration))
@@ -884,7 +982,7 @@ fn cluster_content_blocks(
     map: &ComponentMap,
     candidates: &[ContentCandidate<'_>],
     picture_mask: Option<&BinaryImage>,
-    distance_to_white: &[u32],
+    distance_peaks: &[(usize, usize)],
     calibration: PageCalibration,
 ) -> ClusteredContent {
     let mut candidate_labels = vec![false; map.components().len() + 1];
@@ -917,6 +1015,7 @@ fn cluster_content_blocks(
         block.ink_area += component.area;
         block.grayscale_supported |= candidate.grayscale_supported;
         block.picture_mask_overlap_pixels += candidate.picture_mask_overlap_pixels;
+        block.labels.push(component.label);
     }
     annotate_picture_overlap(&mut blocks, picture_mask);
     // Text-line evidence has to exist before retention, not after it. Retention
@@ -924,8 +1023,7 @@ fn cluster_content_blocks(
     // text mask, so a block judged only by relative ink mass — a footnote
     // paragraph under a full page of body text — was deleted before it could
     // ever prove it was text, and the crop bound followed the deletion.
-    let text_lines =
-        build_text_line_mask(&candidate_image, &blocks, distance_to_white, calibration);
+    let text_lines = build_text_line_mask(&candidate_image, &blocks, distance_peaks, calibration);
     annotate_text_evidence(
         map,
         &component_blocks,
@@ -988,10 +1086,12 @@ fn cluster_content_blocks(
         .max_by_key(|block| block.ink_area);
     let frame_band_bottom = block_map.height() / 20;
     let mut retained = vec![false; map.components().len() + 1];
+    let mut all_candidates_retained = true;
     for candidate in candidates {
         let component = candidate.component;
         let block_label = component_blocks[component.label as usize];
         if block_label == 0 {
+            all_candidates_retained = false;
             continue;
         }
         let block = &blocks[block_label];
@@ -1006,11 +1106,13 @@ fn cluster_content_blocks(
                 && axis_gap(block.left, block.right, primary.left, primary.right) == 0
                 && block.width().saturating_mul(2) >= primary.width()
         });
-        retained[component.label as usize] = fragmented_edge_continuations[block_label] == 0
+        let keep = fragmented_edge_continuations[block_label] == 0
             && (dominant[block_label]
                 || block.protected(calibration)
                 || supported_marginalia
                 || top_furniture);
+        retained[component.label as usize] = keep;
+        all_candidates_retained &= keep;
     }
     let crop_artifact_sides = fragmented_edge_continuations
         .iter()
@@ -1019,12 +1121,22 @@ fn cluster_content_blocks(
     ClusteredContent {
         retained,
         crop_artifact_sides,
+        all_candidates_retained,
+        blocks,
+        component_blocks,
+        candidate_image,
+        text_lines,
     }
 }
 
 struct ClusteredContent {
     retained: Vec<bool>,
     crop_artifact_sides: u8,
+    all_candidates_retained: bool,
+    blocks: Vec<BlockStats>,
+    component_blocks: Vec<usize>,
+    candidate_image: BinaryImage,
+    text_lines: TextLineMask,
 }
 
 const CROP_ARTIFACT_LEFT: u8 = 1;
@@ -1461,7 +1573,7 @@ fn retained_content_blocks(
     retained: &[bool],
     picture_mask: Option<&BinaryImage>,
     calibration: PageCalibration,
-) -> (Vec<BlockStats>, Vec<usize>) {
+) -> (Vec<BlockStats>, Vec<usize>, BinaryImage) {
     let retained_image = map.retain(|component| retained[component.label as usize]);
     let (dilation_x, dilation_y) = calibration.content_dilation();
     let block_map = ComponentMap::from_binary(&dilate(&retained_image, dilation_x, dilation_y));
@@ -1494,7 +1606,7 @@ fn retained_content_blocks(
         block.labels.push(component.label);
     }
     annotate_picture_overlap(&mut blocks, picture_mask);
-    (blocks, component_blocks)
+    (blocks, component_blocks, retained_image)
 }
 
 fn annotate_picture_overlap(blocks: &mut [BlockStats], picture_mask: Option<&BinaryImage>) {
@@ -1502,10 +1614,11 @@ fn annotate_picture_overlap(blocks: &mut [BlockStats], picture_mask: Option<&Bin
         return;
     };
     for block in blocks.iter_mut().filter(|block| block.initialized) {
-        block.picture_mask_overlap_pixels = (block.top..=block.bottom)
-            .flat_map(|y| (block.left..=block.right).map(move |x| (x, y)))
-            .filter(|&(x, y)| mask.get(x, y))
-            .count();
+        let mut overlap = 0usize;
+        for y in block.top..=block.bottom {
+            overlap += mask.count_black_in_row_range(y, block.left, block.right);
+        }
+        block.picture_mask_overlap_pixels = overlap;
     }
 }
 
@@ -1630,10 +1743,9 @@ fn build_protected_mask(
         .iter()
         .filter(|block| block.initialized && block.protected(calibration))
     {
+        let end = block.right + 1;
         for y in block.top..=block.bottom {
-            for x in block.left..=block.right {
-                protected.set(x, y, true);
-            }
+            protected.set_row_range(y, block.left, end);
         }
     }
     protected
@@ -1647,19 +1759,17 @@ fn annotate_text_evidence(
     calibration: PageCalibration,
 ) {
     let mut evidence_pixels = vec![0usize; blocks.len()];
-    for y in 0..text_mask.height() {
-        for x in 0..text_mask.width() {
-            if !text_mask.get(x, y) {
-                continue;
-            }
-            let component_label = map.label_at(x, y) as usize;
-            let block_label = component_blocks
-                .get(component_label)
-                .copied()
-                .unwrap_or_default();
-            if block_label != 0 {
-                evidence_pixels[block_label] += 1;
-            }
+    let counts = map.mask_counts_by_component(text_mask);
+    for (component_label, &count) in counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let block_label = component_blocks
+            .get(component_label)
+            .copied()
+            .unwrap_or_default();
+        if block_label != 0 {
+            evidence_pixels[block_label] += count;
         }
     }
     let minimum = calibration.content_minimum_text_evidence_pixels();
@@ -1692,19 +1802,38 @@ struct TextLineMask {
 fn build_text_line_mask(
     content: &BinaryImage,
     blocks: &[BlockStats],
-    distance_to_white: &[u32],
+    peaks: &[(usize, usize)],
     calibration: PageCalibration,
 ) -> TextLineMask {
-    let peaks = find_peaks(distance_to_white, content.width(), content.height());
-    let mut mask = BinaryImage::new(content.width(), content.height());
-    let mut vicinity_mask = BinaryImage::new(content.width(), content.height());
+    let img_h = content.height();
+    let mut mask = BinaryImage::new(content.width(), img_h);
+    let mut vicinity_mask = BinaryImage::new(content.width(), img_h);
+    // Index peaks by row `y` (pre-filtered by `content.get(x, y)`) so each band
+    // only scans rows `top..=bottom` instead of all page peaks.
+    let mut peak_row_counts = vec![0usize; img_h];
+    for &(px, py) in peaks {
+        if py < img_h && content.get(px, py) {
+            peak_row_counts[py] += 1;
+        }
+    }
+    let mut peak_row_offsets = vec![0usize; img_h + 1];
+    for y in 0..img_h {
+        peak_row_offsets[y + 1] = peak_row_offsets[y] + peak_row_counts[y];
+    }
+    let mut peaks_x_by_row = vec![0usize; peak_row_offsets[img_h]];
+    let mut write_cursor = peak_row_offsets[..img_h].to_vec();
+    for &(px, py) in peaks {
+        if py < img_h && content.get(px, py) {
+            let slot = write_cursor[py];
+            peaks_x_by_row[slot] = px;
+            write_cursor[py] = slot + 1;
+        }
+    }
     let mut line_count = 0usize;
     for block in blocks.iter().filter(|block| block.initialized) {
         let mut histogram = vec![0usize; block.bottom - block.top + 1];
         for y in block.top..=block.bottom {
-            histogram[y - block.top] = (block.left..=block.right)
-                .filter(|&x| content.get(x, y))
-                .count();
+            histogram[y - block.top] = content.count_black_in_row_range(y, block.left, block.right);
         }
         let mut bands = Vec::new();
         split_histogram_bands(
@@ -1728,12 +1857,12 @@ fn build_text_line_mask(
             let mut right = block.left;
             let mut ink = 0usize;
             for y in top..=bottom {
-                for x in block.left..=block.right {
-                    if content.get(x, y) {
-                        left = left.min(x);
-                        right = right.max(x);
-                        ink += 1;
-                    }
+                if let Some((row_left, row_right, row_ink)) =
+                    content.row_black_bounds_and_count(y, block.left, block.right)
+                {
+                    left = left.min(row_left);
+                    right = right.max(row_right);
+                    ink += row_ink;
                 }
             }
             if ink == 0 || right < left {
@@ -1746,27 +1875,23 @@ fn build_text_line_mask(
                 continue;
             }
             let required_peaks = ((0.4 * width as f64 / height.max(1) as f64) as usize).max(2);
-            let peak_count = peaks
+            let peak_start = peak_row_offsets[top];
+            let peak_end = peak_row_offsets[bottom + 1];
+            let peak_count = peaks_x_by_row[peak_start..peak_end]
                 .iter()
-                .filter(|&&(x, y)| {
-                    (left..=right).contains(&x) && (top..=bottom).contains(&y) && content.get(x, y)
-                })
+                .filter(|&&x| (left..=right).contains(&x))
                 .count();
             if peak_count < required_peaks {
                 continue;
             }
             line_count += 1;
             for y in top..=bottom {
-                for x in left..=right {
-                    // This rectangle is measurement evidence only. Including
-                    // inter-glyph and inter-word paper prevents the tonal-page
-                    // refusal from mistaking the interior of a recognized text
-                    // line for unrelated continuous-tone content.
-                    vicinity_mask.set(x, y, true);
-                    if content.get(x, y) {
-                        mask.set(x, y, true);
-                    }
-                }
+                // This rectangle is measurement evidence only. Including
+                // inter-glyph and inter-word paper prevents the tonal-page
+                // refusal from mistaking the interior of a recognized text
+                // line for unrelated continuous-tone content.
+                vicinity_mask.set_row_range(y, left, right);
+                mask.or_row_range_from(content, y, left, right);
             }
         }
     }
@@ -1870,29 +1995,54 @@ fn garbage_seed_labels(
             VERTICAL_GARBAGE
         };
     }
-    let mut labels = vec![0; width.saturating_mul(height)];
-    for y in 0..height {
-        for x in 0..width {
-            let index = y * width + x;
-            if protected.get(x, y) {
-                continue;
-            }
-            let border_label = border_map.label_at(x, y) as usize;
-            if border_label != 0 {
-                labels[index] = border_labels[border_label];
-            }
-            if horizontal.get(x, y) {
-                labels[index] = HORIZONTAL_GARBAGE;
-            }
-            if vertical.get(x, y) {
-                labels[index] = VERTICAL_GARBAGE;
+    let mut labels = vec![0u32; width.saturating_mul(height)];
+    border_map.for_each_run(|y, start, end, label| {
+        let tag = border_labels[label as usize];
+        if tag == 0 {
+            return;
+        }
+        let row_off = y * width;
+        let prot_words = protected.row_words(y);
+        for x in start..end {
+            if (prot_words[x >> 5] & (1u32 << (31 - (x & 31)))) == 0 {
+                labels[row_off + x] = tag;
             }
         }
-    }
+    });
+    let apply_line_mask = |labels: &mut [u32], mask: &BinaryImage, tag: u32| {
+        if mask.count_black() == 0 {
+            return;
+        }
+        for y in 0..height {
+            let m_words = mask.row_words(y);
+            let p_words = protected.row_words(y);
+            let row_off = y * width;
+            for (wi, (&mw, &pw)) in m_words.iter().zip(p_words.iter()).enumerate() {
+                let mut bits = mw & !pw;
+                if bits == 0 {
+                    continue;
+                }
+                let base_x = wi * 32;
+                while bits != 0 {
+                    let bit = bits.leading_zeros() as usize;
+                    bits &= !(1u32 << (31 - bit));
+                    let x = base_x + bit;
+                    if x < width {
+                        labels[row_off + x] = tag;
+                    }
+                }
+            }
+        }
+    };
+    apply_line_mask(&mut labels, &horizontal, HORIZONTAL_GARBAGE);
+    apply_line_mask(&mut labels, &vertical, VERTICAL_GARBAGE);
     labels
 }
 
 fn border_zone_long_lines(source: &BinaryImage, horizontal: bool) -> BinaryImage {
+    if source.count_black() == 0 {
+        return BinaryImage::new(source.width(), source.height());
+    }
     let map = ComponentMap::from_binary(source);
     let horizontal_zone = source.height().div_ceil(10).max(1);
     let vertical_zone = source.width().div_ceil(10).max(1);
@@ -2265,20 +2415,36 @@ fn build_trim_proposal(
     let mut content_seeds = BinaryImage::new(content.width(), content.height());
     let mut removed_pixels = Vec::new();
     let mut text_area = 0usize;
-    for y in current.top..=current.bottom {
-        for x in current.left..=current.right {
-            let component = component_map.label_at(x, y) as usize;
-            let block = component_blocks.get(component).copied().unwrap_or(0);
-            if content.get(x, y) && block != 0 && active[block] {
-                if removed_blocks[block] {
+    component_map.for_each_run(|y, start, end, component| {
+        if y < current.top || y > current.bottom {
+            return;
+        }
+        let block = component_blocks
+            .get(component as usize)
+            .copied()
+            .unwrap_or(0);
+        if block == 0 || !active[block] {
+            return;
+        }
+        let rx0 = start.max(current.left);
+        let rx1 = end.min(current.right + 1);
+        if rx0 >= rx1 {
+            return;
+        }
+        let content_words = content.row_words(y);
+        if removed_blocks[block] {
+            let text_words = text_mask.row_words(y);
+            for x in rx0..rx1 {
+                let bit = 1u32 << (31 - (x & 31));
+                if (content_words[x >> 5] & bit) != 0 {
                     removed_pixels.push((x, y));
-                    text_area += usize::from(text_mask.get(x, y));
-                } else {
-                    content_seeds.set(x, y, true);
+                    text_area += usize::from((text_words[x >> 5] & bit) != 0);
                 }
             }
+        } else {
+            content_seeds.or_row_range_from(content, y, rx0, rx1 - 1);
         }
-    }
+    });
     if removed_pixels.is_empty() || content_seeds.count_black() == 0 {
         return None;
     }
@@ -2474,18 +2640,14 @@ fn bounds_for_active_blocks(blocks: &[BlockStats], active: &[bool]) -> Option<Pi
 }
 
 fn binary_bounds(image: &BinaryImage) -> Option<PixelBounds> {
-    (0..image.height())
-        .flat_map(|y| {
-            (0..image.width()).filter_map(move |x| {
-                image.get(x, y).then_some(PixelBounds {
-                    left: x,
-                    top: y,
-                    right: x,
-                    bottom: y,
-                })
-            })
+    image
+        .black_bounds()
+        .map(|(left, top, right, bottom)| PixelBounds {
+            left,
+            top,
+            right,
+            bottom,
         })
-        .reduce(PixelBounds::union)
 }
 
 fn block_is_supported_outlier(

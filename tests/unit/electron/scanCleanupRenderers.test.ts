@@ -391,4 +391,126 @@ describe('scanCleanupHostRaster (P2-10)', () => {
         expect(renderedRegions).toEqual([{ x: 0, y: 0, width: 20, height: 10 }]);
         expect(disposeDerived).toHaveBeenCalledTimes(1);
     });
+
+    it('passes bounded maxSourceImagePixels and reuses/closes pooled Op 47 sessions across pages', async () => {
+        const { createScanCleanupOp47SessionPool, renderScanCleanupHostPage, resolveScanCleanupHostExpectedRasterBackend } =
+            await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+        const actualFs = await vi.importActual<typeof FsPromises>('node:fs/promises');
+        const dir = await actualFs.mkdtemp(join(tmpdir(), 'scan-cleanup-op47-session-'));
+        const sourcePdfPath = join(dir, 'source.pdf');
+        await actualFs.writeFile(sourcePdfPath, Buffer.from('%PDF-1.7\n'));
+        onTestFinished(async () => {
+            await actualFs.rm(dir, { recursive: true, force: true });
+        });
+
+        const calls: Array<{ kind: string; sessionId?: number; maxPixels?: number; maxSourceImagePixels?: number }> = [];
+        const ppm10x10 = Buffer.concat([Buffer.from('P6\n10 10\n255\n', 'ascii'), Buffer.alloc(10 * 10 * 3, 0xee)]);
+        const ppm1x1 = Buffer.concat([Buffer.from('P6\n1 1\n255\n', 'ascii'), Buffer.alloc(3, 0xff)]);
+        mocks.stat.mockImplementation((filePath: string) => actualFs.stat(filePath));
+        mocks.readPpmDimensions.mockResolvedValue({ width: 10, height: 10, isColor: true });
+
+        const runPageOps = vi.fn(async (_wasmPath: string, request: Record<string, unknown>) => {
+            if (request.kind === 'closeScanCleanupSession') {
+                calls.push({ kind: 'closeScanCleanupSession', sessionId: request.sessionId as number });
+                return { closed: true };
+            }
+            const instructions = request.instructions as {
+                maxPixels: number;
+                maxSourceImagePixels?: number;
+                slice?: { width: number; height: number };
+            };
+            calls.push({
+                kind: String(request.kind),
+                ...(typeof request.sessionId === 'number' ? { sessionId: request.sessionId } : {}),
+                maxPixels: instructions.maxPixels,
+                ...(instructions.maxSourceImagePixels === undefined ? {} : { maxSourceImagePixels: instructions.maxSourceImagePixels }),
+            });
+            const isProbe = instructions.slice?.width === 1 && instructions.slice?.height === 1;
+            const buf = isProbe ? ppm1x1 : ppm10x10;
+            await actualFs.writeFile(String(request.outputPath), buf);
+            return {
+                written: true,
+                report: {
+                    status: 'rendered',
+                    format: 'ppm',
+                    width: isProbe ? 1 : 10,
+                    height: isProbe ? 1 : 10,
+                    compatibility: 'exact',
+                    byteLength: buf.byteLength,
+                },
+            };
+        });
+
+        const sessionPool = createScanCleanupOp47SessionPool({ runPageOps: runPageOps as never });
+        const pageGeometry = {
+            pageNumber: 1,
+            xPoints: 0,
+            yPoints: 0,
+            widthPoints: 10,
+            heightPoints: 10,
+            rotation: 0 as const,
+            userUnit: 1,
+        };
+
+        const probeBackend = await resolveScanCleanupHostExpectedRasterBackend(
+            {
+                sourcePdfPath,
+                pageNumber: 1,
+                physicalDpi: 72,
+                pageGeometry,
+                limits: {
+                    expectedWidthPx: 10,
+                    expectedHeightPx: 10,
+                    maxPixels: 10_000,
+                    maxDimensionPx: 1_000,
+                },
+            },
+            {
+                pageOpsWasmPath: '/fake/evb-pdf-page-ops.wasm',
+                scratchRoot: dir,
+                runPageOps: runPageOps as never,
+                op47SessionPool: sessionPool,
+            },
+        );
+        expect(probeBackend).toBe('exact-scan');
+
+        for (const pageNumber of [1, 2]) {
+            const result = await renderScanCleanupHostPage(
+                {
+                    sourcePdfPath,
+                    pageNumber,
+                    outputPath: join(dir, `page-${String(pageNumber)}.ppm`),
+                    format: 'ppm',
+                    physicalDpi: 72,
+                    renderBox: 'cropbox',
+                    pageGeometry: { ...pageGeometry, pageNumber },
+                    whiteRgb: [255, 255, 255],
+                    annotations: 'exclude',
+                    log: () => undefined,
+                },
+                {
+                    pageOpsWasmPath: '/fake/evb-pdf-page-ops.wasm',
+                    scratchRoot: dir,
+                    runPageOps: runPageOps as never,
+                    op47SessionPool: sessionPool,
+                },
+            );
+            expect(result.backend).toBe('exact-scan');
+        }
+
+        await sessionPool.dispose();
+
+        // Sequential probe + 2 renders reuse the exact same warm sessionId and pass maxSourceImagePixels > maxPixels.
+        const renderCalls = calls.filter((c) => c.kind === 'renderScanCleanupRaster');
+        expect(renderCalls).toHaveLength(3);
+        const reusedSessionId = renderCalls[0]!.sessionId;
+        expect(reusedSessionId).toBeGreaterThanOrEqual(100_000);
+        for (const call of renderCalls) {
+            expect(call.sessionId).toBe(reusedSessionId);
+            expect(call.maxPixels).toBe(100);
+            expect(call.maxSourceImagePixels).toBeGreaterThan(call.maxPixels!);
+        }
+        const closeCalls = calls.filter((c) => c.kind === 'closeScanCleanupSession');
+        expect(closeCalls).toEqual([{ kind: 'closeScanCleanupSession', sessionId: reusedSessionId }]);
+    });
 });

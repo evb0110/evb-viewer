@@ -1,3 +1,7 @@
+use crate::distance::{
+    extract_peaks_from_maxima, is_border_maximum, squared_euclidean_distance, transform_1d,
+    TransformScratch,
+};
 use crate::{BinaryImage, GrayImage};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,14 +30,32 @@ pub struct ComponentMap {
     components: Vec<Component>,
 }
 
+/// Compact CSR index mapping each 1-based component label to its horizontal runs
+/// `(y, start, end)` in ascending row/column order.
+#[derive(Clone, Debug)]
+pub struct ComponentRuns {
+    offsets: Vec<usize>,
+    runs: Vec<(u32, u32, u32)>,
+}
+
+impl ComponentRuns {
+    /// Returns all horizontal runs `(y, start, end)` belonging to 1-based `label`.
+    #[inline]
+    pub fn runs_for(&self, label: u32) -> &[(u32, u32, u32)] {
+        let idx = label as usize;
+        &self.runs[self.offsets[idx]..self.offsets[idx + 1]]
+    }
+}
+
 impl ComponentMap {
     /// Labels black foreground with 8-connectivity.
     pub fn from_binary(image: &BinaryImage) -> Self {
         let width_u32 =
             u32::try_from(image.width()).expect("component map width exceeds u32 coordinates");
-        let mut runs = Vec::new();
+        let initial_cap = image.height().saturating_mul(4);
+        let mut runs = Vec::with_capacity(initial_cap);
         let mut row_offsets = Vec::with_capacity(image.height().saturating_add(1));
-        let mut parents = Vec::<u32>::new();
+        let mut parents = Vec::<u32>::with_capacity(initial_cap);
         row_offsets.push(0);
 
         for y in 0..image.height() {
@@ -41,32 +63,43 @@ impl ComponentMap {
             let words = &image.words()[word_start..word_start + image.words_per_line()];
             let row_start = runs.len();
             extract_row_runs(words, width_u32, &mut runs);
+            let added = runs.len() - row_start;
+            let base_node = parents.len();
+            let end_node = u32::try_from(base_node.saturating_add(added))
+                .expect("component map contains more than u32::MAX runs");
+            let mut node = base_node as u32;
+            parents.reserve(added);
             for run in &mut runs[row_start..] {
-                let node = u32::try_from(parents.len())
-                    .expect("component map contains more than u32::MAX runs");
                 parents.push(node);
-                run.label = node + 1;
+                run.label = node.wrapping_add(1);
+                node = node.wrapping_add(1);
             }
+            debug_assert_eq!(node, end_node);
 
             if y > 0 {
                 let previous_start = row_offsets[y - 1];
                 let previous_end = row_offsets[y];
-                let mut previous = previous_start;
-                for current in row_start..runs.len() {
-                    // Half-open [a, b) and [c, d) runs are 8-connected across
-                    // adjacent rows when c <= b and a <= d. Equality is the
-                    // one-pixel horizontal offset of a diagonal contact.
-                    while previous < previous_end && runs[previous].end < runs[current].start {
-                        previous += 1;
-                    }
-                    let mut candidate = previous;
-                    while candidate < previous_end && runs[candidate].start <= runs[current].end {
-                        union(
-                            &mut parents,
-                            runs[current].label - 1,
-                            runs[candidate].label - 1,
-                        );
-                        candidate += 1;
+                if previous_start < previous_end {
+                    let mut previous = previous_start;
+                    for current in row_start..runs.len() {
+                        let cur_start = runs[current].start;
+                        let cur_end = runs[current].end;
+                        let cur_node = runs[current].label.wrapping_sub(1);
+                        // Half-open [a, b) and [c, d) runs are 8-connected across
+                        // adjacent rows when c <= b and a <= d. Equality is the
+                        // one-pixel horizontal offset of a diagonal contact.
+                        while previous < previous_end && runs[previous].end < cur_start {
+                            previous = previous.wrapping_add(1);
+                        }
+                        let mut candidate = previous;
+                        while candidate < previous_end && runs[candidate].start <= cur_end {
+                            union(
+                                &mut parents,
+                                cur_node,
+                                runs[candidate].label.wrapping_sub(1),
+                            );
+                            candidate = candidate.wrapping_add(1);
+                        }
                     }
                 }
             }
@@ -78,9 +111,9 @@ impl ComponentMap {
         for y in 0..image.height() {
             for stored_run in &mut runs[row_offsets[y]..row_offsets[y + 1]] {
                 let run = *stored_run;
-                let root = find(&mut parents, run.label - 1) as usize;
+                let root = find(&mut parents, run.label.wrapping_sub(1)) as usize;
                 let label = if root_labels[root] == 0 {
-                    let label = u32::try_from(components.len() + 1)
+                    let label = u32::try_from(components.len().wrapping_add(1))
                         .expect("component map contains more than u32::MAX components");
                     root_labels[root] = label;
                     components.push(Component {
@@ -88,7 +121,7 @@ impl ComponentMap {
                         area: 0,
                         left: run.start as usize,
                         top: y,
-                        right: run.end as usize - 1,
+                        right: (run.end as usize).wrapping_sub(1),
                         bottom: y,
                     });
                     label
@@ -96,10 +129,18 @@ impl ComponentMap {
                     root_labels[root]
                 };
                 stored_run.label = label;
-                let component = &mut components[label as usize - 1];
-                component.area += (run.end - run.start) as usize;
-                component.left = component.left.min(run.start as usize);
-                component.right = component.right.max(run.end as usize - 1);
+                let component = &mut components[(label as usize).wrapping_sub(1)];
+                component.area = component
+                    .area
+                    .wrapping_add(run.end.wrapping_sub(run.start) as usize);
+                let run_start = run.start as usize;
+                let run_right = (run.end as usize).wrapping_sub(1);
+                if run_start < component.left {
+                    component.left = run_start;
+                }
+                if run_right > component.right {
+                    component.right = run_right;
+                }
                 component.bottom = y;
             }
         }
@@ -132,6 +173,47 @@ impl ComponentMap {
 
     pub fn components(&self) -> &[Component] {
         &self.components
+    }
+
+    /// Visits every labeled horizontal run `(y, start, end, label)` in row-major order.
+    #[inline]
+    pub fn for_each_run(&self, mut visit: impl FnMut(usize, usize, usize, u32)) {
+        for y in 0..self.height {
+            for run in &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]] {
+                visit(y, run.start as usize, run.end as usize, run.label);
+            }
+        }
+    }
+
+    /// Groups all runs by 1-based component label in a single O(total_runs) CSR pass.
+    pub fn runs_by_component(&self) -> ComponentRuns {
+        let count = self.components.len();
+        let mut counts = vec![0usize; count + 1];
+        for run in &self.runs {
+            counts[run.label as usize] += 1;
+        }
+        let mut offsets = vec![0usize; count + 2];
+        let mut running = 0usize;
+        for label in 0..=count {
+            offsets[label] = running;
+            running += counts[label];
+        }
+        offsets[count + 1] = running;
+        let mut write_pos = offsets[..=count].to_vec();
+        let mut grouped = vec![(0u32, 0u32, 0u32); running];
+        for y in 0..self.height {
+            let y_u32 = y as u32;
+            for run in &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]] {
+                let label = run.label as usize;
+                let idx = write_pos[label];
+                grouped[idx] = (y_u32, run.start, run.end);
+                write_pos[label] = idx + 1;
+            }
+        }
+        ComponentRuns {
+            offsets,
+            runs: grouped,
+        }
     }
 
     /// Maximum value under each foreground component. Iterating stored runs
@@ -172,15 +254,439 @@ impl ComponentMap {
         let mut sums = vec![0u64; self.components.len() + 1];
         let mut counts = vec![0usize; self.components.len() + 1];
         for y in 0..self.height {
+            let row = image.row(y);
             for run in &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]] {
                 let label = run.label as usize;
-                for x in run.start as usize..run.end as usize {
-                    sums[label] += u64::from(image.get(x, y));
-                    counts[label] += 1;
+                let start = run.start as usize;
+                let end = run.end as usize;
+                let mut run_sum = 0u64;
+                for &sample in &row[start..end] {
+                    run_sum += u64::from(sample);
                 }
+                sums[label] += run_sum;
+                counts[label] += end - start;
             }
         }
         (sums, counts)
+    }
+
+    /// Maximum squared Euclidean distance from each foreground component's black
+    /// pixels to the nearest in-bounds white pixel.
+    ///
+    /// Bit-identical to `self.maximum_values_by_component(&squared_euclidean_distance(&image.invert()))`,
+    /// but evaluates only foreground runs without inverting or allocating a
+    /// full-page distance field.
+    pub fn maximum_inscribed_radius_squared(&self, image: &BinaryImage) -> Vec<u32> {
+        assert_eq!((image.width(), image.height()), (self.width, self.height));
+        let mut maxima = vec![0u32; self.components.len() + 1];
+        if self.components.is_empty() || self.width == 0 || self.height == 0 {
+            return maxima;
+        }
+        let total_pixels = self.width.saturating_mul(self.height);
+        if self.components.len() == 1 && self.components[0].area == total_pixels {
+            maxima[1] = u32::MAX;
+            return maxima;
+        }
+        // Any row that is 100% black has no in-row white boundary to scope the
+        // 1D envelope; fall back cleanly to the exact full-image transform.
+        let width_u32 = self.width as u32;
+        if self
+            .runs
+            .iter()
+            .any(|run| run.start == 0 && run.end == width_u32)
+        {
+            let distances = squared_euclidean_distance(&image.invert());
+            return self.maximum_values_by_component(&distances);
+        }
+
+        let words = image.words();
+        let wpl = image.words_per_line();
+        let width = self.width;
+        let height = self.height;
+        let mut values = Vec::<i64>::new();
+        let mut scratch = TransformScratch::new(64);
+
+        for y in 0..height {
+            for run in &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]] {
+                let start = run.start as usize;
+                let end = run.end as usize;
+                let len = end - start;
+                let label = run.label as usize;
+                let has_left = start > 0;
+                let has_right = end < width;
+
+                if has_left && has_right && len <= 2 {
+                    if maxima[label] == 0 {
+                        maxima[label] = 1;
+                    }
+                    continue;
+                }
+                if has_left && has_right && (len == 3 || len == 4) {
+                    let current_max = maxima[label];
+                    if current_max >= 4 {
+                        continue;
+                    }
+                    let up_dn = |x: usize| -> bool {
+                        let w = x >> 5;
+                        let bit = 1u32 << (31 - (x & 31));
+                        let up = if y > 0 {
+                            words[(y - 1) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        let dn = if y + 1 < height {
+                            words[(y + 1) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        (up & dn & bit) != 0
+                    };
+                    let a = up_dn(start);
+                    let b = up_dn(start + 1);
+                    let c = up_dn(start + 2);
+                    let mut best = current_max.max(1);
+                    if len == 3 {
+                        if b {
+                            best = best.max(if a && c { 4 } else { 2 });
+                        }
+                    } else {
+                        let d = up_dn(start + 3);
+                        if b {
+                            best = best.max(if a && c { 4 } else { 2 });
+                        }
+                        if c {
+                            best = best.max(if b && d { 4 } else { 2 });
+                        }
+                    }
+                    maxima[label] = best;
+                    continue;
+                }
+
+                // Every pixel in this run is within `cap` horizontal steps of
+                // an in-row white pixel (`start - 1` and/or `end`), so no
+                // vertical distance >= `cap` can improve any pixel in the run.
+                let cap = if has_left && has_right {
+                    len.div_ceil(2)
+                } else {
+                    len
+                };
+                let cap_sq = (cap as u64).saturating_mul(cap as u64);
+                let current_max = maxima[label];
+                if u64::from(current_max) >= cap_sq {
+                    continue;
+                }
+
+                let left_pad = usize::from(has_left);
+                let right_pad = usize::from(has_right);
+                let span_len = len + left_pad + right_pad;
+                let cap_sq_i64 = cap_sq.min(i64::MAX as u64) as i64;
+                values.clear();
+                values.resize(span_len, cap_sq_i64);
+                if has_left {
+                    values[0] = 0;
+                }
+                if has_right {
+                    values[span_len - 1] = 0;
+                }
+
+                let first_w = start / 32;
+                let last_w = (end - 1) / 32;
+                let current_max_i64 = i64::from(current_max);
+                let mut any_exceeds = false;
+
+                for w in first_w..=last_w {
+                    let word_x = w * 32;
+                    let bit_start = start.saturating_sub(word_x);
+                    let bit_end = (end - word_x).min(32);
+                    let left_mask = u32::MAX >> bit_start;
+                    let right_mask = if bit_end == 32 {
+                        u32::MAX
+                    } else {
+                        u32::MAX << (32 - bit_end)
+                    };
+                    let mut alive = left_mask & right_mask;
+                    let mut d = 1usize;
+                    while d < cap && alive != 0 {
+                        let up = if d <= y {
+                            words[(y - d) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        let dn = if y + d < height {
+                            words[(y + d) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        let mut hit = alive & !(up & dn);
+                        if hit != 0 {
+                            let d_sq = (d as i64) * (d as i64);
+                            if d_sq > current_max_i64 {
+                                any_exceeds = true;
+                            }
+                            alive &= !hit;
+                            while hit != 0 {
+                                let bit = hit.leading_zeros() as usize;
+                                hit &= !(1u32 << (31 - bit));
+                                let x = word_x + bit;
+                                values[left_pad + (x - start)] = d_sq;
+                            }
+                        }
+                        d += 1;
+                    }
+                    if alive != 0 {
+                        // Remaining bits stayed black up to `cap`, so their
+                        // stored `cap_sq_i64` strictly exceeds `current_max`.
+                        any_exceeds = true;
+                    }
+                }
+
+                if !any_exceeds {
+                    continue;
+                }
+
+                transform_1d(&values, &mut scratch);
+                let mut best = current_max;
+                for &dist in &scratch.output[left_pad..left_pad + len] {
+                    let dist_u32 = dist.min(u32::MAX as i64) as u32;
+                    if dist_u32 > best {
+                        best = dist_u32;
+                    }
+                }
+                maxima[label] = best;
+            }
+        }
+        maxima
+    }
+
+    /// Exact squared Euclidean distance from every foreground pixel to the
+    /// nearest background (white) pixel, returning `0` on white pixels.
+    /// Bit-identical to `squared_euclidean_distance(&image.invert())` without
+    /// allocating an inverted image or transforming background pixels.
+    pub fn squared_euclidean_distance_to_white(&self, image: &BinaryImage) -> Vec<u32> {
+        assert_eq!((image.width(), image.height()), (self.width, self.height));
+        let mut out = vec![0u32; self.width.saturating_mul(self.height)];
+        if self.components.is_empty() || self.width == 0 || self.height == 0 {
+            return out;
+        }
+        let width_u32 = self.width as u32;
+        if self
+            .runs
+            .iter()
+            .any(|run| run.start == 0 && run.end == width_u32)
+        {
+            return squared_euclidean_distance(&image.invert());
+        }
+
+        let words = image.words();
+        let wpl = image.words_per_line();
+        let width = self.width;
+        let height = self.height;
+        let mut values = Vec::<i64>::new();
+        let mut scratch = TransformScratch::new(64);
+
+        for y in 0..height {
+            let row_out = &mut out[y * width..(y + 1) * width];
+            for run in &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]] {
+                let start = run.start as usize;
+                let end = run.end as usize;
+                let len = end - start;
+                let has_left = start > 0;
+                let has_right = end < width;
+
+                if has_left && has_right && len <= 2 {
+                    row_out[start..end].fill(1);
+                    continue;
+                }
+                if has_left && has_right && (len == 3 || len == 4) {
+                    let up_dn = |x: usize| -> bool {
+                        let w = x >> 5;
+                        let bit = 1u32 << (31 - (x & 31));
+                        let up = if y > 0 {
+                            words[(y - 1) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        let dn = if y + 1 < height {
+                            words[(y + 1) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        (up & dn & bit) != 0
+                    };
+                    let a = up_dn(start);
+                    let b = up_dn(start + 1);
+                    let c = up_dn(start + 2);
+                    row_out[start] = 1;
+                    if len == 3 {
+                        row_out[start + 1] = if !b {
+                            1
+                        } else if a && c {
+                            4
+                        } else {
+                            2
+                        };
+                        row_out[start + 2] = 1;
+                    } else {
+                        let d = up_dn(start + 3);
+                        row_out[start + 1] = if !b {
+                            1
+                        } else if a && c {
+                            4
+                        } else {
+                            2
+                        };
+                        row_out[start + 2] = if !c {
+                            1
+                        } else if b && d {
+                            4
+                        } else {
+                            2
+                        };
+                        row_out[start + 3] = 1;
+                    }
+                    continue;
+                }
+
+                let cap = if has_left && has_right {
+                    len.div_ceil(2)
+                } else {
+                    len
+                };
+                let cap_sq = (cap as u64).saturating_mul(cap as u64);
+                let left_pad = usize::from(has_left);
+                let right_pad = usize::from(has_right);
+                let span_len = len + left_pad + right_pad;
+                let cap_sq_i64 = cap_sq.min(i64::MAX as u64) as i64;
+                values.clear();
+                values.resize(span_len, cap_sq_i64);
+                if has_left {
+                    values[0] = 0;
+                }
+                if has_right {
+                    values[span_len - 1] = 0;
+                }
+
+                let first_w = start / 32;
+                let last_w = (end - 1) / 32;
+                for w in first_w..=last_w {
+                    let word_x = w * 32;
+                    let bit_start = start.saturating_sub(word_x);
+                    let bit_end = (end - word_x).min(32);
+                    let left_mask = u32::MAX >> bit_start;
+                    let right_mask = if bit_end == 32 {
+                        u32::MAX
+                    } else {
+                        u32::MAX << (32 - bit_end)
+                    };
+                    let mut alive = left_mask & right_mask;
+                    let mut d = 1usize;
+                    while d < cap && alive != 0 {
+                        let up = if d <= y {
+                            words[(y - d) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        let dn = if y + d < height {
+                            words[(y + d) * wpl + w]
+                        } else {
+                            u32::MAX
+                        };
+                        let mut hit = alive & !(up & dn);
+                        if hit != 0 {
+                            let d_sq = (d as i64) * (d as i64);
+                            alive &= !hit;
+                            while hit != 0 {
+                                let bit = hit.leading_zeros() as usize;
+                                hit &= !(1u32 << (31 - bit));
+                                let x = word_x + bit;
+                                values[left_pad + (x - start)] = d_sq;
+                            }
+                        }
+                        d += 1;
+                    }
+                }
+
+                transform_1d(&values, &mut scratch);
+                for (dst, &dist) in row_out[start..end]
+                    .iter_mut()
+                    .zip(&scratch.output[left_pad..left_pad + len])
+                {
+                    *dst = dist.min(u32::MAX as i64) as u32;
+                }
+            }
+        }
+        out
+    }
+
+    /// Finds positive 3x3 local maxima in a distance-to-white field produced for
+    /// this component map (zero on background pixels). Visits only foreground runs
+    /// and returns results bit-identical to `distance::find_peaks`.
+    pub fn find_distance_peaks(&self, distances: &[u32]) -> Vec<(usize, usize)> {
+        let width = self.width;
+        let height = self.height;
+        assert_eq!(distances.len(), width.saturating_mul(height));
+        if self.runs.is_empty() || width == 0 || height == 0 {
+            return Vec::new();
+        }
+        let mut maxima = BinaryImage::new(width, height);
+        let words_per_line = maxima.words_per_line();
+        let maxima_words = maxima.words_mut();
+        for y in 0..height {
+            let row_runs = &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]];
+            if row_runs.is_empty() {
+                continue;
+            }
+            let prev = (y > 0).then(|| &distances[(y - 1) * width..y * width]);
+            let curr = &distances[y * width..(y + 1) * width];
+            let next = (y + 1 < height).then(|| &distances[(y + 1) * width..(y + 2) * width]);
+            let row_words = &mut maxima_words[y * words_per_line..(y + 1) * words_per_line];
+            if let (Some(prev), Some(next)) = (prev, next) {
+                for run in row_runs {
+                    let start = run.start as usize;
+                    let end = run.end as usize;
+                    let mut x = start;
+                    if x == 0 {
+                        if is_border_maximum(Some(prev), curr, Some(next), 0, width) {
+                            row_words[0] |= 1u32 << 31;
+                        }
+                        x = 1;
+                    }
+                    let inner_end = end.min(width.saturating_sub(1));
+                    while x < inner_end {
+                        let value = curr[x];
+                        if value != 0
+                            && value != u32::MAX
+                            && curr[x - 1] <= value
+                            && curr[x + 1] <= value
+                            && prev[x - 1] <= value
+                            && prev[x] <= value
+                            && prev[x + 1] <= value
+                            && next[x - 1] <= value
+                            && next[x] <= value
+                            && next[x + 1] <= value
+                        {
+                            row_words[x >> 5] |= 1u32 << (31 - (x & 31));
+                        }
+                        x = x.wrapping_add(1);
+                    }
+                    if end == width && end > start && end > 1 {
+                        let last_x = width - 1;
+                        if is_border_maximum(Some(prev), curr, Some(next), last_x, width) {
+                            row_words[last_x >> 5] |= 1u32 << (31 - (last_x & 31));
+                        }
+                    }
+                }
+            } else {
+                for run in row_runs {
+                    for x in run.start as usize..run.end as usize {
+                        if is_border_maximum(prev, curr, next, x, width) {
+                            row_words[x >> 5] |= 1u32 << (31 - (x & 31));
+                        }
+                    }
+                }
+            }
+        }
+        extract_peaks_from_maxima(&maxima, distances, width, height)
     }
 
     /// Black `mask` pixels under each foreground component.
@@ -217,25 +723,18 @@ impl ComponentMap {
 }
 
 fn extract_row_runs(words: &[u32], width: u32, runs: &mut Vec<Run>) {
-    let row_start = runs.len();
+    let width_usize = width as usize;
+    let mut prev_end = u32::MAX;
     for (word_index, &source_word) in words.iter().enumerate() {
-        let base = word_index * 32;
-        let valid_bits = (width as usize).saturating_sub(base).min(32);
-        let mut word = source_word;
-        let mut consumed = 0usize;
-        while consumed < valid_bits {
-            let zeros = word.leading_zeros() as usize;
-            if zeros >= valid_bits - consumed {
-                break;
-            }
-            consumed += zeros;
-            if zeros != 0 {
-                word <<= zeros;
-            }
-            let ones = (word.leading_ones() as usize).min(valid_bits - consumed);
-            let start = (base + consumed) as u32;
-            let end = (base + consumed + ones) as u32;
-            if runs.len() > row_start && runs.last().is_some_and(|run| run.end == start) {
+        if source_word == 0 {
+            continue;
+        }
+        let base = word_index << 5;
+        let valid_bits = width_usize.saturating_sub(base).min(32);
+        if source_word == u32::MAX {
+            let start = base as u32;
+            let end = (base + valid_bits) as u32;
+            if prev_end == start {
                 runs.last_mut().unwrap().end = end;
             } else {
                 runs.push(Run {
@@ -244,26 +743,50 @@ fn extract_row_runs(words: &[u32], width: u32, runs: &mut Vec<Run>) {
                     label: 0,
                 });
             }
-            consumed += ones;
-            if consumed < valid_bits {
-                word <<= ones;
+            prev_end = end;
+            continue;
+        }
+        let mut word = source_word;
+        let mut consumed = 0usize;
+        while word != 0 && consumed < valid_bits {
+            let zeros = word.leading_zeros() as usize;
+            let rem = valid_bits - consumed;
+            if zeros >= rem {
+                break;
             }
+            consumed = consumed.wrapping_add(zeros);
+            word <<= zeros;
+            let ones = (word.leading_ones() as usize).min(valid_bits - consumed);
+            let start = (base + consumed) as u32;
+            let end = (base + consumed + ones) as u32;
+            if prev_end == start {
+                runs.last_mut().unwrap().end = end;
+            } else {
+                runs.push(Run {
+                    start,
+                    end,
+                    label: 0,
+                });
+            }
+            prev_end = end;
+            consumed = consumed.wrapping_add(ones);
+            if ones == 32 {
+                break;
+            }
+            word <<= ones;
         }
     }
 }
 
-fn find(parents: &mut [u32], node: u32) -> u32 {
-    let mut root = node;
-    while parents[root as usize] != root {
-        root = parents[root as usize];
+#[inline(always)]
+fn find(parents: &mut [u32], mut node: u32) -> u32 {
+    while parents[node as usize] != node {
+        let parent = parents[node as usize];
+        let grand = parents[parent as usize];
+        parents[node as usize] = grand;
+        node = grand;
     }
-    let mut current = node;
-    while parents[current as usize] != current {
-        let next = parents[current as usize];
-        parents[current as usize] = root;
-        current = next;
-    }
-    root
+    node
 }
 
 fn union(parents: &mut [u32], left: u32, right: u32) {
@@ -600,6 +1123,91 @@ mod tests {
                 }
             }
             assert_equivalent(&image);
+        }
+    }
+
+    #[test]
+    fn maximum_inscribed_radius_squared_matches_full_distance_transform() {
+        let mut state = 0x5241_4449_5553_5351;
+        // Edge cases: empty, 1x1, all-black, border-touching, thick blocks, non-32-aligned widths.
+        let mut cases = Vec::new();
+        for (w, h) in [
+            (0, 0),
+            (1, 1),
+            (1, 17),
+            (17, 1),
+            (31, 33),
+            (32, 32),
+            (33, 31),
+            (65, 40),
+        ] {
+            cases.push(BinaryImage::new(w, h));
+            let mut all_black = BinaryImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    all_black.set(x, y, true);
+                }
+            }
+            cases.push(all_black);
+            if w > 0 && h > 0 {
+                let mut border = BinaryImage::new(w, h);
+                for y in 0..h {
+                    for x in 0..w.min(5) {
+                        border.set(x, y, true);
+                    }
+                    for x in w.saturating_sub(4)..w {
+                        border.set(x, y, true);
+                    }
+                }
+                cases.push(border);
+            }
+        }
+        // Randomized sparse, medium, dense, and blocky images.
+        for case in 0..120 {
+            let width = (next_random(&mut state) as usize % 97) + 1;
+            let height = (next_random(&mut state) as usize % 65) + 1;
+            let threshold = match case % 4 {
+                0 => 20u8,
+                1 => 96u8,
+                2 => 180u8,
+                _ => 240u8,
+            };
+            let mut image = BinaryImage::new(width, height);
+            for y in 0..height {
+                for x in 0..width {
+                    image.set(x, y, (next_random(&mut state) as u8) < threshold);
+                }
+            }
+            if case % 3 == 0 && width >= 12 && height >= 12 {
+                // Stamp a thick solid rectangle to exercise deep interiors.
+                for y in 2..(height - 2).min(18) {
+                    for x in 2..(width - 2).min(24) {
+                        image.set(x, y, true);
+                    }
+                }
+            }
+            cases.push(image);
+        }
+        for (idx, image) in cases.iter().enumerate() {
+            let map = ComponentMap::from_binary(image);
+            let full_expected = squared_euclidean_distance(&image.invert());
+            let expected = map.maximum_values_by_component(&full_expected);
+            let actual = map.maximum_inscribed_radius_squared(image);
+            assert_eq!(
+                actual,
+                expected,
+                "case {idx} ({}x{}) differed",
+                image.width(),
+                image.height()
+            );
+            let actual_full = map.squared_euclidean_distance_to_white(image);
+            assert_eq!(
+                actual_full,
+                full_expected,
+                "full distance-to-white case {idx} ({}x{}) differed",
+                image.width(),
+                image.height()
+            );
         }
     }
 

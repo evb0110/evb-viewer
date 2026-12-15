@@ -473,9 +473,12 @@ export class ScanCleanupEnginePublicationTransaction {
                     await beforeDestinationRenameHookForTests(file.destinationPath, this.renameCounter);
                 }
                 this.renameCounter += 1;
-                if (this.journalElided) {
-                    // No-clobber publication on journal-free scratch paths so a file
-                    // appearing concurrently after `begin()` can never be overwritten.
+                if (this.journalElided && !this.publishedDestinations.has(file.destinationPath)) {
+                    // No-clobber publication on first commit to a journal-free scratch
+                    // path so a file appearing concurrently after `begin()` can never be
+                    // overwritten. Subsequent updates to a destination this transaction
+                    // already published (e.g. reconciled analyze page metadata) atomically
+                    // replace our own scratch file via rename below.
                     try {
                         await link(file.stagedPath, file.destinationPath);
                         await unlink(file.stagedPath).catch(() => undefined);

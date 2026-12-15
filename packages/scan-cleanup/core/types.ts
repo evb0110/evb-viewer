@@ -669,10 +669,13 @@ export type TScanCleanupRunSidecar = (
         priority?: 'background';
         allowedPathRoot: string;
         /**
-         * Explicit opt-in when `allowedPathRoot` is a fresh, private,
-         * disposable run scratch directory owned as a single disposable unit.
+         * Explicit opt-in when `disposableScratchRoot` (or `allowedPathRoot`) is a
+         * fresh, private, disposable run scratch directory owned as a single
+         * disposable unit.
          */
         disposableScratchPublication?: boolean;
+        /** Private per-run scratch root containing the manifest and destinations when narrower than `allowedPathRoot`. */
+        disposableScratchRoot?: string;
         /** Broker-admitted thread cap forwarded into the native sidecar's Rayon pools. */
         maxThreads?: number;
         /** Resident memory reserved by overlapping raster producers sharing the same conversion lease. */
