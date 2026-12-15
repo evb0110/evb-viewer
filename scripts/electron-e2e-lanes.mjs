@@ -64,7 +64,7 @@ const SHARD_TWO_CASE_SPLITS = new Map([
 // per-case durations in CI run 49227675988 (and medians across 49477940874,
 // 49227675988, 49306455086). Each split half occupies its own shard bucket so
 // every shard still needs at most one --testNamePattern.
-const CROSS_LANE_CASE_SPLITS = new Map([
+export const CROSS_LANE_CASE_SPLITS = new Map([
     [
         'ocrJourney',
         {
@@ -114,7 +114,7 @@ const CROSS_LANE_CASE_SPLITS = new Map([
 
 // Measured per-file median durations (seconds) across CI runs 49477940874,
 // 49227675988, and 49306455086.
-const E2E_FILE_DURATION_SECONDS = new Map(
+export const E2E_FILE_DURATION_SECONDS = new Map(
     Object.entries({
         interopVpsAcceptance: 42,
         ocrJourney: 181,
