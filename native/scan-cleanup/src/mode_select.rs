@@ -256,7 +256,10 @@ fn picture_noise_floor(evidence: PreparedModeEvidence<'_>) -> f64 {
 // soft scan calibrates at 8 px and visibly loses glyph topology, while
 // 6 pt map labels on a 360 dpi plate calibrate at 12 px with crisp 4.8 px
 // strokes and binarize cleanly (their source stores them as bilevel).
-const MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX: f64 = 4.0;
+// Calibration uses each component's widest inscribed disk. A three-pixel
+// stem already measures 4 px, even when a soft crossbar is barely one
+// pixel thick. Use the lower edge of the well-sampled print range.
+const MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX: f64 = 4.8;
 const MIN_BILEVEL_SOURCE_X_HEIGHT_PX: f64 = 10.0;
 const MIN_SOFT_EDGE_TO_INK_RATIO: f64 = 0.05;
 const UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR: f64 = 180.0;

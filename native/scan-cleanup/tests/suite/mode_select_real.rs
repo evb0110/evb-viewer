@@ -181,6 +181,12 @@ fn blur_gray(source: &GrayImage, kernel: &[u32]) -> GrayImage {
 
 #[test]
 fn auto_preserves_soft_hairlines_even_when_the_letters_are_tall() {
+    for stem in [2, 3] {
+        assert_soft_crossbar_preserved(stem);
+    }
+}
+
+fn assert_soft_crossbar_preserved(stem: usize) {
     // A 150 dpi letter. The thin crossbars are only partly covered by ink.
     let mut page = GrayImage::new(640, 800, 255);
     for line in 0..24 {
@@ -188,11 +194,12 @@ fn auto_preserves_soft_hairlines_even_when_the_letters_are_tall() {
             let left = 64 + 16 * glyph;
             let top = 80 + 26 * line;
             for y in top..top + 14 {
-                for x in [left, left + 1, left + 8, left + 9] {
-                    page.set(x, y, 24);
+                for offset in 0..stem {
+                    page.set(left + offset, y, 24);
+                    page.set(left + 9 - offset, y, 24);
                 }
             }
-            for x in left + 2..left + 8 {
+            for x in left + stem..left + 10 - stem {
                 page.set(x, top + 6, 156);
                 page.set(x, top + 7, 156);
             }
