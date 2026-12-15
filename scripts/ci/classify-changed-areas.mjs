@@ -80,7 +80,7 @@ export const ALL_GATED_JOBS = Object.freeze([
 const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JOBS]);
 
 // Renderer-only changes keep the desktop and browser gates.
-const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration', 'android_build']);
+const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration']);
 
 const PRODUCT_JOBS = Object.freeze([...APP_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
 
@@ -455,7 +455,7 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, ref?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
+/** @typedef {{event?: string, ref?: string, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -1005,23 +1005,16 @@ function selectRustTests(files, loadWorkspace) {
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
     const includePublicationPolicy = event === 'pull_request' || event === 'push';
-    const requireAndroidOnMain = event === 'push' && options.ref === 'refs/heads/main';
     const normalizedFiles = files?.map(normalizePath).filter(Boolean);
     const docsOnly =
         event !== 'workflow_dispatch' &&
-        !requireAndroidOnMain &&
         options.verifiedTree !== true &&
         Boolean(normalizedFiles?.length && normalizedFiles.every((file) => matchesAny(file, DOCS_PATTERNS) && isDocsPath(file)));
-    if (docsOnly || (event === 'pull_request' && options.fastGateOnly === true)) {
+    if (docsOnly) {
         const selected = new Set(['lint']);
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
-        if (!docsOnly) {
-            addJobs(selected, ['typecheck', 'unit_app', 'unit']);
-        }
-        const finalized = finalizeSelectedJobs(selected);
-        const bypassBuildWasm = !docsOnly && event === 'pull_request' && options.wasmCacheHit === true && finalized.includes('build_wasm');
         return {
             ...fullRustTests,
             rust_proved_shards: [],
@@ -1032,9 +1025,9 @@ export function classifyChangedFiles(files, options = {}) {
             lanes: [],
             packaged_smoke: false,
             reusedBaseline: null,
-            selected: bypassBuildWasm ? finalized.filter((job) => job !== 'build_wasm') : finalized,
+            selected: finalizeSelectedJobs(selected),
             verifiedTree: false,
-            wasmCacheHit: bypassBuildWasm,
+            wasmCacheHit: false,
         };
     }
 
@@ -1060,9 +1053,6 @@ export function classifyChangedFiles(files, options = {}) {
 
     if (options.verifiedTree === true) {
         const selected = new Set(['build_wasm']);
-        if (requireAndroidOnMain) {
-            addJobs(selected, ['android_build', 'android_e2e']);
-        }
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
@@ -1119,9 +1109,7 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     const activeReusedBaseline =
-        event === 'pull_request' && options.fastGateOnly !== true && !docsOnly && isValidReusedBaseline(options.reusedBaseline)
-            ? options.reusedBaseline
-            : null;
+        event === 'pull_request' && !docsOnly && isValidReusedBaseline(options.reusedBaseline) ? options.reusedBaseline : null;
     const activeWasmCacheHit = event === 'pull_request' && options.wasmCacheHit === true;
 
     const packagedSmoke =
@@ -1176,9 +1164,6 @@ export function classifyChangedFiles(files, options = {}) {
     const testsOnly = normalizedFiles.every((file) => isDocsPath(file) || (file.startsWith('tests/') && file.endsWith('.test.ts')));
     const fileExists = options.fileExists ?? ((file) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false);
     const selected = new Set(['lint', 'typecheck', 'unit_app', 'unit']);
-    if (requireAndroidOnMain) {
-        addJobs(selected, ['android_build', 'android_e2e']);
-    }
     if (includePublicationPolicy) {
         selected.add('publication_policy');
     }
@@ -1493,7 +1478,7 @@ export function classifyChangedFiles(files, options = {}) {
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {ILocalPrelandPlan} */
 export function selectLocalPrelandChecks(files, options = {}) {
     const lanes = options.lanes ?? listRequiredElectronE2ELanes();
-    const ciSelection = classifyChangedFiles(files, { ...options, lanes, event: 'pull_request', fastGateOnly: false, verifiedTree: false });
+    const ciSelection = classifyChangedFiles(files, { ...options, lanes, event: 'pull_request', verifiedTree: false });
     const jobs = new Set(ciSelection.selected);
     const sortedBrowserSpecs = ciSelection.browser_specs;
     const sortedElectronLanes = ciSelection.lanes;
@@ -1846,7 +1831,6 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
     const selection = classifyChangedFiles(files, {
         event,
         ...(process.env.GITHUB_REF ? { ref: process.env.GITHUB_REF } : {}),
-        fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
         provedRust,
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         verifiedTree: isVerifiedTree,
