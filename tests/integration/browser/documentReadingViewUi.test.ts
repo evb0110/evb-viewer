@@ -1475,6 +1475,7 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         );
         const pdf = await PDFDocument.create();
         pdf.addPage([612, 792]).drawText('Tablet pen and Back fixture', { x: 60, y: 720 });
+        pdf.addPage([612, 792]);
         await openPdfFromChooser(page, { name: 'pen.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
         await settleActiveOpen(page);
         const toolbar = page.locator('.editor-global-toolbar-shell');
@@ -1490,6 +1491,30 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
                 .poll(() => toolbar.evaluate((el) => el.scrollWidth - el.clientWidth), { message: 'toolbar overflow at ' + width })
                 .toBe(0);
         }
+        await page.setViewportSize({ width: 768, height: 1024 });
+        await page.getByRole('button', { name: 'More tools' }).tap();
+        await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).tap();
+        const selections = page.locator('.pdf-thumbnail-selection-toggle');
+        await selections.nth(0).tap();
+        await selections.nth(1).tap();
+        const selectionBar = page.locator('.page-selection-bar');
+        const count = selectionBar.locator('.page-selection-bar-label');
+        await expect.poll(() => count.innerText()).toBe('2 pages selected');
+        expect(await count.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+        expect(await selectionBar.locator('button').count()).toBe(6);
+        for (const button of await selectionBar.locator('button').all()) {
+            const box = await button.boundingBox();
+            expect(box!.width).toBeGreaterThanOrEqual(48);
+            expect(box!.height).toBeGreaterThanOrEqual(48);
+        }
+        await selectionBar.getByRole('button', { name: 'Deselect All' }).tap();
+        await selectionBar.waitFor({ state: 'hidden' });
+        await selections.nth(0).tap();
+        await expect.poll(() => count.innerText()).toBe('1 page selected');
+        await selectionBar.getByRole('button', { name: 'Deselect All' }).tap();
+        await selectionBar.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'More tools' }).tap();
+        await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).tap();
         await page.screenshot({ path: '.devkit/tablet-reader.png' });
         await page.setViewportSize({ width: 390, height: 844 });
         await tabs.waitFor({ state: 'hidden' });

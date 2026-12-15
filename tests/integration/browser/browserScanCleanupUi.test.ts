@@ -534,7 +534,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await expectTouchButtonRows(bar.locator('button'), 3);
                 expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
-                const controls = page.getByRole('dialog', { name: 'Controls' });
+                const controls = page.getByRole('dialog', { name: 'Scan cleanup', exact: true });
                 expect(await surface.locator('.scan-cleanup-workspace').getAttribute('aria-hidden')).toBe('true');
                 expect(
                     await surface.locator('.scan-cleanup-workspace').evaluate((element) => element instanceof HTMLElement && element.inert),

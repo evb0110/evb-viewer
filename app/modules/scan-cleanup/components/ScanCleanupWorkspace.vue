@@ -40,7 +40,7 @@
         <!-- Mount this portal before settings portals so their menus and popovers paint above the phone sheet backdrop. -->
         <UModal
             v-model:open="controlsOpen"
-            :title="t('mobile.cleanupControls')"
+            :title="t('scanCleanup.workspaceTitle')"
             @after:enter="focusCompactSizeFindings"
             @after:leave="focusCompactCropPreview"
             :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none', body: 'min-h-0 flex flex-col' }"
@@ -49,7 +49,7 @@
                 <div
                     class="compact-scan-controls-switch"
                     role="group"
-                    :aria-label="t('mobile.cleanupControls')"
+                    :aria-label="t('menu.view')"
                 >
                     <UButton
                         color="neutral"
