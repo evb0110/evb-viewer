@@ -656,8 +656,6 @@ export default {
             groups: {
                 selected: 'Выбранные',
                 installed: 'Установленные',
-                missing: 'Нужно скачать',
-                unavailable: 'Состояние неизвестно',
             },
             retryDownload: 'Запустите OCR снова, чтобы повторить загрузку языковой модели.',
             noResults: 'Языки не найдены',
@@ -1895,7 +1893,6 @@ export default {
         recentFiles: 'Недавние файлы',
         clearRecentFiles: 'Очистить список',
         removeFromRecent: 'Удалить из недавних',
-        searchPlaceholder: 'Поиск недавних файлов',
         searchRecentFiles: 'Поиск недавних файлов',
         noRecentFiles: 'Недавних файлов пока нет',
         noSearchResults: 'Подходящих недавних файлов нет',

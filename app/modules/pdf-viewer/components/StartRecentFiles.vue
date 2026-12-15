@@ -19,7 +19,7 @@
                     size="sm"
                     type="search"
                     icon="i-ph-magnifying-glass"
-                    :placeholder="isCompactViewport || isTouch ? t('search.placeholder') : t('emptyState.searchPlaceholder')"
+                    :placeholder="t('search.placeholder')"
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
                 <UButton
@@ -309,7 +309,7 @@
 </template>
 
 <script setup lang="ts">
-import { useDocumentVisibility, useEventListener, useIntervalFn, useMediaQuery, useMounted } from '@vueuse/core';
+import { useDocumentVisibility, useEventListener, useIntervalFn, useMounted } from '@vueuse/core';
 import type { IRecentFile } from '@contracts/shared';
 import { formatRelativeTime } from '@app/utils/formatters';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
@@ -344,8 +344,6 @@ const emit = defineEmits<{
     'retry-recent': [];
 }>();
 const { t } = useTypedI18n();
-const { isCompactViewport } = useCompactViewport();
-const isTouch = useMediaQuery('(pointer: coarse)');
 // As many as the list can hold; the count the head script found shows that many.
 const recentSkeletonRows = 30;
 const RECENT_FILE_TAIL_LENGTH = 24;

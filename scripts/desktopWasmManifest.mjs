@@ -12,6 +12,7 @@ const ROLES = {
     search: ['public/wasm/evb-pdf-search.wasm', 'pdf-search'],
     djvu: ['public/wasm/evb-djvulibre.wasm'],
     ocr: ['public/wasm/evb-tesseract.wasm'],
+    'ocr-threads': ['public/wasm/evb-tesseract-threads.wasm'],
     'scan-cleanup': ['public/wasm/evb-scan-cleanup.wasm', 'scan-cleanup'],
     'scan-cleanup-threads': ['public/wasm/evb-scan-cleanup-threads.wasm', 'scan-cleanup-threads'],
     'pdf-image-combine-host': ['resources/wasm/evb-pdf-image-combine-host.wasm', 'pdf-image-combine-host'],

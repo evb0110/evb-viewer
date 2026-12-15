@@ -31,6 +31,7 @@ const roles = [
     'search',
     'djvu',
     'ocr',
+    'ocr-threads',
     'scan-cleanup',
     'scan-cleanup-threads',
     'pdf-image-combine-host',

@@ -191,6 +191,18 @@ watch(
     color: var(--ui-text);
 }
 
+/* Forced colors flatten the active fill. Underline even an icon-only tab
+   without shifting its contents or reusing the keyboard focus outline. */
+@media (forced-colors: active) {
+    :deep(.app-sidebar-shell__tabs-trigger[data-state='active']::before) {
+        position: absolute;
+        inset-inline: var(--app-space-sm);
+        bottom: var(--app-space-xs);
+        border-bottom: var(--app-drop-indicator-height) solid Highlight;
+        content: '';
+    }
+}
+
 :deep(.app-sidebar-shell__tabs-trigger[data-state='inactive']) {
     color: var(--ui-text-muted);
 }

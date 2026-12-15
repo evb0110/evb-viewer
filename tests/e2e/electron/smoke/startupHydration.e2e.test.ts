@@ -130,11 +130,11 @@ describe.skipIf(process.platform === 'win32')('Electron E2E - literal POSIX quot
             session = await startElectronE2ESession(`e2e-quoted-startup-${Date.now()}`, { initialOpenPaths: [requested] });
             await waitForPdfLoaded(session.page, 30_000);
             expect((await readWorkspaceStateValues(session.page, ['originalPath'])).originalPath).toBe(requested);
-            const text = await session.page.$eval(
-                '.workspace-host[data-workspace-active="true"] .textLayer',
-                (element) => element.textContent,
-            );
-            expect(text).toContain('Hello Arabic world');
+            // The first canvas can paint before its selectable text has arrived.
+            const { page } = session;
+            await expect
+                .poll(() => page.$eval('.workspace-host[data-workspace-active="true"] .textLayer', (element) => element.textContent))
+                .toContain('Hello Arabic world');
         } catch (error) {
             await session?.captureFailureArtifacts('quoted-cold-launch');
             throw error;

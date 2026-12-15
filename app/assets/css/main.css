@@ -1389,6 +1389,16 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 }
 
 @media (forced-colors: active) {
+    /* Forced colors drop Nuxt UI's shadow ring and flatten both fills. */
+    .app-radio {
+        border: var(--app-hairline-height) solid ButtonText;
+    }
+
+    .app-radio [data-slot='indicator']::after {
+        forced-color-adjust: preserve-parent-color;
+        background-color: currentColor;
+    }
+
     .app-choice:has([data-state='checked']) [data-slot='label'],
     .app-choice-toggle[aria-pressed='true'],
     .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']) {

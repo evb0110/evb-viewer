@@ -11,12 +11,14 @@ import { WORKER_BUNDLES_BY_ID, type TWorkerBundleId } from '@electron-worker-bun
 import { runWithAdmittedExecutionTimeout } from '@electron/native-tools/pdfImageCombineBudget';
 import {
     getActiveJobBrokerLease,
+    mainJobBroker,
     type IJobBrokerLease,
     type IJobBrokerParkedMemory,
     type IJobBrokerRunContext,
     type JobBroker,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
+import { onHostMemoryPressureChange } from '@electron/resources/hostMemoryPressureMonitor';
 import { readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
 import { abortErrorFromSignal, isAbortError, raceWithAbortSignal } from '@electron/utils/abort';
 import { getAppTempDir, getAppTempDirPath } from '@electron/utils/appTempDir';
@@ -120,6 +122,17 @@ export interface IScanCleanupEngineCallOptions {
      * the active broker lease's resident memory budget.
      */
     allowThreadedInSingleFlightBand?: boolean;
+    /**
+     * When `true`, allows borrowing and returning a warm scan-cleanup lane from
+     * the broker-scoped idle pool across short-lived leases (used by desktop
+     * OCR preprocessing and ML analysis). Retained WASM linear memory stays
+     * charged to `JobBroker` as standalone parked memory while idle, lanes over
+     * the 256 MiB high-water cap are recycled immediately, idle lanes expire
+     * after TTL or under broker/host memory pressure, and
+     * `withScanCleanupWarmPoolSession` / `shutdownScanCleanupEngineClient`
+     * drain all idle lanes with exit proof.
+     */
+    reuseWarmPool?: boolean;
 }
 
 /**
@@ -161,6 +174,8 @@ interface IManagedEngineGroup {
     retireForMemoryPressure: boolean;
     retainedResidentBytes: number;
     parkedMemory: IJobBrokerParkedMemory | null;
+    inWarmPool: boolean;
+    idleTimer: NodeJS.Timeout | null;
     busy: boolean;
     ending: boolean;
     exited: boolean;
@@ -242,9 +257,13 @@ let nextLaneId = 1;
 let shutdownGeneration = 0;
 let totalWorkersSpawned = 0;
 let totalWorkersRecycled = 0;
+const SCAN_CLEANUP_WARM_POOL_IDLE_TTL_MS = 30_000;
 const allLiveGroups = new Set<IManagedEngineGroup>();
+const warmPoolGroups = new Set<IManagedEngineGroup>();
+const warmPoolSessionDepthByBroker = new Map<JobBroker, number>();
 const leaseStates = new WeakMap<IJobBrokerLease, ILeaseState>();
 const brokerMemoryReclaimers = new Map<JobBroker, () => void>();
+let unregisterHostMemoryPressureListener: (() => void) | null = null;
 let activeSpillRoot: ISpillRootState | null = null;
 let laneOpenerOverride: TScanCleanupEngineLaneOpener | null = null;
 let threadsTestOptionsOverride: IScanCleanupEngineThreadsTestOptions | null = null;
@@ -288,8 +307,85 @@ function attachGroupWarmMemory(
     return attached;
 }
 
+function clearGroupIdleTimer(group: IManagedEngineGroup): void {
+    if (group.idleTimer !== null) {
+        clearTimeout(group.idleTimer);
+        group.idleTimer = null;
+    }
+}
+
+function removeGroupFromWarmPool(group: IManagedEngineGroup): void {
+    clearGroupIdleTimer(group);
+    group.inWarmPool = false;
+    warmPoolGroups.delete(group);
+}
+
+function retireWarmPoolGroup(group: IManagedEngineGroup): void {
+    if (!group.inWarmPool || group.busy || group.ending) {
+        return;
+    }
+    removeGroupFromWarmPool(group);
+    void endManagedGroup(group);
+}
+
+function evictAllWarmPoolGroups(broker?: JobBroker): void {
+    for (const group of [...warmPoolGroups]) {
+        if (broker !== undefined && group.broker !== broker) {
+            continue;
+        }
+        group.retireForMemoryPressure = true;
+        retireWarmPoolGroup(group);
+    }
+}
+
+function ensureHostMemoryPressureListener(): void {
+    if (unregisterHostMemoryPressureListener !== null) {
+        return;
+    }
+    unregisterHostMemoryPressureListener = onHostMemoryPressureChange((level) => {
+        if (level === 'moderate' || level === 'critical') {
+            evictAllWarmPoolGroups();
+        }
+    });
+}
+
+function parkGroupInWarmPool(group: IManagedEngineGroup): void {
+    ensureHostMemoryPressureListener();
+    group.leaseState.groups.delete(group);
+    group.busy = false;
+    if (group.ending || group.faulted || group.exited || group.lane.exited || group.retireForMemoryPressure) {
+        void endManagedGroup(group);
+        return;
+    }
+    const maxWarmLanes = Math.max(1, group.broker.getSnapshot().capacity.cpuTokens);
+    const sameBrokerWarm: IManagedEngineGroup[] = [];
+    for (const candidate of warmPoolGroups) {
+        if (candidate.broker === group.broker) {
+            sameBrokerWarm.push(candidate);
+        }
+    }
+    while (sameBrokerWarm.length >= maxWarmLanes) {
+        const oldest = sameBrokerWarm.shift();
+        if (oldest !== undefined) {
+            retireWarmPoolGroup(oldest);
+        }
+    }
+    group.inWarmPool = true;
+    warmPoolGroups.add(group);
+    clearGroupIdleTimer(group);
+    const timer = setTimeout(() => {
+        retireWarmPoolGroup(group);
+    }, SCAN_CLEANUP_WARM_POOL_IDLE_TTL_MS);
+    timer.unref?.();
+    group.idleTimer = timer;
+}
+
 function retireIdleManagedGroup(group: IManagedEngineGroup): void {
     if (group.busy || group.ending) {
+        return;
+    }
+    if (group.inWarmPool) {
+        retireWarmPoolGroup(group);
         return;
     }
     if (group.exited || group.lane.exited) {
@@ -877,6 +973,7 @@ function endManagedGroup(
     group: IManagedEngineGroup,
     leaseState?: ILeaseState,
 ): { terminationAttempt: Promise<boolean>; exitProof: Promise<boolean> } {
+    removeGroupFromWarmPool(group);
     if (group.teardownResult !== null) {
         if (leaseState) {
             leaseState.groups.delete(group);
@@ -1057,6 +1154,7 @@ async function openManagedEngineGroup(
     slotCost: number,
     signal: AbortSignal,
     brokerRun: IJobBrokerRunContext,
+    registerExitProofUpFront: boolean,
     onUnprovenExitProof: (proof: Promise<boolean>) => void,
 ): Promise<IManagedEngineGroup> {
     if (signal.aborted) {
@@ -1112,6 +1210,8 @@ async function openManagedEngineGroup(
         retireForMemoryPressure: false,
         retainedResidentBytes: 0,
         parkedMemory: null,
+        inWarmPool: false,
+        idleTimer: null,
         busy: true,
         ending: false,
         exited: lane.exited,
@@ -1122,19 +1222,24 @@ async function openManagedEngineGroup(
     };
     allLiveGroups.add(group);
     leaseState.groups.add(group);
-    // Register the all-members exit proof immediately on lane admission so broker.run
-    // cannot release its lease while any constituent thread is still alive.
-    registerGroupExitProof(group, brokerRun);
+    // Register the all-members exit proof immediately on lane admission for
+    // lease-bound lanes so broker.run cannot release its lease while any
+    // constituent thread is still alive. Cross-lease warm-pooled lanes register
+    // exit proof whenever they are terminated (error/abort/timeout/recycle).
+    if (registerExitProofUpFront) {
+        registerGroupExitProof(group, brokerRun);
+    }
 
     const markGroupFaulted = (reason?: string) => {
         group.faulted = true;
         if (reason !== undefined && reason.length > 0) {
             group.faultReason ??= reason;
         }
-        leaseState.groups.delete(group);
+        removeGroupFromWarmPool(group);
+        group.leaseState.groups.delete(group);
         if (!group.exited && !group.lane.exited) {
             // Keep faulted groups tracked in retirement until all-workers exit proof settles.
-            leaseState.retiringGroups.add(group);
+            group.leaseState.retiringGroups.add(group);
             retireIdleManagedGroup(group);
         }
     };
@@ -1155,9 +1260,10 @@ async function openManagedEngineGroup(
     });
     lane.on('exit', () => {
         group.exited = true;
+        removeGroupFromWarmPool(group);
         allLiveGroups.delete(group);
-        leaseState.groups.delete(group);
-        leaseState.retiringGroups.delete(group);
+        group.leaseState.groups.delete(group);
+        group.leaseState.retiringGroups.delete(group);
         releaseGroupParkedMemory(group);
         if (!group.ending) {
             group.faulted = true;
@@ -1322,10 +1428,11 @@ async function dispatchCallOnGroup(
         onProgress?: (progress: IScanCleanupEngineProgress) => void;
         hasMoreWorkInChunk?: () => boolean;
         reservedProducerResidentBytes?: number;
+        reuseWarmPool?: boolean;
     },
 ): Promise<IScanCleanupEngineResult> {
     const { lane } = group;
-    const { onProgress, hasMoreWorkInChunk, reservedProducerResidentBytes } = callOptions;
+    const { onProgress, hasMoreWorkInChunk, reservedProducerResidentBytes, reuseWarmPool = false } = callOptions;
 
     return new Promise<IScanCleanupEngineResult>((resolveResult, rejectResult) => {
         let settled = false;
@@ -1431,12 +1538,14 @@ async function dispatchCallOnGroup(
                     }
                 }
                 const isGrownWorker = wireResult.linearMemoryBytes > SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES;
-                const moreWorkInChunk = hasMoreWorkInChunk !== undefined ? hasMoreWorkInChunk() : true;
+                const inLeaseSession = leaseState.sessionDepth > 0;
+                const canKeepWarmInPool = !inLeaseSession && reuseWarmPool;
+                const moreWorkInChunk = inLeaseSession ? (hasMoreWorkInChunk !== undefined ? hasMoreWorkInChunk() : true) : false;
                 let decision = decideScanCleanupEngineWorkerRecycling({
                     linearMemoryBytes: wireResult.linearMemoryBytes,
                     threadResidentBytes,
                     otherRetainedWarmBytes,
-                    inSession: leaseState.sessionDepth > 0,
+                    inSession: inLeaseSession || canKeepWarmInPool,
                     faulted: group.faulted,
                     hasMoreWorkInChunk: moreWorkInChunk,
                     underMemoryPressure: group.retireForMemoryPressure,
@@ -1616,7 +1725,11 @@ async function dispatchCallOnGroup(
                             }
                         }
                         if (!group.ending && !group.faulted && !group.exited && !group.lane.exited && !group.retireForMemoryPressure) {
-                            group.busy = false;
+                            if (canKeepWarmInPool) {
+                                parkGroupInWarmPool(group);
+                            } else {
+                                group.busy = false;
+                            }
                         }
                         if (settled) {
                             return;
@@ -1648,7 +1761,11 @@ async function dispatchCallOnGroup(
                         await cleanupCallOwnedArtifacts(ownership);
                         await cleanupIpcSpillPaths(spillPaths, { reportSpilled: wireResult.reportFile !== undefined });
                         if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
-                            group.busy = false;
+                            if (canKeepWarmInPool) {
+                                parkGroupInWarmPool(group);
+                            } else {
+                                group.busy = false;
+                            }
                         }
                         if (settled) {
                             return;
@@ -2065,6 +2182,58 @@ export async function withScanCleanupEngineSession<T>(
 }
 
 /**
+ * Terminates all idle warm-pooled scan-cleanup lanes (optionally scoped to a
+ * specific broker) and awaits their exit proof so no worker or parked memory
+ * outlives the caller's lifecycle.
+ */
+export async function drainScanCleanupWarmPool(broker?: JobBroker): Promise<void> {
+    const toDrain = [...warmPoolGroups].filter((group) => broker === undefined || group.broker === broker);
+    if (toDrain.length === 0) {
+        return;
+    }
+    const proofs = toDrain.map((group) => {
+        removeGroupFromWarmPool(group);
+        return endManagedGroup(group).exitProof;
+    });
+    await Promise.all(proofs);
+}
+
+/**
+ * Wraps a multi-page workflow (such as a desktop OCR job) that runs multiple
+ * short-lived broker leases using `reuseWarmPool: true`. While any session is
+ * active, idle scan-cleanup/ML lanes stay warm across leases; when the last
+ * session for the broker finishes (or throws/cancels), all idle warm-pooled
+ * lanes are terminated and awaited with exit proof.
+ */
+export async function withScanCleanupWarmPoolSession<T>(fn: () => Promise<T>, broker: JobBroker = mainJobBroker): Promise<T> {
+    const nextDepth = (warmPoolSessionDepthByBroker.get(broker) ?? 0) + 1;
+    warmPoolSessionDepthByBroker.set(broker, nextDepth);
+    let result!: T;
+    let failure: unknown;
+    let failed = false;
+    try {
+        result = await fn();
+    } catch (error) {
+        failure = error;
+        failed = true;
+    } finally {
+        const remaining = Math.max(0, (warmPoolSessionDepthByBroker.get(broker) ?? 1) - 1);
+        if (remaining === 0) {
+            warmPoolSessionDepthByBroker.delete(broker);
+        } else {
+            warmPoolSessionDepthByBroker.set(broker, remaining);
+        }
+    }
+    if (!warmPoolSessionDepthByBroker.has(broker)) {
+        await drainScanCleanupWarmPool(broker);
+    }
+    if (failed) {
+        throw failure;
+    }
+    return result;
+}
+
+/**
  * Terminates and awaits exit of idle engine lanes still attached to a broker
  * lease. Call at phase boundaries (e.g. before PDF raster production resumes
  * or PDF combine begins) or in a lease's `finally` block when deterministic
@@ -2186,6 +2355,7 @@ export async function runScanCleanupEngineCall(
                 throw abortErrorFromSignal(executionSignal);
             }
             const spillPaths = await prepareCallIpcSpillPaths(request, callId);
+            const reuseWarmPool = options.reuseWarmPool === true;
             let selection: { variant: TScanCleanupEngineVariant; threads: number };
             let runtime: IResolvedVariantRuntime;
             let wasmFileIdentity: string;
@@ -2266,6 +2436,7 @@ export async function runScanCleanupEngineCall(
                 }
 
                 const { wasmRole, wasmPath, wasmSha256 } = runtime;
+                let borrowedFromWarmPool = false;
                 if (group === undefined && (!singleFlightBandEligible || selection.variant === 'single')) {
                     group =
                         leaseState.sessionDepth > 0
@@ -2284,11 +2455,53 @@ export async function runScanCleanupEngineCall(
                                       candidate.moduleSha256 === wasmSha256,
                               )
                             : undefined;
+                    if (group === undefined && reuseWarmPool && leaseState.sessionDepth === 0) {
+                        group = [...warmPoolGroups].find(
+                            (candidate) =>
+                                candidate.broker === options.brokerRun.broker &&
+                                !candidate.busy &&
+                                !candidate.ending &&
+                                !candidate.faulted &&
+                                !candidate.retireForMemoryPressure &&
+                                !candidate.exited &&
+                                !candidate.lane.exited &&
+                                candidate.variant === selection.variant &&
+                                candidate.threads === selection.threads &&
+                                candidate.wasmPath === wasmPath &&
+                                candidate.wasmFileIdentity === wasmFileIdentity &&
+                                candidate.moduleSha256 === wasmSha256,
+                        );
+                        if (group !== undefined) {
+                            borrowedFromWarmPool = true;
+                        }
+                    }
                 }
                 if (group) {
-                    group.busy = true;
-                    group.slotCost = heldSlotCost;
-                    registerGroupExitProof(group, options.brokerRun);
+                    if (borrowedFromWarmPool) {
+                        removeGroupFromWarmPool(group);
+                        group.activeLease = activeLease;
+                        group.leaseState = leaseState;
+                        group.busy = true;
+                        group.slotCost = heldSlotCost;
+                        leaseState.groups.add(group);
+                        if (group.parkedMemory?.live) {
+                            const coveredBudgetBytes = Math.max(0, activeLease.resources.estimatedResidentBytes - producerReserveBytes);
+                            attachGroupWarmMemory(
+                                group,
+                                options.brokerRun.broker,
+                                activeLease,
+                                Math.max(
+                                    coveredBudgetBytes,
+                                    Math.min(activeLease.resources.estimatedResidentBytes, group.retainedResidentBytes),
+                                ),
+                                group.retainedResidentBytes,
+                            );
+                        }
+                    } else {
+                        group.busy = true;
+                        group.slotCost = heldSlotCost;
+                        registerGroupExitProof(group, options.brokerRun);
+                    }
                 } else {
                     const slotLimit = resolveEffectiveSlotLimit(options.cpuTokens, activeLease);
                     while (leaseState.activeSlots > slotLimit && leaseState.retiringGroups.size > 0) {
@@ -2320,6 +2533,7 @@ export async function runScanCleanupEngineCall(
                         heldSlotCost,
                         executionSignal,
                         options.brokerRun,
+                        leaseState.sessionDepth > 0 || !reuseWarmPool,
                         recordUnprovenExitProof,
                     );
                 }
@@ -2344,6 +2558,7 @@ export async function runScanCleanupEngineCall(
                     ...(options.reservedProducerResidentBytes === undefined
                         ? {}
                         : { reservedProducerResidentBytes: options.reservedProducerResidentBytes }),
+                    ...(reuseWarmPool ? { reuseWarmPool: true } : {}),
                 },
             );
         };
@@ -2375,6 +2590,9 @@ export async function runScanCleanupEngineCall(
 /** Terminates all live engine lanes (used on app quit / tests). */
 export async function shutdownScanCleanupEngineClient(): Promise<void> {
     shutdownGeneration += 1;
+    unregisterHostMemoryPressureListener?.();
+    unregisterHostMemoryPressureListener = null;
+    warmPoolSessionDepthByBroker.clear();
     for (const unregister of brokerMemoryReclaimers.values()) {
         unregister();
     }
@@ -2411,6 +2629,7 @@ export function setScanCleanupEngineSystemMemoryInfoReaderForTests(reader: (() =
 export function getScanCleanupEngineStatsForTests() {
     return {
         liveWorkers: allLiveGroups.size,
+        warmPoolWorkers: warmPoolGroups.size,
         totalWorkersSpawned,
         totalWorkersRecycled,
     };

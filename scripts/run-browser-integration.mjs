@@ -470,7 +470,7 @@ export function parseBrowserRunnerArgs(rawArgs, env = process.env) {
  *   onPhase?: (phase: string) => void,
  * }} options
  */
-async function startBrowserIntegrationHarness({ abortSignal, launchChromiumServer, onPhase }) {
+export async function startBrowserIntegrationHarness({ abortSignal, launchChromiumServer, onPhase }) {
     const { tsImport } = await import('tsx/esm/api');
     const [processTree, { buildNuxtDevServerEnv }, playwrightModule] = await Promise.all([
         tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url),

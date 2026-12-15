@@ -49,6 +49,7 @@ vi.mock('@electron/features/ocr/pipeline/popplerStage', async (importOriginal) =
 }));
 vi.mock('@electron/features/ocr/pipeline/tryPreprocessOcrImage', () => ({
     prepareOcrPageRasterFile: mocks.prepareOcrPageRasterFile,
+    withOcrScanCleanupSession: <T>(run: () => Promise<T>) => run(),
 }));
 vi.mock('@electron/features/ocr/pipeline/writeSearchablePdf', () => ({
     writeSearchablePdf: mocks.writeSearchablePdf,

@@ -55,9 +55,13 @@ export interface IOcrRuntimePolicy {
     modelDownloadConcurrency: number;
 }
 
+/** Maximum intra-page threads granted to one OCR engine lane on multi-core hosts. */
+export const OCR_ENGINE_MAX_THREADS = 4;
+
 export interface IOcrPageConcurrency {
     lanes: number;
     cleanupThreads: number;
+    engineThreads: number;
 }
 
 function getCpuSlotCount(logicalCpus: number) {
@@ -121,22 +125,30 @@ export function getOcrRuntimePolicy() {
 }
 
 /**
- * Pages one desktop OCR job recognizes at once, and the worker threads each
- * page's Wasm cleanup may use. Multi-lane jobs keep `cleanupThreads = 1`
- * (Host A) so preprocessing never cuts Tesseract recognition lanes; single-lane
- * clean jobs grant up to `min(cpuTokens, 4)` threads for Rayon Host B.
+ * Pages one desktop OCR job recognizes at once, the worker threads each
+ * page's Wasm cleanup may use, and the intra-page threads each Tesseract lane
+ * may use. Multi-lane jobs keep `cleanupThreads = 1` (Host A) so preprocessing
+ * never cuts Tesseract recognition lanes; single-lane clean jobs grant up to
+ * `min(cpuTokens, 4)` threads for Rayon Host B. When a job has fewer pages
+ * than the host's CPU budget (`min(globalPageSlots, cpuTokens)`), each active
+ * OCR lane receives `floor(budget / lanes)` threads (capped at
+ * `OCR_ENGINE_MAX_THREADS`) so 1–4 page jobs saturate performance cores.
  */
 export function resolveOcrPageConcurrency(input: {
     globalPageSlots: number;
     cpuTokens: number;
     maxPageConcurrency: number;
+    maxConcurrentPassesPerPage?: number;
     hasScanCleanupEngine?: boolean;
+    hasThreadedOcrEngine?: boolean;
     preprocessingMode: IOcrSearchablePdfOptions['preprocessingMode'];
 }): IOcrPageConcurrency {
     const globalPageSlots = Math.max(1, Math.floor(input.globalPageSlots));
     const cpuTokens = Math.max(1, Math.floor(input.cpuTokens));
     const maxPageConcurrency = Math.max(1, Math.floor(input.maxPageConcurrency));
-    const lanes = Math.max(1, Math.min(globalPageSlots, cpuTokens, maxPageConcurrency));
+    const passesPerPage = Math.max(1, Math.floor(input.maxConcurrentPassesPerPage ?? 1));
+    const budget = Math.max(1, Math.min(globalPageSlots, cpuTokens));
+    const lanes = Math.max(1, Math.min(budget, maxPageConcurrency));
     const hasThreadedEngine =
         input.hasScanCleanupEngine !== undefined
             ? input.hasScanCleanupEngine
@@ -146,9 +158,13 @@ export function resolveOcrPageConcurrency(input: {
               })();
     const cleanupThreads =
         lanes === 1 && hasThreadedEngine && input.preprocessingMode === 'clean' ? Math.min(cpuTokens, SCAN_CLEANUP_ENGINE_MAX_THREADS) : 1;
+    const allowThreadedOcr = input.hasThreadedOcrEngine ?? true;
+    const concurrentEnginePasses = Math.max(lanes, Math.min(budget, lanes * passesPerPage));
+    const engineThreads = allowThreadedOcr ? clamp(Math.floor(budget / concurrentEnginePasses), 1, OCR_ENGINE_MAX_THREADS) : 1;
     return {
         lanes,
         cleanupThreads,
+        engineThreads,
     };
 }
 
@@ -188,10 +204,12 @@ export function resolveOcrLaneResources(
     modelBytes: number,
     image: TOcrEngineImageInput,
     capacity: Readonly<IJobResourceVector>,
+    threads = 1,
 ): IJobResourceVector {
+    const resolvedThreads = Math.max(1, Math.floor(threads));
     const wasmHeapBytes = OCR_LANE_BASE_WASM_HEAP_BYTES + readRasterPixelCount(image) * OCR_LANE_WASM_HEAP_BYTES_PER_PIXEL;
     return {
-        cpuTokens: Math.min(1, capacity.cpuTokens),
+        cpuTokens: Math.min(resolvedThreads, capacity.cpuTokens),
         estimatedResidentBytes: Math.min(
             capacity.estimatedResidentBytes,
             Math.ceil(OCR_LANE_MODEL_BYTES_FACTOR * Math.max(0, modelBytes) + wasmHeapBytes),

@@ -100,6 +100,8 @@ describe('assert-packaged-app-contents', () => {
             await writeFile(join(unpackedWasmDir, 'evb-qpdf.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-tesseract.mjs'), '');
             await writeFile(join(unpackedWasmDir, 'evb-tesseract.wasm'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-tesseract-threads.mjs'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-tesseract-threads.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup-threads.wasm'), '');
 

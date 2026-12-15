@@ -102,6 +102,8 @@ export interface IOcrPageRaster<TImage> {
     preprocessInverse?: TOcrAffine;
     /** Optional fused `OrientationNet` prediction computed on the published preprocessed plane. */
     orientation?: IOcrOrientationPrediction;
+    /** Optional fused `PageLayoutNet` layout analysis computed on the published preprocessed plane. */
+    layoutAnalysis?: IOcrPageLayoutAnalysis;
     /** Why the page is recognized from its render rather than the cleaned page. */
     diagnostic?: IOcrDiagnostic;
 }
@@ -112,6 +114,12 @@ export interface IOcrRenderPageOptions {
      * page's first render. Always `false` on upsample re-renders.
      */
     detectOrientation?: boolean;
+    /**
+     * Requests fused `PageLayoutNet` layout analysis during preprocessing on
+     * the page's first render when the page cannot upsample and `analyzeLayout`
+     * is configured. Always `false` on upsample re-renders.
+     */
+    analyzeLayout?: boolean;
 }
 
 /** One recognized page, as the text-layer writer appends it. */
@@ -632,7 +640,11 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         try {
             let dpi = resolvePageDpiWithDiagnostic(pageNumber, pageDiagnostics);
             const wantOrientation = input.detectOrientation !== undefined && input.rotateRaster !== undefined;
-            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, { detectOrientation: wantOrientation });
+            const wantFusedLayout = input.analyzeLayout !== undefined && !canUpsampleOcrDpi(dpi);
+            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, {
+                detectOrientation: wantOrientation,
+                analyzeLayout: wantFusedLayout,
+            });
             raster = renderedRaster;
             let detectedRotation: TQuarterTurnDegrees | null = null;
             if (wantOrientation) {
@@ -657,7 +669,8 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 }
             }
             const rasterIsFinal = detectedRotation === null && !canUpsampleOcrDpi(dpi);
-            if (input.overlapLayoutAnalysis === true && input.analyzeLayout !== undefined && rasterIsFinal) {
+            const hasPrecomputedLayout = detectedRotation === null && raster.layoutAnalysis !== undefined;
+            if (input.overlapLayoutAnalysis === true && input.analyzeLayout !== undefined && rasterIsFinal && !hasPrecomputedLayout) {
                 const layoutAbort = new AbortController();
                 const layoutSignal = AbortSignal.any([laneSignal, layoutAbort.signal]);
                 const layoutRaster = raster;
@@ -800,7 +813,10 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                             if (liftedDpi !== null) {
                                 await releaseCurrentRaster();
                                 dpi = liftedDpi;
-                                renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, { detectOrientation: false });
+                                renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, {
+                                    detectOrientation: false,
+                                    analyzeLayout: false,
+                                });
                                 raster =
                                     detectedRotation !== null
                                         ? await applyDetectedRotation(renderedRaster, detectedRotation)
@@ -876,6 +892,10 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 } else {
                     currentLayout.abort.abort();
                     await currentLayout.promise;
+                }
+            } else if (detectedRotation === null && raster.layoutAnalysis !== undefined) {
+                if (hocrPageWords(pages).length > 0) {
+                    layoutAnalysis = raster.layoutAnalysis;
                 }
             } else if (input.analyzeLayout !== undefined && hocrPageWords(pages).length > 0) {
                 try {

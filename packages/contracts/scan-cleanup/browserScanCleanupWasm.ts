@@ -139,11 +139,13 @@ export interface IScanCleanupWasmPageResult {
 export interface IScanCleanupWasmRenderPreviewResult extends IScanCleanupWasmPageResult {
     outputs: IScanCleanupWasmOutput[];
     orientation?: IOcrOrientationPrediction;
+    layoutAnalysis?: IOcrPageLayoutAnalysis;
 }
 
 export interface IScanCleanupWasmRenderPageResult extends IScanCleanupWasmPageResult {
     outputs: IScanCleanupWasmRenderedOutput[];
     orientation?: IOcrOrientationPrediction;
+    layoutAnalysis?: IOcrPageLayoutAnalysis;
 }
 
 /**
@@ -748,13 +750,40 @@ export function decodeScanCleanupRenderPageOrientationDetails(detailsJson: strin
     return decodeOcrOrientationPrediction(orientation) ?? undefined;
 }
 
+/**
+ * Decodes optional fused `PageLayoutNet` output from a `render-page`
+ * response's `detailsJson`. Empty details, `{"layoutAnalysis": null}`, or any
+ * malformed layout payload return `undefined` without failing preprocessing.
+ */
+export function decodeScanCleanupRenderPageLayoutDetails(detailsJson: string): IOcrPageLayoutAnalysis | undefined {
+    if (detailsJson.length === 0) {
+        return undefined;
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(detailsJson);
+    } catch {
+        return undefined;
+    }
+    if (typeof parsed !== 'object' || parsed === null || !('layoutAnalysis' in parsed)) {
+        return undefined;
+    }
+    const layoutAnalysis = (parsed as { layoutAnalysis: unknown }).layoutAnalysis;
+    if (layoutAnalysis === null || layoutAnalysis === undefined) {
+        return undefined;
+    }
+    return decodeOcrPageLayoutAnalysis(layoutAnalysis) ?? undefined;
+}
+
 export function decodeScanCleanupWasmRenderPageResult(output: Uint8Array): IScanCleanupWasmRenderPageResult {
     const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     const orientation = decodeScanCleanupRenderPageOrientationDetails(detailsJson);
+    const layoutAnalysis = decodeScanCleanupRenderPageLayoutDetails(detailsJson);
     return {
         ...decodeNativeScanCleanupPageResult(pageMetadataJson),
         outputs,
         ...(orientation === undefined ? {} : { orientation }),
+        ...(layoutAnalysis === undefined ? {} : { layoutAnalysis }),
     };
 }
 

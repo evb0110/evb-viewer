@@ -1,4 +1,5 @@
 import { loadVerifiedWasmModule, isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -10,13 +11,30 @@ import { readFileBytes, readOcrEngineImage } from '@electron/features/ocr/main/o
 export interface IOcrEngineWorkerData {
     engineDir: string;
     tessdataDir: string;
+    /** Maximum intra-page threads this lane may use (1 keeps zero child pthreads). */
+    maxThreads?: number | undefined;
 }
 
-const { engineDir, tessdataDir } = workerData as IOcrEngineWorkerData;
+const { engineDir, tessdataDir, maxThreads } = workerData as IOcrEngineWorkerData;
+const resolvedMaxThreads = typeof maxThreads === 'number' && Number.isSafeInteger(maxThreads) && maxThreads > 1 ? maxThreads : 1;
+const threadedWasmPath = join(engineDir, 'evb-tesseract-threads.wasm');
+const threadedMjsPath = join(engineDir, 'evb-tesseract-threads.mjs');
+const useThreadedEngine = existsSync(threadedWasmPath) && existsSync(threadedMjsPath);
 
-/** Desktop's host for the browser's engine: the same module and models, read from disk. */
+/** Desktop's host for the OCR engine: threaded Relaxed-SIMD V8 build when staged, else universal SIMD128. */
 const recognize = createTesseractEngine({
+    maxThreads: useThreadedEngine ? resolvedMaxThreads : 1,
     loadEngine: async () => {
+        if (useThreadedEngine) {
+            const [imported, module] = await Promise.all([
+                import(pathToFileURL(threadedMjsPath).href) as Promise<{ default: TTesseractModuleFactory }>,
+                loadVerifiedWasmModule({ role: 'ocr-threads', filePath: threadedWasmPath }).then(({ module }) => module),
+            ]);
+            return {
+                factory: imported.default,
+                module,
+            };
+        }
         const [imported, module] = await Promise.all([
             import(pathToFileURL(join(engineDir, 'evb-tesseract.mjs')).href) as Promise<{ default: TTesseractModuleFactory }>,
             loadVerifiedWasmModule({ role: 'ocr', filePath: join(engineDir, 'evb-tesseract.wasm') }).then(({ module }) => module),

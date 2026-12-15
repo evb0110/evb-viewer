@@ -1161,7 +1161,7 @@ export default {
             unavailable: 'Disponibilità sconosciuta',
         },
         languagePicker: {
-            searchPlaceholder: 'Cerca lingue di riconoscimento o codici',
+            searchPlaceholder: 'Cerca per nome o codice',
             selectionCount: '{selected} di {max}',
             primaryBadge: 'Principale',
             makePrimary: 'Rendi principale',
@@ -1213,8 +1213,6 @@ export default {
             groups: {
                 selected: 'Selezionate',
                 installed: 'Installate',
-                missing: 'Download richiesto',
-                unavailable: 'Disponibilità sconosciuta',
             },
             retryDownload: 'Esegui di nuovo OCR per riprovare a scaricare il modello linguistico.',
             noResults: 'Nessuna lingua corrispondente',
@@ -1859,7 +1857,6 @@ export default {
         recentFiles: 'File recenti',
         clearRecentFiles: 'Cancella file recenti',
         removeFromRecent: 'Rimuovi dai recenti',
-        searchPlaceholder: 'Cerca file recenti',
         searchRecentFiles: 'Cerca file recenti',
         noRecentFiles: 'Nessun file recente',
         noSearchResults: 'Nessun file recente corrispondente',

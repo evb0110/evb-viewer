@@ -205,11 +205,184 @@ pub fn decode_gray_bytes(
 ) -> Result<GrayImage, RasterReadError> {
     let limits = decode_limits(max_pixels, max_dimension);
     if is_ppm_signature(bytes) {
+        if let Some(gray) = try_decode_ppm_gray_slice_fast(bytes, max_pixels, max_dimension) {
+            return Ok(gray);
+        }
         decode_ppm_gray(Cursor::new(bytes), limits)
     } else {
         decode_png_gray(Cursor::new(bytes), limits)
     }
     .map_err(map_decoder_error)
+}
+
+/// Zero-copy slice fast path for standard 8-bit `P6` PPM (`maxval == 255`):
+/// avoids the per-row `Cursor::read_exact` copy and pre-fill overhead while
+/// computing the exact same BT.601 integer luma as `evb_raster_io::decode_ppm_gray`.
+/// Any non-standard header, comment/truncation, or limit violation returns `None`
+/// so the canonical decoder produces the exact error or scaled output.
+fn try_decode_ppm_gray_slice_fast(
+    bytes: &[u8],
+    max_pixels: u64,
+    max_dimension: u32,
+) -> Option<GrayImage> {
+    if bytes.len() < 9 || &bytes[0..2] != b"P6" || !bytes[2].is_ascii_whitespace() {
+        return None;
+    }
+    let mut pos = 2usize;
+    let skip_ws_and_comments = |pos: &mut usize| {
+        while *pos < bytes.len() {
+            let b = bytes[*pos];
+            if b.is_ascii_whitespace() {
+                *pos += 1;
+            } else if b == b'#' {
+                while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                    *pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    };
+    let read_u32 = |pos: &mut usize| -> Option<u32> {
+        skip_ws_and_comments(pos);
+        let start = *pos;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            *pos += 1;
+        }
+        if *pos == start {
+            return None;
+        }
+        std::str::from_utf8(&bytes[start..*pos]).ok()?.parse().ok()
+    };
+    let width = read_u32(&mut pos)?;
+    let height = read_u32(&mut pos)?;
+    let max_value = read_u32(&mut pos)?;
+    if width == 0 || height == 0 || max_value != 255 {
+        return None;
+    }
+    if width > max_dimension
+        || height > max_dimension
+        || (width as u64).checked_mul(height as u64)? > max_pixels
+    {
+        return None;
+    }
+    if pos >= bytes.len() || !bytes[pos].is_ascii_whitespace() {
+        return None;
+    }
+    pos += 1;
+    let w = width as usize;
+    let h = height as usize;
+    let pixel_count = w.checked_mul(h)?;
+    let expected_rgb_bytes = pixel_count.checked_mul(3)?;
+    if bytes.len().checked_sub(pos)? != expected_rgb_bytes {
+        return None;
+    }
+    let rgb = &bytes[pos..];
+    let mut gray_data = Vec::new();
+    gray_data.try_reserve_exact(pixel_count).ok()?;
+    gray_data.resize(pixel_count, 0);
+    luma_rgb_slice_exact(&mut gray_data, rgb);
+    GrayImage::from_vec(w, h, w, gray_data)
+}
+
+#[inline]
+fn luma_rgb_slice_exact(dst: &mut [u8], rgb: &[u8]) {
+    let pixels = dst.len().min(rgb.len() / 3);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let done = {
+        use core::arch::wasm32::{
+            i8x16_shuffle, u16x8_add, u16x8_extend_high_u8x16, u16x8_extend_low_u8x16, u16x8_mul,
+            u16x8_shr, u16x8_splat, u8x16_narrow_i16x8, v128_load, v128_store,
+        };
+        let simd_blocks = pixels / 16;
+        if simd_blocks > 0 {
+            let w77 = u16x8_splat(77);
+            let w150 = u16x8_splat(150);
+            let w29 = u16x8_splat(29);
+            let w128 = u16x8_splat(128);
+            let mut src_ptr = rgb.as_ptr();
+            let mut dst_ptr = dst.as_mut_ptr();
+            for _ in 0..simd_blocks {
+                // SAFETY: `simd_blocks * 48 <= rgb.len()` and `simd_blocks * 16 <= dst.len()`.
+                unsafe {
+                    let a = v128_load(src_ptr.cast());
+                    let b = v128_load(src_ptr.add(16).cast());
+                    let c = v128_load(src_ptr.add(32).cast());
+
+                    let r_ab = i8x16_shuffle::<0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 0, 0, 0, 0, 0>(
+                        a, b,
+                    );
+                    let r = i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 17, 20, 23, 26, 29>(
+                        r_ab, c,
+                    );
+
+                    let g_ab =
+                        i8x16_shuffle::<1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 0, 0, 0, 0, 0>(
+                            a, b,
+                        );
+                    let g = i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 21, 24, 27, 30>(
+                        g_ab, c,
+                    );
+
+                    let b_ab = i8x16_shuffle::<2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 0, 0, 0, 0, 0, 0>(
+                        a, b,
+                    );
+                    let bl = i8x16_shuffle::<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 19, 22, 25, 28, 31>(
+                        b_ab, c,
+                    );
+
+                    let lo = u16x8_shr(
+                        u16x8_add(
+                            u16x8_add(
+                                u16x8_mul(u16x8_extend_low_u8x16(r), w77),
+                                u16x8_mul(u16x8_extend_low_u8x16(g), w150),
+                            ),
+                            u16x8_add(u16x8_mul(u16x8_extend_low_u8x16(bl), w29), w128),
+                        ),
+                        8,
+                    );
+                    let hi = u16x8_shr(
+                        u16x8_add(
+                            u16x8_add(
+                                u16x8_mul(u16x8_extend_high_u8x16(r), w77),
+                                u16x8_mul(u16x8_extend_high_u8x16(g), w150),
+                            ),
+                            u16x8_add(u16x8_mul(u16x8_extend_high_u8x16(bl), w29), w128),
+                        ),
+                        8,
+                    );
+                    v128_store(dst_ptr.cast(), u8x16_narrow_i16x8(lo, hi));
+                    src_ptr = src_ptr.add(48);
+                    dst_ptr = dst_ptr.add(16);
+                }
+            }
+        }
+        simd_blocks * 16
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    let done = 0usize;
+    let mut dst_rem = &mut dst[done..pixels];
+    let mut rgb_rem = &rgb[done * 3..pixels * 3];
+    while dst_rem.len() >= 4 && rgb_rem.len() >= 12 {
+        let p = &rgb_rem[..12];
+        dst_rem[0] = ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem[1] = ((u32::from(p[3]) * 77 + u32::from(p[4]) * 150 + u32::from(p[5]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem[2] = ((u32::from(p[6]) * 77 + u32::from(p[7]) * 150 + u32::from(p[8]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem[3] = ((u32::from(p[9]) * 77 + u32::from(p[10]) * 150 + u32::from(p[11]) * 29 + 128)
+            >> 8) as u8;
+        dst_rem = &mut dst_rem[4..];
+        rgb_rem = &rgb_rem[12..];
+    }
+    for (target, pixel) in dst_rem.iter_mut().zip(rgb_rem.chunks_exact(3)) {
+        *target = ((u32::from(pixel[0]) * 77
+            + u32::from(pixel[1]) * 150
+            + u32::from(pixel[2]) * 29
+            + 128)
+            >> 8) as u8;
+    }
 }
 
 pub(crate) fn is_ppm_signature(bytes: &[u8]) -> bool {

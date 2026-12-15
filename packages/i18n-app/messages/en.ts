@@ -646,8 +646,6 @@ export default {
             groups: {
                 selected: 'Selected',
                 installed: 'Installed',
-                missing: 'Needs download',
-                unavailable: 'Availability unknown',
             },
             retryDownload: 'Run OCR again to retry the language model download.',
             noResults: 'No matching languages',
@@ -1831,7 +1829,6 @@ export default {
         recentFiles: 'Recent Files',
         clearRecentFiles: 'Clear Recent Files',
         removeFromRecent: 'Remove from Recent',
-        searchPlaceholder: 'Search recent files',
         searchRecentFiles: 'Search recent files',
         noRecentFiles: 'No recent files yet',
         noSearchResults: 'No matching recent files',

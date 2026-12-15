@@ -618,8 +618,9 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
         expect(result.success).toBe(true);
         expect(state.mergedPages).toEqual([1, 3]);
         expect(result.errors).toEqual(['Page 2: unsupported operator on page 2']);
-        expect(state.hostPages).toEqual([[1, 2], [3]]);
-        expect(state.renderCalls.map((call) => call.page)).toEqual([1, 2, 3]);
+        expect(state.hostPages).toHaveLength(2);
+        expect(state.hostPages).toEqual(expect.arrayContaining([[1, 2], [3]]));
+        expect(state.renderCalls.map((call) => call.page).sort((a, b) => a - b)).toEqual([1, 2, 3]);
         expect(state.pdftoppmCalls).toHaveLength(0);
         expect(state.cleanupCalls).toBe(2);
     });

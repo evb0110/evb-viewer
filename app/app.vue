@@ -1,7 +1,7 @@
 <template>
     <UApp
         :toaster="toasterOptions"
-        :locale="uiLocale"
+        :locale="uiLocales[locale]"
     >
         <AppFatalRuntimeDialog
             :open="Boolean(fatalRuntimeError)"
@@ -34,7 +34,12 @@
 </template>
 
 <script lang="ts">
+import { de, en, es, fr, it, nl, pt, pt_br as ptBr, ru } from '@nuxt/ui/locale';
 import { defineAsyncComponent } from 'vue';
+import type { TLocale } from '@i18n-core';
+
+// Nuxt UI supplies labels for controls such as the modal close button.
+const uiLocales = { en, ru, fr, de, es, it, pt, 'pt-BR': ptBr, nl } as const satisfies Readonly<Record<TLocale, typeof en>>;
 
 // The <DevOnly> template block is stripped from production builds, but a static
 // import would still pull agentation-vue3 into the production entry chunk.
@@ -43,8 +48,6 @@ const AgentationWidget = import.meta.dev ? defineAsyncComponent(() => import('@a
 
 <script setup lang="ts">
 import { useClipboard, useEventListener } from '@vueuse/core';
-import { en, de, es, fr, it, ru, nl, pt, pt_br } from '@nuxt/ui/locale';
-import type { TLocale } from '@i18n-app';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
 import AppToastDismissAll from '@app/components/AppToastDismissAll.vue';
 import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
@@ -95,8 +98,6 @@ const hostEnvironmentUnsubscribers: Array<() => void> = [];
 const toast = useToast();
 const { isDesktopRuntime } = useRuntimeEnvironment();
 const { locale, t, loadLocaleMessages, setLocale } = useTypedI18n();
-const uiLocales = { en, de, es, fr, it, ru, nl, pt, 'pt-BR': pt_br } as const satisfies Record<TLocale, typeof en>;
-const uiLocale = computed(() => uiLocales[locale.value]);
 const { fatalRuntimeError, setFatalRuntimeError, reloadAfterFatalRuntimeError } = useFatalRuntimeError();
 const {
     reports: runtimeErrorReports,

@@ -1372,10 +1372,83 @@ pub(crate) fn is_blank_scan_candidate(
     // keeps vetoing the verdict — the page must never be erased because its
     // only content sits near the edge.
     let interior = blank_interior_bounds(analysis);
-    is_blank_luminance(luminance_evidence_region(analysis, interior))
+    is_blank_luminance_region(analysis, interior)
         && !has_pale_tonal_structure_in_region(analysis, interior)
         && !has_coherent_edge_structure(analysis)
         && !has_significant_chroma(chroma_evidence(analysis, analysis_rgb, 0))
+}
+
+/// Evaluates `is_blank_luminance(luminance_evidence_region(image, region))` with
+/// an early exit on `robust_luminance_range` before scanning per-pixel edges.
+fn is_blank_luminance_region(
+    image: &GrayImage,
+    (left, top, right, bottom): (usize, usize, usize, usize),
+) -> bool {
+    let mut h0 = [0u32; 256];
+    let mut h1 = [0u32; 256];
+    let mut h2 = [0u32; 256];
+    let mut h3 = [0u32; 256];
+    for y in top..bottom {
+        let slice = &image.row(y)[left..right];
+        let chunks = slice.chunks_exact(8);
+        let remainder = chunks.remainder();
+        for chunk in chunks {
+            let i0 = chunk[0] as usize;
+            let i1 = chunk[1] as usize;
+            let i2 = chunk[2] as usize;
+            let i3 = chunk[3] as usize;
+            h0[i0] = h0[i0].wrapping_add(1);
+            h1[i1] = h1[i1].wrapping_add(1);
+            h2[i2] = h2[i2].wrapping_add(1);
+            h3[i3] = h3[i3].wrapping_add(1);
+            let i4 = chunk[4] as usize;
+            let i5 = chunk[5] as usize;
+            let i6 = chunk[6] as usize;
+            let i7 = chunk[7] as usize;
+            h0[i4] = h0[i4].wrapping_add(1);
+            h1[i5] = h1[i5].wrapping_add(1);
+            h2[i6] = h2[i6].wrapping_add(1);
+            h3[i7] = h3[i7].wrapping_add(1);
+        }
+        for &value in remainder {
+            let idx = value as usize;
+            h0[idx] = h0[idx].wrapping_add(1);
+        }
+    }
+    let mut histogram = [0u64; 256];
+    for i in 0..256 {
+        histogram[i] = u64::from(h0[i]) + u64::from(h1[i]) + u64::from(h2[i]) + u64::from(h3[i]);
+    }
+    let total = histogram.iter().sum::<u64>().max(1);
+    let robust_luminance_range = luminance_histogram_percentile(&histogram, total, 0.99)
+        - luminance_histogram_percentile(&histogram, total, 0.01);
+    if robust_luminance_range > BLANK_MAX_ROBUST_LUMINANCE_RANGE {
+        return false;
+    }
+    let mut strong_edges = 0usize;
+    let region_width = right.saturating_sub(left);
+    let region_height = bottom.saturating_sub(top);
+    let edge_comparisons = if region_width == 0 || region_height == 0 {
+        0
+    } else {
+        region_height
+            .saturating_mul(region_width.saturating_sub(1))
+            .saturating_add(region_height.saturating_sub(1).saturating_mul(region_width))
+    };
+    if region_width > 0 && region_height > 0 {
+        for y in top..bottom {
+            let row = &image.row(y)[left..right];
+            if region_width > 1 {
+                strong_edges += count_strong_diffs(&row[1..], &row[..region_width - 1]);
+            }
+            if y > top {
+                let prev = &image.row(y - 1)[left..right];
+                strong_edges += count_strong_diffs(row, prev);
+            }
+        }
+    }
+    let edge_fraction = strong_edges as f64 / edge_comparisons.max(1) as f64;
+    edge_fraction <= BLANK_MAX_EDGE_FRACTION
 }
 
 fn blank_interior_bounds(analysis: &GrayImage) -> (usize, usize, usize, usize) {
@@ -1387,11 +1460,6 @@ fn blank_interior_bounds(analysis: &GrayImage) -> (usize, usize, usize, usize) {
         return (0, 0, analysis.width(), analysis.height());
     }
     (inset_x, inset_y, inset_x + width, inset_y + height)
-}
-
-fn is_blank_luminance(luminance: LuminanceEvidence) -> bool {
-    luminance.edge_fraction <= BLANK_MAX_EDGE_FRACTION
-        && luminance.robust_luminance_range <= BLANK_MAX_ROBUST_LUMINANCE_RANGE
 }
 
 pub(crate) fn has_pale_tonal_structure(image: &GrayImage) -> bool {
