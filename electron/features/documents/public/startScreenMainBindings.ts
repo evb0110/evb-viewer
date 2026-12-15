@@ -55,11 +55,13 @@ export const documentWindowMainBindings = {
 export const documentRecentFilesMainBindings = {
     getRecentFiles: async (context) => {
         const files = await getRecentFiles();
-        allowRevealPaths(
+        const revealPaths = allowRevealPaths(
             files.map((file) => file.originalPath),
             context.sender,
         );
-        return files;
+        // Reuse the existing path check. A failed grant can mean offline or
+        // unreadable, not necessarily deleted. Never persist this hint.
+        return files.map((file, index) => (revealPaths[index] === null ? { ...file, unavailable: true } : file));
     },
     getRecentReadingView: async (context, documentPath) => {
         const { getRecentReadingView } = await import('@electron/recentReadingViews');

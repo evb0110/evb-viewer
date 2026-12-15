@@ -141,6 +141,27 @@ describe('Start-screen document IPC split and prewarm', () => {
         }
     });
 
+    it('reports unavailable Recent paths only while absent, without changing the stored entry', async () => {
+        const path = join(tempRoot, 'book.djvu');
+        const file = { originalPath: parseDocumentRef(path)!, fileName: 'book.djvu', timestamp: createEpochMs(Date.now()) };
+        mocks.getRecentFiles.mockResolvedValue([file]);
+
+        const { registerFeatureIpcAdapters } = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
+        const { handlers, ipcMain, onSubsystemLoaded } = createHarness();
+        const runtime = registerFeatureIpcAdapters(ipcMain, { onSubsystemLoaded });
+        try {
+            const event = createEvent();
+            const get = handlers.get(DOCUMENT_RECENT_FILES_PLATFORM_FEATURE.methods.get.channel)!;
+            await expect(get(event)).resolves.toEqual([{ ...file, unavailable: true }]);
+            expect(file).not.toHaveProperty('unavailable');
+            writeFileSync(path, 'restored');
+            await expect(get(event)).resolves.toEqual([file]);
+            expect(mocks.documentsMainBindingsLoaded).not.toHaveBeenCalled();
+        } finally {
+            await runtime.disposeAll();
+        }
+    });
+
     it('handles menu sync, window title, recent files, and Show in Folder without loading documentsMainBindings', async () => {
         const recentPath = join(tempRoot, 'recent-sample.pdf');
         writeFileSync(recentPath, new Uint8Array([1, 2, 3]));

@@ -1875,6 +1875,7 @@ export default {
         columnName: 'Nome',
         columnLocation: 'Posizione',
         columnOpened: 'Aperto',
+        fileUnavailable: 'Non disponibile',
         locationBrowser: 'Archivio del browser',
         itemsCount: plural({
             one: '{count} elemento',

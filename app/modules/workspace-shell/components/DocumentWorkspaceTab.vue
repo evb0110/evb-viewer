@@ -337,13 +337,15 @@ function openCameraResult(result: TOpenFileResult) {
 let pressedRecentShape: IPdfPageShapeRead | null = null;
 
 function pressRecentFile(file: IRecentFile) {
-    pressedRecentShape = readPdfPageShape(file.originalPath);
+    pressedRecentShape = file.unavailable ? null : readPdfPageShape(file.originalPath);
 }
 
 function openRecentFile(file: IRecentFile, pressed: boolean, follow: (opening: Promise<boolean>) => void) {
     const pressedShape = pressed && pressedRecentShape?.path === file.originalPath ? pressedRecentShape : null;
     pressedRecentShape = null;
-    const pageShape = pressedShape ?? readPdfPageShape(file.originalPath);
+    // If a disconnected file has returned, the open reads its shape after
+    // the availability check instead of guessing on pointerdown.
+    const pageShape = file.unavailable ? null : (pressedShape ?? readPdfPageShape(file.originalPath));
     follow(
         openInWorkspace(
             {

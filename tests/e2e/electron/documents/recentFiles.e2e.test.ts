@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { delay } from 'es-toolkit/promise';
 import { activateMenuItemAsUser, clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
     createFixturePath,
@@ -698,6 +698,51 @@ runDjvuRecentOrSkip('Electron E2E - Recent DjVu Files', () => {
     const sessionName = `e2e-recent-djvu-files-${Date.now()}`;
 
     const sessionFixture = createElectronE2ESessionFixture({ sessionName });
+
+    it('distinguishes an unavailable PDF from its adjacent same-name DjVu after restart', async () => {
+        if (!djvuFixture.path) {
+            throw new Error(djvuFixture.reason);
+        }
+        const stem = 'An Introduction to Historical Linguistics';
+        const source = createFixturePath(`sources/${stem}.djvu`);
+        const output = createFixturePath(`exports/${stem}.pdf`);
+        mkdirSync(dirname(source), { recursive: true });
+        mkdirSync(dirname(output), { recursive: true });
+        copyFileSync(djvuFixture.path, source);
+        await createScannedTextFixturePdf(`exports/${stem}.pdf`, 'EVB OUTPUT');
+        let session = sessionFixture.getSession();
+        await openDjvuInApp(session.page, source);
+        await openPdfInApp(session.page, output);
+        unlinkSync(output);
+        session = await sessionFixture.restart({ clean: false });
+        await waitForRecentFileRow(session, source);
+        await waitForStartupOverlayRemoved(session);
+        const recentButtons = () =>
+            evaluateInPage(session.page, () =>
+                Array.from(
+                    document.querySelectorAll<HTMLElement>('.workspace-host[data-workspace-active="true"] .recent-open'),
+                    (button) => ({
+                        path: button.closest<HTMLElement>('.recent-row')?.dataset.recentSource,
+                        unavailable: button.innerText.includes('Unavailable'),
+                    }),
+                ),
+            );
+        expect(await recentButtons()).toEqual([
+            { path: output, unavailable: true },
+            { path: source, unavailable: false },
+        ]);
+        await clickRecentFile(session, output);
+        await waitForFunctionInPage(
+            session.page,
+            (name: string) => document.body.innerText.includes(`"${name}" could not be found and was removed from recent files`),
+            { timeout: RECENT_OPEN_TIMEOUT_MS },
+            `${stem}.pdf`,
+        );
+        await expect.poll(recentButtons).toEqual([{ path: source, unavailable: false }]);
+        await clickRecentFile(session, source);
+        await waitForRecentDjvuOpen(session, source);
+        await waitForActiveDocumentSource(session.page, source);
+    });
 
     it('opens a persisted recent DjVu after restarting Electron', async () => {
         let session = sessionFixture.getSession();

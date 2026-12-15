@@ -103,6 +103,7 @@ const recentFileSchema = v.message(
         timestamp: epochMsSchema,
         fileSize: v.exactOptional(v.pipe(finiteNumber, v.minValue(0))),
         modifiedAt: v.exactOptional(epochMsSchema),
+        unavailable: v.exactOptional(v.boolean()),
     }),
     'invalid recent file',
 );
