@@ -56,6 +56,7 @@ export const HOST_RASTER_POOL_VERY_LOW_4G_BYTES = 192 * MIB;
 
 export const HOST_PRESSURE_RESERVE_VERY_LOW_2G_BYTES = 384 * MIB;
 export const HOST_PRESSURE_RESERVE_VERY_LOW_4G_BYTES = 512 * MIB;
+export const HOST_PRESSURE_RESERVE_COMPACT_8G_BYTES = 768 * MIB;
 export const HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES = 64 * MIB;
 export const HOST_PRESSURE_MODERATE_ENTRY_SAMPLES = 2;
 export const HOST_PRESSURE_RECOVERY_SAMPLES = 3;
@@ -228,8 +229,23 @@ export function resolveEngineHostRetentionBand(totalRamBytes: number): TEngineHo
     return 'standard';
 }
 
+const HOST_PRESSURE_RESERVE_BY_BAND = {
+    'very-low-2g': HOST_PRESSURE_RESERVE_VERY_LOW_2G_BYTES,
+    'very-low-4g': HOST_PRESSURE_RESERVE_VERY_LOW_4G_BYTES,
+    'compact-8g': HOST_PRESSURE_RESERVE_COMPACT_8G_BYTES,
+    standard: null,
+} as const satisfies Record<TEngineHostRetentionBand, number | null>;
+
 export function resolveEngineHostRetention(totalRamBytes: number): IEngineHostRetentionPolicy {
     return ENGINE_HOST_RETENTION_BY_BAND[resolveEngineHostRetentionBand(totalRamBytes)];
+}
+
+/**
+ * Resolves the main-process memory-pressure reserve threshold for positive
+ * OS-visible physical RAM up to 8 GiB, leaving `> 8 GiB` and unknown RAM inactive.
+ */
+export function resolveHostPressureReserveBytes(totalRamBytes: number): number | null {
+    return HOST_PRESSURE_RESERVE_BY_BAND[resolveEngineHostRetentionBand(totalRamBytes)];
 }
 
 /**

@@ -11,6 +11,7 @@ import {
     resolveEngineHostRetention,
     resolveEngineHostRetentionBand,
     resolveHostPhysicalMemoryClass,
+    resolveHostPressureReserveBytes,
     resolveHostRasterPoolBytes,
     resolveHostTimeoutScale,
     usesSoftwareCanvasRendering,
@@ -162,6 +163,13 @@ describe('host resource profile contract', () => {
             maxIdleFamilies: null,
             warmPoolIdleTtlMs: 30_000,
         });
+
+        expect(resolveHostPressureReserveBytes(2 * GIB)).toBe(384 * MIB);
+        expect(resolveHostPressureReserveBytes(4 * GIB)).toBe(512 * MIB);
+        expect(resolveHostPressureReserveBytes(8 * GIB)).toBe(768 * MIB);
+        expect(resolveHostPressureReserveBytes(Math.round(8.1 * GIB))).toBeNull();
+        expect(resolveHostPressureReserveBytes(16 * GIB)).toBeNull();
+        expect(resolveHostPressureReserveBytes(0)).toBeNull();
     });
 
     it('applies hysteresis for moderate entry, immediate critical entry, and +64 MiB recovery', () => {

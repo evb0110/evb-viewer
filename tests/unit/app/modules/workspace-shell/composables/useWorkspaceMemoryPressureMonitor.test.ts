@@ -313,9 +313,17 @@ describe('workspace memory pressure monitor', () => {
         }
     });
 
-    it('does not subscribe to constrained main memory pressure on >4 GiB hosts', async () => {
+    it('subscribes to main memory pressure on 8 GiB hosts and stays unsubscribed on >8 GiB hosts', async () => {
         useHost(8 * GIB, 4 * GIB, 4, 'low');
+        mocks.getMemoryPressure.mockResolvedValue('none');
         const { useWorkspaceMemoryPressureMonitor } = await loadMonitor();
+        useWorkspaceMemoryPressureMonitor();
+        expect(mocks.onMemoryPressureChange).toHaveBeenCalledTimes(1);
+        expect(mocks.getMemoryPressure).toHaveBeenCalledTimes(1);
+
+        mocks.onMemoryPressureChange.mockClear();
+        mocks.getMemoryPressure.mockClear();
+        useHost(16 * GIB, 8 * GIB, 8, 'high');
         useWorkspaceMemoryPressureMonitor();
         expect(mocks.onMemoryPressureChange).not.toHaveBeenCalled();
         expect(mocks.getMemoryPressure).not.toHaveBeenCalled();

@@ -1,7 +1,6 @@
 import {
     createMemoryPressureHysteresis,
-    resolveConstrainedHostPressureReserveBytes,
-    resolveHostPhysicalMemoryClass,
+    resolveHostPressureReserveBytes,
     type IMemoryPressureHysteresis,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
@@ -43,8 +42,9 @@ export interface IHostMemoryPressureMonitor {
 
 /**
  * Single main-process owner of memory-pressure sampling and hysteresis on
- * constrained (`<= 4 GiB`) hosts. Standard (`> 4 GiB`) and unknown-RAM hosts
- * stay inactive and return `null` so their existing behavior is untouched.
+ * hosts with `<= 8 GiB` RAM (`<= 2 GiB`, `<= 4 GiB`, and `<= 8 GiB` reserve
+ * bands). Hosts above `8 GiB` and unknown-RAM hosts stay inactive and return
+ * `null` so their existing behavior is untouched.
  */
 export function createHostMemoryPressureMonitor(options: IHostMemoryPressureMonitorOptions = {}): IHostMemoryPressureMonitor {
     const getTotalRamBytes = options.getTotalRamBytes ?? getConfiguredHostTotalRamBytes;
@@ -57,8 +57,7 @@ export function createHostMemoryPressureMonitor(options: IHostMemoryPressureMoni
     let timer: ReturnType<typeof setInterval> | null = null;
 
     const ensureHysteresis = (): IMemoryPressureHysteresis | null => {
-        const memoryClass = resolveHostPhysicalMemoryClass(getTotalRamBytes());
-        const reserveBytes = resolveConstrainedHostPressureReserveBytes(memoryClass);
+        const reserveBytes = resolveHostPressureReserveBytes(getTotalRamBytes());
         if (reserveBytes === null) {
             return null;
         }
