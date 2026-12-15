@@ -124,6 +124,9 @@ import {
     createPdfPageTileRunner,
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
+    hasLargeTilePreparation,
+    MAX_RETAINED_TILE_BYTES,
+    MAX_RETAINED_TILE_OPTIONS,
     openPdfPageTileSession,
     type IPdfPageTileRunner,
     type IPdfPageTileSession,
@@ -1089,14 +1092,11 @@ interface IPreparedTilePage {
     module: WebAssembly.Module;
     options: Uint8Array;
     sliceBytes: number;
-    preparedBytes: number;
+    largePreparation: boolean;
     session: IPdfPageTileSession;
 }
 
 // Reuse the last page and pool the underlying tile WASM instance. Include its linear memory in runner retirement.
-const MAX_RETAINED_TILE_BYTES = 64 * MIB;
-const MAX_RETAINED_TILE_OPTIONS = 64 * 1024;
-
 const preparedTilePages = new WeakMap<IPdfPageOpsWasmRunner, IPreparedTilePage>();
 const pooledTileRunners = new WeakMap<IPdfPageOpsWasmRunner, { module: WebAssembly.Module; runner: IPdfPageTileRunner }>();
 
@@ -3072,9 +3072,7 @@ function runRenderPageTile(
             module: tileModule,
             options: tail,
             sliceBytes: prepared.slice.byteLength,
-            // Measure page preparation separately from source bytes and
-            // transient raster scratch (e.g. decoding a large scan).
-            preparedBytes: (session.memory?.buffer.byteLength ?? 0) - prepared.slice.byteLength,
+            largePreparation: hasLargeTilePreparation(session, prepared.slice.byteLength),
             session,
         };
     } else {
@@ -3095,7 +3093,7 @@ function runRenderPageTile(
             // drawings can be expensive to reopen on every zoom and scroll.
             preparedTilePages.set(runner, page);
             retain =
-                (page.session.memory.buffer.byteLength <= MAX_RETAINED_TILE_BYTES || page.preparedBytes > MAX_RETAINED_TILE_BYTES) &&
+                (page.session.memory.buffer.byteLength <= MAX_RETAINED_TILE_BYTES || page.largePreparation) &&
                 !runner.readWorkerMemoryDisposition().retireWorker;
         }
         return pixels;

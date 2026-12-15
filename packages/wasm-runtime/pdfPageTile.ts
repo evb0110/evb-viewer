@@ -1,3 +1,4 @@
+import type { IPdfPageTileSession } from 'evb-pdf-rs';
 import { BYTES_HEADER, RESPONSE_VIEWER_SLICE } from '@contracts/browserPageOpsWasm.generated';
 import { PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
 
@@ -11,6 +12,14 @@ export {
     type IPdfPageTileSession,
     type TPdfPageTileRenderRequest,
 } from 'evb-pdf-rs';
+
+export const MAX_RETAINED_TILE_BYTES = 64 * 1024 * 1024;
+export const MAX_RETAINED_TILE_OPTIONS = 64 * 1024;
+
+/** Check immediately after open, before transient raster scratch can inflate the heap. */
+export function hasLargeTilePreparation(session: IPdfPageTileSession, sliceBytes: number) {
+    return (session.memory?.buffer.byteLength ?? 0) - sliceBytes > MAX_RETAINED_TILE_BYTES;
+}
 
 export function encodePdfViewerSliceOptions({
     intent,
