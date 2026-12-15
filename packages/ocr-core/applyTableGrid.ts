@@ -33,15 +33,67 @@ interface ICapturedTableWord {
 }
 
 const MIN_TABLE_GRID_CONFIDENCE = 0.48;
+/**
+ * Share of a line's box that must lie inside a table region for the table to
+ * own it. `PageLayoutNet` table boxes are quantized to its coarse role grid
+ * (about two text lines per cell), so a region edge often cuts through the
+ * prose line just above or below a table: lines of blocks the layout itself
+ * classified as `table` join at half, any other line only when it lies inside.
+ */
+const TABLE_BLOCK_LINE_MIN_INSIDE = 0.5;
+const OTHER_BLOCK_LINE_MIN_INSIDE = 0.9;
 
-function boxIntersectionArea(a: readonly [number, number, number, number], b: readonly [number, number, number, number]) {
+type TBox = readonly [number, number, number, number];
+type TStructuredBlock = IOcrStructuredPageLayer['blocks'][number];
+
+function boxIntersectionArea(a: TBox, b: TBox) {
     const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
     const h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
     return w > 0 && h > 0 ? w * h : 0;
 }
 
-function boxArea(b: readonly [number, number, number, number]) {
+function boxArea(b: TBox) {
     return Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+}
+
+/** The share of `line` inside the pixel `tableBox` when the table owns the line, otherwise 0. */
+function tableLineOverlap(block: TStructuredBlock, line: IOcrStructuredLine, tableBox: TBox) {
+    const area = boxArea(line.bbox);
+    if (area <= 0) {
+        return 0;
+    }
+    const inside = boxIntersectionArea(line.bbox, tableBox) / area;
+    const minInside = block.role === 'table' ? TABLE_BLOCK_LINE_MIN_INSIDE : OTHER_BLOCK_LINE_MIN_INSIDE;
+    return inside >= minInside ? inside : 0;
+}
+
+/** Whether a word of a line the table owns falls inside the table's horizontal extent. */
+function tableOwnsWord(word: IOcrStructuredWord, tableBox: TBox) {
+    const cx = 0.5 * (word.bbox[0] + word.bbox[2]);
+    return cx >= tableBox[0] && cx <= tableBox[2];
+}
+
+function tablePixelBox(layer: IOcrStructuredPageLayer, tableBbox: TBox): TBox {
+    return [
+        tableBbox[0] * layer.rasterWidthPx,
+        tableBbox[1] * layer.rasterHeightPx,
+        tableBbox[2] * layer.rasterWidthPx,
+        tableBbox[3] * layer.rasterHeightPx,
+    ];
+}
+
+/**
+ * The recognized words a normalized table region owns: the words of the lines
+ * it owns that lie within its horizontal extent. `TableGridNet` reads these
+ * words, and `applyTableGridsToStructuredLayer` moves exactly these into cells.
+ */
+export function tableRegionWords(layer: IOcrStructuredPageLayer, tableBbox: TBox): IOcrStructuredWord[] {
+    const box = tablePixelBox(layer, tableBbox);
+    return layer.blocks.flatMap((block) =>
+        block.lines.flatMap((line) =>
+            tableLineOverlap(block, line, box) > 0 ? line.words.filter((word) => tableOwnsWord(word, box)) : [],
+        ),
+    );
 }
 
 function unionWordBoxes(words: readonly IOcrStructuredWord[]): [number, number, number, number] {
@@ -84,6 +136,8 @@ function trimLineWithBaseline(line: IOcrStructuredLine, keptWords: IOcrStructure
  * `TableGridNet` cells (`role: 'table', tableCell: {tableId, row, col, rowSpan, colSpan}`).
  *
  * Safety invariants:
+ * - A table takes exactly its `tableRegionWords`: whole lines, so a prose line
+ *   the table box cuts through stays whole in its paragraph.
  * - Zero words are ever dropped: any table-region word that falls outside all
  *   decoded cells snaps to its nearest cell by center distance.
  * - Unchanged non-table lines keep their exact original box and baseline.
@@ -104,11 +158,8 @@ export function applyTableGridsToStructuredLayer(
         return layer;
     }
 
-    const { rasterWidthPx: rw, rasterHeightPx: rh } = layer;
-
     // Guard against turning a two-column continuous-prose block into a tall N×2
     // line-by-line grid table before removing any words from the layer's blocks.
-    const allLayerWords = layer.blocks.flatMap((block) => block.lines.flatMap((line) => line.words));
     const validTables = candidateTables.filter((t) => {
         if (t.grid.cols !== 2 || t.grid.rows < 6) {
             return true;
@@ -116,19 +167,11 @@ export function applyTableGridsToStructuredLayer(
         if (t.grid.cells.some((c) => c.rowSpan > 1 || c.colSpan > 1)) {
             return true;
         }
-        const [nx1, ny1, nx2, ny2] = t.tableBbox;
-        const tx1 = nx1 * rw;
-        const ty1 = ny1 * rh;
-        const tx2 = nx2 * rw;
-        const ty2 = ny2 * rh;
+        const [tx1, ty1, tx2, ty2] = tablePixelBox(layer, t.tableBbox);
         const tw = Math.max(1, tx2 - tx1);
         const th = Math.max(1, ty2 - ty1);
         const cellCounts = new Map<number, number>();
-        for (const word of allLayerWords) {
-            const wArea = boxArea(word.bbox);
-            if (wArea <= 0 || boxIntersectionArea(word.bbox, [tx1, ty1, tx2, ty2]) / wArea < 0.5) {
-                continue;
-            }
+        for (const word of tableRegionWords(layer, t.tableBbox)) {
             const cx = (0.5 * (word.bbox[0] + word.bbox[2]) - tx1) / tw;
             const cy = (0.5 * (word.bbox[1] + word.bbox[3]) - ty1) / th;
             let bestCellIdx = 0;
@@ -157,10 +200,7 @@ export function applyTableGridsToStructuredLayer(
         return layer;
     }
 
-    const tablePixelBoxes = validTables.map((t) => {
-        const [nx1, ny1, nx2, ny2] = t.tableBbox;
-        return [nx1 * rw, ny1 * rh, nx2 * rw, ny2 * rh] as const;
-    });
+    const tablePixelBoxes = validTables.map((t) => tablePixelBox(layer, t.tableBbox));
 
     // Split blocks into ordered runs of non-table lines and table insertion placeholders
     // so both leading prose and trailing captions stay in exact order around emitted cells.
@@ -182,24 +222,22 @@ export function applyTableGridsToStructuredLayer(
         };
 
         for (const line of block.lines) {
-            const keptWords: IOcrStructuredWord[] = [];
-            const capturedTablesInLine = new Set<number>();
-            let carriedParagraphBreak = line.paragraphBreak === true;
-
-            for (const word of line.words) {
-                const wArea = boxArea(word.bbox);
-                let assignedTable = -1;
-                let bestOverlap = 0;
-                for (let ti = 0; ti < validTables.length; ti += 1) {
-                    const ov = boxIntersectionArea(word.bbox, tablePixelBoxes[ti]!);
-                    if (wArea > 0 && ov / wArea >= 0.5 && ov > bestOverlap) {
-                        bestOverlap = ov;
-                        assignedTable = ti;
-                    }
+            let ownerTable = -1;
+            let bestOverlap = 0;
+            for (let ti = 0; ti < validTables.length; ti += 1) {
+                const overlap = tableLineOverlap(block, line, tablePixelBoxes[ti]!);
+                if (overlap > bestOverlap) {
+                    bestOverlap = overlap;
+                    ownerTable = ti;
                 }
-                if (assignedTable !== -1) {
-                    capturedTablesInLine.add(assignedTable);
-                    tableWordBuckets[assignedTable]!.push({
+            }
+            const keptWords: IOcrStructuredWord[] = [];
+            let carriedParagraphBreak = line.paragraphBreak === true;
+            let captured = false;
+            for (const word of line.words) {
+                if (ownerTable !== -1 && tableOwnsWord(word, tablePixelBoxes[ownerTable]!)) {
+                    captured = true;
+                    tableWordBuckets[ownerTable]!.push({
                         word,
                         lineDirection: line.direction,
                         ...(line.textAngle === undefined ? {} : { textAngle: line.textAngle }),
@@ -211,16 +249,14 @@ export function applyTableGridsToStructuredLayer(
                 }
             }
 
-            if (capturedTablesInLine.size > 0) {
+            if (captured) {
                 if (keptWords.length > 0) {
                     pendingLines.push(trimLineWithBaseline(line, keptWords));
                 }
-                for (const ti of capturedTablesInLine) {
-                    if (!tableSlotEmitted[ti]) {
-                        flushPending();
-                        orderedSlots.push({ kind: 'table', tableIndex: ti });
-                        tableSlotEmitted[ti] = true;
-                    }
+                if (!tableSlotEmitted[ownerTable]) {
+                    flushPending();
+                    orderedSlots.push({ kind: 'table', tableIndex: ownerTable });
+                    tableSlotEmitted[ownerTable] = true;
                 }
             } else {
                 // Keep untouched non-table lines verbatim so box and baseline stay exact.

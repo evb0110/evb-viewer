@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { IOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
-import { applyTableGridsToStructuredLayer, type ITableRegionAssignment } from '@ocr-core/applyTableGrid';
+import { applyTableGridsToStructuredLayer, tableRegionWords, type ITableRegionAssignment } from '@ocr-core/applyTableGrid';
 
 describe('applyTableGridsToStructuredLayer', () => {
     it('assigns OCR words to spanned cells in row-major order without dropping any words', () => {
@@ -195,6 +195,74 @@ describe('applyTableGridsToStructuredLayer', () => {
 
         expect(out.blocks[4]?.lines[0]?.words[0]?.text).toBe('TableCaption');
         expect(out.blocks[4]?.lines[0]?.bbox).toEqual([100, 840, 500, 880]);
+    });
+
+    it('leaves a prose line that the coarse table box cuts through whole in its paragraph', () => {
+        const word = (text: string, x1: number, y1: number, x2: number, y2: number) => ({
+            text,
+            bbox: [x1, y1, x2, y2] as [number, number, number, number],
+            direction: 'ltr' as const,
+            spaceAfter: true,
+        });
+        const layer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 1000,
+            rasterHeightPx: 1000,
+            blocks: [
+                {
+                    role: 'table',
+                    lines: [
+                        {
+                            bbox: [200, 220, 800, 250],
+                            direction: 'ltr',
+                            words: [word('aktyor', 200, 220, 300, 250), word('shchuka', 700, 220, 800, 250)],
+                        },
+                        {
+                            bbox: [200, 300, 800, 330],
+                            direction: 'ltr',
+                            words: [word('armiya', 200, 300, 300, 330), word('aktyor', 700, 300, 800, 330)],
+                        },
+                    ],
+                },
+                {
+                    role: 'body',
+                    lines: [
+                        // The table box ends at y = 380, inside this paragraph's first line.
+                        {
+                            bbox: [200, 360, 800, 394],
+                            direction: 'ltr',
+                            words: [word('Chtoby', 200, 360, 300, 392), word('pri', 520, 367, 600, 394), word('slo-', 760, 360, 800, 392)],
+                        },
+                        { bbox: [100, 400, 880, 435], direction: 'ltr', words: [word('va', 100, 400, 160, 435)] },
+                    ],
+                },
+            ],
+        };
+        const tableBbox = [0.15, 0.2, 0.85, 0.38] as const;
+
+        expect(tableRegionWords(layer, tableBbox).map((w) => w.text)).toEqual(['aktyor', 'shchuka', 'armiya', 'aktyor']);
+        const out = applyTableGridsToStructuredLayer(layer, [
+            {
+                tableId: 1,
+                tableBbox,
+                grid: {
+                    rows: 2,
+                    cols: 2,
+                    confidence: 0.9,
+                    rowCuts: [0, 0.5, 1],
+                    colCuts: [0, 0.5, 1],
+                    cells: [
+                        { row: 0, col: 0, rowSpan: 1, colSpan: 1, bbox: [0, 0, 0.5, 0.5] },
+                        { row: 0, col: 1, rowSpan: 1, colSpan: 1, bbox: [0.5, 0, 1, 0.5] },
+                        { row: 1, col: 0, rowSpan: 1, colSpan: 1, bbox: [0, 0.5, 0.5, 1] },
+                        { row: 1, col: 1, rowSpan: 1, colSpan: 1, bbox: [0.5, 0.5, 1, 1] },
+                    ],
+                },
+            },
+        ]);
+        expect(out.blocks.filter((b) => b.tableCell !== undefined)).toHaveLength(4);
+        const proseLines = (block: IOcrStructuredPageLayer['blocks'][number] | undefined) =>
+            block?.lines.map((line) => [line.bbox, line.words.map((w) => [w.text, w.bbox])]);
+        expect(proseLines(out.blocks.at(-1))).toEqual(proseLines(layer.blocks[1]));
     });
 
     it('declines converting a tall unspanned two-column prose block into an N-by-2 line-grid table', () => {
