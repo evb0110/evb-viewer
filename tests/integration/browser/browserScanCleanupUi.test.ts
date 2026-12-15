@@ -485,7 +485,6 @@ describe('browser Scan Cleanup workspace', () => {
             await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
             await exercisePageListResize(page);
             await exercisePlacementPopover(page);
-            await exerciseDarkThemeCleanedPaper(page);
             const preview = async () =>
                 (await page.evaluate(readScanCleanupFacingPreview)).map(({ half, png, dpi }) => ({
                     half,
@@ -512,6 +511,10 @@ describe('browser Scan Cleanup workspace', () => {
                 })
                 .toBe(true);
             const placed = (await preview()).find(({ half }) => half === 'left')!;
+            // Switching tabs refits the preview. Check that the actual edit
+            // survives that transition before changing the reading order.
+            await exerciseDarkThemeCleanedPaper(page);
+            expect((await preview()).find(({ half }) => half === 'left')?.bodyX).toBe(placed.bodyX);
             await page.getByRole('radio', { name: 'Right to left', exact: true }).click();
             await page.getByRole('checkbox', { name: 'Skip blank pages', exact: true }).check();
             await expect

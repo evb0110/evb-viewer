@@ -564,16 +564,38 @@ export async function select(page: Page, name: string, option: string) {
 
 // The snap distance is a fraction of the free space on the fitted paper.
 export async function dragPlacementToCenter(page: Page, control: Locator) {
-    // A tab can show its previous frame while the current one is still loading.
-    await expect.poll(() => control.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
-    await control.hover();
+    // A refit can move the paper between hover and press. Reacquire only
+    // the hover, never repeat a press or a drag that failed to take effect.
+    await expect
+        .poll(async () => {
+            const before = await control.boundingBox();
+            if (!before) {
+                return false;
+            }
+            await control.hover();
+            return control.evaluate((element, origin) => {
+                const rect = element.getBoundingClientRect();
+                return (
+                    element.matches(':hover') &&
+                    !element.closest('[inert]') &&
+                    Math.abs(rect.left + rect.width / 2 - (origin.x + origin.width / 2)) < 1 &&
+                    Math.abs(rect.top + rect.height / 2 - (origin.y + origin.height / 2)) < 1
+                );
+            }, before);
+        })
+        .toBe(true);
     await page.mouse.down();
     try {
         const target = await control.evaluate((element) => {
             const paper = element.closest('.uniform-canvas')!.getBoundingClientRect();
             const content = element.getBoundingClientRect();
-            return { x: paper.left + paper.width / 2, y: content.top + content.height / 2 };
+            return {
+                x: paper.left + paper.width / 2,
+                y: content.top + content.height / 2,
+                active: element.classList.contains('is-active'),
+            };
         });
+        expect(target.active, 'The press must start a placement drag on the current frame').toBe(true);
         await page.mouse.move(target.x, target.y, { steps: 8 });
         // Check the actual snap target while the pointer still owns the drag.
         await expect
