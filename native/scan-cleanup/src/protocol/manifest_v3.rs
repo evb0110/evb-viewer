@@ -642,6 +642,7 @@ fn allowed_manifest_fields(kind: &str) -> &'static [&'static str] {
             "despeckle",
             "despeckleLevel",
             "outputMode",
+            "explicitlyRequestedBw",
             "preferSoftAlphaForeground",
             "resolvedTextToneDiagnostics",
             "ocrMode",

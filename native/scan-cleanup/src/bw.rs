@@ -1915,7 +1915,47 @@ pub(crate) fn conserve_soft_capture_marks(
 ) -> BinaryImage {
     let missing = reference.subtract(&dilate(candidate, 1, 1));
     let joins = dilate(&missing, 1, 1).and(reference);
-    candidate.or(&joins)
+    let mut conserved = candidate.or(&joins);
+    reconnect_small_stroke_tips(&mut conserved, reference);
+    conserved
+}
+
+/// A one-pixel neighborhood can account for every foreground sample and
+/// still break an arch into two stems. Only bridge separate narrow fragments
+/// at a tip, never a gap inside a connected letter. The old final raster
+/// must contain the entire short cross-stroke, including both endpoints.
+fn reconnect_small_stroke_tips(ink: &mut BinaryImage, reference: &BinaryImage) {
+    let map = ComponentMap::from_binary(ink);
+    let mut previous = None;
+    map.for_each_run(|y, start, end, label| {
+        let Some((row, gap, left_label)) = previous.replace((y, end, label)) else {
+            return;
+        };
+        // Both ends of a gap can be within one pixel of surviving ink.
+        if row != y || label == left_label || start - gap > 2 {
+            return;
+        }
+        let left = &map.components()[left_label as usize - 1];
+        let right = &map.components()[label as usize - 1];
+        let height = left.bottom.max(right.bottom) + 1 - left.top.min(right.top);
+        let width = left.right.max(right.right) + 1 - left.left.min(right.left);
+        let wider_stem = (left.right + 1 - left.left).max(right.right + 1 - right.left);
+        // One small glyph, not two complete letters or a fleck. At least
+        // one side is no heavier than a two-pixel stem at this height.
+        if height > 18
+            || 4 * width > 5 * height
+            || 3 * wider_stem > 2 * height
+            || left.area.min(right.area) > 2 * height
+            || (left.bottom + 1 - left.top).min(right.bottom + 1 - right.top) < 4
+            || (y != left.top.max(right.top) && y != left.bottom.min(right.bottom))
+            || !(gap - 1..=start).all(|x| reference.get(x, y))
+        {
+            return;
+        }
+        for x in gap..start {
+            ink.set(x, y, true);
+        }
+    });
 }
 
 /// Reconstruct contrast at the native one-bit sampling grid. A rounded
@@ -5587,6 +5627,35 @@ fn axis_gap(first_start: usize, first_end: usize, second_start: usize, second_en
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_conservation_reconnects_only_reference_supported_stem_tips() {
+        for gap in [1, 2] {
+            let mut stems = BinaryImage::new(20, 12);
+            for y in 2..9 {
+                for x in [4, 5, 6 + gap, 7 + gap] {
+                    stems.set(x, y, true);
+                }
+            }
+            let mut arch = stems.clone();
+            for x in 6..6 + gap {
+                arch.set(x, 2, true);
+            }
+            // Every original pixel already has a nearby peer. That alone
+            // would miss both of these single-letter connectivity failures.
+            assert_eq!(arch.subtract(&dilate(&stems, 1, 1)).count_black(), 0);
+            assert_eq!(conserve_soft_capture_marks(&stems, &arch), arch);
+            assert_eq!(conserve_soft_capture_marks(&stems, &stems), stems);
+
+            // An open counter must not be filled just because the old
+            // threshold bridged its opening as well.
+            let mut closed = arch.clone();
+            for x in 6..6 + gap {
+                closed.set(x, 8, true);
+            }
+            assert_eq!(conserve_soft_capture_marks(&arch, &closed), arch);
+        }
+    }
 
     #[test]
     fn capture_conservation_keeps_a_pen_branch_without_refilling_letter_gaps() {
