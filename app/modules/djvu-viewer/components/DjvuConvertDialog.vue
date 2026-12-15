@@ -1,6 +1,8 @@
 <template>
     <UModal
         v-model:open="open"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :title="t('djvu.convertDialog.title')"
     >
         <template #description>
@@ -165,6 +167,7 @@
 
         <template #footer="{ close }">
             <UButton
+                v-if="!isCompactViewport"
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
@@ -173,6 +176,11 @@
             <UButton
                 :label="t('common.convert')"
                 color="primary"
+                :class="
+                    isCompactViewport
+                        ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
+                        : undefined
+                "
                 :loading="infoLoading"
                 :aria-busy="infoLoading"
                 :disabled="infoLoading || info === null"
@@ -195,6 +203,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import AppSpinner from '@app/components/AppSpinner.vue';
 import { formatBytes } from '@app/utils/formatters';
 
@@ -227,6 +236,13 @@ const { djvuPath } = defineProps<{ djvuPath: TDocumentRef | null }>();
 const emit = defineEmits<IDjvuConvertDialogEmits>();
 
 const open = defineModel<boolean>('open', { required: true });
+const { isCompactViewport } = useCompactViewport();
+useBackDismissal(
+    () => open.value && isCompactViewport.value,
+    () => {
+        open.value = false;
+    },
+);
 
 interface IInfo {
     pageCount: number;

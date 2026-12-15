@@ -1,6 +1,8 @@
 <template>
     <UModal
         v-model:open="open"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :title="t('optimizePdf.title')"
         :ui="MODAL_UI"
         :dismissible="!isSaving"
@@ -430,6 +432,9 @@
         <template #footer>
             <template v-if="candidate">
                 <UButton
+                    :class="
+                        isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined
+                    "
                     color="neutral"
                     variant="outline"
                     icon="i-ph-sliders-horizontal"
@@ -440,6 +445,11 @@
                 />
                 <UButton
                     color="primary"
+                    :class="
+                        isCompactViewport
+                            ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
+                            : undefined
+                    "
                     icon="i-ph-floppy-disk"
                     :label="t('optimizePdf.saveCopyAction')"
                     :loading="isSaving"
@@ -451,6 +461,9 @@
             </template>
             <template v-else-if="isRunning">
                 <UButton
+                    :class="
+                        isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined
+                    "
                     color="neutral"
                     variant="outline"
                     :label="isCancelling ? t('optimizePdf.cancelling') : t('common.cancel')"
@@ -459,6 +472,9 @@
                     @click="emit('cancel')"
                 />
                 <UButton
+                    :class="
+                        isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined
+                    "
                     color="neutral"
                     variant="outline"
                     :label="t('common.hide')"
@@ -471,11 +487,17 @@
                     color="neutral"
                     variant="outline"
                     :label="t('common.close')"
+                    v-if="!isCompactViewport"
                     data-testid="optimize-pdf-close"
                     @click="open = false"
                 />
                 <UButton
                     color="primary"
+                    :class="
+                        isCompactViewport
+                            ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
+                            : undefined
+                    "
                     class="justify-center"
                     :disabled="isIneligible || inspection.status === 'loading'"
                     data-testid="optimize-pdf-submit"
@@ -496,6 +518,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { assertNever } from '@contracts/assertNever';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
@@ -555,6 +578,15 @@ interface IChoiceGroup {
 }
 
 const open = defineModel<boolean>('open', { required: true });
+const { isCompactViewport } = useCompactViewport();
+useBackDismissal(
+    () => open.value && isCompactViewport.value,
+    () => {
+        if (!isSaving) {
+            open.value = false;
+        }
+    },
+);
 
 const {
     session,

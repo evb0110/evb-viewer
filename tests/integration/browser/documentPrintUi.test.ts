@@ -13,6 +13,63 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('keeps compact print full screen and dismisses it with Android Back', async () => {
+        const context = await lifecycle.browser.newContext({
+            viewport: { width: 360, height: 786 },
+            hasTouch: true,
+            isMobile: true,
+            reducedMotion: 'reduce',
+        });
+        try {
+            const page = await context.newPage();
+            await openPdfFromChooser(page, 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf');
+            await page.getByRole('button', { name: 'Menu', exact: true }).tap();
+            await page.getByRole('menuitem', { name: /^Print\.\.\./u }).tap();
+            const dialog = page.getByRole('dialog', { name: 'Print', exact: true });
+            await dialog.waitFor();
+            const box = await dialog.boundingBox();
+            expect(box).not.toBeNull();
+            expect(Math.abs(box!.x)).toBeLessThanOrEqual(1);
+            expect(Math.abs(box!.y)).toBeLessThanOrEqual(1);
+            expect(Math.abs(box!.width - 360)).toBeLessThanOrEqual(1);
+            expect(Math.abs(box!.height - 786)).toBeLessThanOrEqual(1);
+            expect(await dialog.getByRole('radiogroup', { name: 'Pages', exact: true }).count()).toBe(1);
+            const scopeItems = dialog.getByRole('radiogroup', { name: 'Pages', exact: true }).locator('[data-slot="item"]');
+            expect(await scopeItems.count()).toBeGreaterThan(0);
+            for (let index = 0; index < (await scopeItems.count()); index += 1) {
+                const item = scopeItems.nth(index);
+                const bounds = await item.boundingBox();
+                expect(bounds!.height).toBeGreaterThanOrEqual(48);
+            }
+            for (const label of ['Single pages', 'Facing pages', 'Auto', 'Portrait', 'Landscape']) {
+                const button = dialog.getByRole('button', { name: label, exact: true });
+                expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            }
+
+            expect(await dialog.getByRole('button', { name: 'Cancel', exact: true }).count()).toBe(0);
+            for (const button of [
+                dialog.getByRole('button', { name: 'Print...', exact: true }),
+                dialog.getByRole('button', { name: 'Close', exact: true }),
+            ]) {
+                const bounds = await button.boundingBox();
+                expect(bounds!.width).toBeGreaterThanOrEqual(48);
+                expect(bounds!.height).toBeGreaterThanOrEqual(48);
+            }
+            const scrollOwners = await dialog.evaluate(
+                (root) =>
+                    [...root.querySelectorAll('*')].filter((node) => {
+                        const style = getComputedStyle(node);
+                        return /(auto|scroll)/u.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1 && node.clientHeight > 0;
+                    }).length,
+            );
+            expect(scrollOwners).toBeLessThanOrEqual(1);
+            expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
+            await dialog.waitFor({ state: 'hidden' });
+        } finally {
+            await context.close();
+        }
+    });
+
     it('paints the selected and unselected print scope in forced colors', async () => {
         const page = await lifecycle.browser.newPage({ forcedColors: 'active', viewport: { width: 1280, height: 800 } });
         try {

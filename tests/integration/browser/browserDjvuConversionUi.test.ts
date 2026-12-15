@@ -368,7 +368,22 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
                 (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
             ),
         ).toBe(true);
-        for (const label of ['Cancel', 'Convert', 'Close']) {
+        const full = await dialog.boundingBox();
+        expect(full).not.toBeNull();
+        expect(Math.abs(full!.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(full!.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(full!.width - 360)).toBeLessThanOrEqual(1);
+        expect(Math.abs(full!.height - 786)).toBeLessThanOrEqual(1);
+        const scrollOwners = await dialog.evaluate(
+            (root) =>
+                [...root.querySelectorAll('*')].filter((node) => {
+                    const style = getComputedStyle(node);
+                    return /(auto|scroll)/u.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1 && node.clientHeight > 0;
+                }).length,
+        );
+        expect(scrollOwners).toBeLessThanOrEqual(1);
+        expect(await dialog.getByRole('button', { name: 'Cancel', exact: true }).count()).toBe(0);
+        for (const label of ['Convert', 'Close']) {
             const button = dialog.getByRole('button', { name: label, exact: true });
             const box = await button.evaluate((element) => ({
                 ...element.getBoundingClientRect().toJSON(),
@@ -382,10 +397,34 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
             expect(box.top).toBeGreaterThanOrEqual(0);
             expect(box.bottom).toBeLessThanOrEqual(box.heightLimit);
         }
-        await expectTouchButtonRows(dialog.locator('[data-slot="footer"] > button'), 2);
-        await dialog.getByRole('button', { name: 'Cancel', exact: true }).tap();
+        await expectTouchButtonRows(dialog.locator('[data-slot="footer"] > button'), 1);
+        await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
         await dialog.waitFor({ state: 'hidden' });
         expect(await convert.evaluate((element) => element === document.activeElement)).toBe(true);
+        await convert.tap();
+        await dialog.waitFor({ state: 'visible' });
+        const handled = await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })));
+        expect(handled).toBe(true);
+        await dialog.waitFor({ state: 'hidden' });
+        // 844x390 physical pixels at 200% zoom expose a 422x195 CSS viewport.
+        await page.setViewportSize({ width: 422, height: 195 });
+        await convert.tap();
+        await dialog.waitFor({ state: 'visible' });
+        const primary = dialog.getByRole('button', { name: 'Convert', exact: true });
+        await primary.scrollIntoViewIfNeeded();
+        const landscapePrimary = await primary.boundingBox();
+        expect(landscapePrimary!.height).toBeGreaterThanOrEqual(48);
+        expect(landscapePrimary!.width).toBeGreaterThanOrEqual(48);
+        expect(
+            await primary.evaluate((element) => {
+                const rect = element.getBoundingClientRect();
+                const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+                return hit === element || (hit !== null && element.contains(hit));
+            }),
+        ).toBe(true);
+        await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
+        await dialog.waitFor({ state: 'hidden' });
+        await page.setViewportSize({ width: 360, height: 786 });
         expect(await image.isVisible()).toBe(true);
         const firstPage = page.locator('[data-document-page-number="1"]').first();
         expect(await firstPage.evaluate((element) => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(

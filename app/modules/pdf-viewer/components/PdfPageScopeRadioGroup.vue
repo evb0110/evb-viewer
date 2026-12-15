@@ -3,6 +3,7 @@
         <URadioGroup
             v-model="scope"
             :legend="legend"
+            :aria-label="legend"
             :items="items"
             :ui="radioGroupUi"
         />
@@ -17,7 +18,8 @@
         -->
         <UInput
             v-model="rangeInput"
-            class="ms-6 self-start"
+            class="ms-6 max-w-[calc(100%-1.5rem)] self-start"
+            :ui="isCompactViewport ? { base: 'min-h-[var(--app-compact-touch-target)]' } : undefined"
             :placeholder="placeholder"
             :aria-label="rangeLabel"
             :aria-invalid="invalid || undefined"
@@ -50,10 +52,14 @@ const { describedBy = undefined, invalid = false } = defineProps<{
 
 const emit = defineEmits<{ rangeBlur: [] }>();
 
-const radioGroupUi = {
+const { isCompactViewport } = useCompactViewport();
+
+const radioGroupUi = computed(() => ({
     fieldset: 'gap-y-2',
     legend: 'mb-0.5 text-xs text-muted font-normal',
-    item: 'items-center',
-    label: 'font-normal',
-} as const;
+    item: isCompactViewport.value ? 'min-h-[var(--app-compact-touch-target)] items-center' : 'items-center',
+    label: isCompactViewport.value
+        ? 'flex min-h-[var(--app-compact-touch-target)] flex-1 items-center whitespace-normal font-normal'
+        : 'font-normal',
+}));
 </script>
