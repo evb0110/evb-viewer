@@ -1831,6 +1831,7 @@ export default {
         minimizeNote: 'Свернуть заметку',
     },
     mobile: {
+        pagesAndBookmarks: 'Страницы и закладки',
         cleanupControls: 'Управление',
         workspace: 'Рабочая область',
         app: 'Приложение',

@@ -1797,6 +1797,7 @@ export default {
         minimizeNote: 'Minimizar nota',
     },
     mobile: {
+        pagesAndBookmarks: 'Páginas e marcadores',
         cleanupControls: 'Controles',
         workspace: 'Área de trabalho',
         app: 'Aplicativo',

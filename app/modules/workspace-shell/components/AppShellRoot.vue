@@ -82,17 +82,6 @@
                     @convert-to-pdf="windowMenuListeners['convert-to-pdf']"
                 />
             </div>
-            <button
-                v-if="isBrowserShellRoute && shellToolbarHasPdf"
-                type="button"
-                class="compact-shell-button"
-                data-compact-sidebar-trigger
-                :aria-label="t('toolbar.toggleSidebar')"
-                :aria-pressed="shellToolbarSnapshot.showSidebar"
-                :disabled="!shellToolbarSnapshot.canToggleSidebar"
-                @click="activeWorkspace?.handleToggleSidebar()"
-                ><UIcon name="i-ph-sidebar-simple"
-            /></button>
             <PdfDocumentIdentity
                 v-if="isBrowserShellRoute"
                 :has-document="shellToolbarHasPdf"
@@ -1073,6 +1062,8 @@ const hideImmersiveToolbar = computed(
 const route = useRoute();
 const isBrowserShellRoute = computed(() => !isElectronRoutePath(route.path));
 const { isCompactViewport } = useCompactViewport();
+// Phone chrome scales its icons with Android's system text size.
+useTextZoom();
 const isCompactSidebarOverlay = computed(
     () =>
         isShellActive.value &&

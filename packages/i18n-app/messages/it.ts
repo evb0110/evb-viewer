@@ -1800,6 +1800,7 @@ export default {
         minimizeNote: 'Riduci nota',
     },
     mobile: {
+        pagesAndBookmarks: 'Pagine e segnalibri',
         cleanupControls: 'Controlli',
         workspace: 'Area di lavoro',
         app: 'App',

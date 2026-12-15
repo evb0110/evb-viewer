@@ -11,9 +11,13 @@
         <span
             class="compact-document-name"
             aria-hidden="true"
+            >{{ title }}</span
         >
-            <span class="compact-name-start">{{ name.start }}</span><span class="compact-name-end">{{ name.end }}</span>
-        </span>
+        <UIcon
+            name="i-ph-caret-down"
+            class="compact-document-caret"
+            aria-hidden="true"
+        />
         <span
             v-if="hasSaveStatus"
             class="compact-save-status"
@@ -50,7 +54,6 @@
 <script setup lang="ts">
 import AppSpinner from '@app/components/AppSpinner.vue';
 import type { TSaveDotState } from '@app/types/workspaceExpose';
-import { truncateMiddleFileName } from '@app/utils/truncateMiddleFileName';
 
 const { title, hasDocument, saveState, saveLabel } = defineProps<{
     title: string;
@@ -60,7 +63,6 @@ const { title, hasDocument, saveState, saveLabel } = defineProps<{
 }>();
 const emit = defineEmits<{ open: [] }>();
 const { t } = useTypedI18n();
-const name = computed(() => truncateMiddleFileName(title));
 const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clean');
 const saveDescriptionId = useId();
 </script>
@@ -85,27 +87,27 @@ const saveDescriptionId = useId();
     @include app.focus-ring-inset;
 }
 
+/* A label, not a headline: Android text zoom would double a title-sized name
+   beside fixed icons. Undo the zoom, then grow with the icons up to the chrome cap,
+   and give long names a second line instead of cutting their middle. */
 .compact-document-name {
-    display: flex;
+    display: -webkit-box;
     min-inline-size: 0;
     overflow: hidden;
+    font-size: calc(var(--app-text-size-body) * var(--app-chrome-zoom) / var(--app-text-zoom, 1));
+    line-height: 1.2;
+    text-align: start;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
 }
 
-.compact-name-start {
-    @include app.truncate-single-line;
-}
-
-.compact-name-end {
-    flex-shrink: 0;
-    white-space: nowrap;
-}
-
-@container compact-identity (max-width: 8rem) {
-    .compact-document-name {
-        display: block;
-
-        @include app.truncate-single-line;
-    }
+.compact-document-caret {
+    flex: none;
+    inline-size: calc(var(--app-icon-size-sm) * var(--app-chrome-zoom));
+    block-size: calc(var(--app-icon-size-sm) * var(--app-chrome-zoom));
+    color: var(--ui-text-muted);
 }
 
 .compact-save-status {

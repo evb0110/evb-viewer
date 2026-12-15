@@ -203,10 +203,15 @@
 }
 
 :root {
-    --app-compact-topbar-height: var(--app-compact-touch-target);
+    /* Android text zoom enlarges text but not lengths (see useTextZoom). Phone chrome
+       follows it up to a cap, as Android 14 scales large text nonlinearly, so icons
+       stay in proportion with labels without crowding the reading area. */
+    --app-text-zoom: 1;
+    --app-chrome-zoom: clamp(1, var(--app-text-zoom), 1.4);
+    --app-compact-topbar-height: calc(var(--app-compact-touch-target) * var(--app-chrome-zoom));
     --app-compact-touch-target: max(48px, 2.75rem);
     --app-compact-topbar-padding-inline: 0.25rem;
-    --app-compact-topbar-icon-size: 1.25rem;
+    --app-compact-topbar-icon-size: calc(1.25rem * var(--app-chrome-zoom));
     --app-compact-badge-size: 1rem;
     --app-compact-save-dot-size: 0.5rem;
     --app-compact-drawer-max-width: 22rem;
