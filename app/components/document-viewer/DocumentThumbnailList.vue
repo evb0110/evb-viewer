@@ -145,7 +145,6 @@ const {
     slotPatternStyle,
     userScrollSuppressed,
     outputScale,
-    rasterWidth,
     renderErrors,
     retryRender,
     revealPage,
@@ -187,7 +186,6 @@ const mountedRows = computed(() => {
     }
     const hasSelection = selectedPages !== undefined;
     const stopPage = itemTag === 'div' ? tabStopPage.value : 0;
-    const minRasterWidth = unref(rasterWidth) ?? 0;
     const scale = unref(outputScale) ?? 1;
     return items.map((item) => {
         const { pageNumber } = item;
@@ -204,8 +202,7 @@ const mountedRows = computed(() => {
             const slotRatio = Number(item.aspectRatio);
             const surfaceRatio = committedState.widthPx / committedState.heightPx;
             const widthBound = !Number.isFinite(slotRatio) || slotRatio <= 0 || surfaceRatio >= slotRatio;
-            const isProviderCapped =
-                committedState.requestWidthPx >= minRasterWidth && committedState.widthPx < committedState.requestWidthPx;
+            const isProviderCapped = committedState.widthPx < committedState.requestWidthPx - 1;
             surfaceStyle = {
                 aspectRatio: `${String(committedState.widthPx)} / ${String(committedState.heightPx)}`,
                 width: widthBound ? '100%' : 'auto',

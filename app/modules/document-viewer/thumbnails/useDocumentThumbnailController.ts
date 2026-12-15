@@ -186,6 +186,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         readonly itemChromeHeight: number;
         readonly hasMeasuredItem: boolean;
         readonly itemMetricsKey: unknown;
+        readonly uiScale: string;
     }
 
     let scheduledFrame: number | null = null;
@@ -491,9 +492,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     function ensureStaticStyleMetrics(root: HTMLElement): ICachedRailStyleMetrics {
         const item = root.querySelector<HTMLElement>('.document-thumbnail-list__item');
         const currentMetricsKey = options.itemMetricsKey.value;
+        const uiScale = root.ownerDocument.documentElement.style.getPropertyValue('--app-ui-scale');
         if (
             cachedStyleMetrics !== null &&
             cachedStyleMetrics.itemMetricsKey === currentMetricsKey &&
+            cachedStyleMetrics.uiScale === uiScale &&
             (cachedStyleMetrics.hasMeasuredItem || item === null)
         ) {
             return cachedStyleMetrics;
@@ -528,6 +531,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             itemChromeHeight: nextChromeHeight,
             hasMeasuredItem: Boolean(item),
             itemMetricsKey: currentMetricsKey,
+            uiScale,
         };
         return cachedStyleMetrics;
     }
@@ -783,6 +787,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     function markManualInteraction() {
         lastManualInteractionAtMs = Date.now();
         manualInteractionMainPage = options.currentPage.value;
+        lastFollowedPage = null;
         cancelCooldownTimer();
         cooldownExpiryTimer = setTimeout(() => {
             cooldownExpiryTimer = null;

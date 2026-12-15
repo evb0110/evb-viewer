@@ -3,6 +3,7 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
 import {
     createDocumentThumbnailSourceHarness,
     documentThumbnailRow,
@@ -161,6 +162,7 @@ describe('DocumentThumbnailList virtualization', () => {
         expect(canvasBefore).not.toBeNull();
 
         mounted.setResizing(true);
+        await nextTick();
         const styleSpy = vi.spyOn(window, 'getComputedStyle');
         triggerDocumentThumbnailResize(mounted.host, 420);
         await vi.advanceTimersByTimeAsync(20);
