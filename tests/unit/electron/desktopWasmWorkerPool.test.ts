@@ -425,6 +425,52 @@ describe('WASM worker JobBroker admission and settlement', () => {
         });
     });
 
+    it('retires an enclosed lane whose reply arrives after its parent lease settled', async () => {
+        const { JobBroker } = await import('@electron/resources/jobBroker');
+        const { runDesktopPageOpsWasm } = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+        const broker = new JobBroker({
+            cpuTokens: 2,
+            estimatedResidentBytes: 512 * 1024 * 1024,
+            nativeProcesses: 0,
+            ioWeight: 2,
+        });
+        mocks.configuredBroker = broker;
+
+        let pageOpsPromise: Promise<unknown> | undefined;
+        // A restarted scan-cleanup detection settles its lease while a PageOps
+        // leaf it started is still in flight.
+        await broker.run(
+            {
+                ownerId: 'scan-cleanup',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                memoryAdmissionTimeoutMs: null,
+                resources: {
+                    cpuTokens: 2,
+                    estimatedResidentBytes: 512 * 1024 * 1024,
+                    nativeProcesses: 0,
+                    ioWeight: 2,
+                },
+            },
+            async (brokerRun) => {
+                pageOpsPromise = runDesktopPageOpsWasm(
+                    '/fake/evb-pdf-page-ops.wasm',
+                    { kind: 'conformance', inputPath: '/fake/a.pdf' } as const,
+                    { brokerRun },
+                );
+                pageOpsPromise.catch(() => undefined);
+                await vi.waitFor(() => expect(mocks.workers).toHaveLength(1));
+            },
+        );
+
+        // The late reply must not charge the settled lease. Throwing here ran
+        // inside the utility-process message handler and crashed the main process.
+        expect(() => mocks.workers[0]!.reply(mocks.workers[0]!.messages[0]!.id, '{}')).not.toThrow();
+        await pageOpsPromise;
+        await vi.waitFor(() => expect(mocks.workers[0]!.terminateCalls).toBe(1));
+        await vi.waitFor(() => expect(broker.getSnapshot().parked).toMatchObject({ attachedBytes: 0, standaloneBytes: 0 }));
+    });
+
     it('reuses a warm enclosed lane against the full parent lease budget alongside sibling attached lanes', async () => {
         const { JobBroker } = await import('@electron/resources/jobBroker');
         const { runDesktopPageOpsWasm } = await import('@electron/native-tools/pdfPageOpsWorkerClient');
