@@ -112,14 +112,18 @@ fn capture_render(fixture: &Value, page: &Value) -> Result<()> {
                     _ => "png",
                 }
             });
-            json!({
+            let mut planes = json!({
                 "bilevel": !output["bilevelOutputPath"].is_null(),
                 "background": background,
                 "foregroundMask": !output["foregroundMaskOutputPath"].is_null(),
                 "foregroundAlpha": !output["foregroundAlphaOutputPath"].is_null(),
                 "pictureMask": !output["pictureMaskOutputPath"].is_null(),
                 "tonePreservationAlpha": !output["tonePreservationAlphaOutputPath"].is_null(),
-            })
+            });
+            if let Some(value) = output.get("allowPdfPlacement") {
+                planes["allowPdfPlacement"] = value.clone();
+            }
+            planes
         })
         .collect::<Vec<_>>();
     let mut metadata = json!({

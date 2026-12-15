@@ -5,6 +5,11 @@ import {
     resolveScanCleanupTextLayerInstruction,
 } from '@evb/scan-cleanup/core/sourceTextLayer';
 import type { IRenderedCleanupOutputPage } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import {
+    planScanCleanupCombinePage,
+    resolveScanCleanupMixedLayerExpectation,
+    serializeScanCleanupCombinePage,
+} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
 import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import { describe, expect, it, vi } from 'vitest';
@@ -50,6 +55,84 @@ function output(overrides: Partial<IRenderedCleanupOutputPage['metadata']> = {})
 }
 
 describe('scan-cleanup source text layer', () => {
+    it('places an intrinsic PBM and its OCR at the same PDF origin when fitting the page', () => {
+        // A 1000 × 600 bitmap fits into half the canvas at (95, 45) from the top left.
+        // At 360 dpi, its bottom left is (19, 51) points from the PDF origin.
+        const rendered = {
+            ...output({
+                intrinsicRasterWidthPx: 1_000,
+                intrinsicRasterHeightPx: 600,
+                matchedCanvasContentWidthPx: 500,
+                matchedCanvasContentHeightPx: 300,
+                placementOffsetXPx: 95,
+                placementOffsetYPx: 45,
+                pdfImagePlacement: { xPoints: 19, yPoints: 51, widthPoints: 100, heightPoints: 60 },
+            }),
+            bilevelPath: '/cleaned.pbm',
+        };
+
+        expect(serializeScanCleanupCombinePage(planScanCleanupCombinePage(rendered, undefined))).toBe(
+            'image\t200.000000\t120.000000\t/cleaned.pbm\t19.000000\t51.000000\t100.000000\t60.000000',
+        );
+        expect(resolveScanCleanupTextLayerInstruction(rendered, 0, pageSize)?.matrix).toEqual([0.5, 0, 0, 0.5, 19, 51]);
+    });
+
+    it.each(['stencil', 'soft-alpha'] as const)('fits the %s foreground and continuous layer together with OCR', (kind) => {
+        const rendered = {
+            ...output({
+                intrinsicRasterWidthPx: 1000,
+                intrinsicRasterHeightPx: 600,
+                canvasWidthPx: 800,
+                canvasHeightPx: 480,
+                matchedCanvasTargetWidthPoints: 160,
+                matchedCanvasTargetHeightPoints: 96,
+                matchedCanvasContentWidthPx: 500,
+                matchedCanvasContentHeightPx: 300,
+                placementOffsetXPx: 95,
+                placementOffsetYPx: 45,
+                pdfImagePlacement: { xPoints: 19, yPoints: 27, widthPoints: 100, heightPoints: 60 },
+                layeredForegroundKind: kind,
+                layeredBackgroundDpi: 180,
+                ...(kind === 'soft-alpha' ? { layeredForegroundDpi: 270 } : {}),
+            }),
+            backgroundPath: '/plate.ppm',
+            ...(kind === 'stencil' ? { foregroundMaskPath: '/ink.pbm' } : { foregroundAlphaPath: '/ink.pgm' }),
+        };
+        expect(resolveScanCleanupMixedLayerExpectation(rendered.metadata, rendered.dpi, 1)).toEqual({
+            foreground: kind === 'stencil' ? { width: 1000, height: 600 } : { width: 750, height: 450 },
+            background: { width: 500, height: 300 },
+        });
+        const record = serializeScanCleanupCombinePage(planScanCleanupCombinePage(rendered, undefined)).split('\t');
+        expect(record[0]).toBe(kind === 'stencil' ? 'layered-jpeg' : 'soft-layered-jpeg');
+        expect(record.slice(6).map(Number)).toEqual([19, 27, 100, 60]);
+        expect(resolveScanCleanupTextLayerInstruction(rendered, 0, pageSize)?.matrix).toEqual([0.5, 0, 0, 0.5, 19, 27]);
+    });
+
+    it('bounds a full-sheet background separately from the intrinsic image placed on the sheet', () => {
+        const rendered = output({
+            canvasWidthPx: 800,
+            canvasHeightPx: 480,
+            matchedCanvasTargetWidthPoints: 400,
+            matchedCanvasTargetHeightPoints: 240,
+            layeredForegroundKind: 'stencil',
+            layeredBackgroundDpi: 200,
+        });
+        // A clipped scan materializes the sheet. Its background must fit
+        // within the same 144 DPI budget as the foreground.
+        expect(resolveScanCleanupMixedLayerExpectation(rendered.metadata, rendered.dpi, 1)).toEqual({
+            foreground: { width: 800, height: 480 },
+            background: { width: 800, height: 480 },
+        });
+        const placed = {
+            ...rendered.metadata,
+            pdfImagePlacement: { xPoints: 100, yPoints: 60, widthPoints: 200, heightPoints: 120 },
+        };
+        expect(resolveScanCleanupMixedLayerExpectation(placed, rendered.dpi, 1)).toEqual({
+            foreground: { width: 1000, height: 600 },
+            background: { width: 556, height: 333 },
+        });
+    });
+
     it('keeps split ownership in the source raster before padded placement', () => {
         const instruction = resolveScanCleanupTextLayerInstruction(
             output({

@@ -4,6 +4,7 @@
 //! sidecar, pdfimages and the annotation index.
 
 use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
+use scan_primitives::source_raster::PageGrid;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -2094,6 +2095,10 @@ pub(crate) struct ScanRasterRequest {
     /// OCR must not resample source pixels with the scan cleanup filter.
     #[serde(default)]
     pub(crate) native_samples_only: bool,
+    /// Cleanup can copy an aligned scan instead of scaling it to Poppler's
+    /// inclusive image bounds. Other painting programs keep the usual filter.
+    #[serde(default)]
+    pub(crate) prefer_native_samples: bool,
     #[serde(default)]
     pub(crate) slice: Option<ScanRasterSlice>,
     pub(crate) max_pixels: u64,
@@ -2135,12 +2140,19 @@ pub(crate) enum ScanRaster {
     Unsupported(&'static str),
 }
 
+struct ScanRasterGrid {
+    output: PageGrid,
+    // Native-sample eligibility belongs to the entire page, even for a probe
+    // or preview slice. A small slice can fit inside a partial image.
+    native_page: Option<PageGrid>,
+}
+
 fn scan_raster_grid(
     source: &impl PdfObjectSource,
     page_id: ObjectId,
     ancestors: Option<&[ObjectId]>,
     request: ScanRasterRequest,
-) -> Result<std::result::Result<scan_primitives::source_raster::PageGrid, &'static str>> {
+) -> Result<std::result::Result<ScanRasterGrid, &'static str>> {
     use scan_primitives::source_raster::{
         page_grid, PageBox, Resolution, Slice, SourceRasterError,
     };
@@ -2201,12 +2213,23 @@ fn scan_raster_grid(
             "page raster exceeds its pixel budget",
         ));
     }
-    Ok(Ok(grid))
+    let native_page = if request.prefer_native_samples && !request.native_samples_only {
+        Some(if slice.is_some() {
+            page_grid(page, resolution, None)?
+        } else {
+            grid
+        })
+    } else {
+        None
+    };
+    Ok(Ok(ScanRasterGrid {
+        output: grid,
+        native_page,
+    }))
 }
 
-/// The raster of a scanned page, pixel for pixel as desktop's bundled
-/// `pdftoppm` draws it, when its painting program is one the scan kernel
-/// reproduces.
+/// The raster of a scanned page, with native samples when requested and
+/// aligned, otherwise the scan kernel's Poppler-compatible filtering.
 pub(crate) fn render_scan_cleanup_raster(
     document: &Document,
     request: ScanRasterRequest,
@@ -2237,6 +2260,7 @@ pub(crate) fn render_scan_cleanup_raster(
         Ok(program) => program,
         Err(reason) => return Ok(ScanRaster::Unsupported(reason)),
     };
+    let grid = grid.output;
     match rasterize(&grid, &program.paints, max_pixels) {
         Ok(rgb) => Ok(ScanRaster::Raster {
             width: grid.width,
@@ -2326,6 +2350,7 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
             });
         }
     };
+    let grid = grid.output;
     let raster = match Raster::prepare(&grid, &program.paints, max_pixels) {
         Ok(raster) => raster,
         Err(SourceRasterError::Unsupported(reason)) => {
@@ -2438,12 +2463,13 @@ impl Default for Matrix {
 fn scan_paint_program_read<'d>(
     document: &'d Document,
     page_id: ObjectId,
-    grid: &scan_primitives::source_raster::PageGrid,
+    grids: &ScanRasterGrid,
     request: ScanRasterRequest,
     read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
 ) -> Result<std::result::Result<ScanPaintProgram, &'static str>> {
     use scan_primitives::source_raster::Paint;
 
+    let grid = &grids.output;
     if catalog_has_non_device_output_intent(document) {
         return Ok(Err("document has output intents"));
     }
@@ -2646,6 +2672,33 @@ fn scan_paint_program_read<'d>(
     }
     if paints.is_empty() {
         return Ok(Err("page paints no image"));
+    }
+    // At 1:1 Poppler's inclusive right and bottom bounds stretch an N×M
+    // scan to (N+1)×(M+1), then clip. Copy the decoded samples instead,
+    // but only after admitting the complete painting program. In particular,
+    // do not change how a stencil or layered image is composited.
+    let aligned = match (grids.native_page, paints.as_slice()) {
+        (
+            Some(page),
+            [Paint::Image {
+                image,
+                soft_mask: None,
+                placement,
+            }],
+        ) => page.aligned_window(*placement, image.width as u32, image.height as u32),
+        _ => None,
+    };
+    if let Some((x, y)) = aligned {
+        let (dx, dy) = request
+            .slice
+            .map_or((0, 0), |s| (s.x as usize, s.y as usize));
+        if let Some(Paint::Image { image, .. }) = paints.pop() {
+            paints.push(Paint::NativeImage {
+                image,
+                x: x + dx,
+                y: y + dy,
+            });
+        }
     }
     Ok(Ok(ScanPaintProgram {
         paints,
@@ -5532,6 +5585,7 @@ mod tests {
             render_box: ScanRasterBox::CropBox,
             include_annotations: false,
             native_samples_only: false,
+            prefer_native_samples: false,
             slice: None,
             max_pixels: 1 << 20,
             max_source_image_pixels: None,
@@ -5580,6 +5634,7 @@ mod tests {
             render_box: ScanRasterBox::CropBox,
             include_annotations: false,
             native_samples_only: false,
+            prefer_native_samples: false,
             slice: Some(ScanRasterSlice {
                 x: 0,
                 y: 433,
@@ -5645,6 +5700,7 @@ mod tests {
                 },
                 include_annotations: false,
                 native_samples_only: false,
+                prefer_native_samples: false,
                 slice: region,
                 max_pixels: 1 << 20,
                 max_source_image_pixels: None,
@@ -5702,6 +5758,7 @@ mod tests {
             render_box: ScanRasterBox::CropBox,
             include_annotations: false,
             native_samples_only: false,
+            prefer_native_samples: false,
             slice: None,
             max_pixels: 1 << 20,
             max_source_image_pixels: None,
@@ -5777,6 +5834,88 @@ mod tests {
         }
         out.push(b'>');
         out
+    }
+
+    #[test]
+    fn cleanup_keeps_source_samples_in_an_aligned_scan_and_its_detail_slice() {
+        let samples = [0, 255, 32, 228, 255, 0, 128, 64];
+        let (mut doc, page_id) = single_image_document(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 4,
+                "Height" => 2, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            samples.to_vec(),
+            b"q 4 0 0 2 0 0 cm /Scan Do Q BT 3 Tr (OCR) Tj ET",
+            Dictionary::new(),
+        );
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("MediaBox", vec![0.into(), 0.into(), 4.into(), 2.into()]);
+        let render = |doc: &Document, prefer_native_samples, slice| {
+            let request = ScanRasterRequest {
+                prefer_native_samples,
+                slice,
+                ..scan_request_72()
+            };
+            let ScanRaster::Raster { rgb, .. } = render_scan_cleanup_raster(doc, request).unwrap()
+            else {
+                panic!(
+                    "expected a raster with prefer_native_samples={}",
+                    request.prefer_native_samples
+                );
+            };
+            rgb
+        };
+        let rgb = |pixels: &[u8]| pixels.iter().flat_map(|&v| [v; 3]).collect::<Vec<_>>();
+        // Ordinary Poppler sampling draws this 4x2 scan into 5x3 pixels and
+        // clips the last row/column. The saved grid still *reports* 4x2.
+        assert_ne!(render(&doc, false, None), rgb(&samples));
+        assert_eq!(render(&doc, true, None), rgb(&samples));
+        let detail = ScanRasterSlice {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 1,
+        };
+        assert_eq!(render(&doc, true, Some(detail)), rgb(&samples[5..7]));
+        let edge = ScanRasterSlice { x: 3, ..detail };
+        assert_eq!(render(&doc, true, Some(edge)), rgb(&samples[7..]));
+        let outside = ScanRasterRequest {
+            prefer_native_samples: true,
+            slice: Some(ScanRasterSlice { x: 4, ..detail }),
+            ..scan_request_72()
+        };
+        assert!(render_scan_cleanup_raster(&doc, outside).is_err());
+
+        // On a wider page this same detail lies inside a partial image. The
+        // preview must use the same filtering as the full page.
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("MediaBox", vec![0.into(), 0.into(), 5.into(), 2.into()]);
+        let full = render(&doc, true, None);
+        assert_eq!(full, render(&doc, false, None));
+        assert_eq!(render(&doc, true, Some(detail)), full[6 * 3..8 * 3]);
+    }
+
+    #[test]
+    fn cleanup_never_copies_an_image_under_a_visible_overlay() {
+        let (doc, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 200,
+                "Height" => 200, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![255; 200 * 200],
+            b"q 200 0 0 200 0 0 cm /Scan Do Q BT 0 Tr (visible) Tj ET",
+            Dictionary::new(),
+        );
+        let request = ScanRasterRequest {
+            prefer_native_samples: true,
+            ..scan_request_72()
+        };
+        assert!(matches!(
+            render_scan_cleanup_raster(&doc, request).unwrap(),
+            ScanRaster::Unsupported("page paints vectors or visible text over its images")
+        ));
     }
 
     #[test]
@@ -8312,6 +8451,7 @@ mod tests {
                 render_box: ScanRasterBox::CropBox,
                 include_annotations: false,
                 native_samples_only: false,
+                prefer_native_samples: false,
                 slice: None,
                 max_pixels: 64,
                 max_source_image_pixels: None,
@@ -8360,6 +8500,7 @@ mod tests {
             render_box: ScanRasterBox::CropBox,
             include_annotations: false,
             native_samples_only: false,
+            prefer_native_samples: false,
             slice: Some(ScanRasterSlice {
                 x: 0,
                 y: 0,

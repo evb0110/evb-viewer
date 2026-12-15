@@ -359,11 +359,18 @@ describe('tryCombineImageInputsWithWasm', () => {
                     fileName: 'p2-0.pgm',
                     data: page,
                 },
+                {
+                    fileName: 'p3-0.pbm',
+                    data: new Uint8Array([...new TextEncoder().encode('P4\n16 2\n'), 0x80, 0x01, 0x40, 0x02]),
+                },
             ],
             {
                 compactManifestLines: [
                     'image-bilevel\t72.000000\t36.000000\tp1-0.pbm',
                     'image-jpeg\t72.000000\t72.000000\t85\tp2-0.pgm\t0.000000\t0.000000\t36.000000\t36.000000',
+                    'image\t72.000000\t36.000000\tp3-0.pbm\t7.000000\t11.000000\t48.000000\t6.000000',
+                    'layered-jpeg\t72\t72\t85\tp2-0.pgm\tp3-0.pbm\t8\t9\t50\t40',
+                    'soft-layered-jpeg\t72\t72\t85\tp2-0.pgm\tp2-0.pgm\t9\t10\t51\t41',
                 ],
             },
         );
@@ -373,6 +380,10 @@ describe('tryCombineImageInputsWithWasm', () => {
         }
         const text = Buffer.from(outcome.data).toString('latin1');
         expect(text).toContain('/BitsPerComponent 1');
+        expect(text).toContain('/Width 16 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1');
+        expect(text).toContain('48.0000 0 0 6.0000 7.0000 11.0000 cm');
+        expect(text.split('50.0000 0 0 40.0000 8.0000 9.0000 cm')).toHaveLength(3);
+        expect(text.split('51.0000 0 0 41.0000 9.0000 10.0000 cm')).toHaveLength(3);
         const pdf = await PDFDocument.load(outcome.data);
         expect(pdf.getPages().map((pdfPage) => pdfPage.getSize())).toEqual([
             {
@@ -383,6 +394,12 @@ describe('tryCombineImageInputsWithWasm', () => {
                 width: 72,
                 height: 72,
             },
+            {
+                width: 72,
+                height: 36,
+            },
+            { width: 72, height: 72 },
+            { width: 72, height: 72 },
         ]);
     });
 

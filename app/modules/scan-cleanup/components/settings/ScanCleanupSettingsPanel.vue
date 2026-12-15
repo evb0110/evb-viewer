@@ -324,7 +324,6 @@
                         class="scan-cleanup-check"
                         :model-value="settings.matchPageSize"
                         :label="t('scanCleanup.pageSize.match')"
-                        v-bind="lossless && settings.matchPageSize ? { description: t('scanCleanup.pageSize.matchLosslessNote') } : {}"
                         @update:model-value="updateDocument('matchPageSize', $event === true)"
                     />
 

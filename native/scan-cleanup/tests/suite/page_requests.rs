@@ -446,9 +446,7 @@ fn final_mixed_manifest_writes_inpainted_background_and_native_resolution_foregr
 
     let metadata: Value = serde_json::from_slice(&fs::read(&output_metadata).unwrap()).unwrap();
     assert_eq!(metadata["layeredWritten"], true);
-    // Final layered handoffs publish a compact 1-bit stencil: an 8-bit
-    // alpha plane would defeat the JBIG2 foreground representation. Soft
-    // alpha remains a preview/composite feature.
+    // The solid rules have no antialiasing to preserve. Keep a compact stencil.
     assert_eq!(metadata["layeredForegroundKind"], "stencil");
     assert_eq!(metadata["layeredBackgroundDpi"], 300.0);
     assert_eq!(metadata["matchedCanvasContentWidthPx"], 170);
@@ -499,6 +497,65 @@ fn final_mixed_manifest_writes_inpainted_background_and_native_resolution_foregr
         picture[0] != picture[1] || picture[1] != picture[2],
         "color plate chroma was lost from the mixed background: {picture:?}"
     );
+
+    // PDF placement must shrink the painted rectangle, never the ink or
+    // its aligned color plate. Standalone output above still includes paper.
+    let mut pdf = payload;
+    pdf["pages"][0]["outputs"][0]["allowPdfPlacement"] = true.into();
+    pdf["documentCanvas"] = serde_json::json!({
+        "widthPoints": 10.8, "heightPoints": 7.2, "widthPx": 90, "heightPx": 60
+    });
+    capture_fixture(&pdf).unwrap();
+    let placed: Value = serde_json::from_slice(&fs::read(&output_metadata).unwrap()).unwrap();
+    assert_eq!(placed["layeredForegroundKind"], "stencil");
+    assert!(placed["pdfImagePlacement"].is_object());
+    assert!(placed["matchedCanvasContentWidthPx"].as_u64().unwrap() <= 90);
+    let placed_mask =
+        decode_p4(&fs::read(&foreground_mask_output).unwrap(), 180 * 120, 200).unwrap();
+    assert_eq!((placed_mask.width(), placed_mask.height()), (170, 100));
+    assert_eq!(
+        placed_mask
+            .data()
+            .iter()
+            .filter(|&&pixel| pixel == 0)
+            .count(),
+        set_bits as usize
+    );
+    let plate = fs::read(&background_output).unwrap();
+    assert!(plate.starts_with(b"P6\n85 50\n255\n"));
+
+    // A locked soft foreground from Auto is a coverage decision. It must
+    // survive final output as well as preview, including on a fitted page.
+    for x in 16..78 {
+        image.set(x, 21, [150; 3]);
+    }
+    fs::write(&input, encode_rgb(&image).unwrap()).unwrap();
+    pdf["pages"][0]["options"]["preferSoftAlphaForeground"] = true.into();
+    pdf["pages"][0]["options"]["sourceDpi"] = 600.0.into();
+    fs::remove_file(&foreground_mask_output).unwrap();
+    capture_fixture(&pdf).unwrap();
+    let soft: Value = serde_json::from_slice(&fs::read(&output_metadata).unwrap()).unwrap();
+    assert_eq!(soft["layeredForegroundKind"], "soft-alpha");
+    assert_eq!(soft["pdfImagePlacement"], placed["pdfImagePlacement"]);
+    assert!(!foreground_mask_output.exists());
+    let alpha = fs::read(&foreground_alpha_output).unwrap();
+    let samples = alpha.strip_prefix(b"P5\n170 100\n255\n").unwrap();
+    assert_eq!(samples.len(), 170 * 100);
+    assert!(
+        (80..=140).contains(&samples[11 * 170 + 40]),
+        "the soft edge became opaque or vanished"
+    );
+
+    // An older caller may accept a stencil but no opacity plane. It must
+    // receive the continuous composite instead of silently dropping the text.
+    pdf["pages"][0]["outputs"][0]["foregroundAlphaOutputPath"] = Value::Null;
+    fs::remove_file(&foreground_alpha_output).unwrap();
+    capture_fixture(&pdf).unwrap();
+    let fallback: Value = serde_json::from_slice(&fs::read(&output_metadata).unwrap()).unwrap();
+    assert_ne!(fallback["layeredWritten"], true);
+    assert!(!foreground_mask_output.exists());
+    let composite = decode_gray(&fs::read(&output).unwrap(), 180 * 120, 200).unwrap();
+    assert!((115..=175).contains(&composite.get(40, 11)));
 }
 
 #[test]
@@ -1259,6 +1316,156 @@ fn mixed_render_rectangularizes_trusted_photo_tone_without_swallowing_a_caption(
     );
     assert!(plain_background.exists());
     assert!(captioned_background.exists());
+}
+
+#[test]
+fn matched_pdf_keeps_the_intrinsic_plane_and_places_it_on_the_paper() {
+    for mode in ["grayscale", "color", "bw"] {
+        assert_placed_pdf_samples(mode);
+    }
+}
+
+#[test]
+fn matched_mixed_text_uses_one_geometry_for_the_ink_and_picture_mask() {
+    use super::cohort_sheets::{render, Sheet};
+    let scratch = Scratch::new("matched-mixed");
+    let input = scratch.path("scan.png");
+    let bits = scratch.path("ink.pbm");
+    let metadata = scratch.path("output.json");
+    fs::write(&input, encode_gray(&render(Sheet::CrossingText)).unwrap()).unwrap();
+    let options = CleanupOptions {
+        dpi: 150.0,
+        output_mode: OutputMode::Mixed,
+        layout: LayoutMode::Single,
+        match_page_size: true,
+        crop_content: true,
+        manual_skew_degrees: Some(0.0),
+        automatic_content_boxes: ManualContentBoxes {
+            full: Some(NormalizedRect {
+                x: 0.01,
+                y: 0.01,
+                width: 0.98,
+                height: 0.98,
+                rotation: OrthogonalRotation::None,
+            }),
+            ..ManualContentBoxes::default()
+        },
+        ..CleanupOptions::default()
+    };
+    let render_page = |mode: &str| {
+        capture_fixture(&serde_json::json!({
+            "version": 3, "operation": "render", "renderMode": mode,
+            "canvasScope": "document",
+            "documentCanvas": {
+                "widthPoints": 528, "heightPoints": 384, "widthPx": 1100, "heightPx": 800
+            },
+            "pages": [{
+                "inputPath": input, "sourcePageIndex": 0, "options": options,
+                "pageMetadataPath": scratch.path("page.json"),
+                "outputs": [{
+                    "allowPdfPlacement": true,
+                    "outputPath": scratch.path("output.png"), "metadataPath": metadata,
+                    "bilevelOutputPath": bits, "pictureMaskOutputPath": scratch.path("picture.pbm"),
+                    "backgroundOutputPath": scratch.path("background.ppm"),
+                    "foregroundMaskOutputPath": scratch.path("foreground.pbm"),
+                }]
+            }]
+        }))
+        .unwrap();
+        serde_json::from_slice::<Value>(&fs::read(&metadata).unwrap()).unwrap()
+    };
+    let preview = render_page("preview");
+    let export = render_page("final");
+    assert_eq!(export["bilevelWritten"], true);
+    assert!(export["pdfImagePlacement"].is_object());
+    assert_eq!(export["canvasWidthPx"], 1100);
+    let ink = decode_p4(&fs::read(bits).unwrap(), 1100 * 800, 1100).unwrap();
+    assert!(ink.width() < 1100);
+    assert_eq!(export["intrinsicRasterWidthPx"], ink.width());
+    for key in [
+        "placementOffsetXPx",
+        "placementOffsetYPx",
+        "matchedCanvasContentWidthPx",
+        "matchedCanvasContentHeightPx",
+    ] {
+        assert_eq!(preview[key], export[key], "{key}");
+    }
+}
+
+fn assert_placed_pdf_samples(mode: &str) {
+    let scratch = Scratch::new("placed-pdf");
+    let input = scratch.path("scan.png");
+    let mut scan = RgbImage::new(320, 240, [255; 3]);
+    for y in (24..222).step_by(17) {
+        for x in (26..294).step_by(8) {
+            for dy in 0..11 {
+                scan.set(x, y + dy, [22, 34, 51]);
+                scan.set(x + 3, y + dy, [113, 72, 42]);
+            }
+            for dx in 0..4 {
+                scan.set(x + dx, y + 5, [0; 3]);
+            }
+        }
+    }
+    fs::write(&input, encode_rgb(&scan).unwrap()).unwrap();
+    // At 600 dpi even an unmatched Otsu leaf stays on the source grid.
+    // Compare identical threshold inputs and vary only the paper fit.
+    let render = |matched: bool| {
+        let output = scratch.path(&format!("{mode}-{matched}.png"));
+        let bits = output.with_extension("pbm");
+        let metadata = output.with_extension("json");
+        capture_fixture(&serde_json::json!({
+            "version": 3, "operation": "render", "renderMode": "final",
+            "canvasScope": "document",
+            "documentCanvas": {
+                "widthPoints": 12, "heightPoints": 15, "widthPx": 100, "heightPx": 125
+            },
+            "pages": [{
+                "inputPath": input, "sourcePageIndex": 0,
+                "pageMetadataPath": scratch.path("page.json"),
+                "options": {
+                    "dpi": 600, "outputMode": mode, "layout": "force-single",
+                    "normalizeIllumination": false, "cropContent": false, "despeckle": false,
+                    "manualSkewDegrees": 0, "pageAlignment": "top-center",
+                    "matchPageSize": matched
+                },
+                "outputs": [{
+                    "allowPdfPlacement": true,
+                    "outputPath": output, "metadataPath": metadata, "bilevelOutputPath": bits,
+                    "backgroundOutputPath": output.with_extension("ppm"),
+                    "foregroundMaskOutputPath": output.with_extension("mask.pbm"),
+                    "foregroundAlphaOutputPath": output.with_extension("alpha.pgm"),
+                    "pictureMaskOutputPath": output.with_extension("picture.pbm"),
+                    "tonePreservationAlphaOutputPath": output.with_extension("tone.png")
+                }]
+            }]
+        }))
+        .unwrap();
+        let meta: Value = serde_json::from_slice(&fs::read(metadata).unwrap()).unwrap();
+        assert_ne!(
+            meta["layeredWritten"], true,
+            "{mode} does not need a separate background"
+        );
+        let data = fs::read(if mode == "bw" { bits } else { output }).unwrap();
+        (meta, data)
+    };
+    let (intrinsic, original) = render(false);
+    let (matched, placed) = render(true);
+    assert!(intrinsic["pdfImagePlacement"].is_null());
+    assert_eq!(matched["intrinsicRasterWidthPx"], 320);
+    assert_eq!(matched["intrinsicRasterHeightPx"], 240);
+    assert_eq!(matched["matchedCanvasContentWidthPx"], 100);
+    assert_eq!(matched["matchedCanvasContentHeightPx"], 75);
+    assert_eq!(
+        matched["pdfImagePlacement"],
+        serde_json::json!({
+            "xPoints": 0.0, "yPoints": 6.0, "widthPoints": 12.0, "heightPoints": 9.0
+        })
+    );
+    assert!(
+        placed == original,
+        "{mode} matching changed the cleaned samples"
+    );
 }
 
 #[test]
@@ -3554,7 +3761,7 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
     // 140 x 100 = 14_000 pixels, which is exactly the budget the accepting run
     // is given and one pixel more than the refusing one is.
-    let run = |label: &str, max_pixels: u64| {
+    let run = |label: &str, max_pixels: u64, dpi: u32, place_pdf: bool| {
         let output = scratch.path(&format!("budget-{label}-output.png"));
         let metadata_path = scratch.path(&format!("budget-{label}-metadata.json"));
         let page_metadata_path = scratch.path(&format!("budget-{label}-page.json"));
@@ -3575,7 +3782,7 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
                 "pageMetadataPath": page_metadata_path,
                 "options": {
                     "despeckle": true,
-                    "dpi": 300,
+                    "dpi": dpi,
                     "layout": "force-single",
                     "normalizeIllumination": false,
                     "cropContent": false,
@@ -3584,14 +3791,14 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
                     "pageAlignment": "center",
                     "maxPixels": max_pixels
                 },
-                "outputs": [{"outputPath": output, "metadataPath": metadata_path}]
+                "outputs": [{"outputPath": output, "metadataPath": metadata_path, "allowPdfPlacement": place_pdf}]
             }]
         }));
         (result, output, metadata_path, page_metadata_path)
     };
 
     let (accepted, accepted_output, accepted_metadata, accepted_page_metadata) =
-        run("exact", 14_000);
+        run("exact", 14_000, 300, false);
     assert!(
         accepted.is_ok(),
         "a canvas of exactly maxPixels has to render; stderr={}",
@@ -3609,7 +3816,20 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
     assert_native_canvas_owns_image(&metadata);
     assert!(accepted_page_metadata.exists());
 
-    let (refused, refused_output, refused_metadata, refused_page_metadata) = run("over", 13_999);
+    // A denser input would need 280 x 200 for a full sheet. Both its
+    // intrinsic pixels and the bounded placement grid fit independently.
+    let (placed, scan, placement, _) = run("placed", 14_000, 600, true);
+    placed.unwrap();
+    let image = decode_gray(&fs::read(scan).unwrap(), 14_000, 400).unwrap();
+    assert_eq!((image.width(), image.height()), (80, 60));
+    let metadata: Value = serde_json::from_slice(&fs::read(placement).unwrap()).unwrap();
+    assert_eq!(metadata["canvasWidthPx"], 140);
+    assert_eq!(metadata["canvasHeightPx"], 100);
+    assert_eq!(metadata["renderDpi"], 600.0);
+    assert!(metadata["pdfImagePlacement"].is_object());
+
+    let (refused, refused_output, refused_metadata, refused_page_metadata) =
+        run("over", 13_999, 300, true);
     assert!(
         refused.is_err(),
         "a canvas one pixel past maxPixels has to be refused"

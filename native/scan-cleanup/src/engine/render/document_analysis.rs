@@ -211,6 +211,7 @@ pub(crate) fn analyze_page(
                     region.height,
                     SourceContentSupport::Rectilinear {
                         image: &support_source,
+                        sample_scale: options.dpi / options.source_dpi(),
                         to_source: Affine::translation(region.x, region.y),
                         acquisition_excluded: prepared
                             .acquisition_edge_mask
@@ -664,6 +665,7 @@ fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidence
 
 struct LeafEvidenceInput<'a, 'p> {
     rotated: &'a GrayImage,
+    native_source: Option<&'a GrayImage>,
     layout_plane: &'a GrayImage,
     analysis_rgb: Option<&'a RgbImage>,
     trusted_mrc_tone_mask: Option<&'a BinaryImage>,
@@ -691,10 +693,34 @@ struct LeafEvidence {
     tone_semantic_preservation_alpha: Option<Arc<GrayImage>>,
     semantic_preservation_alpha: Option<Arc<GrayImage>>,
     text_line_count: usize,
+    median_line_height: usize,
     source_effectively_blank: bool,
     recommendation: Option<OutputModeRecommendation>,
     faint_strokes: Option<[Option<BinaryImage>; 2]>,
     chroma_mask: Option<BinaryImage>,
+}
+
+impl LeafEvidence {
+    /// Final Mixed renders skip publishing a recommendation, but still
+    /// measure chroma for the partition. An unsafe separation must keep the
+    /// continuous composite when layer boundaries are inferred. A validated
+    /// producer separation or manual zones already supply those boundaries.
+    fn mixed_needs_color(&self, options: &CleanupOptions) -> bool {
+        !options.trusted_mrc_source_available
+            && options.manual_zones.picture.is_empty()
+            && options.manual_zones.fill.is_empty()
+            && self
+                .recommendation
+                .zip(self.picture_mask.as_deref())
+                .is_some_and(|(rec, picture)| {
+                    rec.mode == OutputMode::Color
+                        && crate::mode_select::color_dominates_outside_pictures(
+                            rec.diagnostics.colored_fraction,
+                            self.chroma_mask.as_ref(),
+                            picture,
+                        )
+                })
+    }
 }
 
 fn resolve_bed_mask<'a>(
@@ -731,6 +757,7 @@ fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'
 fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let LeafEvidenceInput {
         rotated,
+        native_source,
         layout_plane,
         analysis_rgb,
         trusted_mrc_tone_mask,
@@ -835,6 +862,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     // evidence that caused preview/final disagreements here.
     let ContentTextEvidenceOutput {
         text_line_count,
+        median_line_height,
         protected_text_blocks,
         text_mask,
         text_vicinity_mask,
@@ -940,12 +968,17 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
             &protected_text_blocks,
             independent_picture_evidence,
         );
+        let edge_ratio = native_source
+            .and_then(|source| {
+                crate::mode_select::native_stencil_edge_ratio(source, &recommendation)
+            })
+            .or(text_soft_edge_ratio);
         let recommendation = protect_bilevel_text_fidelity(
             recommendation,
             calibration,
             options.source_dpi(),
-            text_line_count,
-            text_soft_edge_ratio,
+            median_line_height,
+            edge_ratio,
         );
         (recommendation, faint_strokes, chroma_mask)
     });
@@ -964,6 +997,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         tone_semantic_preservation_alpha,
         semantic_preservation_alpha,
         text_line_count,
+        median_line_height,
         source_effectively_blank,
         recommendation,
         faint_strokes,
@@ -986,6 +1020,7 @@ struct ContentTextEvidenceInput<'a, 'p> {
 
 struct ContentTextEvidenceOutput {
     text_line_count: usize,
+    median_line_height: usize,
     protected_text_blocks: Vec<ContentBlockEvidence>,
     text_mask: Option<Arc<BinaryImage>>,
     text_vicinity_mask: Option<Arc<BinaryImage>>,
@@ -1022,10 +1057,11 @@ fn prepare_content_text_evidence(
             Some(resolve_wolf_25(layout_wolf, layout_normalized)),
         )
     });
-    let (text_line_count, protected_text_blocks, text_mask, text_vicinity_mask) = content_evidence
-        .map_or((0, Vec::new(), None, None), |evidence| {
+    let (text_line_count, median_line_height, protected_text_blocks, text_mask, text_vicinity_mask) =
+        content_evidence.map_or((0, 0, Vec::new(), None, None), |evidence| {
             (
                 evidence.text_line_count,
+                evidence.median_line_height,
                 evidence.protected_blocks,
                 Some(Arc::new(evidence.text_mask)),
                 Some(Arc::new(evidence.text_vicinity_mask)),
@@ -1047,6 +1083,7 @@ fn prepare_content_text_evidence(
 
     ContentTextEvidenceOutput {
         text_line_count,
+        median_line_height,
         protected_text_blocks,
         text_mask,
         text_vicinity_mask,
@@ -1603,34 +1640,24 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     let mixed_foreground_fidelity_veto = resolved_output_mode == ResolvedOutputMode::Mixed
         && picture_ownership_diagnostics.is_some_and(|diagnostics| {
             !should_refine_line_art_picture_ownership(&diagnostics)
-                && should_veto_bilevel_fidelity(
-                    calibration.valid,
-                    diagnostics.calibrated_source_stroke_width_px,
-                    diagnostics.calibrated_source_x_height_px,
-                    diagnostics.source_dpi,
-                    diagnostics.soft_edge_to_ink_ratio,
-                    text_line_count,
-                )
+                && should_veto_bilevel_fidelity(calibration, leaf.median_line_height, &diagnostics)
         });
     let computed_soft_alpha_foreground = resolved_output_mode == ResolvedOutputMode::Mixed
         && text_line_count > 0
         && picture_ownership_diagnostics.is_some_and(|diagnostics| {
             mixed_foreground_fidelity_veto
                 || diagnostics.bilevel_fidelity_veto
-                || diagnostics.significant_color
-                || (diagnostics.significant_picture && !refine_picture_ownership)
+                || (options.output_mode == OutputMode::Auto
+                    && (diagnostics.significant_color
+                        || (diagnostics.significant_picture && !refine_picture_ownership)))
         });
+    // A locked Auto decision describes the ink, independent of whether this
+    // render returns a composite or separable PDF planes. Discarding it here
+    // made the saved text jagged on pages that had a smooth preview.
     let use_soft_alpha_foreground = resolved_output_mode == ResolvedOutputMode::Mixed
-            && options
-                .prefer_soft_alpha_foreground
-                .unwrap_or(computed_soft_alpha_foreground)
-            // The final layered handoff is a fresh MRC composition. Its
-            // high-resolution stencil owns ink, while the calibrated plate
-            // owns continuous tone. Keeping the preview/library composite
-            // soft preserves antialiasing there; publishing an 8-bit alpha
-            // plane for final pages defeats the compact JBIG2 foreground
-            // representation and carries no additional source ownership.
-            && !render_policy.create_mixed_layers;
+        && options
+            .prefer_soft_alpha_foreground
+            .unwrap_or(computed_soft_alpha_foreground);
     if let Some(recommendation) = output_mode_recommendation.as_mut() {
         recommendation.prefer_soft_alpha_foreground |= use_soft_alpha_foreground;
         recommendation.diagnostics.bilevel_fidelity_veto |= mixed_foreground_fidelity_veto;
@@ -2182,6 +2209,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             let mut leaf_timings = PageStageTimings::default();
             let leaf = prepare_leaf_evidence(LeafEvidenceInput {
                 rotated: &planes.rotated,
+                native_source: None,
                 layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
                 analysis_rgb: planes.rgb.as_deref(),
                 trusted_mrc_tone_mask: planes.trusted.as_deref(),
@@ -2209,6 +2237,13 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             .map(|planes| {
                 prepare_leaf_evidence(LeafEvidenceInput {
                     rotated: &planes.rotated,
+                    // Only a full page can borrow the original as this
+                    // leaf's tone evidence. Never count a discarded offcut
+                    // or the facing leaf's ink.
+                    native_source: (domains.as_slice() == [page]
+                        && options.dpi > effective_dpi
+                        && (options.dpi - options.source_dpi()).abs() < 0.5)
+                        .then_some(source),
                     layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
                     analysis_rgb: planes.rgb.as_deref(),
                     trusted_mrc_tone_mask: planes.trusted.as_deref(),
@@ -2238,12 +2273,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             let leaf_rec = leaf
                 .recommendation
                 .filter(|_| render_policy.recommend_output_mode);
-            let leaf_resolved: ResolvedOutputMode = if options.output_mode == OutputMode::Auto {
-                leaf_rec
+            let leaf_resolved: ResolvedOutputMode = match options.output_mode {
+                OutputMode::Auto => leaf_rec
                     .map(|recommendation| recommendation.mode)
-                    .unwrap_or(OutputMode::Bw)
-            } else {
-                options.output_mode
+                    .unwrap_or(OutputMode::Bw),
+                OutputMode::Mixed if leaf.mixed_needs_color(options) => OutputMode::Color,
+                mode => mode,
             }
             .into();
             let mode = resolve_mode_and_preservation(ModePreservationInput {
@@ -2257,29 +2292,22 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 output_mode_recommendation: leaf_rec,
                 resolved_output_mode: leaf_resolved,
             });
-            let final_rec = mode.output_mode_recommendation;
-            let final_resolved: ResolvedOutputMode = if options.output_mode == OutputMode::Auto {
-                final_rec
-                    .map(|recommendation| recommendation.mode)
-                    .unwrap_or(OutputMode::Bw)
-            } else {
-                options.output_mode
-            }
-            .into();
-            leaf_recommendations.push(final_rec);
-            leaf_resolved_output_modes.push(final_resolved);
+            leaf_recommendations.push(mode.output_mode_recommendation);
+            leaf_resolved_output_modes.push(leaf_resolved);
             mode
         })
         .collect();
     let final_recommendations: Vec<_> = leaf_recommendations.iter().flatten().copied().collect();
     let output_mode_recommendation = join_leaf_recommendations(&final_recommendations)
         .filter(|_| render_policy.recommend_output_mode);
-    let resolved_output_mode = if options.output_mode == OutputMode::Auto {
-        output_mode_recommendation
+    let resolved_output_mode = match options.output_mode {
+        OutputMode::Auto => output_mode_recommendation
             .map(|recommendation| recommendation.mode)
-            .unwrap_or(OutputMode::Bw)
-    } else {
-        options.output_mode
+            .unwrap_or(OutputMode::Bw),
+        OutputMode::Mixed if !leaf_resolved_output_modes.contains(&ResolvedOutputMode::Mixed) => {
+            OutputMode::Color
+        }
+        mode => mode,
     }
     .into();
     drop(leaf_planes);

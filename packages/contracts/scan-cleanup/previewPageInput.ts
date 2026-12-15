@@ -242,7 +242,8 @@ export type TScanCleanupPreviewPageFactsResult =
           dominantRaster?: IScanCleanupPreviewDominantRaster | undefined;
           selectedBox: 'cropbox' | 'mediabox';
           canvasAccumulator?: IScanCleanupSerializedCanvasAccumulator | undefined;
-          rasterizedByMatching: boolean;
+          /** Older desktop hosts sent this hint. Page size no longer selects a quality mode. */
+          rasterizedByMatching?: boolean;
           sourceDpiCandidate?: number | null | undefined;
           sourceRasterDetected: boolean;
           warningEvents: TScanCleanupWarningEvent[];

@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { createRequestId } from '@contracts/shared';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupJob';
 import type { WasmAnalysisPageV3 } from '@contracts/scan-cleanup/nativeWire.generated';
 import { reduceScanCleanupRasterRows } from '@evb/scan-cleanup/core/sourceRasterFacts';
 import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
@@ -296,6 +299,127 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         expect(result.pdf).toBeInstanceOf(Blob);
         expect(new Uint8Array(await result.pdf.arrayBuffer())).toEqual(overlaidBytes);
         await result.release();
+    });
+
+    it.each([
+        { paper: 72, scale: 2 },
+        { paper: 288, scale: 0.5 },
+    ])('previews and exports $paper pt paper as original images at $scale× on 144 pt sheets', async ({ paper, scale }) => {
+        const { renderBrowserScanCleanupWorkspacePreview } = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const { runBrowserScanCleanupConversion } = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
+        const options: IScanCleanupOptions = {
+            preserveOriginalQuality: true,
+            layoutMode: 'force-single',
+            outputMode: 'auto',
+            readingOrder: 'ltr',
+            thickness: 0,
+            crop: false,
+            matchPageSize: true,
+            pageAlignment: 'top-center',
+            marginsMm: { leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0 },
+            despeckle: false,
+            skipBlankPages: false,
+            pageOverrides: {},
+        };
+        const source: IBrowserScanCleanupSource = {
+            ref: `/source/mixed-paper-${String(paper)}.pdf`,
+            revision: `rev-mixed-paper-${String(paper)}`,
+            source: new Blob(['%PDF-original']),
+            pdf: cast({}),
+            annotatedPages: new Set(),
+            incompleteRasterPages: new Set(),
+            pageOpsEngineSha256: 'a'.repeat(64),
+            rasterFacts: reduceScanCleanupRasterRows([]),
+            pageSizes: [144, 144, 144, paper].map((size, index) =>
+                makeRasterCachePageSize({
+                    pageNumber: index + 1,
+                    widthPoints: size,
+                    heightPoints: size,
+                    dominantImageWidthPx: (size / 72) * 150,
+                    dominantImageHeightPx: (size / 72) * 150,
+                    dominantImageWidthPoints: size,
+                    dominantImageHeightPoints: size,
+                }),
+            ),
+        };
+        const raw = new Uint8Array([1, 2, 3]);
+        const signal = new AbortController().signal;
+        const placement = { scale, translateX: expect.closeTo(0, 6), translateY: expect.closeTo(0, 6) };
+        const wasm = await readFile('public/wasm/evb-scan-cleanup.wasm');
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
+        vi.stubGlobal('fetch', async () => new Response(new Uint8Array(wasm)));
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+        });
+        const { analyzeBrowserScanCleanupPage, planBrowserScanCleanupAnalysis } =
+            await import('@app/platform/browser-api/browserScanCleanupWasm');
+        mocks.runBrowserScanCleanupWorkerRequest.mockImplementation(async (type, payload, _signal, onIdentity) => {
+            if (type === 'encode-png') {
+                return { png: raw };
+            }
+            onIdentity?.('b'.repeat(64), 'scanCleanup');
+            if (type === 'analyze-page') {
+                return analyzeBrowserScanCleanupPage(payload);
+            }
+            expect(type).toBe('plan-analysis');
+            return planBrowserScanCleanupAnalysis(payload);
+        });
+        const output = new Uint8Array([4, 5, 6]);
+        mocks.runBrowserPageOpsWorkerRequest.mockImplementation(async (type, payload) => {
+            if (type === 'renderScanCleanupRaster') {
+                const points = source.pageSizes[payload.request.pageNumber - 1]!.widthPoints;
+                const side = Math.round((points / 72) * payload.request.dpi);
+                const header = new TextEncoder().encode(`P6\n${String(side)} ${String(side)}\n255\n`);
+                const data = new Uint8Array(header.length + side * side * 3).fill(255);
+                data.set(header);
+                const middle = header.length + side * Math.floor(side / 2) * 3;
+                data.fill(0, middle, middle + side * 5 * 3);
+                return { data, report: renderedP6Report(side, side) };
+            }
+            expect(type).toBe('splitPagesFile');
+            expect(payload.source).toBe(source.source);
+            expect(payload.instructions.pages).toMatchObject([
+                { sourcePageIndex: 3, outputs: [{ cropRect: { width: 144, height: 144 }, contentTransform: placement }] },
+            ]);
+            return { status: 'written', appendedTo: 0, length: output.byteLength, pageCount: 1, data: output, report: {} };
+        });
+        const preview = await renderBrowserScanCleanupWorkspacePreview({
+            request: {
+                pageNumber: requirePageNumber(4),
+                options,
+                ownerId: 'owner-1',
+                sourcePdfPath: source.ref,
+                documentRevision: source.revision,
+                requestId: createRequestId('mixed-paper'),
+            },
+            source,
+            signal,
+            base: null,
+            emitRaw: () => undefined,
+        });
+        expect(preview.result).toMatchObject({
+            outputs: [
+                {
+                    imageData: raw,
+                    metadata: { resamplePasses: 0, matchedCanvasContentWidthPx: 300, matchedCanvasTargetWidthPoints: 144 },
+                },
+            ],
+        });
+        mocks.sha256PdfSourceFile.mockResolvedValueOnce({ sha256: 'c'.repeat(64), byteLength: source.source!.size });
+        mocks.runBrowserQpdfCommand.mockResolvedValueOnce({ exitCode: 0 });
+        const result = await runBrowserScanCleanupConversion({
+            request: { sourcePdfPath: source.ref, outputPdfPath: '', options, sourcePageNumbers: [4] },
+            source,
+            signal,
+            readSource: vi.fn(),
+            onProgress: () => undefined,
+        });
+        try {
+            expect(new Uint8Array(await result.pdf.arrayBuffer())).toEqual(output);
+            expect(mocks.runBrowserPdfCombineWorkerRequest).not.toHaveBeenCalled();
+        } finally {
+            await result.release();
+        }
     });
 
     it('answers an A4 mixed fallback detail from a 300-DPI base without rendering below it', async () => {

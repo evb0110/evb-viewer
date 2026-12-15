@@ -40,7 +40,6 @@ import {
     unwrapScanCleanupOwnerAbandonedError,
 } from '@electron/features/scan-cleanup/scanCleanupRasterMeasurement';
 import {
-    hasBoundedMatchedRasterResample,
     isScanCleanupSignalAborted,
     type IBoundedPreviewGeometry,
     type IScanCleanupDetectionSubscriber,
@@ -71,24 +70,17 @@ import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 import { isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
 import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
-import {
-    resolveScanCleanupPreviewCanvasPlan,
-    serializeScanCleanupDocumentCanvasAccumulator,
-} from '@evb/scan-cleanup/core/policy/documentCanvas';
+import { serializeScanCleanupDocumentCanvasAccumulator } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {
     composeScanCleanupHostRasterRoi,
     resolveScanCleanupHostPageGeometry,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import { PREVIEW_DPI, resolvePagePreviewDpi } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { PREVIEW_DPI } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     resolveSourceMrcLayerRejection,
     resolveSourceMrcReuseRejection,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {
-    scaleScanCleanupSourceDpiForUserUnit,
-    type IDetectedPageRaster,
-    type IScanCleanupPageRasterSource,
-} from '@evb/scan-cleanup/core/types';
+import { scaleScanCleanupSourceDpiForUserUnit, type IDetectedPageRaster } from '@evb/scan-cleanup/core/types';
 
 const logger = createLogger('scan-cleanup-page-inputs');
 
@@ -696,22 +688,16 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         }
                                     }
 
-                                    let boundedRasterSource: IScanCleanupPageRasterSource | null = null;
-                                    let dominantRaster: IDetectedPageRaster | undefined;
-                                    let rasterizedByMatching = false;
-
-                                    if (pageSizeStore !== null) {
-                                        boundedRasterSource = await dependencies.detection.rasterRetention.rasterPageSource(
-                                            document,
-                                            signal,
-                                            activeLease.brokerRun,
-                                            decryptScope,
-                                        );
-                                        if (!normalizedOptions.matchPageSize) {
-                                            dominantRaster = await boundedRasterSource.getPageRaster(request.pageNumber);
-                                        }
-                                    }
-
+                                    const boundedRasterSource =
+                                        pageSizeStore === null
+                                            ? null
+                                            : await dependencies.detection.rasterRetention.rasterPageSource(
+                                                  document,
+                                                  signal,
+                                                  activeLease.brokerRun,
+                                                  decryptScope,
+                                              );
+                                    const dominantRaster = await boundedRasterSource?.getPageRaster(request.pageNumber);
                                     const resolveSourceDpiCandidate = async (): Promise<number | null> => {
                                         if (dominantRaster !== undefined) {
                                             return dominantRaster.dpi;
@@ -731,57 +717,15 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                             : scaleScanCleanupSourceDpiForUserUnit(detected, pageSize?.userUnit);
                                     };
 
-                                    let sourceDpiCandidate: number | null | undefined;
-                                    if (!normalizedOptions.matchPageSize) {
-                                        sourceDpiCandidate = await resolveSourceDpiCandidate();
-                                        if (
-                                            sourceDpiCandidate !== null &&
-                                            sourceDpiCandidate !== undefined &&
-                                            Number.isFinite(sourceDpiCandidate) &&
-                                            sourceDpiCandidate > 0
-                                        ) {
-                                            previewDpi = Math.min(PREVIEW_DPI, sourceDpiCandidate);
-                                            pageSourceDpi = sourceDpiCandidate;
-                                        }
-                                    }
-
-                                    const pagePreviewRenderDpi =
-                                        pageSize === undefined
-                                            ? previewDpi
-                                            : resolvePagePreviewDpi(pageSize, Math.min(PREVIEW_DPI, pageSourceDpi ?? previewDpi));
-                                    const canvasPlan = resolveScanCleanupPreviewCanvasPlan({
-                                        accumulator:
-                                            normalizedOptions.matchPageSize && boundedGeometry !== null
-                                                ? boundedGeometry.accumulator
-                                                : null,
-                                        previewDpi,
-                                        pagePreviewRenderDpi,
-                                        options: normalizedOptions,
-                                        layoutEvidenceComplete: request.layoutDetectionComplete === true,
-                                        rasterMaxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
-                                    });
-
+                                    const sourceDpiCandidate = await resolveSourceDpiCandidate();
                                     if (
-                                        normalizedOptions.preserveOriginalQuality === true &&
-                                        normalizedOptions.matchPageSize &&
-                                        canvasPlan.matchingCanvas !== null &&
-                                        pageSizeStore !== null &&
-                                        boundedRasterSource !== null
+                                        !normalizedOptions.matchPageSize &&
+                                        sourceDpiCandidate !== null &&
+                                        Number.isFinite(sourceDpiCandidate) &&
+                                        sourceDpiCandidate > 0
                                     ) {
-                                        rasterizedByMatching = await hasBoundedMatchedRasterResample({
-                                            canvas: canvasPlan.matchingCanvas,
-                                            layoutByPage: request.layoutByPage,
-                                            options: normalizedOptions,
-                                            pageSizeStore,
-                                            rasterSource: boundedRasterSource,
-                                        });
-                                    }
-
-                                    if (boundedRasterSource !== null && normalizedOptions.matchPageSize) {
-                                        dominantRaster = await boundedRasterSource.getPageRaster(request.pageNumber);
-                                    }
-                                    if (normalizedOptions.matchPageSize) {
-                                        sourceDpiCandidate = await resolveSourceDpiCandidate();
+                                        previewDpi = Math.min(PREVIEW_DPI, sourceDpiCandidate);
+                                        pageSourceDpi = sourceDpiCandidate;
                                     }
 
                                     const complexity =
@@ -877,8 +821,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                                   ),
                                               }
                                             : {}),
-                                        rasterizedByMatching,
-                                        ...(sourceDpiCandidate === undefined ? {} : { sourceDpiCandidate }),
+                                        sourceDpiCandidate,
                                         sourceRasterDetected: dominantRaster !== undefined,
                                         warningEvents,
                                         ...(complexity === undefined ? {} : { complexity }),

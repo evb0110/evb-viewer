@@ -286,6 +286,13 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
                 lines.push(`photo-jpeg\t144.0000\t144.0000\t85\t150\t${inputs[i]!}`);
             }
         }
+        lines.push(`image\t144\t144\t${maskPath}\t12\t25\t120\t100`, `image-jpeg\t144\t144\t85\t${bgPath}\t9\t7\t123\t129`);
+        const alphaPath = join(workDir, 'par-alpha.pgm');
+        writeFileSync(alphaPath, Buffer.concat([Buffer.from('P5\n32 32\n255\n'), Buffer.alloc(32 * 32, 127)]));
+        lines.push(
+            `layered-jpeg\t144\t144\t85\t${bgPath}\t${maskPath}\t11\t21\t121\t101`,
+            `soft-layered-jpeg\t144\t144\t85\t${bgPath}\t${alphaPath}\t12\t22\t122\t102`,
+        );
         const manifestPath = join(workDir, 'par-compact.jsonl');
         writeFileSync(
             manifestPath,
@@ -315,7 +322,12 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         expect(createHash('sha256').update(readFileSync(compactParallelOut)).digest('hex')).toBe(
             createHash('sha256').update(readFileSync(compactSingleOut)).digest('hex'),
         );
-        expect(readFileSync(compactParallelOut).toString('latin1')).toContain('/EVBScanCleanup (deadbeef)');
+        const saved = readFileSync(compactParallelOut).toString('latin1');
+        expect(saved).toContain('/EVBScanCleanup (deadbeef)');
+        expect(saved).toContain('120.0000 0 0 100.0000 12.0000 25.0000 cm');
+        expect(saved).toContain('123.0000 0 0 129.0000 9.0000 7.0000 cm');
+        expect(saved.split('121.0000 0 0 101.0000 11.0000 21.0000 cm')).toHaveLength(3);
+        expect(saved.split('122.0000 0 0 102.0000 12.0000 22.0000 cm')).toHaveLength(3);
         expect(listStagedTempFiles(workDir)).toEqual([]);
     });
 

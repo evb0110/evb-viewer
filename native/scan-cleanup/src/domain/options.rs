@@ -739,6 +739,19 @@ const PLAUSIBLE_PAGE_LONG_SIDE_MM: f64 = 500.0;
 /// the finer one when even that leaves the page longer than half a metre.
 const PLACEHOLDER_SCAN_DPI: [f64; 2] = [300.0, 600.0];
 
+fn placeholder_scan_dpi(source_dpi: f64, long_side_mm: f64) -> Option<f64> {
+    if (source_dpi - PLACEHOLDER_DPI).abs() > 0.5 || long_side_mm <= PLAUSIBLE_PAGE_LONG_SIDE_MM {
+        return None;
+    }
+    let pixels = long_side_mm / 25.4 * source_dpi;
+    Some(
+        PLACEHOLDER_SCAN_DPI
+            .into_iter()
+            .find(|dpi| pixels / dpi * 25.4 <= PLAUSIBLE_PAGE_LONG_SIDE_MM)
+            .unwrap_or(PLACEHOLDER_SCAN_DPI[1]),
+    )
+}
+
 impl Default for CleanupOptions {
     fn default() -> Self {
         Self {
@@ -1107,6 +1120,15 @@ impl CleanupOptions {
         self.dpi / self.placement_scale
     }
 
+    /// Margins belong to the output paper. A scan stored at one pixel per
+    /// point may be fitted onto an ordinary sheet alongside other pages.
+    /// Only a canvas that itself uses placeholder units needs the correction.
+    pub(crate) fn matched_margin_scale(&self, width_points: f64, height_points: f64) -> f64 {
+        let source_dpi = self.source_dpi() / self.placement_scale;
+        let long_side_mm = width_points.max(height_points) / 72.0 * 25.4;
+        placeholder_scan_dpi(source_dpi, long_side_mm).map_or(1.0, |dpi| dpi / source_dpi)
+    }
+
     /// These options measured at the scan's own resolution, for a page raster
     /// of `width` by `height` pixels at `dpi`. A placeholder placement (see
     /// `PLACEHOLDER_DPI`) would make every physical window, from millimetre
@@ -1116,17 +1138,9 @@ impl CleanupOptions {
     pub(crate) fn at_scan_resolution(&self, width: usize, height: usize) -> CleanupOptions {
         let source_dpi = self.source_dpi();
         let page_long_side_mm = width.max(height) as f64 / self.dpi * 25.4;
-        if (source_dpi - PLACEHOLDER_DPI).abs() > 0.5
-            || page_long_side_mm <= PLAUSIBLE_PAGE_LONG_SIDE_MM
-            || self.placement_scale != 1.0
-        {
+        let Some(scan_dpi) = placeholder_scan_dpi(source_dpi, page_long_side_mm) else {
             return self.clone();
-        }
-        let scan_long_side_px = page_long_side_mm / 25.4 * source_dpi;
-        let scan_dpi = PLACEHOLDER_SCAN_DPI
-            .into_iter()
-            .find(|dpi| scan_long_side_px / dpi * 25.4 <= PLAUSIBLE_PAGE_LONG_SIDE_MM)
-            .unwrap_or(PLACEHOLDER_SCAN_DPI[1]);
+        };
         // Ratios to the source resolution first, so a raster rendered at it
         // measures at exactly the scan resolution.
         let at_scan = |dpi: f64| dpi / source_dpi * scan_dpi;

@@ -380,6 +380,7 @@ fn parse_v3_v5_page_specs<'a>(
             },
             PAGE_KIND_LAYERED => PageSpec::Layered {
                 page_size,
+                placement: None,
                 background: ImageSpec {
                     source: read_input_source(request, offset)?,
                     compression,
@@ -391,6 +392,7 @@ fn parse_v3_v5_page_specs<'a>(
             },
             PAGE_KIND_LAYERED_COLOR => PageSpec::Layered {
                 page_size,
+                placement: None,
                 background: ImageSpec {
                     source: read_input_source(request, offset)?,
                     compression,
@@ -596,6 +598,56 @@ mod tests {
         let pdf = build_pdf_from_request(&request).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.windows(8).any(|window| window == b"/Count 3"));
+    }
+
+    #[test]
+    fn v6_placed_layers_keep_both_raster_grids_on_one_pdf_rectangle() {
+        // A half-resolution plate and a full-resolution mask share the same
+        // crop, offset from the bottom-left corner of the original sheet.
+        let plate = b"P6\n3 2\n255\nabcdefghijklmnopqr";
+        let mask = b"P4\n6 4\n\x10\x18\x28\x3c";
+        let alpha = b"P5\n6 4\n255\nabcdefghijklmnopqrstuvwx";
+        let request = v6_request(
+            &[
+                ("plate.ppm", plate),
+                ("ink.pbm", mask),
+                ("alpha.pgm", alpha),
+            ],
+            &[
+                "layered-jpeg\t144\t180\t85\tplate.ppm\tink.pbm\t11.25\t21.5\t121\t101",
+                "soft-layered-jpeg\t144\t180\t85\tplate.ppm\talpha.pgm\t11.25\t21.5\t121\t101",
+            ],
+        );
+        let pdf = build_pdf_from_request(&request).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/MediaBox [0 0 144.0000 180.0000]").count(), 2);
+        assert_eq!(text.matches("/Width 3 /Height 2 ").count(), 2);
+        // Stencil, soft foreground, and its separate alpha mask.
+        assert_eq!(text.matches("/Width 6 /Height 4 ").count(), 3);
+        for name in ["Bg1", "FgMask1", "Bg2", "FgSoft2"] {
+            let draw = format!("q 121.0000 0 0 101.0000 11.2500 21.5000 cm /{name} Do Q");
+            assert!(text.contains(&draw), "missing {draw}");
+        }
+    }
+
+    #[test]
+    fn v6_placed_layers_reject_invalid_rectangles_and_partial_coordinates() {
+        for kind in ["layered-jpeg", "soft-layered-jpeg"] {
+            for (fields, message) in [
+                ("1\t0\t72\t72", "exceeds the page"),
+                ("0\t1\t72\t72", "exceeds the page"),
+                ("-1\t0\t72\t72", "Invalid placement x"),
+                ("0\t0\t0\t72", "Invalid placement width"),
+                ("0\t0\t72\tNaN", "Invalid placement height"),
+                ("0\t0\t72", "field count"),
+                ("0\t0\t72\t72\t0", "field count"),
+            ] {
+                let line = format!("{kind}\t72\t72\t85\tbg.ppm\tmask.pbm\t{fields}");
+                let request = v6_request(&[("bg.ppm", PPM), ("mask.pbm", PBM)], &[&line]);
+                let error = build_pdf_from_request(&request).unwrap_err();
+                assert!(error.to_string().contains(message), "{line}: {error}");
+            }
+        }
     }
 
     #[test]

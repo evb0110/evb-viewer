@@ -477,11 +477,15 @@ export function assertConversionPdf(
             expect(page.images, 'lossless mode preserves each original compressed image stream').toEqual(original.images);
         } else {
             expect(page.images.every((image) => image.softMask === null && image.mask === null)).toBe(true);
-            if (mode.name === 'Color') {
-                expect(
-                    page.images.some((image) => image.imageMask !== 'true'),
-                    'a continuous-tone background',
-                ).toBe(true);
+            if (mode.name === 'Color' || mode.name === 'Gray') {
+                // These scans have different resolutions. With cropping, matching
+                // and margins disabled, each full image keeps its own grid.
+                expect(page.images).toHaveLength(1);
+                expect(page.images[0]).toMatchObject({
+                    width: original.images[0]!.width,
+                    height: original.images[0]!.height,
+                    bits: '8',
+                });
             }
             for (const image of page.images) {
                 if (mode.name === 'B&W') {
@@ -491,12 +495,7 @@ export function assertConversionPdf(
                     expect(image.bits).toBe('8');
                     expect(image.colorSpace).toBe('/DeviceGray');
                 }
-                // Color keeps text as desktop does: a 1-bit stencil, which has
-                // no color space, over the continuous-tone background.
-                if (mode.name === 'Color' && image.imageMask === 'true') {
-                    expect(image.bits).toBe('1');
-                    expect(image.colorSpace).toBeNull();
-                } else if (mode.name === 'Color') {
+                if (mode.name === 'Color') {
                     expect(image.bits).toBe('8');
                     // Desktop retains DeviceGray for an achromatic scan.
                     expect(['/DeviceRGB', '/DeviceGray']).toContain(image.colorSpace);

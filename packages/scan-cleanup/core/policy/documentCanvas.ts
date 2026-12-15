@@ -32,9 +32,8 @@ import {
     resolveScanCleanupPageLayout,
     resolveScanCleanupProducedHalves,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
-import { detectPageRasterFromPageSize, type IScanCleanupPageRasterSource, type IPdfPageSize } from '@evb/scan-cleanup/core/types';
-import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { detectPageRasterFromPageSize, type IPdfPageSize } from '@evb/scan-cleanup/core/types';
 import { resolveScanCleanupMatchedCanvasMaxPixels, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import { resolveScanCleanupPhysicalPageSize, SCAN_CLEANUP_PREVIEW_MAX_PIXELS } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import { scanCleanupDetectionReportsContentBoxes } from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
@@ -966,8 +965,6 @@ export function resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
 export interface IScanCleanupPreviewCanvasPlan {
     /** The canvas the preview presents, or null when it matches no page size. */
     documentCanvas: IScanCleanupDocumentCanvasPlan | null;
-    /** The canvas a lossless preview checks its pages against for resampling. */
-    matchingCanvas: IScanCleanupDocumentCanvasPlan | null;
     /** The page's preview DPI, lowered onto the canvas grid. */
     basePreviewDpi: number;
     /** The processing DPI for a requested one, on the canvas grid at that DPI. */
@@ -1006,24 +1003,9 @@ export function resolveScanCleanupPreviewCanvasPlan(input: {
                   rasterMaxPixels,
               );
     const documentCanvas = input.frozenCanvas !== undefined ? input.frozenCanvas : provisionalAt(input.previewDpi);
-    const matchingCanvas =
-        options.preserveOriginalQuality === true && accumulator !== null
-            ? (documentCanvas ??
-              resolveScanCleanupDocumentCanvasFromAccumulator(
-                  accumulator,
-                  input.previewDpi,
-                  options,
-                  layoutEvidenceComplete,
-                  rasterMaxPixels,
-              ))
-            : null;
-    const basePreviewDpi =
-        documentCanvas === null
-            ? input.pagePreviewRenderDpi
-            : Math.min(input.pagePreviewRenderDpi, resolveScanCleanupDocumentCanvasRenderDpi(input.pagePreviewRenderDpi, documentCanvas));
+    const basePreviewDpi = resolveScanCleanupDocumentCanvasRenderDpi(input.pagePreviewRenderDpi, documentCanvas);
     return {
         documentCanvas,
-        matchingCanvas,
         basePreviewDpi,
         resolveProcessingDpi: (requestedDpi) => {
             const processingCanvas = documentCanvas !== null && requestedDpi > basePreviewDpi ? provisionalAt(requestedDpi) : null;
@@ -1223,9 +1205,8 @@ export function resolveScanCleanupOutputPageRect(pageSize: IPdfPageSize, shares:
 }
 
 /**
- * Keeps the one document-wide pixel grid inside the guardrails a single page
- * has, by lowering the resolution the whole document is normalized to rather
- * than letting one oversized rectangle fail the run.
+ * Bound the shared placement grid and any materialized paper independently
+ * of the pixel budget for the scan that will be placed on it.
  */
 function resolveCanvasDpi(canvas: IScanCleanupOrientedRect, renderDpi: number, maxPixels: number) {
     const widthPx = Math.max(1, (canvas.widthPoints / 72) * renderDpi);
@@ -1283,33 +1264,34 @@ function resolveCanvasGrid(canvas: IScanCleanupOrientedRect, dpi: number, maxPix
 /**
  * The DPI represented by the pixel grid in a document-canvas plan.
  *
- * The final sidecar render reconstructs a page canvas from its physical
- * rectangle and that page's render DPI. Keeping this conversion beside the
- * planner makes the DPI used by that consumer explicit instead of allowing a
- * page's independent render plan to recreate a grid larger than the plan.
+ * Preview may need to materialize the entire sheet. A final PDF can place
+ * a denser image within this same physical rectangle.
  */
 export function resolveScanCleanupDocumentCanvasDpi(canvas: IScanCleanupDocumentCanvasPlan) {
-    return (canvas.widthPx / canvas.widthPoints) * 72;
+    return Math.min(canvas.widthPx / canvas.widthPoints, canvas.heightPx / canvas.heightPoints) * 72;
 }
 
 /**
- * Normalizes a page render to the grid the shared document canvas carries.
- * Low-resolution pages must be raised to this DPI as well as high-resolution
- * pages being capped; otherwise native reconstructs a different pixel grid
- * for each page from the shared physical rectangle and that page's DPI.
- * The floor is intentional: the native canvas reconstruction rounds pixel
- * dimensions, so a fractional cap could round an axis above the planned grid.
+ * Preview keeps its sample density up to the display canvas budget.
+ * Matching is in PDF points. Enlarging a scan here interpolates its strokes
+ * before cleanup, and can exceed the page's own raster limit. Compare the
+ * rounded native dimensions first so a subpixel rounding difference does
+ * not force a full re-render one DPI below the source.
  */
 export function resolveScanCleanupDocumentCanvasRenderDpi(renderDpi: number, canvas: IScanCleanupDocumentCanvasPlan | null) {
-    if (canvas === null) {
+    if (
+        canvas === null ||
+        (Math.round((canvas.widthPoints / 72) * renderDpi) <= canvas.widthPx &&
+            Math.round((canvas.heightPoints / 72) * renderDpi) <= canvas.heightPx)
+    ) {
         return renderDpi;
     }
     return Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(canvas)));
 }
 
 /**
- * The one rectangle and pixel grid every matched output of a document is
- * normalized onto, or null when the document carries no readable geometry.
+ * The shared paper rectangle and maximum raster grid for matched pages,
+ * or null when the document carries no readable geometry.
  *
  * The rectangle is an *actual* output page rectangle — the paper at least
  * three quarters of the produced pages share, or, for a genuinely mixed
@@ -1321,10 +1303,8 @@ export function resolveScanCleanupDocumentCanvasRenderDpi(renderDpi: number, can
  * rotation override turns that page's content within it, so neither a 5 mm
  * margin nor a quarter turn can resize a Letter document.
  *
- * The pixel grid is that rectangle at the resolution the run renders with, so
- * every page carries identical pixel dimensions at an identical DPI, and a page
- * whose paper differs is resampled to the document's visual scale instead of
- * being padded into a corner of the sheet or cropped by it.
+ * The grid bounds rendering at the finest resolution in the run. A coarser
+ * scan keeps its own pixels and occupies the same physical rectangle.
  *
  * It is measured over the whole document rather than over the pages one run was
  * asked to clean: cleaning a selection has to produce pages that belong to the
@@ -1349,87 +1329,7 @@ export function resolveScanCleanupDocumentCanvas(
     return resolveScanCleanupDocumentCanvasFromAccumulator(accumulator, renderDpi, options, true, rasterMaxPixels);
 }
 
-/**
- * How much a rectangle has to grow (or shrink) to become the box it is
- * normalized onto, with its aspect ratio intact. The rectangle is a page's own
- * paper — not its cropped content — so a lower-resolution scan of the same
- * original, which the PDF carries as a physically smaller page, is enlarged to
- * the document's visual scale, and paper that already is the canvas answers
- * exactly 1.
- */
-export function resolveScanCleanupCanvasFitScale(box: IScanCleanupOrientedRect, paper: IScanCleanupOrientedRect) {
-    return Math.min(box.widthPoints / paper.widthPoints, box.heightPoints / paper.heightPoints);
-}
-
-// Paper that is already the canvas needs no scaling at all; anything past this
-// is a real difference in the paper the scanner produced.
-export const CANVAS_CONTENT_SCALE_EPSILON = 0.001;
-
 // The lossless path never rasterizes, so its canvas grid is nominal: it exists
 // only so both quality paths carry the same plan shape, and the rectangle —
 // which is all the split assembler consumes — is identical either way.
 export const SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI = 300;
-
-/**
- * Store-backed counterpart for conversion. Read geometry in bounded chunks and
- * ask the raster source for only the same bounded window, so matched-canvas
- * planning does not recreate a document-sized page array.
- */
-export async function resolveMatchedCanvasResamplePagesFromStore(input: {
-    pageSizeStore: IPdfPageSizeStore;
-    documentPageCount: number;
-    canvas: IScanCleanupDocumentCanvasPlan | null;
-    options: IScanCleanupOptions;
-    rasterSource: IScanCleanupPageRasterSource;
-    rasterDetectionAvailable: boolean;
-    /** Each chunk's layouts, from the same decisions the canvas was built on. */
-    readLayouts?: (pageNumbers: readonly TPageNumber[]) => Promise<TScanCleanupLayoutByPage>;
-}) {
-    const canvas = input.canvas;
-    if (canvas === null || input.options.crop) {
-        return [];
-    }
-    const resampledPages: number[] = [];
-    let expectedPageNumber = 1;
-    await input.pageSizeStore.forEachChunk(async (chunk) => {
-        if (chunk.pageCount !== input.documentPageCount) {
-            throw new Error(
-                `Scan cleanup page-size store reported ${String(chunk.pageCount)} pages for ${String(input.documentPageCount)} document pages`,
-            );
-        }
-        const pageNumbers = chunk.pages.map((pageSize) => requirePageNumber(pageSize.pageNumber));
-        for (const pageNumber of pageNumbers) {
-            if (pageNumber !== expectedPageNumber) {
-                throw new Error(
-                    `Scan cleanup page-size store returned page ${String(pageNumber)} where page ${String(expectedPageNumber)} was expected`,
-                );
-            }
-            expectedPageNumber += 1;
-        }
-        const rasters = input.rasterDetectionAvailable
-            ? await Promise.all(pageNumbers.map((pageNumber) => Promise.resolve(input.rasterSource.getPageRaster(pageNumber))))
-            : chunk.pages.map(() => undefined);
-        const layoutByPage = await input.readLayouts?.(pageNumbers);
-        for (const [index, pageSize] of chunk.pages.entries()) {
-            const pageNumber = pageNumbers[index]!;
-            if (getScanCleanupPageOverride(input.options.pageOverrides, pageNumber).excluded) {
-                continue;
-            }
-            const carriesRaster = !input.rasterDetectionAvailable || rasters[index] !== undefined;
-            if (!carriesRaster) {
-                continue;
-            }
-            const shares = resolveSheetShares(input.options, pageNumber, layoutByPage);
-            const scale = resolveScanCleanupCanvasFitScale(canvas, resolveScanCleanupOutputPageRect(pageSize, shares));
-            if (Math.abs(scale - 1) > CANVAS_CONTENT_SCALE_EPSILON) {
-                resampledPages.push(pageNumber);
-            }
-        }
-    });
-    if (expectedPageNumber - 1 !== input.documentPageCount) {
-        throw new Error(
-            `Scan cleanup page-size store returned ${String(expectedPageNumber - 1)} pages for ${String(input.documentPageCount)} document pages`,
-        );
-    }
-    return resampledPages;
-}

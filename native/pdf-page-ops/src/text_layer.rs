@@ -1163,10 +1163,25 @@ pub(crate) fn text_operations(
     text_operations_from_content(source, page_id, content, filter)
 }
 
+/// PyMuPDF writes a text morph as BT cm ... Tm. Move only the leading
+/// transforms before BT, where PDF permits them. They still affect the same
+/// glyphs, and both split-page filtering and replay see the same graphics state.
+fn normalize_text_object_transforms(mut operations: &mut [ContentOperation]) {
+    while let Some(start) = operations.iter().position(|op| op.operator == "BT") {
+        let transforms = operations[start + 1..]
+            .iter()
+            .take_while(|op| op.operator == "cm" && TextMatrix::from_operation(op).is_some())
+            .count();
+        let (prefix, rest) = operations[start..].split_at_mut(1 + transforms);
+        prefix.rotate_left(1);
+        operations = rest;
+    }
+}
+
 pub(crate) fn text_operations_from_content(
     source: &Document,
     page_id: ObjectId,
-    content: Content,
+    mut content: Content,
     filter: Option<(TextMatrix, PdfRect)>,
 ) -> Result<ExtractedTextOperations> {
     let strict = filter.is_some();
@@ -1190,6 +1205,7 @@ pub(crate) fn text_operations_from_content(
     // Each source marked-content scope either owns an authoritative semantic
     // span (output start, visibility), or is structural markup we omit.
     let mut spans: Vec<Option<(usize, Option<bool>)>> = Vec::new();
+    normalize_text_object_transforms(&mut content.operations);
     for operation in content.operations {
         let rise = text.rise;
         let mut visible = |glyph: &TextGlyph| -> Result<bool> {

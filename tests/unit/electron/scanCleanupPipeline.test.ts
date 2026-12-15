@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import type { WebContents } from 'electron';
 import type { IScanCleanupOptions, TScanCleanupOutputMode, TScanCleanupProgress } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS } from '@contracts/scan-cleanup/inputLimits';
 import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
 import type { INativeScanCleanupOptionsV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import { isScanCleanupCompactLayeredRaster, type IDetectedPageRaster } from '@evb/scan-cleanup/core/types';
@@ -1381,12 +1382,12 @@ describe('scan cleanup pipeline', () => {
                 percent: 100,
             }),
         );
-        // Locked Auto decisions reach the native render as concrete modes on
-        // the one grid matched output promises for the document.
+        // The 150 DPI page shares its analysis raster with the final render.
+        // Matching it to the same paper requires no interpolation to 300 DPI.
         expect(runSidecar).toHaveBeenCalledOnce();
         expect(pipelineDependencies.renderPage).not.toHaveBeenCalled();
         const renderedDpis = vi.mocked(pipelineDependencies.renderPagePpm).mock.calls.map((call) => call[5]);
-        expect(renderedDpis.toSorted((left, right) => left - right)).toEqual([150, 150, 300, 300]);
+        expect(renderedDpis.toSorted((left, right) => left - right)).toEqual([150, 150, 300]);
         expect(cleanupManifest).not.toBeNull();
         expect(cleanupManifest!.pages[0]!.options).toMatchObject({
             matchPageSize: true,
@@ -1400,7 +1401,7 @@ describe('scan cleanup pipeline', () => {
             outputMode: 'grayscale',
             sourceDpi: 150,
             requestedRenderDpi: 150,
-            dpi: 300,
+            dpi: 150,
         });
         expect(cleanupManifest!.pages[0]!.outputs[0]).toMatchObject({
             outputPath: expect.stringMatching(/clean-1-0\.png$/u),
@@ -2855,7 +2856,7 @@ describe('scan cleanup pipeline', () => {
         expect(retainedSourceInAssembly).toBe(true);
     });
 
-    it('keeps detected BW rasters on the finest measured source grid', async () => {
+    it('keeps detected BW rasters on their respective source grids', async () => {
         const fixture = await setup();
         let finalOptions: Array<{
             dpi: number;
@@ -2929,7 +2930,7 @@ describe('scan cleanup pipeline', () => {
                 outputMode: 'bw',
             }),
             expect.objectContaining({
-                dpi: 720,
+                dpi: 640,
                 sourceDpi: 640,
                 requestedRenderDpi: 640,
                 outputMode: 'bw',
@@ -3316,6 +3317,7 @@ describe('scan cleanup pipeline', () => {
         sourceDpiByPage?: ReadonlyMap<number, number>,
     ) {
         const fixture = await setup();
+        const renderDpis: number[] = [];
         let manifestCanvas:
             | {
                   widthPoints: number;
@@ -3335,6 +3337,7 @@ describe('scan cleanup pipeline', () => {
             };
             manifestCanvas = manifest.documentCanvas;
             for (const page of manifest.pages) {
+                renderDpis.push(page.options.dpi);
                 await writeFile(
                     page.pageMetadataPath,
                     JSON.stringify({
@@ -3399,9 +3402,54 @@ describe('scan cleanup pipeline', () => {
 
         return {
             canvas: manifestCanvas,
+            renderDpis,
             warnings: summary.warnings,
         };
     }
+
+    it('matches physical paper without upsampling a scan to another page’s resolution', async () => {
+        const letter = { widthPoints: 612, heightPoints: 792 };
+        const result = await measuredCanvas(
+            [letter, letter, letter, { widthPoints: 1439, heightPoints: 2027 }],
+            { outputMode: 'grayscale', matchPageSize: true },
+            {
+                layoutByPage: {
+                    '1': 'single-uncut-page',
+                    '2': 'single-uncut-page',
+                    '3': 'single-uncut-page',
+                    '4': 'single-uncut-page',
+                },
+            },
+            new Map([
+                [1, 150],
+                [2, 150],
+                [3, 150],
+                [4, 72],
+            ]),
+        );
+        expect(result.renderDpis).toEqual([150, 150, 150, 72]);
+        expect(result.canvas).toMatchObject(letter);
+    });
+
+    it('keeps a small high-density scan intact when the common paper would exceed the pixel budget at its DPI', async () => {
+        const result = await measuredCanvas(
+            [
+                { widthPoints: 1440, heightPoints: 2016 },
+                { widthPoints: 144, heightPoints: 201.6 },
+            ],
+            { outputMode: 'grayscale', layoutMode: 'force-single', matchPageSize: true },
+            {},
+            new Map([
+                [1, 72],
+                [2, 720],
+            ]),
+        );
+        // Both images are 1440 by 2016. Only the paper at 720 DPI would
+        // require a 290 MP canvas. The PDF places each scan independently.
+        expect(result.canvas).toMatchObject({ widthPoints: 1440, heightPoints: 2016 });
+        expect(result.canvas!.widthPx * result.canvas!.heightPx).toBeLessThanOrEqual(SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS);
+        expect(result.renderDpis).toEqual([72, 720]);
+    });
 
     it('measures a document of spreads by the half sheets it produces', async () => {
         const sheets = [
@@ -3535,223 +3583,107 @@ describe('scan cleanup pipeline', () => {
         expect(selectedRun).toEqual(completeRun);
     });
 
-    // A lossless run of a document whose pages carry the same paper needs no
-    // scaling at all, so it stays on the split assembler; one whose pages were
-    // scanned at different sizes cannot reach one pixel grid without
-    // re-rendering, and matched page size is what the user asked for.
-    function losslessMatchedHarness(
-        pageGeometry: Array<{
-            widthPoints: number;
-            heightPoints: number;
-            /** The quarter turn a reader applies, when a case needs one. */
-            rotation?: number;
-        }>,
-        // What the engine says survived cropping, in the pixels the page was
-        // analyzed at. It is the whole sheet unless a test asks for content
-        // that margins pushed past the paper it was measured on.
-        cropRect = {
-            xPx: 0,
-            yPx: 0,
-            widthPx: 400,
-            heightPx: 200,
-        },
-    ) {
-        let splitInstructions: {
-            pages: Array<{
-                sourcePageIndex: number;
-                rotationQuarterTurns: number;
-                outputs: Array<{
-                    cropRect: {
-                        x: number;
-                        y: number;
-                        width: number;
-                        height: number;
-                    };
-                    contentTransform?: {
-                        scale: number;
-                        translateX: number;
-                        translateY: number;
-                    };
-                }>;
-            }>;
-        } | null = null;
-        let renderedManifest: { documentCanvas?: unknown } | null = null;
-        const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn(
-            async (_binary, manifestPath, _signal, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-                    operation: string;
-                    documentCanvas?: unknown;
-                    pages: Array<{
-                        pageMetadataPath: string;
-                        outputs?: Array<{
-                            outputPath: string;
-                            metadataPath: string;
-                        }>;
-                    }>;
-                };
-                if (manifest.operation !== 'analyze') {
-                    renderedManifest = manifest;
-                }
-                for (const [index, page] of manifest.pages.entries()) {
-                    onProgress?.({
-                        stage: 'page-complete',
-                        completedPages: index + 1,
-                        totalPages: manifest.pages.length,
-                        pageNumber: index + 1,
-                    });
-                    await writeFile(
-                        page.pageMetadataPath,
-                        JSON.stringify({
-                            layoutClassification: 'single-uncut-page',
-                            cutterXPx: null,
-                            rotationDegrees: 0,
-                            canvasScope: 'document',
-                            excluded: false,
-                            blankOutputsSkipped: 0,
-                            outputCount: 1,
-                            outputs: [
-                                {
-                                    half: 'full',
-                                    sourceRegion: {
-                                        xPx: 0,
-                                        yPx: 0,
-                                        widthPx: 400,
-                                        heightPx: 200,
-                                    },
-                                    cropRect,
-                                    contentBox: cropRect,
-                                    inputWidthPx: 400,
-                                    inputHeightPx: 200,
-                                    pdfPlacement: {
-                                        cropRect: {
-                                            x: 0,
-                                            y: 0,
-                                            width: pageGeometry[index]?.widthPoints ?? 400,
-                                            height: pageGeometry[index]?.heightPoints ?? 200,
-                                        },
-                                        contentScaled: false,
-                                    },
-                                },
-                            ],
-                        }),
-                    );
-                    for (const output of page.outputs ?? []) {
-                        await writeFile(output.outputPath, PNG);
-                        await writeFile(
-                            output.metadataPath,
-                            JSON.stringify({
-                                outputWidthPx: 1,
-                                outputHeightPx: 1,
-                                canvasWidthPx: 1,
-                                canvasHeightPx: 1,
-                                layoutClassification: 'single-uncut-page',
-                                skewApplied: false,
-                                outputMode: 'color',
-                                renderDpi: 300,
-                                matchedCanvasTargetWidthPoints: pageGeometry[index]?.widthPoints ?? null,
-                                matchedCanvasTargetHeightPoints: pageGeometry[index]?.heightPoints ?? null,
-                                warningEvents: [],
-                            }),
-                        );
-                    }
-                }
-            },
-        );
-        const pipelineDependencies = dependencies(runSidecar);
-        pipelineDependencies.runPageOps = pageOpsAnswering(
-            pageGeometry.map((geometry, index) => ({
-                pageNumber: index + 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: geometry.widthPoints,
-                heightPoints: geometry.heightPoints,
-                rotation: geometry.rotation ?? 0,
-            })),
-            (request) => {
-                if (request.kind === 'splitPages') {
-                    splitInstructions = request.instructions as typeof splitInstructions;
-                }
-            },
-        );
-        return {
-            pipelineDependencies,
-            readSplitInstructions: () => splitInstructions,
-            readRenderedManifest: () => renderedManifest,
-        };
-    }
-
-    it('renders a matched run instead of claiming lossless when a page has to change resolution', async () => {
+    it('matches different paper sizes with the original image streams and a PDF transform', async () => {
         const fixture = await setup();
-        const harness = losslessMatchedHarness([
-            {
-                widthPoints: 400,
-                heightPoints: 200,
-            },
-            {
-                widthPoints: 200,
-                heightPoints: 100,
-            },
-        ]);
-
-        const reported: Array<{
-            stage: string;
-            percent: number;
-        }> = [];
+        const { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream } = await import('pdf-lib');
+        const { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest } = await import('@node-runtime/pdfPageOpsWasmRunner');
+        const book = await PDFDocument.load(await readFile(PARITY_RELEASE_PDF));
+        const source = await PDFDocument.create();
+        for (const page of await source.copyPages(book, [0, 1])) {
+            source.addPage(page);
+        }
+        source.getPage(1).scale(0.5, 0.5);
+        await writeFile(fixture.sourcePdfPath, await source.save({ useObjectStreams: false }));
+        function rawStream(object: unknown) {
+            if (!(object instanceof PDFRawStream)) {
+                throw new Error('Expected a raw PDF stream');
+            }
+            return object;
+        }
+        const imageStreams = (pdf: typeof source) =>
+            pdf.getPages().map((page) => {
+                const xObjects = page.node.Resources()!.lookup(PDFName.of('XObject'), PDFDict);
+                return xObjects.values().map((ref) => {
+                    const image = rawStream(pdf.context.lookup(ref));
+                    return {
+                        width: image.dict.get(PDFName.of('Width'))?.toString(),
+                        height: image.dict.get(PDFName.of('Height'))?.toString(),
+                        sha256: createHash('sha256').update(image.contents).digest('hex'),
+                    };
+                });
+            });
+        const originals = imageStreams(source);
+        expect(originals).toMatchObject([[{ width: '850', height: '1100' }], [{ width: '2550', height: '3300' }]]);
+        const paper = { width: 612, height: 792 };
+        onTestFinished(installScanCleanupTestLane());
+        const pipelineDependencies = dependencies(runScanCleanupEngineManifest);
+        const geometry = source.getPages().map((page, index) => ({
+            pageNumber: index + 1,
+            xPoints: 0,
+            yPoints: 0,
+            rotation: 0,
+            widthPoints: page.getWidth(),
+            heightPoints: page.getHeight(),
+        }));
+        const wasmPath = 'public/wasm/evb-pdf-page-ops.wasm';
+        const runner = createPdfPageOpsWasmRunner(new WebAssembly.Module(new Uint8Array(await readFile(wasmPath))));
+        onTestFinished(() => runner.dispose());
+        pipelineDependencies.renderPagePpm = async (_paths, _log, pageNumber, inputPath, outputPath, dpi) => {
+            const result = executeDesktopPageOpsRequest(runner, {
+                kind: 'renderScanCleanupRaster',
+                inputPath,
+                outputPath,
+                instructions: { pageNumber, dpi, renderBox: 'cropBox', maxPixels: 10_000_000 },
+            });
+            expect(result).toMatchObject({ written: true, report: { status: 'rendered' } });
+        };
+        const otherRequests = pageOpsAnswering(geometry);
+        pipelineDependencies.runPageOps = pageOpsPort(async (path, request, commands) =>
+            request.kind === 'splitPages' ? executeDesktopPageOpsRequest(runner, request) : otherRequests(path, request, commands),
+        );
+        pipelineDependencies.detectSourceDpi = scopedDetector(
+            geometry,
+            new Map([
+                [1, 100],
+                [2, 600],
+            ]),
+        );
+        const stages: string[] = [];
         const summary = await runScanCleanupPipeline(
             {
                 sourcePdfPath: fixture.sourcePdfPath,
                 outputPdfPath: fixture.outputPdfPath,
                 options: {
                     ...options,
+                    layoutMode: 'force-single',
                     preserveOriginalQuality: true,
                     crop: false,
                     matchPageSize: true,
+                    marginsMm: { leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0 },
                 },
             },
-            {
-                ...pipelinePaths(fixture.dir, true),
-                pdfPageOpsBinary: '/evb-pdf-page-ops.wasm',
-            },
+            { ...pipelinePaths(fixture.dir), pdfPageOpsBinary: wasmPath, scanCleanupBinary: scanCleanupWasmPath },
             new AbortController().signal,
-            (progress) =>
-                reported.push({
-                    stage: progress.stage,
-                    percent: progress.percent,
-                }),
+            (progress) => stages.push(progress.stage),
             highTierPolicy,
             undefined,
-            harness.pipelineDependencies,
+            pipelineDependencies,
         );
 
-        // The split assembler never ran: a half-size scanned page cannot reach
-        // the document's pixel grid by being re-boxed.
-        expect(harness.readSplitInstructions()).toBeNull();
-        expect(harness.readRenderedManifest()).not.toBeNull();
-        // The rectangle *and* the grid: the document's own paper at the finest
-        // resolution any of its pages was scanned at, which is the page that
-        // stayed at 300 DPI rather than the half-size one being re-rendered.
-        expect(harness.readRenderedManifest()!.documentCanvas).toEqual({
-            widthPoints: 400,
-            heightPoints: 200,
-            widthPx: Math.ceil((400 / 72) * 300),
-            heightPx: Math.ceil((200 / 72) * 300),
-        });
-        // And the run says which pages it re-rendered rather than letting the
-        // user believe nothing was touched.
+        const output = await PDFDocument.load(await readFile(fixture.outputPdfPath));
+        expect(output.getPages().map((page) => page.getSize())).toEqual([paper, paper]);
+        expect(imageStreams(output)).toEqual(originals);
+        const contents = output.getPage(1).node.Contents();
+        const streams = contents instanceof PDFArray ? contents.asArray() : [contents];
+        const instructions = streams
+            .map((ref) => Buffer.from(decodePDFRawStream(rawStream(output.context.lookup(ref))).decode()).toString('latin1'))
+            .join('\n');
+        expect(instructions).toMatch(/\b2(?:\.0+)? 0 0 2(?:\.0+)? 0 0 cm\b/u);
         expect(summary.warnings).toContain(
-            formatScanCleanupWarningEvent({
-                code: 'matched-canvas-pages-resampled',
-                pages: [requirePageNumber(2)],
-            }),
+            formatScanCleanupWarningEvent({ code: 'matched-canvas-pages-scaled-in-place', pages: [requirePageNumber(2)] }),
         );
-        // The meter follows the run that actually happened. On the lossless
-        // weights `rendering` is not a stage at all, so a profile fixed before
-        // the fallback would freeze the percentage through the longest stage.
-        const rendering = reported.filter((entry) => entry.stage === 'rendering');
-        expect(rendering.length).toBeGreaterThan(0);
-        expect(Math.max(...rendering.map((entry) => entry.percent))).toBeGreaterThan(
-            Math.max(...reported.filter((entry) => entry.stage === 'rasterizing').map((entry) => entry.percent)),
-        );
+        expect(stages).toContain('classifying');
+        expect(stages).not.toContain('rendering');
     });
 
     // The final raster run reports placement by code, so the sentence a
