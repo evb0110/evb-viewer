@@ -20,7 +20,7 @@ import com.evbviewer.app.MainActivity
 internal const val UPDATE_JOB = 7402
 
 internal fun PersistableBundle.request() = DownloadRequest(
-    requireNotNull(getString("id")), requireNotNull(getString("version")), requireNotNull(getString("digest")), getBoolean("apk"),
+    requireNotNull(getString("id")), requireNotNull(getString("version")), requireNotNull(getString("digest")), getBoolean("apk"), getBoolean("recovery"),
 )
 
 internal data class DownloadState(
@@ -70,14 +70,15 @@ internal object UpdateDownloads {
         listener?.invoke(state)
     }
 
-    fun enqueue(activity: Activity, offer: UpdateOffer): Boolean {
+    fun enqueue(activity: Activity, offer: UpdateOffer, recovery: Boolean = false): Boolean {
         if (current != null || !activity.canPrompt()) return false
-        val request = DownloadRequest.from(offer)
+        val request = DownloadRequest.from(offer, recovery)
         val args = PersistableBundle().apply {
             putString("id", request.id)
             putString("version", request.version)
             putString("digest", request.digest)
             putBoolean("apk", request.apk)
+            putBoolean("recovery", request.recovery)
         }
         val state = DownloadState(request, offer)
         publish(state)

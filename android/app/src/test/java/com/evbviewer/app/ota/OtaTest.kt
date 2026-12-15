@@ -109,6 +109,29 @@ class OtaTest {
         assertEquals(0, channel.requests)
     }
 
+    @Test fun onlyNativeApkRecoveryCanReplaceAQuarantinedOrProbationaryWorkspace() {
+        boot()
+        val request = DownloadRequest.from(UpdateOffer("available", bundle, apk = true), recovery = true)
+        val channel = SignedChannel()
+        fun restore(ticket: DownloadRequest = request) =
+            ticket.resolve(store(), channel, embedded.code, embedded.abi, embedded.minWebView)
+        val original = store().state()
+        for (state in listOf(
+            original.copy(quarantined = setOf(request.version)),
+            original.copy(active = "A", pending = "A", candidate = request.version, bootAttempts = 1),
+        )) {
+            store().persist(state)
+            assertTrue(requireNotNull(restore()).apk)
+            assertNull(restore(request.copy(apk = false)))
+            assertNull(restore(request.copy(recovery = false)))
+            assertNull(restore(request.copy(digest = "0".repeat(64))))
+            store().persist(state.copy(floor = bundle.apk.code + 10))
+            assertNull(restore())
+            store().persist(state.copy(writes = setOf(123)))
+            assertNull(restore())
+        }
+    }
+
     @Test fun cancelledOrWithdrawnManualTransferNeverPublishesAndReusesVerifiedBlobs() {
         boot()
         val channel = SignedChannel()
@@ -120,6 +143,40 @@ class OtaTest {
         assertEquals(StageResult.STAGED, store().stage(bundle, channel) { _, _ -> })
         assertEquals(1, channel.requests)
         assertEquals("A", store().state().pending)
+    }
+
+    @Test fun unavailableDiskAndCompletedPartNeverStartAnotherNetworkRequest() {
+        val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
+        fun receive(file: File) = receivePackage(file, apk, { _, _ -> }) { _, _, _ -> fail("unexpected GET") }
+        assertThrows(IOException::class.java) { receive(tmp.newFolder()) }
+        val complete = tmp.newFile().apply { writeBytes(body) }
+        receive(complete)
+        assertArrayEquals(body, complete.readBytes())
+    }
+
+    @Test fun fallbackResumesOnlyAfterReceivedBytesOrReplacesThemOnFullResponse() {
+        val apk = bundle.apk.copy(size = body.size.toLong(), hash = body.sha256())
+        for (partialResponse in listOf(true, false)) {
+            val file = tmp.newFile()
+            val received = mutableListOf<Long>()
+            val offsets = mutableListOf<Long>()
+            receivePackage(file, apk, { bytes, _ -> received.add(bytes) }) { mirror, offset, consume ->
+                offsets.add(offset)
+                if (!mirror) {
+                    consume(object : java.io.ByteArrayInputStream(body, 0, 2) {
+                        override fun read(buffer: ByteArray, off: Int, len: Int): Int {
+                            if (available() == 0) throw IOException("interrupted socket")
+                            return super.read(buffer, off, len)
+                        }
+                    }, false)
+                } else {
+                    consume(body.copyOfRange(if (partialResponse) 2 else 0, body.size).inputStream(), partialResponse)
+                }
+            }
+            assertEquals(listOf(0L, 2L), offsets)
+            assertEquals(apk.size, received.last())
+            assertArrayEquals(body, file.readBytes())
+        }
     }
 
     @Test fun onlyAnExactPartialResponseCanAppendToTheSignedPackage() {

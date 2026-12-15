@@ -27,11 +27,19 @@ internal fun InputStream.copyExact(output: FileOutputStream, size: Long, progres
         if (count == -1) break
         total += count
         require(total <= size)
-        output.write(buffer, 0, count)
+        try {
+            output.write(buffer, 0, count)
+        } catch (failure: java.io.IOException) {
+            throw IllegalStateException("Cannot write update cache", failure)
+        }
         progress(total)
     }
     require(total == size)
-    output.fd.sync()
+    try {
+        output.fd.sync()
+    } catch (failure: java.io.IOException) {
+        throw IllegalStateException("Cannot sync update cache", failure)
+    }
 }
 
 internal interface Artifacts {

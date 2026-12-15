@@ -133,7 +133,7 @@ object Ota {
                         if (updater.permission()) updater.install(bundle.apk)
                     } else {
                         activity.runOnUiThread {
-                            if (!UpdateDownloads.enqueue(activity, UpdateOffer("available", bundle, apk = true))) {
+                            if (!UpdateDownloads.enqueue(activity, UpdateOffer("available", bundle, apk = true), recovery = true)) {
                                 button.isEnabled = true
                                 dialog.setMessage(activity.getString(R.string.recovery_failed))
                             }

@@ -73,12 +73,12 @@ internal class UpdateCheck(
 // Only these identifiers are delivered to Android. A restarted job must
 // authenticate the same manifest again, not download whatever is latest.
 internal data class DownloadRequest(
-    val id: String, val version: String, val digest: String, val apk: Boolean,
+    val id: String, val version: String, val digest: String, val apk: Boolean, val recovery: Boolean = false,
 ) {
     companion object {
-        fun from(offer: UpdateOffer): DownloadRequest {
+        fun from(offer: UpdateOffer, recovery: Boolean = false): DownloadRequest {
             val bundle = requireNotNull(offer.bundle)
-            return DownloadRequest(java.util.UUID.randomUUID().toString(), bundle.runtime.version, bundle.raw.sha256(), offer.apk)
+            return DownloadRequest(java.util.UUID.randomUUID().toString(), bundle.runtime.version, bundle.raw.sha256(), offer.apk, recovery)
         }
     }
 
@@ -91,7 +91,10 @@ internal data class DownloadRequest(
             return null
         }
         val state = store.state()
-        if (state.pending == state.active || version in state.quarantined || code <= shell || code < state.floor) return null
+        if (code <= shell || code < state.floor) return null
+        // A quarantined workspace may be the reason native recovery is open.
+        // It must not prevent replacing the app with a verified, newer APK.
+        if (!(apk && recovery) && (state.pending == state.active || version in state.quarantined)) return null
         val bundle = verified ?: feed.manifest(version)
         if (bundle.runtime.version != version || bundle.raw.sha256() != digest ||
             bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) return null

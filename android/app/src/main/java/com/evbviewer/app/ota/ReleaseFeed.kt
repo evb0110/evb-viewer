@@ -65,6 +65,27 @@ internal fun resumesPackage(status: Int, offset: Long, size: Long, contentRange:
     return true
 }
 
+// Open the private file before making a request. An unwritable cache is not
+// a network outage and must not trigger a second download from the mirror.
+internal fun receivePackage(
+    partial: File, apk: Apk, progress: (Long, Long) -> Unit,
+    fetch: (mirror: Boolean, offset: Long, consume: (InputStream, Boolean) -> Unit) -> Unit,
+) {
+    // The previous process can die between syncing the last byte and rename.
+    if (partial.matchesDigest(apk.size, apk.hash)) return
+    FileOutputStream(partial, true).use { output ->
+        fun receive(mirror: Boolean) {
+            val offset = partial.length().takeIf { it in 1 until apk.size } ?: 0L
+            fetch(mirror, offset) { input, resumed ->
+                val start = if (resumed) offset else 0L
+                if (!resumed) output.channel.truncate(0)
+                input.copyExact(output, apk.size - start) { progress(start + it, apk.size) }
+            }
+        }
+        try { receive(false) } catch (_: IOException) { receive(true) }
+    }
+}
+
 internal class ReleaseFeed(
     context: Context,
     private val verifier: ManifestVerifier,
@@ -178,15 +199,9 @@ internal class ReleaseFeed(
 
     fun download(bundle: Bundle, partial: File, progress: (Long, Long) -> Unit) {
         val apk = bundle.apk
-        fun fetch(base: String) {
-            val offset = partial.length().takeIf { it in 1 until apk.size } ?: 0L
-            get("$base/${bundle.tag}/${apk.name}", apk.size, offset) { input, resumed ->
-                val start = if (resumed) offset else 0L
-                FileOutputStream(partial, resumed).use { output ->
-                    input.copyExact(output, apk.size - start) { progress(start + it, apk.size) }
-                }
-            }
+        receivePackage(partial, apk, progress) { mirror, offset, consume ->
+            val base = if (mirror) "$MIRROR/releases" else GITHUB
+            get("$base/${bundle.tag}/${apk.name}", apk.size, offset, read = consume)
         }
-        try { fetch(GITHUB) } catch (_: IOException) { fetch("$MIRROR/releases") }
     }
 }
