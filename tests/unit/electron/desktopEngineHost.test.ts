@@ -270,8 +270,8 @@ describe('desktopEngineHostClient', () => {
 
     it('contains attributable malformed frames to one lane, displaces siblings on 5s wedged kill, and ignores late events', async () => {
         const registry = createRegistry();
-        const lane0 = registry.openLane('search', { kind: 'pdf-search' });
-        const lane1 = registry.openLane('search', { kind: 'pdf-text', workerData: { pdfPath: '/work/doc.pdf' } });
+        const lane0 = registry.openLane('page-ops', { kind: 'pdf-page-ops' });
+        const lane1 = registry.openLane('page-ops', { kind: 'pdf-text', workerData: { pdfPath: '/work/doc.pdf' } });
         const child1 = children[0]!;
         child1.spawn();
         child1.sendEvent({ type: 'ready', lane: lane0.id });
@@ -296,7 +296,7 @@ describe('desktopEngineHostClient', () => {
         expect(lane0Errors[0]).toBeInstanceOf(DesktopEngineHostProtocolError);
         expect(lane0Errors[0]).toMatchObject({
             code: 'DESKTOP_ENGINE_HOST_PROTOCOL',
-            family: 'search',
+            family: 'page-ops',
             generation: 1,
             lane: lane0.id,
         });
@@ -309,7 +309,7 @@ describe('desktopEngineHostClient', () => {
         expect(lane1Errors).toEqual([]);
 
         // Wedged lane2 ignores `end` past 5s grace, killing child1 and displacing sibling lane1.
-        const lane2 = registry.openLane('search', { kind: 'pdf-search' });
+        const lane2 = registry.openLane('page-ops', { kind: 'pdf-page-ops' });
         child1.sendEvent({ type: 'ready', lane: lane2.id });
         await lane2.ready;
         child1.ignoredEnds.add(lane2.id);
@@ -334,7 +334,7 @@ describe('desktopEngineHostClient', () => {
         expect(lane1Errors[0]).toBeInstanceOf(DesktopEngineHostDisplacedError);
         expect(lane1Errors[0]).toMatchObject({
             code: 'DESKTOP_ENGINE_HOST_DISPLACED',
-            family: 'search',
+            family: 'page-ops',
             generation: 1,
         });
         expect(lane2.failure).toBeUndefined();
@@ -349,7 +349,7 @@ describe('desktopEngineHostClient', () => {
         await expect(lane2.exitProof).resolves.toBe(15);
 
         // Generation 2 starts cleanly and ignores any late events from retired child1.
-        const lane3 = registry.openLane('search', { kind: 'pdf-search' });
+        const lane3 = registry.openLane('page-ops', { kind: 'pdf-page-ops' });
         expect(children).toHaveLength(2);
         const child2 = children[1]!;
         child2.spawn();
@@ -399,7 +399,8 @@ describe('desktopEngineHostClient', () => {
         for (const [totalRamBytes, expectedTtlMs] of [
             [2 * GIB, 5_000],
             [4 * GIB, 10_000],
-            [8 * GIB, 30_000],
+            [8 * GIB, 10_000],
+            [16 * GIB, 30_000],
         ] as const) {
             children.length = 0;
             const registry = createDesktopEngineHostRegistry({
@@ -706,5 +707,92 @@ describe('desktopEngineHostClient', () => {
         releaseHold();
         expect(scanCleanupController.getIdleSnapshot().keepaliveHoldCount).toBe(0);
         await registry.shutdown();
+    });
+
+    it('enforces a 2-idle-family cap on 8 GiB hosts including warm-idle scan-cleanup lanes and leaves >8 GiB uncapped', async () => {
+        const GIB = 1024 ** 3;
+        const registry8g = createDesktopEngineHostRegistry({
+            hostPath: '/app/dist-electron/desktop-engine-host.js',
+            getTotalRamBytes: () => 8 * GIB,
+            getMemoryPressureLevel: () => 'none',
+            onMemoryPressureChange: () => () => undefined,
+            fork(modulePath, args, options) {
+                const child = new FakeUtilityChild(modulePath, args, options);
+                children.push(child);
+                return child;
+            },
+        });
+
+        // 1. Warm-idle scan-cleanup host (1st idle family).
+        const scanLane = registry8g.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
+        const scanChild = children[0]!;
+        scanChild.spawn();
+        scanChild.sendEvent({ type: 'ready', lane: scanLane.id });
+        await scanLane.ready;
+        const scanReclaim = vi.fn(() => {
+            void scanLane.terminate();
+        });
+        registry8g.registerFamilyIdleLanePolicy('scan-cleanup', {
+            hasProtectedLanes: () => false,
+            hasReclaimableIdleLanes: () => !scanLane.exited,
+            reclaimIdleLanes: scanReclaim,
+        });
+        registry8g.notifyFamilyLaneIdle('scan-cleanup');
+        expect(scanChild.exited).toBe(false);
+
+        // 2. Empty djvu host (2nd idle family) -> both stay alive under the 2-family cap.
+        vi.advanceTimersByTime(1_000);
+        const djvuLane = registry8g.openLane('djvu', { kind: 'djvu' });
+        const djvuChild = children[1]!;
+        djvuChild.spawn();
+        djvuChild.sendEvent({ type: 'ready', lane: djvuLane.id });
+        await djvuLane.ready;
+        await djvuLane.terminate();
+        expect(scanChild.exited).toBe(false);
+        expect(djvuChild.exited).toBe(false);
+
+        // 3. Empty page-ops host (3rd idle family) -> evicts the oldest idle family (scan-cleanup warm pool).
+        vi.advanceTimersByTime(1_000);
+        const pageOpsLane = registry8g.openLane('page-ops', { kind: 'pdf-page-ops' });
+        const pageOpsChild = children[2]!;
+        pageOpsChild.spawn();
+        pageOpsChild.sendEvent({ type: 'ready', lane: pageOpsLane.id });
+        await pageOpsLane.ready;
+        await pageOpsLane.terminate();
+        expect(scanReclaim).toHaveBeenCalledOnce();
+        await scanLane.exitProof;
+        expect(scanChild.exited).toBe(true);
+        expect(djvuChild.exited).toBe(false);
+        expect(pageOpsChild.exited).toBe(false);
+
+        await registry8g.shutdown();
+
+        // 16 GiB hosts remain uncapped across idle families.
+        children.length = 0;
+        const registry16g = createDesktopEngineHostRegistry({
+            hostPath: '/app/dist-electron/desktop-engine-host.js',
+            getTotalRamBytes: () => 16 * GIB,
+            getMemoryPressureLevel: () => 'none',
+            onMemoryPressureChange: () => () => undefined,
+            fork(modulePath, args, options) {
+                const child = new FakeUtilityChild(modulePath, args, options);
+                children.push(child);
+                return child;
+            },
+        });
+        for (const [family, kind] of [
+            ['djvu', 'djvu'],
+            ['page-ops', 'pdf-page-ops'],
+            ['search', 'pdf-search'],
+        ] as const) {
+            const lane = registry16g.openLane(family, { kind });
+            const child = children.at(-1)!;
+            child.spawn();
+            child.sendEvent({ type: 'ready', lane: lane.id });
+            await lane.ready;
+            await lane.terminate();
+        }
+        expect(children.every((child) => !child.exited)).toBe(true);
+        await registry16g.shutdown();
     });
 });

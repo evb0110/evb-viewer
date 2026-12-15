@@ -5,8 +5,8 @@ import * as electron from 'electron';
 import { assertNever } from '@contracts/assertNever';
 import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
-    isConstrainedHostMemory,
-    resolveConstrainedEmptyEngineHostKeepaliveMs,
+    HOST_EMPTY_ENGINE_HOST_KEEPALIVE_STANDARD_MS,
+    resolveEngineHostRetention,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
 import { createAbortError } from '@contracts/isAbortError';
@@ -38,10 +38,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = createLogger('desktop-engine-host');
 
 /** Shared keepalive for an idle family utility process holding only compiled WASM module caches. */
-export const DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS = 30_000;
+export const DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS = HOST_EMPTY_ENGINE_HOST_KEEPALIVE_STANDARD_MS;
 
 export function resolveDesktopEngineHostIdleKeepaliveMs(totalRamBytes = getConfiguredHostTotalRamBytes()): number {
-    return resolveConstrainedEmptyEngineHostKeepaliveMs(totalRamBytes, DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS);
+    return resolveEngineHostRetention(totalRamBytes).emptyKeepaliveMs;
 }
 
 /** Bound before escalating an unconfirmed lane end or host shutdown to a forced process kill. */
@@ -1013,13 +1013,14 @@ export function createDesktopEngineHostRegistry(options: IDesktopEngineHostRegis
     const resolveEffectivePressureLevel = (): THostMemoryPressureLevel => currentPressureLevel ?? getMemoryPressureLevel();
 
     const enforceIdleFamilyCap = () => {
-        if (enforcingIdleCap || !isConstrainedHostMemory(getTotalRamBytes())) {
+        const retention = resolveEngineHostRetention(getTotalRamBytes());
+        if (enforcingIdleCap || retention.maxIdleFamilies === null) {
             return;
         }
         enforcingIdleCap = true;
         try {
             const pressureLevel = resolveEffectivePressureLevel();
-            const maxIdleFamilies = pressureLevel === 'none' ? 1 : 0;
+            const maxIdleFamilies = pressureLevel === 'none' ? retention.maxIdleFamilies : 0;
             interface IIdleFamilyCandidate {
                 readonly family: TDesktopEngineFamily;
                 readonly controller: IDesktopEngineHostController;
