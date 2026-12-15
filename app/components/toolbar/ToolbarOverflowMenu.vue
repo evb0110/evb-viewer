@@ -5,11 +5,14 @@
             :text="t('toolbar.moreTools')"
             :delay-duration="1200"
         >
+            <!-- Android's overflow affordance: vertical dots sized with the other top bar icons. -->
             <UButton
                 v-if="isCompactViewport"
-                :icon="triggerIcon"
+                icon="i-ph-dots-three-vertical-bold"
                 variant="ghost"
                 color="neutral"
+                data-compact-overflow-trigger
+                :ui="{ leadingIcon: 'compact-topbar-icon' }"
                 class="toolbar-icon-button"
                 :aria-label="t('toolbar.moreTools')"
                 aria-haspopup="menu"
@@ -756,10 +759,15 @@ function buildViewItems() {
 
     if (shouldShowMenuCommand('toggle-sidebar', 8)) {
         items.push(
-            createReaderCommandItem('toggle-sidebar', 'toggle-sidebar', t('toolbar.toggleSidebar'), {
-                checked: showSidebar,
-                disabled: !hasInteractiveDocument.value || canToggleSidebar === false,
-            }),
+            createReaderCommandItem(
+                'toggle-sidebar',
+                'toggle-sidebar',
+                isCompactViewport.value ? t('mobile.pagesAndBookmarks') : t('toolbar.toggleSidebar'),
+                {
+                    checked: showSidebar,
+                    disabled: !hasInteractiveDocument.value || canToggleSidebar === false,
+                },
+            ),
         );
     }
 

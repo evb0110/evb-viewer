@@ -911,6 +911,29 @@ html[data-recent-count='0'] .recent-table[aria-busy='true'] ~ .recent-footer {
     white-space: nowrap;
 }
 
+/* Phones: Android text zoom leaves a handful of characters per line, so show the
+   whole name over up to two lines instead of cutting it to one. */
+.recent-file-details {
+    @include app.compact-browser {
+        .recent-file-name {
+            display: -webkit-box;
+            overflow: hidden;
+            overflow-wrap: anywhere;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+            line-clamp: 2;
+        }
+
+        .recent-file-name-prefix,
+        .recent-file-name-suffix {
+            display: inline;
+            overflow: visible;
+            text-overflow: clip;
+            white-space: normal;
+        }
+    }
+}
+
 .recent-skeleton-icon,
 .recent-skeleton-line {
     position: relative;

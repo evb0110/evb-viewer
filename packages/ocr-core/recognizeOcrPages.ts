@@ -21,7 +21,7 @@ import {
     replaceBridgedGutterLines,
     sampleLayoutRoleScores,
 } from '@ocr-core/applyPageLayout';
-import { applyTableGridsToStructuredLayer, type ITableRegionAssignment } from '@ocr-core/applyTableGrid';
+import { applyTableGridsToStructuredLayer, tableRegionWords, type ITableRegionAssignment } from '@ocr-core/applyTableGrid';
 import { confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary } from '@ocr-core/earlyPrintReading';
 import {
     hocrPagesToLines,
@@ -1071,7 +1071,6 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 const assignments: ITableRegionAssignment[] = [];
                 const rw = Math.max(1, layer.rasterWidthPx);
                 const rh = Math.max(1, layer.rasterHeightPx);
-                const allLayerWords = ocrPageLayerWords(layer);
                 for (let tableIdx = 0; tableIdx < candidateTables.length; tableIdx += 1) {
                     const tableBox = candidateTables[tableIdx]!;
                     const [nx1, ny1, nx2, ny2] = tableBox.bbox;
@@ -1080,19 +1079,14 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                     const tw = Math.max(1, (nx2 - nx1) * rw);
                     const th = Math.max(1, (ny2 - ny1) * rh);
                     const tableWords: IOcrTableWordBox[] = [];
-                    for (const word of allLayerWords) {
+                    for (const word of tableRegionWords(layer, tableBox.bbox)) {
                         const [wx1, wy1, wx2, wy2] = word.bbox;
-                        const wArea = Math.max(0, wx2 - wx1) * Math.max(0, wy2 - wy1);
-                        const iw = Math.min(wx2, nx2 * rw) - Math.max(wx1, tx1);
-                        const ih = Math.min(wy2, ny2 * rh) - Math.max(wy1, ty1);
-                        if (wArea > 0 && iw > 0 && ih > 0 && (iw * ih) / wArea >= 0.5) {
-                            const rx1 = Math.max(0, Math.min(1, (wx1 - tx1) / tw));
-                            const ry1 = Math.max(0, Math.min(1, (wy1 - ty1) / th));
-                            const rx2 = Math.max(0, Math.min(1, (wx2 - tx1) / tw));
-                            const ry2 = Math.max(0, Math.min(1, (wy2 - ty1) / th));
-                            if (rx1 < rx2 && ry1 < ry2) {
-                                tableWords.push({ bbox: [rx1, ry1, rx2, ry2] });
-                            }
+                        const rx1 = Math.max(0, Math.min(1, (wx1 - tx1) / tw));
+                        const ry1 = Math.max(0, Math.min(1, (wy1 - ty1) / th));
+                        const rx2 = Math.max(0, Math.min(1, (wx2 - tx1) / tw));
+                        const ry2 = Math.max(0, Math.min(1, (wy2 - ty1) / th));
+                        if (rx1 < rx2 && ry1 < ry2) {
+                            tableWords.push({ bbox: [rx1, ry1, rx2, ry2] });
                         }
                     }
                     if (tableWords.length < 2) {

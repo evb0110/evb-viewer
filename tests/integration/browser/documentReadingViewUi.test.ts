@@ -1093,7 +1093,10 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
 
         // Mobile overlay sidebar exposes dialog semantics, traps Tab/Shift+Tab across visible stops only, and dismisses on Escape.
         await page.getByRole('button', { name: 'More tools' }).click();
-        await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).click();
+        await page
+            .getByRole('menuitemcheckbox', { name: 'Pages and bookmarks' })
+            .or(page.getByRole('menuitem', { name: 'Pages and bookmarks' }))
+            .click();
         const sidebarDialog = page.locator('.sidebar-wrapper[role="dialog"][aria-modal="true"]');
         await sidebarDialog.waitFor({
             state: 'visible',

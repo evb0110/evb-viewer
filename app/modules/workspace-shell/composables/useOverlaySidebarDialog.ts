@@ -150,7 +150,7 @@ export function useOverlaySidebarDialog(options: IUseOverlaySidebarDialogOptions
                     if (cancelled || (active !== document.body && !options.sidebarWrapperRef.value?.contains(active))) {
                         return;
                     }
-                    const fallback = document.querySelector<HTMLElement>('[data-compact-sidebar-trigger]');
+                    const fallback = document.querySelector<HTMLElement>('[data-compact-overflow-trigger]');
                     const destination = target?.isConnected && !target.closest('[inert], [aria-hidden="true"]') ? target : fallback;
                     destination?.focus({ preventScroll: true });
                 });

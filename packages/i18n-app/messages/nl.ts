@@ -1799,6 +1799,7 @@ export default {
         minimizeNote: 'Notitie minimaliseren',
     },
     mobile: {
+        pagesAndBookmarks: "Pagina's en bladwijzers",
         cleanupControls: 'Bediening',
         workspace: 'Werkruimte',
         app: 'App',

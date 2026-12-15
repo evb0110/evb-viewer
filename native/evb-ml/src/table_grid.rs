@@ -253,11 +253,99 @@ fn find_1d_cuts(
     kept
 }
 
+/// Minimum width of a word-free vertical lane, as a share of the table crop width.
+const WORD_LANE_MIN_WIDTH: f32 = 0.02;
+/// Horizontal sampling resolution for word-free vertical lanes.
+const WORD_LANE_BINS: usize = 384;
+
+/// The non-empty text rows (between consecutive `row_cuts`) as the indices of
+/// the words whose vertical centers they hold.
+fn text_rows(words: &[TableWordBox], row_cuts: &[f32]) -> Vec<Vec<usize>> {
+    let mut rows = vec![Vec::new(); row_cuts.len().saturating_sub(1)];
+    for (index, word) in words.iter().enumerate() {
+        let cy = 0.5 * (word.bbox[1] + word.bbox[3]);
+        if let Some(row) = (0..rows.len()).find(|&r| cy >= row_cuts[r] && cy <= row_cuts[r + 1]) {
+            rows[row].push(index);
+        }
+    }
+    rows.retain(|row| !row.is_empty());
+    rows
+}
+
+#[derive(PartialEq)]
+enum RowAtCut {
+    /// A word of the row crosses the cut.
+    Crossed,
+    /// The row has words wholly on both sides of the cut and none across it.
+    Separated,
+    /// All of the row's words lie on one side of the cut.
+    OneSided,
+}
+
+fn row_at_cut(words: &[TableWordBox], row: &[usize], x: f32) -> RowAtCut {
+    let boxes = || row.iter().map(|&index| &words[index].bbox);
+    if boxes().any(|b| b[0] < x && b[2] > x) {
+        RowAtCut::Crossed
+    } else if boxes().any(|b| b[2] <= x) && boxes().any(|b| b[0] >= x) {
+        RowAtCut::Separated
+    } else {
+        RowAtCut::OneSided
+    }
+}
+
+/// Column cuts read from OCR words alone for tables drawn without rules, such as
+/// aligned word lists: the centers of vertical lanes at least
+/// `WORD_LANE_MIN_WIDTH` wide that no word crosses in at least three quarters of
+/// the text rows and that separate at least `max(3, 60%)` of them.
+/// Each cut scores its share of separated text rows.
+fn find_word_lane_cuts(words: &[TableWordBox], rows: &[Vec<usize>]) -> Vec<(f32, f32)> {
+    if rows.len() < 3 {
+        return Vec::new();
+    }
+    let min_support = 3usize.max((0.6 * rows.len() as f32).ceil() as usize);
+    let support_at = |x: f32| -> Option<usize> {
+        let states: Vec<RowAtCut> = rows.iter().map(|row| row_at_cut(words, row, x)).collect();
+        let crossed = states
+            .iter()
+            .filter(|&state| *state == RowAtCut::Crossed)
+            .count();
+        let separated = states
+            .iter()
+            .filter(|&state| *state == RowAtCut::Separated)
+            .count();
+        (4 * crossed <= rows.len() && separated >= min_support).then_some(separated)
+    };
+    let min_bins = (WORD_LANE_MIN_WIDTH * WORD_LANE_BINS as f32).ceil() as usize;
+    let mut cuts = Vec::new();
+    let mut lane_start: Option<usize> = None;
+    for bin in 0..=WORD_LANE_BINS {
+        let open = bin < WORD_LANE_BINS
+            && support_at((bin as f32 + 0.5) / WORD_LANE_BINS as f32).is_some();
+        match (open, lane_start) {
+            (true, None) => lane_start = Some(bin),
+            (false, Some(start)) => {
+                lane_start = None;
+                if bin - start >= min_bins {
+                    let x = 0.5 * (start + bin) as f32 / WORD_LANE_BINS as f32;
+                    let support = support_at(x).unwrap_or(min_support);
+                    cuts.push((x, support as f32 / rows.len() as f32));
+                }
+            }
+            _ => {}
+        }
+    }
+    cuts
+}
+
 /// Split-and-merge rectangular table grid decoder:
-/// 1. Proposes row and column cuts from `row_1d` and `col_1d` peaks.
+/// 1. Proposes row and column cuts from `row_1d` and `col_1d` peaks. An outer
+///    column cut that no text row separates is a text margin and is dropped;
+///    when no model column cut remains, column cuts come from word-free
+///    vertical lanes (`find_word_lane_cuts`).
 /// 2. Builds an initial `R x C` grid.
 /// 3. Merges horizontally adjacent cells whenever the local 2D vertical seam
-///    along their shared edge is weak (`< 0.30`) OR an OCR word bridges the seam.
+///    along their shared edge is weak (`< 0.30`) OR an OCR word bridges the seam;
+///    cells split by a word lane merge only where a word bridges it.
 /// 4. Merges vertically adjacent cells (of matching horizontal span) whenever
 ///    the local 2D horizontal seam is weak (`< 0.30`) OR a word bridges it.
 pub fn decode_split_and_merge_grid(
@@ -280,11 +368,34 @@ pub fn decode_split_and_merge_grid(
     }
     row_cuts.push(1.0f32);
 
-    let mut col_cuts = Vec::with_capacity(col_peaks.len() + 2);
-    col_cuts.push(0.0f32);
-    for &(idx, _) in &col_peaks {
-        col_cuts.push((idx as f32 + 0.5) / TABLE_OUT_SZ as f32);
+    let mut col_scored: Vec<(f32, f32)> = col_peaks
+        .iter()
+        .map(|&(idx, score)| ((idx as f32 + 0.5) / TABLE_OUT_SZ as f32, score))
+        .collect();
+    // With words in at least three text rows, an outer column cut that no row
+    // separates is a text margin, such as the left edge of a word list, rather
+    // than a column boundary.
+    let rows = text_rows(words, &row_cuts);
+    let separated_by = |x: f32| {
+        rows.iter()
+            .any(|row| row_at_cut(words, row, x) == RowAtCut::Separated)
+    };
+    if rows.len() >= 3 {
+        while col_scored.first().is_some_and(|&(x, _)| !separated_by(x)) {
+            col_scored.remove(0);
+        }
+        while col_scored.last().is_some_and(|&(x, _)| !separated_by(x)) {
+            col_scored.pop();
+        }
     }
+    let word_lane_columns = col_scored.is_empty();
+    if word_lane_columns {
+        col_scored = find_word_lane_cuts(words, &rows);
+    }
+
+    let mut col_cuts = Vec::with_capacity(col_scored.len() + 2);
+    col_cuts.push(0.0f32);
+    col_cuts.extend(col_scored.iter().map(|&(x, _)| x));
     col_cuts.push(1.0f32);
 
     let nrows = row_cuts.len() - 1;
@@ -295,7 +406,7 @@ pub fn decode_split_and_merge_grid(
         0.0
     } else {
         let r_mean = row_peaks.iter().map(|&(_, s)| s).sum::<f32>() / row_peaks.len() as f32;
-        let c_mean = col_peaks.iter().map(|&(_, s)| s).sum::<f32>() / col_peaks.len() as f32;
+        let c_mean = col_scored.iter().map(|&(_, s)| s).sum::<f32>() / col_scored.len() as f32;
         (0.5 * (r_mean + c_mean)).clamp(0.0, 1.0)
     };
 
@@ -372,8 +483,8 @@ pub fn decode_split_and_merge_grid(
             let start = c;
             while c + 1 < ncols {
                 let x_cut = col_cuts[c + 1];
-                let seam = v_seam_strength(c + 1, y1, y2);
-                if seam < 0.28 || word_bridges_vertical(x_cut, y1, y2) {
+                let weak_seam = !word_lane_columns && v_seam_strength(c + 1, y1, y2) < 0.28;
+                if weak_seam || word_bridges_vertical(x_cut, y1, y2) {
                     c += 1;
                 } else {
                     break;
@@ -474,6 +585,94 @@ mod tests {
         assert!((c_mean - 0.265365).abs() < 0.025, "c_mean={c_mean}");
         assert!((r_max - 0.999278).abs() < 0.02, "r_max={r_max}");
         assert!((c_max - 0.991966).abs() < 0.02, "c_max={c_max}");
+    }
+
+    /// Model outputs for a rule-less six-row word list whose only column peak
+    /// sits on the list's left text edge (bin 16), as `TableGridNet` reads one.
+    fn word_list_model_outputs() -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let plane = TABLE_OUT_SZ * TABLE_OUT_SZ;
+        let row_bins = [16usize, 32, 48, 64, 80];
+        let mut seam = vec![0.0f32; 2 * plane];
+        for y in 0..TABLE_OUT_SZ {
+            for x in 0..TABLE_OUT_SZ {
+                if row_bins.contains(&y) {
+                    seam[y * TABLE_OUT_SZ + x] = 0.9;
+                }
+                if x == 16 {
+                    seam[plane + y * TABLE_OUT_SZ + x] = 0.6;
+                }
+            }
+        }
+        let mut rows = vec![0.0f32; TABLE_OUT_SZ];
+        for &bin in &row_bins {
+            rows[bin] = 0.9;
+        }
+        let mut cols = vec![0.0f32; TABLE_OUT_SZ];
+        cols[16] = 0.8;
+        (seam, rows, cols)
+    }
+
+    fn row_band(row: usize) -> (f32, f32) {
+        let y1 = row as f32 / 6.0;
+        (y1 + 0.03, y1 + 0.13)
+    }
+
+    #[test]
+    fn decoder_splits_rule_less_word_list_at_its_word_lane() {
+        let (seam, rows, cols) = word_list_model_outputs();
+        let (hy1, hy2) = row_band(0);
+        // A centered header word crosses the model's margin cut at x = 0.172.
+        let mut words = vec![
+            TableWordBox {
+                bbox: [0.10, hy1, 0.20, hy2],
+            },
+            TableWordBox {
+                bbox: [0.22, hy1, 0.34, hy2],
+            },
+            TableWordBox {
+                bbox: [0.57, hy1, 0.86, hy2],
+            },
+        ];
+        for row in 1..6 {
+            let (y1, y2) = row_band(row);
+            words.push(TableWordBox {
+                bbox: [0.18, y1, 0.26, y2],
+            });
+            words.push(TableWordBox {
+                bbox: [0.70, y1, 0.78, y2],
+            });
+        }
+        let grid = decode_split_and_merge_grid(&seam, &rows, &cols, &words);
+        assert_eq!((grid.rows, grid.cols), (6, 2), "{grid:?}");
+        assert!(
+            grid.col_cuts[1] > 0.34 && grid.col_cuts[1] < 0.57,
+            "{:?}",
+            grid.col_cuts
+        );
+        assert!(grid.confidence >= 0.48, "conf={}", grid.confidence);
+        assert_eq!(grid.cells.len(), 12, "{:?}", grid.cells);
+        assert!(grid
+            .cells
+            .iter()
+            .all(|cell| cell.row_span == 1 && cell.col_span == 1));
+    }
+
+    #[test]
+    fn decoder_keeps_prose_without_a_shared_word_lane_in_one_column() {
+        let (seam, rows, cols) = word_list_model_outputs();
+        let mut words = Vec::new();
+        for row in 0..6 {
+            let (y1, y2) = row_band(row);
+            let shift = 0.07 * row as f32;
+            for start in [0.18 + shift, 0.45 + shift] {
+                words.push(TableWordBox {
+                    bbox: [start, y1, start + 0.24, y2],
+                });
+            }
+        }
+        let grid = decode_split_and_merge_grid(&seam, &rows, &cols, &words);
+        assert_eq!(grid.cols, 1, "{grid:?}");
+        assert_eq!(grid.confidence, 0.0);
     }
 
     #[test]
