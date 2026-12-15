@@ -1911,6 +1911,7 @@ export default {
         columnName: 'Имя',
         columnLocation: 'Расположение',
         columnOpened: 'Открыто',
+        fileUnavailable: 'Недоступен',
         locationBrowser: 'Хранилище браузера',
         itemsCount: plural({
             one: '{count} элемент',

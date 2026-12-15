@@ -126,6 +126,8 @@ export interface IRecentFile {
     timestamp: TEpochMs;
     fileSize?: number;
     modifiedAt?: TEpochMs;
+    /** Desktop list snapshot only. Opening always rechecks the path. */
+    unavailable?: boolean;
 }
 
 export type { IOcrLanguage } from '@contracts/ocrLanguages';

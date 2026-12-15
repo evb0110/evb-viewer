@@ -1889,6 +1889,7 @@ export default {
         columnName: 'Name',
         columnLocation: 'Speicherort',
         columnOpened: 'Geöffnet',
+        fileUnavailable: 'Nicht verfügbar',
         locationBrowser: 'Browser-Speicher',
         itemsCount: plural({
             one: '{count} Element',
