@@ -24,6 +24,9 @@ const SCALE_RELATIVE_TOLERANCE = 0.000_1;
 // A side keeps at most half the visible size as margin, so a pan renders at
 // most four times the visible area.
 const MAX_MARGIN_FRACTION = 0.5;
+// A complex page is expensive even off screen. Keep a little overdraw for
+// small pans while staying close to the cost of just the visible pixels.
+const SLOW_PAGE_MARGIN_FRACTION = 1 / 32;
 // The margin opposite a pan may shrink to a third of the leading one, as in
 // PDF.js's PDFPageDetailView, before the region is re-centred.
 const MAX_MARGIN_IMBALANCE = 3;
@@ -76,6 +79,7 @@ export function resolvePdfDetailArea(input: {
     maxDimension?: number | undefined;
     maxUsefulDensity?: number | undefined;
     baseDensity: number;
+    preferDetail?: boolean | undefined;
     current: IPdfPageRegion | null;
 }): IPdfPageRegion | 'current' | null {
     const { visible, current } = input;
@@ -100,7 +104,10 @@ export function resolvePdfDetailArea(input: {
         typeof input.maxDimension === 'number' && Number.isFinite(input.maxDimension) && input.maxDimension > 0
             ? input.maxDimension
             : DEFAULT_MAX_RASTER_DIMENSION;
-    const margin = Math.min(MAX_MARGIN_FRACTION, Math.max(0, (Math.sqrt(input.budgetPixels / visiblePixels) - 1) / 2));
+    const margin = Math.min(
+        input.preferDetail ? SLOW_PAGE_MARGIN_FRACTION : MAX_MARGIN_FRACTION,
+        Math.max(0, (Math.sqrt(input.budgetPixels / visiblePixels) - 1) / 2),
+    );
     const marginXLimit = Math.max(0, (maxDimension / visibleDeviceWidth - 1) / 2);
     const marginYLimit = Math.max(0, (maxDimension / visibleDeviceHeight - 1) / 2);
     const marginX = visibleWidthFraction * Math.min(margin, marginXLimit);
@@ -179,7 +186,7 @@ export function resolvePdfDetailArea(input: {
             ? Math.min(1, input.maxUsefulDensity)
             : 1;
     const density = Math.min(bounded.scale, densityCap);
-    return density > input.baseDensity * MIN_DENSITY_GAIN ? area : null;
+    return density > input.baseDensity * (input.preferDetail ? 1 : MIN_DENSITY_GAIN) ? area : null;
 }
 
 /**
@@ -209,7 +216,7 @@ export function createPdfDetailRaster(options: {
     getHiddenAnnotationIds: () => ReadonlySet<string>;
     getSourceMaxPixels: (pageNumber: TPageNumber) => number | null;
     isCommittedVisual: (pageNumber: TPageNumber) => boolean;
-    canStartWork: () => boolean;
+    canStartWork: (waitForInputIdle?: boolean) => boolean;
     onCanvasContextLost?: (() => void) | undefined;
 }) {
     const shown = new Map<TPageNumber, IShownDetail>();
@@ -515,6 +522,7 @@ export function createPdfDetailRaster(options: {
             maxDimension: options.maxCanvasDimension,
             maxUsefulDensity,
             baseDensity: quality.pixelScaleFactor,
+            preferDetail: base.preferDetail,
             current:
                 current &&
                 current.revalidationVersion === revalidationVersion &&
@@ -619,18 +627,16 @@ export function createPdfDetailRaster(options: {
                 nextJobs.push(plan);
             }
         });
-        if (nextJobs.length > 0 && options.canStartWork()) {
-            nextJobs.forEach((job) => {
+        for (const job of nextJobs) {
+            if (options.canStartWork(job.base.preferDetail)) {
                 jobs.set(job.demand.renderKey, job);
                 demands.push(job.demand);
-            });
-        } else {
-            nextJobs.forEach((job) => {
+            } else {
                 const detail = shown.get(job.pageNumber);
                 if (detail) {
                     demands.push(detail.demand);
                 }
-            });
+            }
         }
         const demandKeys = new Set(demands.map((demand) => demand.renderKey));
         for (const key of jobs.keys()) {

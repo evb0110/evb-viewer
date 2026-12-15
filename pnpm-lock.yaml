@@ -193,8 +193,8 @@ importers:
         specifier: ^1.52.0
         version: 1.52.0
       evb-pdf-rs:
-        specifier: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.1/evb-pdf-rs-0.1.1.tgz
-        version: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.1/evb-pdf-rs-0.1.1.tgz(typescript@6.0.3)
+        specifier: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz
+        version: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz(typescript@6.0.3)
       fast-png:
         specifier: ^8.0.0
         version: 8.0.0
@@ -547,6 +547,9 @@ importers:
       '@evb/contracts':
         specifier: workspace:*
         version: link:../contracts
+      evb-pdf-rs:
+        specifier: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz
+        version: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz(typescript@7.0.2)
 
 packages:
 
@@ -5831,9 +5834,9 @@ packages:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
 
-  evb-pdf-rs@https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.1/evb-pdf-rs-0.1.1.tgz:
-    resolution: {integrity: sha512-1tKjXxVIWAKZMCRitXSp3cwNJWET1D0Q0gpPPLxU0Kr2a6amuA/ycjHLD6KFqNmb2Y0983mPLGXxOgUDKiPrUw==, tarball: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.1/evb-pdf-rs-0.1.1.tgz}
-    version: 0.1.1
+  evb-pdf-rs@https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz:
+    resolution: {integrity: sha512-yPlzj9hlOSfYR8FWz48OdYkTbg5Y3EDMrez/HrtCW74lWp/iVpFUJSozl5Uf7MNuO+eIHTSYX0yt6IVmcjByrw==, tarball: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz}
+    version: 0.1.2
     engines: {node: '>=22.0.0'}
 
   event-target-shim@5.0.1:
@@ -15829,9 +15832,15 @@ snapshots:
 
   etag@1.8.1: {}
 
-  evb-pdf-rs@https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.1/evb-pdf-rs-0.1.1.tgz(typescript@6.0.3):
+  evb-pdf-rs@https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz(typescript@6.0.3):
     dependencies:
       valibot: 1.5.0(typescript@6.0.3)
+    transitivePeerDependencies:
+      - typescript
+
+  evb-pdf-rs@https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz(typescript@7.0.2):
+    dependencies:
+      valibot: 1.5.0(typescript@7.0.2)
     transitivePeerDependencies:
       - typescript
 

@@ -6,6 +6,7 @@
     "./*": "./*.ts"
   },
   "dependencies": {
-    "@evb/contracts": "workspace:*"
+    "@evb/contracts": "workspace:*",
+    "evb-pdf-rs": "https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.2/evb-pdf-rs-0.1.2.tgz"
   }
 }

@@ -63,6 +63,8 @@ export interface IPdfCanvasDomCommit {
 
 export interface IPdfLayerRenderResult {
     canvas: HTMLCanvasElement;
+    /** Repainting this page was slow enough to favor a visible-region raster on zoom. */
+    preferDetail?: boolean | undefined;
     viewport: ReturnType<IPdfPage['getViewport']>;
     /** Layout occupied by this raster, captured before asynchronous rendering. */
     layoutViewport?: Pick<IPdfLayerRenderResult['viewport'], 'width' | 'height'> | undefined;

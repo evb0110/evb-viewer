@@ -20,7 +20,7 @@ export interface IPdfRasterQualityRefineGate {
      * now. Under the constrained policy the refine waits for the viewport to
      * stay quiet, so a scroll or zoom is never competing with a repaint.
      */
-    canRefineVisibleRaster: () => boolean;
+    canRefineVisibleRaster: (waitForInputIdle?: boolean) => boolean;
     clearIdleTimer: () => void;
     /**
      * Restarts the idle window whenever the viewport interaction epoch moves.
@@ -52,7 +52,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
     }
 
     return {
-        canRefineVisibleRaster() {
+        canRefineVisibleRaster(waitForInputIdle = false) {
             if (options.isScrollMotionActive?.() === true) {
                 idleTimer ??= window.setTimeout(() => {
                     idleTimer = null;
@@ -60,7 +60,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
                 }, FAST_SCROLL_REFINE_RETRY_MS);
                 return false;
             }
-            if ((options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
+            if (!waitForInputIdle && (options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
                 return true;
             }
             synchronizeViewportInteractionEpoch();

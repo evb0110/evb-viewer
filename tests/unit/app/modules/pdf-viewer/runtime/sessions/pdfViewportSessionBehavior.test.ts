@@ -3412,7 +3412,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
-    it('reuses a supersampled committed canvas on moderate sidebar-like shrink and bounce-back, while rerendering on zoom-in, large zoom-out, or NoZoom annotations', async () => {
+    it.each([false, true])('keeps zoom and NoZoom content sharp (large drawing %s)', async (largeContentSpan) => {
         const geometry = installGeometryObservers();
         const rev1 = requireDocumentRevisionToken('rev-supersample-1');
         const documentRevisionToken = ref<TDocumentRevisionToken | null>(rev1);
@@ -3424,6 +3424,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         const makePage = (pageNumber: number) =>
             cast<IPdfPage>({
                 pageNumber,
+                largeContentSpan,
                 rotate: 0,
                 getAnnotations: async () => pageAnnotations.get(pageNumber) ?? [],
                 getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => {
@@ -3486,7 +3487,10 @@ describe('PdfViewportSession layout placement receipt', () => {
                 pageCanvas.className = 'page_canvas';
                 const canvasHost = document.createElement('div');
                 canvasHost.className = 'page_canvas__render-layer';
-                pageCanvas.append(canvasHost);
+                const detailHost = document.createElement('div');
+                detailHost.className = 'page_canvas__detail-layer';
+                pageCanvas.append(canvasHost, detailHost);
+                pageCanvas.getBoundingClientRect = () => new DOMRect(0, top, 400 * zoom.value, 600 * zoom.value);
                 pageBox.append(pageCanvas);
                 fixture.viewport.markPageMounted(requirePageNumber(pageNumber));
                 return canvasHost;
@@ -3526,12 +3530,21 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(renderScalesByPage.get(1)).toHaveLength(1);
             expect(canvasHost1.querySelector('canvas')).toBe(initialCanvas1);
 
-            // 3) Zoom in above committed scale (1.2 -> 1.4): MUST re-render so DPI never drops below 100%.
+            // 3) Zoom in above the committed scale. Large drawings keep the
+            // backdrop and reach the target density through a detail raster.
             zoom.value = 1.4;
             await nextTick();
             await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(2);
             const upscaledCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
-            expect(upscaledCanvas1).not.toBe(initialCanvas1);
+            const detail = () => canvasHost1.parentElement?.querySelector<HTMLCanvasElement>('.page_canvas__detail-layer canvas');
+            if (largeContentSpan) {
+                expect(upscaledCanvas1).toBe(initialCanvas1);
+                await expect.poll(() => detail()?.width).toBe(560);
+                expect(detail()?.height).toBe(840);
+            } else {
+                expect(upscaledCanvas1).not.toBe(initialCanvas1);
+                expect(detail()).toBeNull();
+            }
 
             // 4) Large zoom out beyond 1.35x supersample ceiling (1.4 -> 0.6, ratio 2.33 > 1.35):
             //    MUST re-render to release excess VRAM and preserve crisp downsampling.
@@ -3539,6 +3552,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             await nextTick();
             await expect.poll(() => renderScalesByPage.get(1)?.length ?? 0, { timeout: 2_000 }).toBe(3);
             expect(canvasHost1.querySelector('canvas')).not.toBe(upscaledCanvas1);
+            await expect.poll(detail).toBeNull();
 
             // 5) 90-degree rotated portrait page: supersampled reuse must project page metrics
             //    for viewRotation instead of comparing rotated canvas dims against unrotated dims.

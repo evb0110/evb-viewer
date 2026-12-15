@@ -6,6 +6,7 @@ import { requirePageNumber } from '@contracts/pageNumbers';
 import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import { resolvePdfPagePixelGrid } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import { createPdfDetailRaster, resolvePdfDetailArea } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
+import { createPdfRasterQualityRefineGate } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRasterQualityRefineGate';
 import { createPdfPageResources } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import type { usePdfCanvasRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
@@ -26,6 +27,52 @@ const visible = {
 };
 
 describe('resolvePdfDetailArea', () => {
+    it('sharpens small zoom steps on expensive pages without redrawing large offscreen margins', () => {
+        const area = resolvePdfDetailArea({
+            ...page,
+            visible,
+            baseDensity: 0.95,
+            preferDetail: true,
+            current: null,
+        });
+        if (!area || area === 'current') {
+            throw new Error('Expected a sharper region');
+        }
+        expect(area.x0).toBeLessThan(visible.x0);
+        expect(area.y0).toBeLessThan(visible.y0);
+        expect(area.x1).toBeGreaterThan(visible.x1);
+        expect(area.y1).toBeGreaterThan(visible.y1);
+        const visibleArea = (visible.x1 - visible.x0) * (visible.y1 - visible.y0);
+        expect((area.x1 - area.x0) * (area.y1 - area.y0)).toBeLessThan(visibleArea * 1.4);
+    });
+
+    it('defers expensive detail until the end of a scroll burst even under the immediate desktop policy', () => {
+        vi.useFakeTimers();
+        let epoch = 0;
+        const reconcile = vi.fn();
+        const gate = createPdfRasterQualityRefineGate({
+            getInteractionEpoch: () => epoch,
+            getClampedVisibleRefineMode: () => 'immediate',
+            hasActiveTransaction: () => false,
+            requestReconcileFrame: reconcile,
+        });
+        try {
+            for (let i = 0; i < 20; i++) {
+                epoch++;
+                expect(gate.canRefineVisibleRaster()).toBe(true);
+                expect(gate.canRefineVisibleRaster(true)).toBe(false);
+                vi.advanceTimersByTime(32);
+            }
+            expect(reconcile).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(200);
+            expect(reconcile).toHaveBeenCalledOnce();
+            expect(gate.canRefineVisibleRaster(true)).toBe(true);
+        } finally {
+            gate.clearIdleTimer();
+            vi.useRealTimers();
+        }
+    });
+
     it('adds a margin of half the visible size around a small visible part', () => {
         const area = resolvePdfDetailArea({
             ...page,

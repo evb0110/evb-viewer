@@ -125,6 +125,11 @@ fn take_append_base_with_reals<S: ByteSource>(
     )
 }
 
+pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
+    PageTreeResolver::with_both_ends(document).map_err(page_tree_damaged)?;
+    Ok(())
+}
+
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
     fn open_page_geometry_append_base(
         bytes: S,
@@ -175,7 +180,7 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
     }
 
     fn take_append_base(&mut self) -> Result<IncrementalDocument> {
-        PageTreeResolver::with_both_ends(&self.document).map_err(page_tree_damaged)?;
+        validate_append_tree(&self.document)?;
         let reals = self.take_reals();
         take_append_base_with_reals(self, reals)
     }
