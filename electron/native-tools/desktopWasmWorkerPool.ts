@@ -149,6 +149,12 @@ class DesktopWasmLaneMemory {
 
     public stage(context: IJobBrokerRunContext, budget: number, enclosed: boolean, bytes: number) {
         this.bytes = bytes;
+        // A reply can outlive the lease that admitted it: a restarted owner
+        // settles while its leaf is still in flight. A settled lease takes no
+        // charge, so retire the lane; its exit releases what it still holds.
+        if (!context.broker.isRunningLease(context.lease)) {
+            return true;
+        }
         if (enclosed) {
             return this.attach(context, budget, bytes);
         }
