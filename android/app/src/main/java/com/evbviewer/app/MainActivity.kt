@@ -90,8 +90,8 @@ class MainActivity : BridgeActivity() {
         keepRunning = bridge.shouldKeepRunning()
         val view = bridge.webView
         view.settings.apply {
-            setSupportZoom(false)
-            builtInZoomControls = false
+            setSupportZoom(true)
+            builtInZoomControls = true
             displayZoomControls = false
             allowContentAccess = false
             allowFileAccess = false

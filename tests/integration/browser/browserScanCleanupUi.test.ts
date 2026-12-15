@@ -19,6 +19,7 @@ import type { BrowserContext, Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
     collectConsoleProblems,
+    expectTouchButtonRows,
     lifecycle,
     openPdfFromChooser,
     readDownloadBytes,
@@ -525,14 +526,17 @@ describe('browser Scan Cleanup workspace', () => {
                 const zoom = surface.locator('.preview-zoom-button').first();
                 const comparison = surface.locator('.preview-comparison-control button').first();
                 for (const button of [zoom, comparison]) {
-                    await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-                    expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(44);
+                    await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
+                    expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(48);
                 }
                 await page.setViewportSize({ width: 320, height: 720 });
+                const bar = page.locator('.compact-scan-mode-bar');
+                await expectTouchButtonRows(bar.locator('button'), 3);
+                expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
                 const controls = page.getByRole('dialog', { name: 'Controls' });
                 const details = controls.locator('.scan-cleanup-details-trigger');
-                await expect.poll(async () => (await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+                await expect.poll(async () => (await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await details.tap();
                 const popover = page.locator('.scan-cleanup-details-popover');
                 await popover.waitFor({ state: 'visible' });
@@ -566,7 +570,7 @@ describe('browser Scan Cleanup workspace', () => {
                 ).toBe(true);
                 await details.tap();
                 const output = controls.getByRole('combobox', { name: 'Output', exact: true });
-                await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+                await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await output.tap();
                 await page.getByRole('option', { name: 'Black and white', exact: true }).tap();
                 expect(await output.innerText()).toContain('Black and white');
@@ -617,7 +621,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await toast.waitFor({ timeout: scanCleanupUiTimeoutMs });
                 const save = toast.getByRole('button', { name: 'Save as…' });
                 await save.waitFor();
-                expect((await save.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+                expect((await save.boundingBox())?.height).toBeGreaterThanOrEqual(48);
                 const badge = page.locator('.compact-tab-count');
                 await badge.waitFor();
                 const [badgeBox, iconBox] = await Promise.all([badge.boundingBox(), page.locator('.app-menu-trigger-icon').boundingBox()]);

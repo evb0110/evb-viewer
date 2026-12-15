@@ -99,7 +99,7 @@
 
 @media (pointer: coarse) {
     .toolbar-menu-item {
-        min-height: var(--app-tabbar-height);
+        min-height: var(--app-compact-touch-target);
     }
 }
 

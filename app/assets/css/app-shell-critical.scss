@@ -12,9 +12,8 @@ html,
 body {
     overscroll-behavior-y: none;
 
-    /* A pinch zooms the document (DocumentViewportHost), never the whole
-       interface; the interface size is a setting. One-finger panning stays. */
-    touch-action: pan-x pan-y;
+    /* Chrome may use native pinch zoom; the document viewport handles its own pinch. */
+    touch-action: manipulation;
 }
 
 :root {

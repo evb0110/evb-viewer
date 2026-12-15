@@ -11,6 +11,7 @@
         <ClientOnly v-if="crashDescription === null">
             <DocumentWorkspace
                 :key="renderKey"
+                :inert="isStartVisible"
                 :tab-id="tabId"
                 :is-active="isActive"
                 :is-render-active="isRenderActive"

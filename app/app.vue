@@ -1,5 +1,8 @@
 <template>
-    <UApp :toaster="toasterOptions">
+    <UApp
+        :toaster="toasterOptions"
+        :locale="uiLocale"
+    >
         <AppFatalRuntimeDialog
             :open="Boolean(fatalRuntimeError)"
             :title="fatalRuntimeTitle"
@@ -40,6 +43,8 @@ const AgentationWidget = import.meta.dev ? defineAsyncComponent(() => import('@a
 
 <script setup lang="ts">
 import { useClipboard, useEventListener } from '@vueuse/core';
+import { en, de, es, fr, it, ru, nl, pt, pt_br } from '@nuxt/ui/locale';
+import type { TLocale } from '@i18n-app';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
 import AppToastDismissAll from '@app/components/AppToastDismissAll.vue';
 import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
@@ -90,6 +95,8 @@ const hostEnvironmentUnsubscribers: Array<() => void> = [];
 const toast = useToast();
 const { isDesktopRuntime } = useRuntimeEnvironment();
 const { locale, t, loadLocaleMessages, setLocale } = useTypedI18n();
+const uiLocales = { en, de, es, fr, it, ru, nl, pt, 'pt-BR': pt_br } as const satisfies Record<TLocale, typeof en>;
+const uiLocale = computed(() => uiLocales[locale.value]);
 const { fatalRuntimeError, setFatalRuntimeError, reloadAfterFatalRuntimeError } = useFatalRuntimeError();
 const {
     reports: runtimeErrorReports,

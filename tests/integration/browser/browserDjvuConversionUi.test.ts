@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     lifecycle,
+    expectTouchButtonRows,
     openPdfFromChooser,
     settleActiveOpen,
     waitForOpenFileReady,
@@ -345,8 +346,8 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
                 width: element.getBoundingClientRect().width,
                 height: element.getBoundingClientRect().height,
             }));
-            expect(size.width).toBeGreaterThanOrEqual(44);
-            expect(size.height).toBeGreaterThanOrEqual(44);
+            expect(size.width).toBeGreaterThanOrEqual(48);
+            expect(size.height).toBeGreaterThanOrEqual(48);
         }
         await convert.tap();
         const dialog = page.getByRole('dialog', { name: 'Convert DjVu to PDF' });
@@ -373,13 +374,14 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
                 widthLimit: innerWidth,
                 heightLimit: innerHeight,
             }));
-            expect(box.width).toBeGreaterThanOrEqual(44);
-            expect(box.height).toBeGreaterThanOrEqual(44);
+            expect(box.width).toBeGreaterThanOrEqual(48);
+            expect(box.height).toBeGreaterThanOrEqual(48);
             expect(box.left).toBeGreaterThanOrEqual(0);
             expect(box.right).toBeLessThanOrEqual(box.widthLimit);
             expect(box.top).toBeGreaterThanOrEqual(0);
             expect(box.bottom).toBeLessThanOrEqual(box.heightLimit);
         }
+        await expectTouchButtonRows(dialog.locator('[data-slot="footer"] > button'), 2);
         await dialog.getByRole('button', { name: 'Cancel', exact: true }).tap();
         await dialog.waitFor({ state: 'hidden' });
         expect(await convert.evaluate((element) => element === document.activeElement)).toBe(true);

@@ -6,6 +6,7 @@ import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     installPickerHandleFixture,
     lifecycle,
+    expectTouchButtonRows,
     waitForOpenFileReady,
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
@@ -635,6 +636,35 @@ it('keeps the PDF point between moving fingers through successive mobile pinches
     }
 });
 
+it('allows native pinch magnification on the compact Start interface', async () => {
+    const context = await lifecycle.browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
+    try {
+        const page = await context.newPage();
+        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
+        await page.getByRole('button', { name: 'Open File', exact: true }).first().waitFor();
+        const cdp = await context.newCDPSession(page);
+        async function pinch(startRadius: number, endRadius: number) {
+            for (let step = 0; step <= 20; step += 1) {
+                const radius = startRadius + ((endRadius - startRadius) * step) / 20;
+                await cdp.send('Input.dispatchTouchEvent', {
+                    type: step === 0 ? 'touchStart' : 'touchMove',
+                    touchPoints: [
+                        { x: 195 - radius, y: 350, id: 1 },
+                        { x: 195 + radius, y: 350, id: 2 },
+                    ],
+                });
+            }
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        }
+        await pinch(35, 175);
+        await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeGreaterThanOrEqual(2);
+        await pinch(175, 35);
+        await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeLessThan(1.1);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps mixed-width pages horizontally centered and bounded through mobile touch pinch gestures', async () => {
     const context = await lifecycle.browser.newContext({
         hasTouch: true,
@@ -928,6 +958,10 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             nestedMains: 0,
         });
 
+        const visibleMain = page.getByRole('main');
+        expect(await visibleMain.count()).toBe(1);
+        expect(await visibleMain.getByRole('heading', { name: 'Start', exact: true }).count()).toBe(1);
+
         // Switch Start section to Settings and confirm no nested <main> landmark is mounted.
         await page.locator('.start-rail button', { hasText: 'Settings' }).click();
         await page.locator('.settings-grid').waitFor({
@@ -1106,7 +1140,7 @@ it.each([
         const chip = page.getByRole('button', { name: 'Jump to page' });
 
         expect(await page.locator('html').getAttribute('data-shell-runtime')).toBe('browser');
-        expect(await toolbar.evaluate((element) => element.getBoundingClientRect().height)).toBe(44);
+        expect(await toolbar.evaluate((element) => element.getBoundingClientRect().height)).toBe(48);
         expect(await toolbar.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe('0s');
         expect(await page.locator('.editor-global-status-row').isVisible()).toBe(false);
         expect(await page.locator('.tab-bar').first().isVisible()).toBe(false);
@@ -1117,6 +1151,8 @@ it.each([
 
         await page.getByRole('button', { name: 'Find...' }).click();
         const search = page.locator('#editor-global-search-host input');
+        expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        expect((await search.boundingBox())!.width).toBeGreaterThanOrEqual(48);
         expect(await search.evaluate((element) => element === document.activeElement)).toBe(true);
         await search.fill('Compact reader');
         await search.press('Enter');
@@ -1303,7 +1339,7 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         const german = dialog.locator('[data-language-code="deu"] .language-chip-toggle');
         await german.tap();
         expect(await german.getAttribute('aria-checked')).toBe('true');
-        expect(await german.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+        expect(await german.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(48);
         const footer = dialog.locator('.ocr-dialog-footer');
         const primary = footer.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/ });
         const footerGeometry = await primary.evaluate((element) => {
@@ -1337,7 +1373,13 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await start.waitFor();
         await page.screenshot({ path: '.devkit/folded-start.png' });
         expect(await start.count()).toBe(1);
-        expect((await start.locator('.start-rail').boundingBox())!.y).toBeGreaterThanOrEqual(44);
+        expect(await page.getByRole('main').count()).toBe(1);
+        expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
+            48,
+        );
+        const recentSearch = page.getByRole('searchbox', { name: 'Search recent files' });
+        expect((await recentSearch.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        expect((await start.locator('.start-rail').boundingBox())!.y).toBeGreaterThanOrEqual(48);
         await page.setViewportSize({ width: 900, height: 1100 });
         const pdf = await PDFDocument.create();
         pdf.addPage([612, 792]).drawText('Tablet pen and Back fixture', { x: 60, y: 720 });
@@ -1349,7 +1391,7 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         const back = () => page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })));
         const url = page.url();
         await tabs.waitFor();
-        expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+        expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(48);
         for (const width of [641, 768, 830, 1024, 1280, 900]) {
             await page.setViewportSize({ width, height: 1100 });
             await expect
@@ -1362,6 +1404,13 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await page.getByRole('button', { name: 'Jump to page' }).tap();
         const jump = page.getByRole('dialog', { name: 'Jump to page' });
         await jump.waitFor();
+        for (const control of await jump.locator('input, button').all()) {
+            const box = await control.boundingBox();
+            expect(box).not.toBeNull();
+            expect(box!.height).toBeGreaterThanOrEqual(48);
+            expect(box!.x).toBeGreaterThanOrEqual(0);
+            expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+        }
         expect(await back()).toBe(true);
         await jump.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'More tools' }).tap();
@@ -1438,78 +1487,133 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
 });
 
 it.each([
-    { locale: 'en-US', language: 'en', openLabel: 'Open File', moreTools: 'More tools', dialogName: 'Run OCR' },
-    { locale: 'de-DE', language: 'de', openLabel: 'Datei öffnen', moreTools: 'Weitere Werkzeuge', dialogName: 'OCR ausführen' },
-] as const)('keeps large mobile OCR controls readable in $locale', async ({ locale, language, openLabel, moreTools, dialogName }) => {
-    const context = await lifecycle.browser.newContext({
-        viewport: { width: 320, height: 720 },
-        hasTouch: true,
-        isMobile: true,
-        locale,
-        reducedMotion: 'reduce',
-    });
-    try {
-        await context.addCookies([
-            { name: 'evb_viewer_ui_scale', value: 'large', url: lifecycle.origin },
-            { name: 'i18n_redirected', value: language, url: lifecycle.origin },
-        ]);
-        const page = await context.newPage();
-        const pdf = await PDFDocument.create();
-        pdf.addPage([612, 792]);
-        await openPdfFromChooser(
-            page,
-            { name: 'mobile-ocr-large.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) },
-            lifecycle.origin,
-            openLabel,
-        );
-        await settleActiveOpen(page);
-        expect(await page.locator('html').getAttribute('lang')).toMatch(new RegExp(`^${language}`, 'u'));
-        expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('20px');
-        await page.getByRole('button', { name: moreTools, exact: true }).tap();
-        await page.getByRole('menuitem', { name: 'OCR', exact: true }).tap();
-        const dialog = page.getByRole('dialog', { name: dialogName });
-        const pageLabels = dialog.locator('.ocr-settings > .section').first().locator('.ocr-segmented-label');
-        expect(await pageLabels.count()).toBe(3);
-        const labelGeometry = await pageLabels.evaluateAll((labels) => {
-            const body = labels[0]!.closest('.ocr-dialog-body')!.getBoundingClientRect();
-            return labels.map((label) => {
-                const rect = label.getBoundingClientRect();
-                return {
-                    left: rect.left,
-                    right: rect.right,
-                    bodyLeft: body.left,
-                    bodyRight: body.right,
-                    fits: label.scrollWidth <= label.clientWidth + 1,
-                };
+    {
+        locale: 'en-US',
+        language: 'en',
+        openLabel: 'Open File',
+        moreTools: 'More tools',
+        dialogName: 'Run OCR',
+        close: 'Close',
+        help: 'About Existing text',
+        search: 'Search by name or code',
+        clear: 'Clear search',
+    },
+    {
+        locale: 'de-DE',
+        language: 'de',
+        openLabel: 'Datei öffnen',
+        moreTools: 'Weitere Werkzeuge',
+        dialogName: 'OCR ausführen',
+        close: 'Schließen',
+        help: 'Über Vorhandener Text',
+        search: 'Erkennungssprachen oder Codes suchen',
+        clear: 'Suche löschen',
+    },
+    {
+        locale: 'ru-RU',
+        language: 'ru',
+        openLabel: 'Открыть файл',
+        moreTools: 'Ещё',
+        dialogName: 'Запустить OCR',
+        close: 'Закрыть',
+        help: 'О параметре «Существующий текст»',
+        search: 'Поиск по названию или коду',
+        clear: 'Очистить поиск',
+    },
+] as const)(
+    'keeps large mobile OCR controls readable in $locale',
+    async ({ locale, language, openLabel, moreTools, dialogName, close, help, search, clear }) => {
+        const context = await lifecycle.browser.newContext({
+            viewport: { width: 320, height: 720 },
+            hasTouch: true,
+            isMobile: true,
+            locale,
+            reducedMotion: 'reduce',
+        });
+        try {
+            await context.addCookies([
+                { name: 'evb_viewer_ui_scale', value: 'large', url: lifecycle.origin },
+                { name: 'i18n_redirected', value: language, url: lifecycle.origin },
+            ]);
+            const page = await context.newPage();
+            const pdf = await PDFDocument.create();
+            pdf.addPage([612, 792]);
+            await openPdfFromChooser(
+                page,
+                { name: 'mobile-ocr-large.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) },
+                lifecycle.origin,
+                openLabel,
+            );
+            await settleActiveOpen(page);
+            expect(await page.locator('html').getAttribute('lang')).toMatch(new RegExp(`^${language}`, 'u'));
+            expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('20px');
+            await page.getByRole('button', { name: moreTools, exact: true }).tap();
+            await page.getByRole('menuitem', { name: 'OCR', exact: true }).tap();
+            const dialog = page.getByRole('dialog', { name: dialogName });
+            const closeButton = dialog.getByRole('button', { name: close, exact: true });
+            expect((await closeButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            await expectTouchButtonRows(dialog.locator('.ocr-dialog-footer button'), 2);
+            const helpTrigger = dialog.getByRole('button', { name: help, exact: true });
+            expect((await helpTrigger.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            expect((await helpTrigger.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+            await helpTrigger.tap();
+            await page.locator('.ocr-setting-help-options').waitFor({ state: 'visible' });
+            await page.keyboard.press('Escape');
+            await page.locator('.ocr-setting-help-options').waitFor({ state: 'hidden' });
+            expect(await helpTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
+            const searchInput = dialog.getByRole('textbox', { name: search, exact: true });
+            expect((await searchInput.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            await searchInput.fill('German');
+            const clearButton = dialog.getByRole('button', { name: clear, exact: true });
+            expect((await clearButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            expect((await clearButton.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+            await clearButton.tap();
+            expect(await searchInput.inputValue()).toBe('');
+            const combobox = dialog.getByRole('combobox').first();
+            expect((await combobox.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            const pageLabels = dialog.locator('.ocr-settings > .section').first().locator('.ocr-segmented-label');
+            expect(await pageLabels.count()).toBe(3);
+            const labelGeometry = await pageLabels.evaluateAll((labels) => {
+                const body = labels[0]!.closest('.ocr-dialog-body')!.getBoundingClientRect();
+                return labels.map((label) => {
+                    const rect = label.getBoundingClientRect();
+                    return {
+                        left: rect.left,
+                        right: rect.right,
+                        bodyLeft: body.left,
+                        bodyRight: body.right,
+                        fits: label.scrollWidth <= label.clientWidth + 1,
+                    };
+                });
             });
-        });
-        for (const label of labelGeometry) {
-            expect(label.left).toBeGreaterThanOrEqual(label.bodyLeft);
-            expect(label.right).toBeLessThanOrEqual(label.bodyRight);
-            expect(label.fits).toBe(true);
+            for (const label of labelGeometry) {
+                expect(label.left).toBeGreaterThanOrEqual(label.bodyLeft);
+                expect(label.right).toBeLessThanOrEqual(label.bodyRight);
+                expect(label.fits).toBe(true);
+            }
+            const german = dialog.locator('[data-language-code="deu"] .language-chip-toggle');
+            await german.tap();
+            expect(await german.getAttribute('aria-checked')).toBe('true');
+            const geometry = await german.evaluate((toggle) => {
+                const word = toggle.querySelector('.chip-name')!;
+                const range = document.createRange();
+                range.selectNodeContents(word);
+                const toggleBox = toggle.getBoundingClientRect();
+                const promoteBox = toggle.parentElement!.querySelector('.chip-promote-button')!.getBoundingClientRect();
+                return { lines: range.getClientRects().length, toggleBottom: toggleBox.bottom, promoteTop: promoteBox.top };
+            });
+            expect(geometry.lines).toBe(1);
+            expect(geometry.promoteTop).toBeGreaterThanOrEqual(geometry.toggleBottom - 1);
+            const heading = dialog.locator('.language-picker-heading');
+            await heading.scrollIntoViewIfNeeded();
+            const overlaps = await heading.evaluate((element) => {
+                const title = element.querySelector('.ocr-setting-legend')!.getBoundingClientRect();
+                const count = element.querySelector('.language-selection-count')!.getBoundingClientRect();
+                return title.left < count.right && count.left < title.right && title.top < count.bottom && count.top < title.bottom;
+            });
+            expect(overlaps).toBe(false);
+        } finally {
+            await context.close();
         }
-        const german = dialog.locator('[data-language-code="deu"] .language-chip-toggle');
-        await german.tap();
-        expect(await german.getAttribute('aria-checked')).toBe('true');
-        const geometry = await german.evaluate((toggle) => {
-            const word = toggle.querySelector('.chip-name')!;
-            const range = document.createRange();
-            range.selectNodeContents(word);
-            const toggleBox = toggle.getBoundingClientRect();
-            const promoteBox = toggle.parentElement!.querySelector('.chip-promote-button')!.getBoundingClientRect();
-            return { lines: range.getClientRects().length, toggleBottom: toggleBox.bottom, promoteTop: promoteBox.top };
-        });
-        expect(geometry.lines).toBe(1);
-        expect(geometry.promoteTop).toBeGreaterThanOrEqual(geometry.toggleBottom - 1);
-        const heading = dialog.locator('.language-picker-heading');
-        await heading.scrollIntoViewIfNeeded();
-        const overlaps = await heading.evaluate((element) => {
-            const title = element.querySelector('.ocr-setting-legend')!.getBoundingClientRect();
-            const count = element.querySelector('.language-selection-count')!.getBoundingClientRect();
-            return title.left < count.right && count.left < title.right && title.top < count.bottom && count.top < title.bottom;
-        });
-        expect(overlaps).toBe(false);
-    } finally {
-        await context.close();
-    }
-});
+    },
+);

@@ -41,6 +41,7 @@
                         ref="viewerHost"
                         class="workspace-viewer-host"
                         :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
+                        :inert="!presentation.showWorkspaceViewerDocument.value"
                         @mousedown.capture="handleViewerMouseSideButton"
                     >
                         <WorkspaceDocumentAlerts

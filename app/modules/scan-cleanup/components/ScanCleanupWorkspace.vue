@@ -1427,7 +1427,7 @@ whenever(isRunning, () => {
         display: flex;
         flex-shrink: 0;
         flex-wrap: wrap;
-        align-items: center;
+        align-items: stretch;
         justify-content: center;
         gap: var(--app-compact-modebar-gap);
         min-block-size: var(--app-compact-modebar-height);
@@ -1437,13 +1437,39 @@ whenever(isRunning, () => {
 
 .compact-scan-mode-bar :deep(button),
 .compact-scan-controls-switch :deep(button) {
-    min-block-size: var(--app-compact-touch-target);
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: var(--app-context-menu-preferred-width);
+        height: auto;
+        flex: 1 1 auto;
+        justify-content: center;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
+    }
+}
+
+.compact-scan-mode-bar :deep(button [data-slot='label']),
+.compact-scan-controls-switch :deep(button [data-slot='label']) {
+    @include app.compact-browser {
+        overflow: visible;
+        white-space: normal;
+        text-overflow: clip;
+    }
 }
 
 .compact-scan-controls-switch {
     display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
     gap: var(--app-compact-modebar-gap);
     margin-block-end: var(--app-space-md);
+}
+
+.compact-scan-controls-switch :deep(button) {
+    @include app.compact-browser {
+        transition: none;
+    }
 }
 
 .compact-scan-controls-target {

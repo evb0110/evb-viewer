@@ -78,6 +78,7 @@
                                     <UInput
                                         v-model="customRangeModel"
                                         :placeholder="t('ocr.customRangePlaceholder')"
+                                        :aria-label="t('ocr.customRange')"
                                         class="custom-input"
                                         :disabled="!showCustomRange"
                                         :tabindex="showCustomRange ? 0 : -1"
@@ -93,6 +94,7 @@
                                 :name="supersessionRadioName"
                                 :items="supersessionChoiceItems"
                                 value-key="value"
+                                :variant="isCompactViewport ? 'card' : 'list'"
                                 :ui="listRadioGroupUi"
                             >
                                 <template #legend>
@@ -131,6 +133,7 @@
                                         <UCheckbox
                                             :model-value="replaceOnlyEvbModel"
                                             :label="t('ocr.supersession.onlyEvb')"
+                                            :variant="isCompactViewport ? 'card' : 'list'"
                                             :ui="checkboxUi"
                                             @update:model-value="replaceOnlyEvbModel = $event === true"
                                         />
@@ -185,25 +188,21 @@
                             </div>
 
                             <div class="section">
-                                <UFormField
-                                    :label="t('ocr.pageSegmentation.label')"
-                                    :ui="formFieldUi"
-                                >
-                                    <template #label>
-                                        {{ t('ocr.pageSegmentation.label') }}
-                                        <OcrSettingHelpTooltip
-                                            :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.pageSegmentation.label') })"
-                                            :options="pageSegmentationHelpItems"
-                                        />
-                                    </template>
-                                    <USelect
-                                        :id="pageSegmentationModeId"
-                                        v-model="pageSegmentationModeSelectValue"
-                                        :items="pageSegmentationItems"
-                                        value-key="value"
-                                        class="w-full"
+                                <div class="app-inspector-title ocr-setting-legend">
+                                    <label :for="pageSegmentationModeId">{{ t('ocr.pageSegmentation.label') }}</label>
+                                    <OcrSettingHelpTooltip
+                                        :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.pageSegmentation.label') })"
+                                        :options="pageSegmentationHelpItems"
                                     />
-                                </UFormField>
+                                </div>
+                                <USelect
+                                    :id="pageSegmentationModeId"
+                                    v-model="pageSegmentationModeSelectValue"
+                                    :aria-label="t('ocr.pageSegmentation.label')"
+                                    :items="pageSegmentationItems"
+                                    value-key="value"
+                                    class="ocr-layout-select w-full"
+                                />
                             </div>
                         </div>
                     </div>
@@ -544,10 +543,6 @@ const ocrPageSegmentationOptions = [
     helpKey: TOcrPageSegmentationHelpKey;
 }>;
 const checkboxUi = { label: 'font-normal' } as const;
-const formFieldUi = {
-    label: 'app-inspector-title ocr-setting-legend',
-    container: 'mt-0',
-} as const;
 const listRadioGroupUi = {
     fieldset: 'gap-y-2',
     legend: 'app-inspector-title ocr-setting-legend',
@@ -1243,6 +1238,18 @@ function getLanguageModelStateIcon(state: string) {
 
 .ocr-body {
     @include app.compact-browser {
+        .supersession-advanced-toggle,
+        .copy-logs,
+        :deep(.custom-input input),
+        :deep(.ocr-layout-select) {
+            min-block-size: var(--app-compact-touch-target);
+        }
+
+        .copy-logs {
+            min-inline-size: var(--app-compact-touch-target);
+            justify-content: center;
+        }
+
         :deep(.ocr-segmented-item) {
             min-block-size: var(--app-compact-touch-target);
         }
@@ -1309,8 +1316,6 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 :global(.ocr-dialog-content.is-compact .ocr-dialog-footer) {
-    flex-wrap: wrap;
-    gap: var(--app-space-3xl);
     padding: var(--app-space-3xl) var(--app-space-6xl);
 }
 
@@ -1318,30 +1323,15 @@ function getLanguageModelStateIcon(state: string) {
     padding: var(--app-space-3xl) var(--app-space-6xl);
 }
 
-:global(.ocr-dialog-content.is-compact .ocr-dialog-close) {
-    min-inline-size: var(--app-compact-touch-target);
-    min-block-size: var(--app-compact-touch-target);
-    justify-content: center;
+:global(.ocr-dialog-content.is-compact .ocr-dialog-footer button) {
+    flex: 1 1 auto;
 }
 
 :global(.ocr-dialog-content.is-compact .ocr-dialog-footer .ocr-run-button) {
     flex: 1 1 0;
     min-inline-size: min-content;
     max-inline-size: 100%;
-    min-block-size: var(--app-compact-touch-target);
     justify-content: center;
-}
-
-:global(.ocr-dialog-content.is-compact .ocr-dialog-footer button) {
-    min-block-size: var(--app-compact-touch-target);
-}
-
-:global(.ocr-dialog-content.is-compact .ocr-dialog-footer button > .truncate) {
-    white-space: normal;
-    overflow-wrap: break-word;
-    overflow: visible;
-    text-overflow: clip;
-    line-height: var(--app-line-height-text);
 }
 
 :global(.ocr-dialog-content.is-compact .ocr-run-button.has-download .ocr-run-icon) {

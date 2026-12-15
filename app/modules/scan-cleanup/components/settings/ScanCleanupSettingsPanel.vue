@@ -78,7 +78,12 @@
                                         :label="t('scanCleanup.details')"
                                     />
                                     <template #content>
-                                        <div class="scan-cleanup-details-popover app-floating-scroll-region app-scrollbar">
+                                        <div
+                                            class="scan-cleanup-details-popover app-floating-scroll-region app-scrollbar"
+                                            tabindex="0"
+                                            role="region"
+                                            :aria-label="t('scanCleanup.details')"
+                                        >
                                             <p>{{ t('scanCleanup.rasterNotice') }}</p>
                                             <p>{{ t('scanCleanup.lossNotice') }}</p>
                                         </div>
@@ -1339,6 +1344,10 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 .scan-cleanup-margins-control {
     --scan-cleanup-stepper-inset: calc(var(--app-control-height-xs) + var(--app-space-sm));
 
+    @include app.compact-browser {
+        --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+    }
+
     display: grid;
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
@@ -1987,6 +1996,89 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     .scan-cleanup-placement-anchor,
     .scan-cleanup-advanced-icon {
         transition: none;
+    }
+}
+
+.scan-cleanup-settings-scroll {
+    @include app.compact-browser {
+        --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(button:not([role='checkbox'])),
+.scan-cleanup-settings-scroll :deep(input[data-slot='base']) {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-settings-scroll :deep([data-slot='decrement'] > button),
+.scan-cleanup-settings-scroll :deep([data-slot='increment'] > button) {
+    @include app.compact-browser {
+        width: var(--app-compact-touch-target);
+        height: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-check :deep(label[data-slot='label']) {
+    @include app.compact-browser {
+        display: flex;
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        align-items: center;
+        line-height: var(--app-line-height-text);
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(.app-segmented) {
+    @include app.compact-browser {
+        align-items: stretch;
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(.app-segmented-option) {
+    @include app.compact-browser {
+        height: auto;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
+    }
+}
+
+.scan-cleanup-margins-grid {
+    @include app.compact-browser {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.scan-cleanup-margins-value:not(.is-unlinked) {
+    @include app.compact-browser {
+        max-width: none;
+        justify-self: stretch;
+    }
+}
+
+.scan-cleanup-placement-page {
+    @include app.compact-browser {
+        grid-template-columns: repeat(3, var(--app-compact-touch-target));
+        grid-auto-rows: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-placement-ink,
+.scan-cleanup-placement-anchor {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(button [data-slot='label']) {
+    @include app.compact-browser {
+        overflow: visible;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
+        text-overflow: clip;
     }
 }
 </style>

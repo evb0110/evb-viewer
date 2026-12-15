@@ -2,7 +2,6 @@
     <UModal
         v-model:open="open"
         :title="t('djvu.convertDialog.title')"
-        :ui="{ title: 'djvu-convert-title', close: 'djvu-convert-close', footer: 'djvu-convert-footer' }"
     >
         <template #description>
             <span class="sr-only">
@@ -175,25 +174,12 @@
                 :loading="infoLoading"
                 :disabled="infoLoading || info === null"
                 @click="handleConvert"
-            >
-                <template #leading>
-                    <span
-                        class="size-5 shrink-0"
-                        aria-hidden="true"
-                    >
-                        <AppSpinner
-                            v-if="infoLoading"
-                            tone="inherit"
-                        />
-                    </span>
-                </template>
-            </UButton>
+            />
         </template>
     </UModal>
 </template>
 
 <script setup lang="ts">
-import AppSpinner from '@app/components/AppSpinner.vue';
 import { formatBytes } from '@app/utils/formatters';
 
 import type { TDocumentRef } from '@contracts/documentRef';
@@ -631,26 +617,9 @@ function handleConvert() {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    :global(html[data-shell-runtime='browser'] .djvu-convert-title) {
-        padding-inline-end: var(--app-compact-touch-target);
-        white-space: normal;
-        overflow-wrap: normal;
-    }
-
-    :global(html[data-shell-runtime='browser'] .djvu-convert-close) {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-    }
-
-    :global(html[data-shell-runtime='browser'] .djvu-convert-close),
-    :global(html[data-shell-runtime='browser'] .djvu-convert-footer button) {
-        min-inline-size: var(--app-compact-touch-target);
+:deep(.convert-advanced-content [data-slot='item']) {
+    @include app.compact-browser {
         min-block-size: var(--app-compact-touch-target);
-        white-space: normal;
-        overflow-wrap: normal;
     }
 }
 

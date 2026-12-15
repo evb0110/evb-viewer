@@ -132,7 +132,7 @@ defineExpose({ focusInput });
     display: flex;
     flex: 1;
     min-inline-size: 0;
-    align-items: center;
+    align-items: stretch;
     border-radius: var(--app-radius-sm);
     background: var(--ui-bg-muted);
 }
@@ -140,6 +140,8 @@ defineExpose({ focusInput });
 .compact-search input {
     flex: 1;
     inline-size: 0;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
     padding-inline: var(--app-compact-topbar-padding-inline);
     font-size: max(16px, var(--app-text-size-body));
 }
@@ -149,7 +151,8 @@ defineExpose({ focusInput });
 }
 
 .compact-search output {
-    max-inline-size: 50%;
+    max-inline-size: min(50%, max(0px, 100% - 2 * var(--app-compact-touch-target)));
+    align-self: center;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

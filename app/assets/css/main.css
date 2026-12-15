@@ -203,8 +203,8 @@
 }
 
 :root {
-    --app-compact-topbar-height: 2.75rem;
-    --app-compact-touch-target: 2.75rem;
+    --app-compact-topbar-height: var(--app-compact-touch-target);
+    --app-compact-touch-target: max(48px, 2.75rem);
     --app-compact-topbar-padding-inline: 0.25rem;
     --app-compact-topbar-icon-size: 1.25rem;
     --app-compact-badge-size: 1rem;
@@ -212,9 +212,9 @@
     --app-compact-drawer-max-width: 22rem;
     --app-compact-page-chip-height: 2.25rem;
     --app-compact-page-chip-padding-inline: 0.75rem;
-    --app-compact-modebar-height: 3.25rem;
+    --app-compact-modebar-height: max(52px, 3.25rem);
     --app-compact-modebar-gap: 0.25rem;
-    --app-compact-sheet-tool-size: 3rem;
+    --app-compact-sheet-tool-size: max(48px, 3rem);
     --app-compact-bottom-lane-gap: 0.5rem;
     --app-compact-bottom-lane-gutter: 0.75rem;
     --app-bottom-lane-inset: env(safe-area-inset-bottom, 0px);
@@ -1689,5 +1689,67 @@ textarea,
 @media (pointer: coarse) and (max-height: 500px) and (orientation: landscape) {
     html[data-shell-runtime='browser'] .app-toast [data-slot='description'] {
         max-block-size: 4lh;
+    }
+}
+
+/* Compact and touch browser dialogs share accessible controls and wrapping. */
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] {
+        min-inline-size: 0;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='wrapper'] {
+        min-inline-size: 0;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] [data-slot='title'] {
+        min-inline-size: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='close'] {
+        position: static;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        margin-inline-start: auto;
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        gap: var(--app-space-3xl);
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] > button {
+        height: auto;
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: 100%;
+        flex: 1 1 min-content;
+        justify-content: center;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] > button > .truncate {
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: break-word;
+        text-overflow: clip;
+        line-height: var(--app-line-height-text);
+    }
+
+    html[data-shell-runtime='browser'] [role='listbox'] [role='option'] {
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] [role='listbox'] [role='option'] [data-slot='itemLabel'] {
+        white-space: normal;
+        overflow-wrap: anywhere;
     }
 }

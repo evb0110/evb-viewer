@@ -1129,4 +1129,27 @@ html.app-low-graphics .recent-skeleton-line::after {
 @media (pointer: coarse) {
     @include recent-single-scroll;
 }
+
+.start-recent {
+    @include app.compact-browser {
+        --app-action-size-sm: var(--app-compact-touch-target);
+
+        :deep(button),
+        :deep(input) {
+            min-block-size: var(--app-compact-touch-target);
+        }
+
+        :deep(button) {
+            min-inline-size: var(--app-compact-touch-target);
+            justify-content: center;
+        }
+
+        :deep(button .truncate) {
+            white-space: normal;
+            overflow: visible;
+            overflow-wrap: break-word;
+            text-overflow: clip;
+        }
+    }
+}
 </style>

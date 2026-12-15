@@ -54,7 +54,7 @@ function clear() {
 defineExpose<IAppSearchInputExpose>({ focus });
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 /* Every trailing button is one fixed square, so the input reserves the whole
    cluster (buttons, gaps, inset) whether or not it is showing. The text box
    keeps one width while typing and text never runs under the buttons. UInput
@@ -63,11 +63,19 @@ defineExpose<IAppSearchInputExpose>({ focus });
     --app-search-input-button-size: var(--app-control-height-xs);
     --app-search-input-button-gap: var(--app-space-3xs);
     --app-search-input-trailing-inset: var(--app-space-xs);
+
+    @include app.compact-browser {
+        --app-search-input-button-size: var(--app-compact-touch-target);
+    }
 }
 
 .app-search-input :deep([data-slot='base']) {
     --app-search-input-button-track: calc(var(--app-search-input-button-size) + var(--app-search-input-button-gap));
     --app-search-input-cluster-size: calc(var(--app-search-input-button-count, 1) * var(--app-search-input-button-track));
+
+    @include app.compact-browser {
+        min-block-size: var(--app-compact-touch-target);
+    }
 
     padding-inline-end: calc(
         var(--app-search-input-cluster-size) + 2 * var(--app-search-input-trailing-inset) - var(--app-search-input-button-gap)
@@ -89,5 +97,9 @@ defineExpose<IAppSearchInputExpose>({ focus });
     inline-size: var(--app-search-input-button-size);
     min-inline-size: var(--app-search-input-button-size);
     padding-inline: 0;
+
+    @include app.compact-browser {
+        min-block-size: var(--app-search-input-button-size);
+    }
 }
 </style>

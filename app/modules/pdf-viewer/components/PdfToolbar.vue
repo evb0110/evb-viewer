@@ -834,9 +834,9 @@ $toolbar-nav-history-collapse-widths: (
     @include toolbar-collapse($layout);
 }
 
-/* 44 px targets replace 36 px controls. Keep collapsed commands in More
+/* 48 px targets replace 36 px controls. Keep collapsed commands in More
    tools using the same probe and tier definitions as the fine-pointer UI. */
 @media (pointer: coarse) and (width > 640px) and (height > 500px) {
-    @include toolbar-collapse('browser', calc(44 / 36));
+    @include toolbar-collapse('browser', calc(48 / 36));
 }
 </style>

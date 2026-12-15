@@ -189,9 +189,31 @@ function step(direction: -1 | 1) {
 }
 
 .compact-page-form {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--app-space-sm);
+}
+
+.compact-page-form > :first-child,
+.compact-page-form > [type='submit'] {
+    grid-column: 1 / -1;
+}
+
+.compact-page-form :deep(input),
+.compact-page-form :deep(button) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+}
+
+.compact-page-form :deep(button) {
+    justify-content: center;
+}
+
+.compact-page-form :deep(button .truncate) {
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: break-word;
+    line-height: var(--app-line-height-text);
 }
 
 @media (prefers-reduced-motion: reduce) {

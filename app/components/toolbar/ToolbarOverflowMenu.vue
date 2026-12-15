@@ -7,6 +7,7 @@
         >
             <UDropdownMenu
                 v-model:open="isOpen"
+                :modal="!isCompactViewport"
                 :items="overflowMenuItems"
                 :content="contentOptions"
                 :ui="overflowMenuUi"
@@ -1005,6 +1006,11 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
         inline-size: min(20rem, var(--app-floating-panel-viewport-width));
         max-block-size: var(--reka-dropdown-menu-content-available-height);
         overflow-y: auto;
+    }
+
+    :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel > [data-slot='viewport']) {
+        flex: none;
+        overflow: visible;
     }
 
     :global(html[data-shell-runtime='browser'] .overflow-menu .overflow-menu-label) {

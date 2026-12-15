@@ -771,7 +771,8 @@ function openFile() {
     .rail-item {
         position: relative;
         flex-direction: column;
-        justify-content: center;
+        justify-content: flex-start;
+        align-items: center;
         gap: var(--app-space-sm);
         width: 100%;
         height: 100%;
@@ -785,6 +786,7 @@ function openFile() {
         text-align: center;
         text-overflow: clip;
         white-space: normal;
+        overflow-wrap: break-word;
     }
 
     .rail-count {
@@ -812,6 +814,20 @@ function openFile() {
     .open-panel-cta {
         width: 100%;
         justify-content: center;
+    }
+
+    @include app.compact-browser {
+        .start-open-panel :deep(button) {
+            min-block-size: var(--app-compact-touch-target);
+            justify-content: center;
+        }
+
+        .start-open-panel :deep(button .truncate) {
+            white-space: normal;
+            overflow: visible;
+            overflow-wrap: break-word;
+            text-overflow: clip;
+        }
     }
 
     @include start-single-scroll;

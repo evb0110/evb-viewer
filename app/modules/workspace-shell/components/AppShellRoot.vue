@@ -42,12 +42,19 @@
              the workspace mounts and tabs change. -->
         <div
             class="editor-global-toolbar-shell"
+            :role="isCompactViewport && showShellMenus ? 'banner' : undefined"
             :data-collapse-tier="shellToolbarCollapseTier"
             :data-shell-menus="showShellMenus"
             :data-shell-document="shellToolbarHasPdf"
             :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar }"
             :inert="hideImmersiveToolbar"
         >
+            <h1
+                v-if="isCompactViewport && shellToolbarHasPdf && shellToolbarSnapshot.documentTitle.trim()"
+                class="sr-only"
+            >
+                {{ shellToolbarSnapshot.documentTitle }}
+            </h1>
             <div
                 v-show="showShellMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--start"
@@ -313,6 +320,7 @@ const AgentAssistantPanel = defineAsyncComponent(() =>
 </script>
 
 <script setup lang="ts">
+import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { onPdfSaved } from '@app/utils/managedDocuments';
 import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
@@ -975,6 +983,7 @@ const hideImmersiveToolbar = computed(
 );
 const route = useRoute();
 const isBrowserShellRoute = computed(() => !isElectronRoutePath(route.path));
+const { isCompactViewport } = useCompactViewport();
 function openCompactSearch() {
     activeWorkspace.value?.focusCompactSearch();
 }

@@ -2665,6 +2665,12 @@ watch(
         overflow-wrap: anywhere;
     }
 
+    html[data-shell-runtime='browser'] .preview-size-review-action :deep([data-slot='label']) {
+        overflow: visible;
+        white-space: normal;
+        text-overflow: clip;
+    }
+
     html[data-shell-runtime='browser'] .preview-header :deep(button) {
         min-width: var(--app-compact-touch-target);
         min-height: var(--app-compact-touch-target);

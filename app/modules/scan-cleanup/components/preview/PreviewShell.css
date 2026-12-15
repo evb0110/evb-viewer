@@ -477,6 +477,10 @@
 
 /* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
 @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .preview-pane {
+        --app-scan-content-handle-hit-size: var(--app-compact-touch-target);
+    }
+
     html[data-shell-runtime='browser'] .preview-viewport-layout {
         grid-template-rows: minmax(0, 1fr) auto;
     }
@@ -502,6 +506,14 @@
         overflow: visible;
         text-align: start;
         white-space: normal;
+    }
+
+    html[data-shell-runtime='browser'] .preview-size-review-action {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        height: auto;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
     }
 
     html[data-shell-runtime='browser'] .preview-zoom-controls {
