@@ -1449,6 +1449,97 @@ describe('changed-area classifier', () => {
             });
         });
 
+        it('guards CI speed invariants: sparse checkouts, main-only cache saves, Vitest fsModuleCache, and Android Gradle cache', () => {
+            // 1. Every non-landing job must use blob:none sparse checkout excluding 71+ MB landing/public/films/.
+            for (const [jobId, job] of Object.entries(jobs)) {
+                const checkoutSteps = job.steps.filter(({ uses }) => uses?.startsWith('actions/checkout@'));
+                expect(checkoutSteps.length, `${jobId} must check out the repository`).toBeGreaterThan(0);
+                if (jobId === 'landing') {
+                    continue;
+                }
+                for (const step of checkoutSteps) {
+                    const sparse = String(step.with?.['sparse-checkout'] ?? '');
+                    expect(step.with?.filter, `${jobId} checkout must set filter: blob:none`).toBe('blob:none');
+                    expect(sparse.trim().length, `${jobId} checkout must define sparse-checkout`).toBeGreaterThan(0);
+                    const coneModeDisabled = step.with?.['sparse-checkout-cone-mode'] === false;
+                    if (coneModeDisabled) {
+                        expect(sparse, `${jobId} non-cone sparse checkout must exclude landing/public/films`).toContain(
+                            '!/landing/public/films/',
+                        );
+                    } else {
+                        expect(sparse, `${jobId} cone sparse checkout must not include landing`).not.toMatch(/(?:^|\n)\s*landing\b/u);
+                    }
+                }
+            }
+            expect(String(jobs.publication_policy?.steps[0]?.with?.['sparse-checkout'] ?? '').trim()).toBe('scripts');
+            expect(String(jobs.changed_areas?.steps[0]?.with?.['sparse-checkout'] ?? '')).toContain('!/app/');
+            expect(String(jobs.gates_ok?.steps[0]?.with?.['sparse-checkout'] ?? '')).not.toMatch(/(?:^|\n)\s*(?:app|electron|landing)\b/u);
+
+            // 2. No PR cache thrash: forbid unscoped actions/cache@ and require main-only guards on every cache save.
+            const actionFiles = ['.github/actions/setup-ci-env/action.yml', '.github/actions/setup-android/action.yml'];
+            const allStepSources: Array<{
+                owner: string;
+                steps: { name?: string; if?: string; uses?: string; with?: Record<string, unknown> }[];
+            }> = [
+                ...Object.entries(jobs).map(([jobId, job]) => ({ owner: `ci.yml:${jobId}`, steps: job.steps })),
+                ...actionFiles.map((file) => {
+                    const parsed = getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), file), 'utf8'))) as {
+                        runs: { steps: { name?: string; if?: string; uses?: string; with?: Record<string, unknown> }[] };
+                    };
+                    return { owner: file, steps: parsed.runs.steps };
+                }),
+            ];
+            for (const { owner, steps } of allStepSources) {
+                for (const step of steps) {
+                    const uses = step.uses ?? '';
+                    expect(
+                        uses,
+                        `${owner} (${step.name ?? 'unnamed'}) must use actions/cache/restore + main-only save instead of actions/cache@`,
+                    ).not.toMatch(/^actions\/cache@/u);
+                    if (uses.startsWith('actions/cache/save@')) {
+                        expect(String(step.if ?? ''), `${owner} (${step.name ?? 'unnamed'}) must save caches only on main`).toContain(
+                            'refs/heads/main',
+                        );
+                    }
+                    if (uses.startsWith('Swatinem/rust-cache@')) {
+                        expect(String(step.with?.['save-if'] ?? ''), `${owner} rust-cache must save only on main`).toContain(
+                            'refs/heads/main',
+                        );
+                    }
+                }
+            }
+
+            // 3. Vitest persistent module transform cache enabled in config and wired to main-only CI cache.
+            const vitestRootConfig = readFileSync(resolve(process.cwd(), 'vitest.config.ts'), 'utf8');
+            expect(vitestRootConfig).toContain('fsModuleCache: true');
+            const cachedProjectNames = ['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy', 'integration-wasm'];
+            for (const projectName of cachedProjectNames) {
+                const project = vitestProjects.find((entry) => entry.test?.name === projectName);
+                const fsModuleCache = project?.test && 'fsModuleCache' in project.test ? project.test.fsModuleCache : undefined;
+                expect(fsModuleCache, `Vitest project ${projectName} must keep fsModuleCache: true`).toBe(true);
+            }
+            for (const jobId of ['unit_app', 'unit'] as const) {
+                const jobSteps = jobs[jobId]!.steps;
+                const restoreIdx = jobSteps.findIndex(({ name }) => name === 'Restore Vitest module cache');
+                const saveIdx = jobSteps.findIndex(({ name }) => name === 'Save Vitest module cache on main');
+                expect(restoreIdx, `${jobId} must restore node_modules/.vitest-cache`).toBeGreaterThan(-1);
+                expect(saveIdx, `${jobId} must save node_modules/.vitest-cache on main`).toBeGreaterThan(restoreIdx);
+                expect(jobSteps[restoreIdx]?.with?.path).toBe('node_modules/.vitest-cache');
+                expect(jobSteps[saveIdx]?.with?.path).toBe('node_modules/.vitest-cache');
+            }
+
+            // 4. Android Build restores and saves Gradle wrapper/module caches on main only.
+            const androidSteps = jobs.android_build!.steps;
+            const gradleRestoreIdx = androidSteps.findIndex(({ name }) => name === 'Restore Gradle cache');
+            const gradleRunIdx = androidSteps.findIndex(({ name }) => name === 'Run Android unit tests and assemble APKs');
+            const gradleSaveIdx = androidSteps.findIndex(({ name }) => name === 'Save Gradle cache on main');
+            expect(gradleRestoreIdx).toBeGreaterThan(-1);
+            expect(gradleRestoreIdx).toBeLessThan(gradleRunIdx);
+            expect(gradleSaveIdx).toBeGreaterThan(gradleRunIdx);
+            expect(String(androidSteps[gradleRestoreIdx]?.with?.path ?? '')).toContain('~/.gradle/caches/modules-2');
+            expect(String(androidSteps[gradleRestoreIdx]?.with?.path ?? '')).toContain('~/.gradle/wrapper');
+        });
+
         it.each([
             { event: 'pull_request', files: [OPTIMIZE_PREVIEW], fastGateOnly: false },
             { event: 'pull_request', files: [OPTIMIZE_PREVIEW], fastGateOnly: true },

@@ -3,6 +3,8 @@ import { basename, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+    CROSS_LANE_CASE_SPLITS,
+    E2E_FILE_DURATION_SECONDS,
     expandElectronE2ELaneMatrix,
     listRequiredElectronE2ELanes,
     planElectronE2EShards,
@@ -216,6 +218,27 @@ describe('Electron E2E lane shards', () => {
         // Verify estimated total seconds across shards are balanced within 30s.
         const totals = plan.map((shard) => shard.estimatedSeconds);
         expect(Math.max(...totals) - Math.min(...totals)).toBeLessThanOrEqual(30);
+
+        // Guard against silent shard degradation: every required spec (except
+        // the CI-excluded savePipelineBenchmark) must carry a measured duration
+        // weight, and no single unsplit spec or split half may exceed 160s.
+        const allPlannedStems = [...new Set(plan.flatMap((shard) => shard.files.map((file) => basename(file, '.e2e.test.ts'))))].filter(
+            (stem) => stem !== 'savePipelineBenchmark',
+        );
+        const missingDurationWeights = allPlannedStems.filter((stem) => !E2E_FILE_DURATION_SECONDS.has(stem));
+        expect(missingDurationWeights, 'Add measured durations to E2E_FILE_DURATION_SECONDS in scripts/electron-e2e-lanes.mjs').toEqual([]);
+        const oversizedUnits = allPlannedStems.flatMap((stem) => {
+            const split = CROSS_LANE_CASE_SPLITS.get(stem);
+            if (split) {
+                return [
+                    ...(split.partOneSeconds > 160 ? [`${stem}#1 (${String(split.partOneSeconds)}s)`] : []),
+                    ...(split.partTwoSeconds > 160 ? [`${stem}#2 (${String(split.partTwoSeconds)}s)`] : []),
+                ];
+            }
+            const seconds = E2E_FILE_DURATION_SECONDS.get(stem) ?? 0;
+            return seconds > 160 ? [`${stem} (${String(seconds)}s)`] : [];
+        });
+        expect(oversizedUnits, 'Case-split any Electron E2E spec exceeding 160s so no single file bottlenecks a shard').toEqual([]);
 
         // Verify 100% exact case coverage across all 8 shards via Vitest static collection.
         const [fullCases, ...shardCaseLists] = await runWithConcurrency(
