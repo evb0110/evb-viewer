@@ -18,7 +18,8 @@ class ShellPolicyTest {
         assertFalse(server.has("url"))
         assertFalse(server.has("allowNavigation"))
         assertFalse(server.getBoolean("cleartext"))
-        assertFalse(config.getJSONObject("android").getBoolean("zoomEnabled"))
+        // Capacitor owns WebView zoom configuration, including hidden zoom controls.
+        assertTrue(config.getJSONObject("android").getBoolean("zoomEnabled"))
         assertFalse(config.getJSONObject("android").getBoolean("resolveServiceWorkerRequests"))
     }
 

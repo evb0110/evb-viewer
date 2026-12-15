@@ -15,11 +15,6 @@ import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronP
 
 const popupSource = readFileSync('app/modules/ocr-panel/components/OcrPopup.vue', 'utf8');
 
-vi.mock('@app/modules/ocr-panel/components/OcrSettingHelpTooltip.vue', async () => {
-    const { defineComponent } = await import('vue');
-    return { default: defineComponent({ template: '<span />' }) };
-});
-
 const useOcrMock = vi.hoisted(() => vi.fn());
 
 function resolveEnglishMessage(key: string, params?: Record<string, unknown>): string {
@@ -231,6 +226,7 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
     app.component('UFormField', SlotPassthroughStub);
     app.component('USelect', SlotPassthroughStub);
     app.component('AppTooltip', SlotPassthroughStub);
+    app.component('UPopover', SlotPassthroughStub);
     app.component('UProgress', SlotPassthroughStub);
     app.component('AppSearchInput', SlotPassthroughStub);
     app.mount(host);

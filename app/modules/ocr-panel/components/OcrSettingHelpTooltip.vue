@@ -1,50 +1,54 @@
 <template>
-    <component
-        :is="helpSurface"
-        v-bind="surfaceProps"
+    <DefineHelpContent>
+        <div
+            class="ocr-setting-help-scroll app-floating-scroll-region app-scrollbar"
+            :class="{ 'is-popover': usesPopover }"
+            :role="usesPopover ? 'region' : undefined"
+            :aria-label="usesPopover ? triggerLabel : undefined"
+            :tabindex="usesPopover ? 0 : undefined"
+        >
+            <dl class="ocr-setting-help-options">
+                <div
+                    v-for="option in options"
+                    :key="option.id"
+                    class="ocr-setting-help-option"
+                >
+                    <dt class="ocr-setting-help-term">{{ option.label }}</dt>
+                    <dd class="app-inspector-note ocr-setting-help-description">{{ option.description }}</dd>
+                </div>
+            </dl>
+        </div>
+    </DefineHelpContent>
+    <UPopover
+        v-if="usesPopover"
+        :content="popoverContent"
+        :ui="{ content: 'ocr-setting-help-popover' }"
+    >
+        <UButton
+            v-bind="triggerProps"
+            class="ocr-setting-help-trigger is-touch"
+            :aria-label="triggerLabel"
+        />
+        <template #content><ReuseHelpContent /></template>
+    </UPopover>
+    <AppTooltip
+        v-else
+        usefulness="always"
+        :delay-duration="150"
         class="ocr-setting-help"
     >
         <UButton
-            type="button"
+            v-bind="triggerProps"
             class="ocr-setting-help-trigger"
-            :class="{ 'is-touch': usesPopover }"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            square
-            icon="i-ph-info"
-            :ui="triggerUi"
             :aria-label="triggerLabel"
-            @click.stop
+            @click.stop.prevent
         />
-
-        <template #content>
-            <div
-                class="ocr-setting-help-scroll app-floating-scroll-region app-scrollbar"
-                :class="{ 'is-popover': usesPopover }"
-                :role="usesPopover ? 'region' : undefined"
-                :aria-label="usesPopover ? triggerLabel : undefined"
-                :tabindex="usesPopover ? 0 : undefined"
-            >
-                <dl class="ocr-setting-help-options">
-                    <div
-                        v-for="option in options"
-                        :key="option.id"
-                        class="ocr-setting-help-option"
-                    >
-                        <dt class="ocr-setting-help-term">{{ option.label }}</dt>
-                        <dd class="app-inspector-note ocr-setting-help-description">{{ option.description }}</dd>
-                    </div>
-                </dl>
-            </div>
-        </template>
-    </component>
+        <template #content><ReuseHelpContent /></template>
+    </AppTooltip>
 </template>
 
 <script setup lang="ts">
-import { UPopover } from '#components';
-import { useMediaQuery } from '@vueuse/core';
-import AppTooltip from '@app/components/AppTooltip.vue';
+import { createReusableTemplate, useMediaQuery } from '@vueuse/core';
 import { useCompactViewport } from '@app/composables/useCompactViewport';
 
 interface IOcrSettingHelpOption {
@@ -62,13 +66,17 @@ const { triggerLabel, options } = defineProps<IProps>();
 const { isCompactViewport } = useCompactViewport();
 const isTouch = useMediaQuery('(pointer: coarse)');
 const usesPopover = computed(() => isCompactViewport.value || isTouch.value);
-const helpSurface = computed(() => (usesPopover.value ? UPopover : AppTooltip));
-const surfaceProps = computed(() =>
-    usesPopover.value
-        ? { ui: { content: 'ocr-setting-help-popover' }, content: { 'aria-label': triggerLabel } }
-        : { usefulness: 'always', delayDuration: 150 },
-);
-const triggerUi = { leadingIcon: 'size-3.5' } as const;
+const popoverContent = computed(() => ({ side: 'bottom' as const, align: 'center' as const, 'aria-label': triggerLabel }));
+const [DefineHelpContent, ReuseHelpContent] = createReusableTemplate();
+const triggerProps = {
+    type: 'button',
+    color: 'neutral',
+    variant: 'ghost',
+    size: 'xs',
+    square: true,
+    icon: 'i-ph-info',
+    ui: { leadingIcon: 'size-3.5' },
+} as const;
 </script>
 
 <style lang="scss" scoped>
