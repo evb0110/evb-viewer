@@ -179,6 +179,56 @@ fn blur_gray(source: &GrayImage, kernel: &[u32]) -> GrayImage {
     output
 }
 
+#[test]
+fn auto_preserves_soft_hairlines_even_when_the_letters_are_tall() {
+    for stem in [2, 3] {
+        assert_soft_crossbar_preserved(stem);
+    }
+}
+
+fn assert_soft_crossbar_preserved(stem: usize) {
+    // A 150 dpi letter. The thin crossbars are only partly covered by ink.
+    let mut page = GrayImage::new(640, 800, 255);
+    for line in 0..24 {
+        for glyph in 0..32 {
+            let left = 64 + 16 * glyph;
+            let top = 80 + 26 * line;
+            for y in top..top + 14 {
+                for offset in 0..stem {
+                    page.set(left + offset, y, 24);
+                    page.set(left + 9 - offset, y, 24);
+                }
+            }
+            for x in left + stem..left + 10 - stem {
+                page.set(x, top + 6, 156);
+                page.set(x, top + 7, 156);
+            }
+        }
+    }
+    let source = blur_gray(&page, &[1, 4, 1]);
+    let options = CleanupOptions {
+        dpi: 150.0,
+        output_mode: OutputMode::Auto,
+        ..CleanupOptions::default()
+    };
+    let cleaned = clean_page(&source, &options, 0).unwrap();
+    let output = &cleaned.outputs[0];
+    let forward = output.metadata.forward_transform.unwrap();
+    // Sample the middle of a crossbar, away from both vertical stems.
+    let crossbar = forward.apply(Point::new(
+        64.0 + 16.0 * 10.0 + 4.5,
+        80.0 + 26.0 * 10.0 + 6.5,
+    ));
+    let tone = output
+        .image
+        .get(crossbar.x.floor() as usize, crossbar.y.floor() as usize);
+    assert!(
+        (32..224).contains(&tone),
+        "lost soft crossbar ({tone}): {:?}",
+        cleaned.output_mode_recommendation
+    );
+}
+
 fn synthetic_title_print_page() -> GrayImage {
     let mut print = GrayImage::new(1700, 2400, 224);
     for (top, glyphs) in [(600, 8), (900, 6), (1200, 9)] {
@@ -671,27 +721,32 @@ fn a_book_fore_edge_strip_does_not_make_a_text_page_color() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/leaf-edge/prym-p00063-fore-edge-150dpi.png");
     let decoded = decode_image(&fs::read(path).unwrap(), 10_000_000, 3_000).unwrap();
-    let result = analyze_page_with_color_and_document_prior(
-        &decoded.gray,
-        Some(&decoded.rgb),
-        &CleanupOptions {
-            dpi: 150.0,
-            output_mode: OutputMode::Auto,
-            normalize_illumination: false,
-            crop_content: false,
-            ..CleanupOptions::default()
-        },
-        None,
-    )
-    .unwrap();
-    let recommendation = result
-        .output_mode_recommendation
-        .expect("automatic mode emits a recommendation");
-    assert_eq!(recommendation.mode, OutputMode::Bw, "{recommendation:?}");
-    assert!(
-        !recommendation.diagnostics.significant_color,
-        "{recommendation:?}"
-    );
+    // The fixture is a 150 dpi analysis of a ~420 dpi book. Its original
+    // strokes support a stencil, but the thumbnail alone does not.
+    for (source_dpi, expected) in [(420.0, OutputMode::Bw), (150.0, OutputMode::Grayscale)] {
+        let result = analyze_page_with_color_and_document_prior(
+            &decoded.gray,
+            Some(&decoded.rgb),
+            &CleanupOptions {
+                dpi: 150.0,
+                source_dpi: Some(source_dpi),
+                output_mode: OutputMode::Auto,
+                normalize_illumination: false,
+                crop_content: false,
+                ..CleanupOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+        let recommendation = result
+            .output_mode_recommendation
+            .expect("automatic mode emits a recommendation");
+        assert_eq!(recommendation.mode, expected, "{recommendation:?}");
+        assert!(
+            !recommendation.diagnostics.significant_color,
+            "{recommendation:?}"
+        );
+    }
 }
 
 #[test]

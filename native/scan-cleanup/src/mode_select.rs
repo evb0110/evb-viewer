@@ -257,6 +257,11 @@ fn picture_noise_floor(evidence: PreparedModeEvidence<'_>) -> f64 {
 // 6 pt map labels on a 360 dpi plate calibrate at 12 px with crisp 4.8 px
 // strokes and binarize cleanly (their source stores them as bilevel).
 const MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX: f64 = 4.0;
+// Calibration uses each component's widest inscribed disk. In body text
+// a three-pixel stem already measures 4 px next to a one-pixel crossbar.
+// Use the measured print floor there. Sparse titles retain the lower
+// floor so the stencil can still recover faint pencil marks.
+const MIN_DENSE_TEXT_STROKE_WIDTH_PX: f64 = 4.8;
 const MIN_BILEVEL_SOURCE_X_HEIGHT_PX: f64 = 10.0;
 const MIN_SOFT_EDGE_TO_INK_RATIO: f64 = 0.05;
 const UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR: f64 = 180.0;
@@ -273,8 +278,12 @@ pub(crate) fn should_veto_bilevel_fidelity(
         return false;
     }
     if calibration_valid {
-        source_stroke_width_px < MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
-            || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
+        let min_stroke = if text_line_count >= DENSE_TEXT_MIN_LINES {
+            MIN_DENSE_TEXT_STROKE_WIDTH_PX
+        } else {
+            MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
+        };
+        source_stroke_width_px < min_stroke || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
     } else {
         source_dpi < UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR
     }
@@ -303,17 +312,11 @@ pub(crate) fn protect_bilevel_text_fidelity(
         recommendation.diagnostics.relative_midtone_fraction
             / recommendation.diagnostics.ink_fraction.max(1e-9)
     });
-    // The stencil shortcut may only bypass the fidelity veto when the
-    // SOURCE geometry can actually carry a stencil. Capable on either
-    // signal: adequately sampled glyphs (ordinary book print measures
-    // soft-edge ratios up to ~1.3 at analysis scale and still binarizes)
-    // OR measured crispness (a title page's small imprint type at ratio
-    // ~0.3). An undersampled soft scan fails both (x-height ~8 px at
-    // 82 dpi AND ratio ~0.9) and keeps the veto's protection.
-    let stencil_capable_source =
-        source_x_height_px >= MIN_BILEVEL_SOURCE_X_HEIGHT_PX || soft_edge_to_ink_ratio <= 0.35;
+    // Tall letters can still have thin, antialiased strokes. Let the
+    // sampling check below decide whether both dimensions suffice. Only
+    // measured crispness can justify a stencil on an undersampled page.
     let crisp_stencil =
-        stencil_capable_source && is_bimodal_stencil_page(&recommendation.diagnostics);
+        soft_edge_to_ink_ratio <= 0.35 && is_bimodal_stencil_page(&recommendation.diagnostics);
     let undersampled_soft_text = !crisp_stencil
         && should_veto_bilevel_fidelity(
             calibration.valid,
