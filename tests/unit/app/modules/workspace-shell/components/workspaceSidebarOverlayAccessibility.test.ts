@@ -148,9 +148,9 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
         expect(viewer.hasAttribute('inert')).toBe(false);
         expect(document.activeElement).toBe(opener);
 
-        // A menu item may disappear when it opens the sidebar. Return to the stable toolbar trigger.
+        // The More tools item disappears when it opens the sidebar. Return to the stable More tools trigger.
         const fallback = document.createElement('button');
-        fallback.dataset.compactSidebarTrigger = '';
+        fallback.dataset.compactOverflowTrigger = '';
         document.body.append(fallback);
         showSidebar.value = true;
         await nextTick();

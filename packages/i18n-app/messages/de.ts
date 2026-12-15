@@ -1813,6 +1813,7 @@ export default {
         minimizeNote: 'Notiz minimieren',
     },
     mobile: {
+        pagesAndBookmarks: 'Seiten und Lesezeichen',
         cleanupControls: 'Steuerung',
         workspace: 'Arbeitsbereich',
         app: 'App',

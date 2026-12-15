@@ -587,6 +587,7 @@ export default defineNuxtConfig({
         'ph:stack-plus',
         'ph:crop',
         'ph:dots-three',
+        'ph:dots-three-vertical-bold',
         'ph:dot-outline',
         'ph:arrow-square-out',
         'ph:eye',

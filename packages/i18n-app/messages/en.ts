@@ -1773,6 +1773,7 @@ export default {
         minimizeNote: 'Minimize note',
     },
     mobile: {
+        pagesAndBookmarks: 'Pages and bookmarks',
         cleanupControls: 'Controls',
         workspace: 'Workspace',
         app: 'App',
