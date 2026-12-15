@@ -613,7 +613,8 @@ function openFile() {
     align-items: center;
     justify-content: center;
     min-width: var(--app-start-rail-badge-size);
-    height: var(--app-start-rail-badge-size);
+    height: auto;
+    min-height: var(--app-start-rail-badge-size);
     margin-left: auto;
     padding: 0 var(--app-start-rail-badge-padding-x);
     border-radius: var(--app-radius-full);
@@ -818,6 +819,11 @@ function openFile() {
         align-items: center;
     }
 
+    .open-panel-copy span {
+        overflow-wrap: anywhere;
+        hyphens: auto;
+    }
+
     .open-panel-cta {
         width: 100%;
         justify-content: center;
@@ -826,7 +832,7 @@ function openFile() {
     @include start-single-scroll;
 }
 
-@container (max-width: 22rem) {
+@container (max-width: 28rem) {
     .start-rail {
         flex-direction: column;
     }
@@ -841,6 +847,7 @@ function openFile() {
         min-block-size: var(--app-compact-touch-target);
         align-items: center;
         gap: var(--app-space-3xl);
+        padding: var(--app-space-sm) var(--app-space-3xl);
     }
 
     .rail-item span:not(.rail-count) {

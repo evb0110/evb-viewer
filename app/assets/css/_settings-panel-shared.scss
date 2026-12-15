@@ -133,4 +133,12 @@ legend.settings-section-title {
     html[data-shell-runtime='browser'] [data-slot='root']:has(> [data-slot='wrapper'] > .settings-control-label) {
         align-items: center;
     }
+
+    html[data-shell-runtime='browser'] [data-slot='root']:has(> [data-slot='wrapper'] > .settings-control-label) [role='switch']::before {
+        position: absolute;
+        inset-block: 0;
+        inset-inline-start: 0;
+        inline-size: var(--app-compact-touch-target);
+        content: '';
+    }
 }

@@ -1066,34 +1066,26 @@ html.app-low-graphics .recent-skeleton-line::after {
     }
 
     .recent-row--data {
-        grid-template-areas: 'name actions';
+        grid-template-areas:
+            'name actions'
+            'time actions';
     }
 
     .recent-row--data .recent-col--name {
         grid-area: name;
     }
 
-    /* The name sits at the top of the icon and the time at the bottom of the
-       row, in a line the name leaves free, so a row is no taller than its
-       icon unless large text needs more and the two never overlap. Taps on
-       the time reach the row. */
     .recent-row--data .recent-open {
-        align-items: flex-start;
+        align-items: center;
+        justify-content: flex-start;
     }
 
     .recent-row--data .recent-file-name {
-        padding-block-end: calc(var(--app-text-size-meta) * var(--app-line-height-text));
         line-height: var(--app-line-height-body);
     }
 
-    /* Placeholder and real rows share the two text lines' height. */
-    .recent-row--data .recent-col--name {
-        min-height: calc(var(--app-text-size-body) * var(--app-line-height-body) + var(--app-text-size-meta) * var(--app-line-height-text));
-    }
-
     .recent-row--data .recent-col--time {
-        grid-area: name;
-        align-self: end;
+        grid-area: time;
         padding-inline-start: calc(var(--app-document-icon-width) + var(--app-start-recent-header-gap));
         line-height: var(--app-line-height-text);
         text-align: start;
