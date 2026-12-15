@@ -3,11 +3,9 @@ import type { Ref } from 'vue';
 import {
     BROWSER_INSTALL_HINT_COOKIE_KEY,
     BROWSER_INSTALL_HINT_STORAGE_KEY,
-    BROWSER_SSR_COOKIE_MAX_AGE_SECONDS,
+    expireBrowserCookie,
     readBrowserCookieValue,
-    writeBrowserInstallHintCookie,
 } from '@app/utils/browserRuntimePersistence';
-import { safeDecodeURIComponent } from '@app/utils/browserSafe';
 import { safeGetLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
 import { canOfferDesktopInstall } from '@app/utils/platform';
 import { trackWebEvent } from '@app/utils/trackWebEvent';
@@ -18,28 +16,24 @@ interface IUseBrowserInstallHintOptions {
     isBrowserRuntime: Ref<boolean>;
 }
 
+function readInitialInstallHintDismissed(): boolean {
+    if (safeGetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY) === 'true') {
+        expireBrowserCookie(BROWSER_INSTALL_HINT_COOKIE_KEY);
+        return true;
+    }
+    // One-release migration from the retired SSR cookie into localStorage.
+    const legacyCookie = readBrowserCookieValue(BROWSER_INSTALL_HINT_COOKIE_KEY);
+    if (legacyCookie === '1' || legacyCookie === 'true') {
+        safeSetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
+        expireBrowserCookie(BROWSER_INSTALL_HINT_COOKIE_KEY);
+        return true;
+    }
+    return false;
+}
+
 export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) => {
     const runtimeConfig = useRuntimeConfig();
-    // DO NOT REMOVE this SSR cookie: reading dismissal via `useCookie` lets the
-    // backend omit or show the install-hint banner on the first HTML byte with
-    // zero post-hydration vertical jump.
-    const installHintCookie =
-        typeof useCookie === 'function'
-            ? useCookie<string | null>(BROWSER_INSTALL_HINT_COOKIE_KEY, {
-                  decode: safeDecodeURIComponent,
-                  encode: (value) => encodeURIComponent(value ?? ''),
-                  default: () => null,
-                  maxAge: BROWSER_SSR_COOKIE_MAX_AGE_SECONDS,
-                  path: '/',
-                  sameSite: 'lax',
-                  secure: import.meta.client && window.location.protocol === 'https:',
-                  watch: false,
-              })
-            : ref<string | null>(readBrowserCookieValue(BROWSER_INSTALL_HINT_COOKIE_KEY));
-    const browserInstallHintDismissed = useState(
-        'browser-install-hint:dismissed',
-        () => installHintCookie.value === '1' || installHintCookie.value === 'true',
-    );
+    const browserInstallHintDismissed = useState('browser-install-hint:dismissed', readInitialInstallHintDismissed);
     const didTrackInstallHintShown = useState('analytics:install-hint-shown', () => false);
     const browserInstallUrl = computed(() => {
         if (!options.isBrowserRuntime.value || !canOfferDesktopInstall()) {
@@ -76,12 +70,6 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         trackBrowserInstallHint('clicked');
     }
 
-    function persistBrowserInstallHintDismissed() {
-        installHintCookie.value = '1';
-        writeBrowserInstallHintCookie(true);
-        safeSetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
-    }
-
     function dismissBrowserInstallHint(reason: 'manual' | 'auto' = 'manual') {
         if (browserInstallHintDismissed.value) {
             return;
@@ -94,7 +82,8 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         }
 
         browserInstallHintDismissed.value = true;
-        persistBrowserInstallHintDismissed();
+        safeSetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
+        expireBrowserCookie(BROWSER_INSTALL_HINT_COOKIE_KEY);
     }
 
     const { start: startBrowserInstallHintAutoDismiss } = useTimeoutFn(
@@ -121,15 +110,6 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
             return;
         }
         if (browserInstallHintDismissed.value) {
-            // Keep localStorage mirrored alongside the SSR cookie.
-            safeSetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
-            hasResolvedClientInstallHintState.value = true;
-            return;
-        }
-        if (safeGetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY) === 'true') {
-            // Backfill the SSR cookie for users who dismissed before cookie persistence.
-            browserInstallHintDismissed.value = true;
-            persistBrowserInstallHintDismissed();
             hasResolvedClientInstallHintState.value = true;
             return;
         }

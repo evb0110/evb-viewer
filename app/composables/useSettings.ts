@@ -1,20 +1,15 @@
 import { useDebounceFn } from '@vueuse/core';
 import { getCurrentInstance, toRaw } from 'vue';
-import { decodeUiScalePreference, normalizeLocale, normalizeTheme, sanitizeSettings } from '@contracts/settings';
+import { DEFAULT_SETTINGS, sanitizeSettings } from '@contracts/settings';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { ISettingsData } from '@contracts/shared';
 import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
-import {
-    BROWSER_LOCALE_COOKIE_KEY,
-    BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS,
-    BROWSER_THEME_COOKIE_KEY,
-    BROWSER_UI_SCALE_COOKIE_KEY,
-    parseBrowserSettingsPayload,
-} from '@app/utils/browserSettingsPersistence';
+import { readBrowserInitialSettingsSnapshot } from '@app/utils/browserSettingsPersistence';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
+import { isElectronRoutePath } from '@app/utils/platform';
 import { captureFailureForPresentation, setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
 import { useTypedI18n } from '@app/composables/useTypedI18n';
@@ -24,13 +19,6 @@ import {
     type TSettingsPersistenceStatus,
 } from '@app/composables/settingsPersistenceQueue';
 
-const PERSISTENT_SETTINGS_COOKIE_OPTIONS = {
-    watch: false,
-    maxAge: BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS,
-    sameSite: 'lax' as const,
-    path: '/',
-    secure: import.meta.client && window.location.protocol === 'https:',
-};
 const SETTINGS_SAVE_DEBOUNCE_MS = 400;
 
 type TSettingsPersistenceFailureCode = 'SETTINGS_LOAD_FAILED' | 'SETTINGS_SAVE_FAILED';
@@ -254,41 +242,21 @@ export const useSettings = () => {
     const owner = getSettingsRuntimeOwner();
     const { locale, setLocale } = useTypedI18n();
     const colorMode = useColorMode();
-    // DO NOT REMOVE these SSR bootstrap cookies: Nuxt reads them on the server
-    // to paint the exact locale, theme, and `--app-ui-scale` before hydration.
-    const localeCookie = useCookie(BROWSER_LOCALE_COOKIE_KEY, PERSISTENT_SETTINGS_COOKIE_OPTIONS);
-    const themeCookie = useCookie(BROWSER_THEME_COOKIE_KEY, PERSISTENT_SETTINGS_COOKIE_OPTIONS);
-    const uiScaleCookie = useCookie(BROWSER_UI_SCALE_COOKIE_KEY, PERSISTENT_SETTINGS_COOKIE_OPTIONS);
-    const hasSettingsCookieSnapshot = useState(
-        'settings:has-cookie-snapshot',
-        () => localeCookie.value != null || themeCookie.value != null || uiScaleCookie.value != null,
-    );
-    const fallbackSettings: Partial<ISettingsData> = {};
-    if (localeCookie.value != null) {
-        fallbackSettings.locale = normalizeLocale(localeCookie.value);
-    }
-    if (themeCookie.value != null) {
-        fallbackSettings.theme = normalizeTheme(themeCookie.value);
-    }
-    const cookieUiScale = decodeUiScalePreference(uiScaleCookie.value);
-    if (cookieUiScale !== null) {
-        fallbackSettings.uiScale = cookieUiScale;
-    }
-    // Main passes the stored UI scale to the window, so the first layout uses it.
+    const isDesktopStartup =
+        hasElectronPlatformBridge() ||
+        (typeof window !== 'undefined' && typeof window.location?.pathname === 'string' && isElectronRoutePath(window.location.pathname));
     const startupUiScalePreference = getRawElectronPlatformApi()?.startupUiScalePreference;
-    if (startupUiScalePreference) {
-        fallbackSettings.uiScale = startupUiScalePreference;
-    }
-    const initialSettings = parseBrowserSettingsPayload(null, fallbackSettings);
+    const initialSettings: ISettingsData = isDesktopStartup
+        ? sanitizeSettings({
+              ...DEFAULT_SETTINGS,
+              ...(startupUiScalePreference ? { uiScale: startupUiScalePreference } : {}),
+          })
+        : readBrowserInitialSettingsSnapshot();
     const lastSavedSettings = useState<ISettingsData | null>('settings:last-saved', () => null);
     const settingsSaveStatus = useState<TSettingsPersistenceStatus>('settings:save-status', () => 'idle');
     const settingsSaveError = useState<ISettingsSaveError | null>('settings:save-error', () => null);
     const settingsLoadFailure = useState<IPresentedFailureCapture | null>('settings:load-failure', () => null);
     const settingsSaveFailure = useState<IPresentedFailureCapture | null>('settings:save-failure', () => null);
-
-    function refreshSettingsBootstrapCookieSnapshot() {
-        hasSettingsCookieSnapshot.value = localeCookie.value != null || themeCookie.value != null || uiScaleCookie.value != null;
-    }
 
     const {
         state: settings,
@@ -304,7 +272,6 @@ export const useSettings = () => {
             return sanitizeSettings(loadedSettings);
         },
         onLoaded(nextSettings) {
-            refreshSettingsBootstrapCookieSnapshot();
             lastSavedSettings.value = sanitizeSettings(nextSettings);
             if (owner.pendingIntent.size > 0) {
                 settings.value = sanitizeSettings({
@@ -370,7 +337,6 @@ export const useSettings = () => {
             getLastSavedSettings: () => lastSavedSettings.value,
             savePatch: (patch) => getSettingsCapability().save(patch),
             onSaved() {
-                refreshSettingsBootstrapCookieSnapshot();
                 settingsSaveFailure.value = null;
             },
             onSaveError(error) {
@@ -397,8 +363,8 @@ export const useSettings = () => {
         return getSettingsPersistenceQueue().save();
     }
 
-    // Trailing debounce: per-keystroke updates otherwise write storage plus
-    // two cookies (browser) or an IPC round-trip (desktop) on every change.
+    // Trailing debounce: per-keystroke updates otherwise write storage
+    // (browser) or an IPC round-trip (desktop) on every change.
     // The queue reads the live snapshot at save time, so the flushed save
     // always persists the latest state.
     function scheduleDebouncedSave() {
@@ -433,7 +399,6 @@ export const useSettings = () => {
     return {
         settings,
         isLoaded,
-        hasCookieSnapshot: hasSettingsCookieSnapshot,
         load,
         loadOrThrow,
         settingsLoadError,

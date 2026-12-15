@@ -64,11 +64,10 @@ import {
     formatTranslationLeaf,
     getNestedTranslationLeaf,
     isLocaleMessageSource,
-    isSupportedLocale,
     normalizeTranslationParams,
-    resolveLocale,
 } from '@i18n-core';
-import { safeDecodeURIComponent } from '@app/utils/browserSafe';
+import { readNuxtI18nLocale } from '@app/utils/createPluginTranslate';
+import { readBrowserInitialSettingsSnapshot } from '@app/utils/browserSettingsPersistence';
 
 interface ICreateBrowserDocumentsCapabilityOptions {
     externalDocuments?: () => IExternalDocuments | undefined;
@@ -111,16 +110,8 @@ function hasSelectedPagesForExtract(pages: TPageOpsPageSelection) {
 }
 
 function getBrowserLocale(): TLocale {
-    const cookieMatch = typeof document !== 'undefined' ? document.cookie.match(/(?:^|;\s*)i18n_redirected=([^;]+)/u) : null;
-    const cookieLocale = cookieMatch?.[1] ? safeDecodeURIComponent(cookieMatch[1]) : null;
-
-    if (cookieLocale) {
-        if (isSupportedLocale(cookieLocale)) {
-            return resolveLocale(cookieLocale);
-        }
-    }
-
-    return typeof navigator !== 'undefined' ? resolveLocale(navigator.language) : DEFAULT_LOCALE;
+    const composer: unknown = typeof tryUseNuxtApp === 'function' ? tryUseNuxtApp()?.$i18n : undefined;
+    return readNuxtI18nLocale(composer) ?? readBrowserInitialSettingsSnapshot().locale;
 }
 
 // Read messages from the already-loaded vue-i18n composer so resolving this capability

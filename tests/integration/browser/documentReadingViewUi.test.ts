@@ -1158,7 +1158,27 @@ it.each([
 ])('keeps reader commands reachable in the compact $width×$height shell', async (viewport) => {
     const context = await lifecycle.browser.newContext({ viewport, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
     if (viewport.width === 320) {
-        await context.addCookies([{ name: 'evb_viewer_ui_scale', value: 'large', url: lifecycle.origin }]);
+        await context.addInitScript(
+            ({ site }) => {
+                if (window === window.top && location.origin === site && localStorage.getItem('evb-viewer:browser:settings') === null) {
+                    localStorage.setItem(
+                        'evb-viewer:browser:settings',
+                        JSON.stringify({
+                            version: 2,
+                            authorName: 'User',
+                            theme: 'light',
+                            locale: 'en',
+                            defaultZoomPreset: 'fit-width',
+                            defaultViewMode: 'single',
+                            defaultContinuousScroll: true,
+                            defaultAnnotationColor: '#ffd400',
+                            uiScale: 'large',
+                        }),
+                    );
+                }
+            },
+            { site: lifecycle.origin },
+        );
     }
     try {
         const page = await context.newPage();
@@ -1705,10 +1725,27 @@ it.each([
             reducedMotion: 'reduce',
         });
         try {
-            await context.addCookies([
-                { name: 'evb_viewer_ui_scale', value: 'large', url: lifecycle.origin },
-                { name: 'i18n_redirected', value: language, url: lifecycle.origin },
-            ]);
+            await context.addInitScript(
+                ({ site, lang }) => {
+                    if (window === window.top && location.origin === site && localStorage.getItem('evb-viewer:browser:settings') === null) {
+                        localStorage.setItem(
+                            'evb-viewer:browser:settings',
+                            JSON.stringify({
+                                version: 2,
+                                authorName: 'User',
+                                theme: 'light',
+                                locale: lang,
+                                defaultZoomPreset: 'fit-width',
+                                defaultViewMode: 'single',
+                                defaultContinuousScroll: true,
+                                defaultAnnotationColor: '#ffd400',
+                                uiScale: 'large',
+                            }),
+                        );
+                    }
+                },
+                { site: lifecycle.origin, lang: language },
+            );
             const page = await context.newPage();
             const pdf = await PDFDocument.create();
             pdf.addPage([612, 792]);

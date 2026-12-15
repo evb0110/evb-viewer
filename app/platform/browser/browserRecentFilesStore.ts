@@ -9,12 +9,7 @@ import { RECENT_FILES_LIMIT, type IRecentFile } from '@contracts/shared';
 import { createEpochMs } from '@contracts/timestamps';
 import { readLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
 import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
-import {
-    parseRecentFilesPayload,
-    parseRecentFilesStorageSnapshot,
-    serializeRecentFilesPayload,
-    writeRecentFilesCookieSnapshot,
-} from '@app/utils/recentFilesPersistence';
+import { parseRecentFilesPayload, serializeRecentFilesPayload } from '@app/utils/recentFilesPersistence';
 import { managedPdfSource, tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
 import {
@@ -110,14 +105,7 @@ export function writeRecentFilesToStorage(recentFiles: IRecentFile[], readingVie
                 : file;
         }),
     );
-    const committed = safeSetLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY, payload);
-    if (!committed) {
-        return false;
-    }
-    // Keep the first-party SSR cookie in sync so reloads paint Recent Files on the server.
-    // DO NOT REMOVE this mirror write.
-    writeRecentFilesCookieSnapshot(recentFiles);
-    return true;
+    return safeSetLocalStorageItem(BROWSER_RECENT_FILES_STORAGE_KEY, payload);
 }
 
 function normalizeRecentFileSize(fileSize: number | undefined) {
@@ -209,9 +197,7 @@ export class BrowserRecentFilesStore {
 
     public list() {
         const raw = readRawRecentFilesPayload();
-        const files = parseRecentFilesPayload(raw).slice(0, RECENT_FILES_LIMIT);
-        writeRecentFilesCookieSnapshot(files, parseRecentFilesStorageSnapshot(raw).truncated);
-        return files;
+        return parseRecentFilesPayload(raw).slice(0, RECENT_FILES_LIMIT);
     }
 
     public async remove(ref: string) {

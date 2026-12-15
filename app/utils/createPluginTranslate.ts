@@ -1,5 +1,26 @@
 import type { TLocale, TTranslateFn } from '@i18n-app';
-import { DEFAULT_LOCALE, formatTranslationLeaf, getNestedTranslationLeaf, normalizeTranslationParams } from '@i18n-core';
+import {
+    DEFAULT_LOCALE,
+    formatTranslationLeaf,
+    getNestedTranslationLeaf,
+    isSupportedLocale,
+    normalizeTranslationParams,
+    resolveLocale,
+} from '@i18n-core';
+
+export function readNuxtI18nLocale(composer: unknown): TLocale | undefined {
+    if (!composer || typeof composer !== 'object') {
+        return undefined;
+    }
+    const localeRef: unknown = Reflect.get(composer, 'locale');
+    const rawLocale =
+        typeof localeRef === 'string'
+            ? localeRef
+            : localeRef && typeof localeRef === 'object' && typeof Reflect.get(localeRef, 'value') === 'string'
+              ? String(Reflect.get(localeRef, 'value'))
+              : null;
+    return rawLocale && isSupportedLocale(rawLocale) ? resolveLocale(rawLocale) : undefined;
+}
 
 export function createPluginTranslate(
     getLocaleMessages: (locale: TLocale) => Record<string, unknown>,

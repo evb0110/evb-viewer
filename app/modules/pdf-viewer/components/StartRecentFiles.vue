@@ -359,8 +359,8 @@ const emit = defineEmits<{
     'retry-recent': [];
 }>();
 const { t } = useTypedI18n();
-// As many as the list can hold; the count the head script found shows that many.
-const recentSkeletonRows = 30;
+// Placeholder rows shown while Electron reads its Recent Files list from main.
+const recentSkeletonRows = 5;
 const RECENT_FILE_TAIL_LENGTH = 24;
 
 const recentFilesHeadingId = useId();
@@ -405,9 +405,7 @@ const recentItemsLabel = computed(() =>
 // render. It ticks only while the list is on screen, catches up as soon as the
 // list is shown again or its window regains focus, and stops when hidden.
 const RELATIVE_TIME_REFRESH_MS = 30_000;
-// Share the initial render timestamp through Nuxt state so SSR and client
-// hydration compute identical relative-time labels for cookie-seeded rows.
-const now = typeof useState === 'function' ? useState<number>('recent-files:render-now', () => Date.now()) : ref(Date.now());
+const now = ref(Date.now());
 function refreshNow() {
     now.value = Date.now();
 }
@@ -492,9 +490,7 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
             key: file.originalPath,
             source: String(file.originalPath),
             disabled: !ready,
-            // SSR renders cookie-backed rows before client click handlers attach;
-            // advertise actionability only once the component has mounted.
-            actionableAttr: isMounted.value && ready ? 'true' : 'false',
+            actionableAttr: ready ? 'true' : 'false',
             readyAttr: ready ? 'true' : 'false',
             fileKind: getFileKind(file),
             namePrefix: nameParts.prefix,
@@ -732,30 +728,6 @@ function confirmClearRecent() {
 .recent-row--skeleton {
     cursor: default;
     pointer-events: none;
-}
-
-/* Until the list is read, Start shows one placeholder row per recent file
-   the head script counted (recentFilesPrepaintScript.ts), so the rows take their
-   place without moving the page. Without a count (Electron, which reads its
-   list from main) it shows five. The header row is the table's first child. */
-html:not([data-recent-count]) .recent-row--skeleton:nth-child(n + 7) {
-    display: none;
-}
-
-@for $count from 0 through 29 {
-    html[data-recent-count='#{$count}'] .recent-row--skeleton:nth-child(n + #{$count + 2}) {
-        display: none;
-    }
-}
-
-/* No recent files: the loading list already has the empty list's shape. */
-html[data-recent-count='0'] .recent-table[aria-busy='true'] {
-    min-height: var(--app-start-empty-min-height);
-}
-
-html[data-recent-count='0'] .recent-table[aria-busy='true'] .recent-row--head,
-html[data-recent-count='0'] .recent-table[aria-busy='true'] ~ .recent-footer {
-    display: none;
 }
 
 .recent-col {
