@@ -396,6 +396,7 @@ it('recovers object damage for Delete with one Undo, Redo and a saved surviving 
             );
         await action('Undo');
         await waitPages(2);
+        await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="1"]');
         await page.waitForFunction(() =>
             Array.from(document.querySelectorAll('.editor-pane.is-active .text-layer span')).some((span) =>
                 span.textContent?.includes('First page'),
