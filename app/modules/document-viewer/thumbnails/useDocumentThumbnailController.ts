@@ -195,6 +195,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     const activeScrollSegmentIndex = ref(0);
     let lastObservedScrollTop = 0;
     let pendingPlacementCount = 0;
+    let pendingCurrentPageFollowAfterResize: number | null = null;
     let mounted = false;
 
     function setActiveScrollSegment(index: number) {
@@ -362,11 +363,6 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         try {
             if ('anchor' in target) {
                 lastKnownAnchor = target.anchor;
-            } else if ('revealPage' in target) {
-                lastKnownAnchor = {
-                    page: resolvePlacementPage(target),
-                    ratio: 0.5,
-                };
             }
             setActiveScrollSegment(
                 'segmentIndex' in target ? target.segmentIndex : layout.getScrollSegmentIndexForPage(resolvePlacementPage(target)),
@@ -379,6 +375,14 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             }
             const top = resolvePlacementTop(target, root, reason);
             if (top === null || Math.abs(root.scrollTop - top) < 1) {
+                if ('revealPage' in target && lastKnownAnchor === null) {
+                    lastKnownAnchor = resolveModelAnchorAtOffset(
+                        root.scrollTop,
+                        root.clientHeight,
+                        activeScrollSegmentIndex.value,
+                        rootPaddingTop,
+                    );
+                }
                 return {
                     applied: root.scrollTop,
                     clamped: false,
@@ -395,6 +399,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 return null;
             }
             lastObservedScrollTop = root.scrollTop;
+            if ('revealPage' in target) {
+                lastKnownAnchor =
+                    resolveModelAnchorAtOffset(root.scrollTop, root.clientHeight, activeScrollSegmentIndex.value, rootPaddingTop) ??
+                    lastKnownAnchor;
+            }
             // The former relocation restore restarted cooldown through its scroll event.
             if (reason === 'thumbnail-relocation') {
                 markManualInteraction();
@@ -1026,6 +1035,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             }
             clearRenderFailures();
             lastKnownAnchor = null;
+            pendingCurrentPageFollowAfterResize = null;
             layout.reset({
                 itemChromeHeight: itemChromeHeight.value,
                 pageCount: source?.pageCount ?? 0,
@@ -1075,22 +1085,36 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             cancelled = true;
             controller.abort();
         });
+        pendingCurrentPageFollowAfterResize = null;
         if (options.isResizing.value) {
+            pendingCurrentPageFollowAfterResize = options.currentPage.value;
             return;
         }
         if (documentViewportScrollActivity.isMotionActive()) {
             await waitForViewportScrollQuiet(controller.signal).catch(() => undefined);
-            if (cancelled || !mounted || options.isResizing.value) {
+            if (cancelled || !mounted) {
+                return;
+            }
+            if (options.isResizing.value) {
+                pendingCurrentPageFollowAfterResize = options.currentPage.value;
                 return;
             }
         }
         setActiveScrollSegmentForPage(options.currentPage.value);
         await nextTick();
-        if (cancelled || !mounted || options.isResizing.value) {
+        if (cancelled || !mounted) {
+            return;
+        }
+        if (options.isResizing.value) {
+            pendingCurrentPageFollowAfterResize = options.currentPage.value;
             return;
         }
         await revealPage(options.currentPage.value);
-        if (cancelled || !mounted || options.isResizing.value) {
+        if (cancelled || !mounted) {
+            return;
+        }
+        if (options.isResizing.value) {
+            pendingCurrentPageFollowAfterResize = options.currentPage.value;
             return;
         }
         readCurrentAnchor();
@@ -1149,11 +1173,44 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 cancelScrollSettleWait();
                 return;
             }
+            const pendingFollowPage = pendingCurrentPageFollowAfterResize;
+            pendingCurrentPageFollowAfterResize = null;
             const preservedAnchor = lastKnownAnchor;
             const wasVisible = isVisible.value;
             measureViewport(preservedAnchor !== null);
             if (!wasVisible && isVisible.value && options.isActive.value) {
                 void revealPage(options.currentPage.value, { force: true }).then(scheduleRefresh);
+                return;
+            }
+            if (pendingFollowPage !== null && options.isActive.value && !isAutoFollowSuppressed()) {
+                void (async () => {
+                    setActiveScrollSegmentForPage(pendingFollowPage);
+                    await nextTick();
+                    if (!mounted) {
+                        return;
+                    }
+                    if (options.isResizing.value) {
+                        pendingCurrentPageFollowAfterResize = pendingFollowPage;
+                        return;
+                    }
+                    const revealed = await revealPage(pendingFollowPage);
+                    if (!mounted) {
+                        return;
+                    }
+                    if (options.isResizing.value) {
+                        pendingCurrentPageFollowAfterResize = pendingFollowPage;
+                        return;
+                    }
+                    if (!revealed && preservedAnchor) {
+                        await place({ anchor: preservedAnchor }, 'thumbnail-resize');
+                        if (!mounted || options.isResizing.value) {
+                            return;
+                        }
+                    }
+                    readCurrentAnchor();
+                    viewportRevision.value += 1;
+                    scheduleRefresh();
+                })();
                 return;
             }
             if (!preservedAnchor) {
@@ -1214,6 +1271,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     );
     onBeforeUnmount(() => {
         mounted = false;
+        pendingCurrentPageFollowAfterResize = null;
         viewportWritePort.retire();
         slotShapeRequest?.abort();
         cancelDeferredSlotShapeSampling();

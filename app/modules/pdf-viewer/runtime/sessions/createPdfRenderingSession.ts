@@ -818,21 +818,22 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                   : distance <= 1
                     ? 'viewport-nearby'
                     : 'prefetch';
+            const rasterKey = (intent: string, opts: IRenderVisiblePagesOptions) =>
+                `${renderVersion}:${pageNumber}:${outputScale}:${options.viewRotation?.value ?? 0}:${getRenderDocumentToken()}:${intent}:${opts.maxCanvasPixels ?? ''}:${opts.openSurfaceGeneration ?? ''}:${opts.openSurfaceRevision ?? ''}:${opts.annotationCommit?.signature ?? pageRenderer.annotationPaintIdentity(pageNumber)}`;
             const wantedJob = pageResources.get(pageNumber).job;
+            const isFirstPaint = (intent: string) => intent === 'canvas-only-buffer' || intent === 'full-visible';
             const wantedIntent = wantedJob?.renderOptions.contentIntent ?? 'full-visible';
-            const nextIntent = renderOptions.contentIntent ?? 'full-visible';
             const reuseInFlightFirstPaint =
-                wantedJob !== null &&
+                wantedJob?.rasterState === 'in-flight' &&
                 !isPagePainted(pageNumber) &&
-                wantedJob.rasterState === 'in-flight' &&
-                (wantedIntent === 'canvas-only-buffer' || wantedIntent === 'full-visible') &&
-                (nextIntent === 'canvas-only-buffer' || nextIntent === 'full-visible') &&
-                renderOptions.forceRerender !== true &&
-                renderOptions.prioritizeTextLayer !== true &&
+                isFirstPaint(wantedIntent) &&
+                isFirstPaint(renderOptions.contentIntent ?? 'full-visible') &&
+                !renderOptions.forceRerender &&
+                !renderOptions.prioritizeTextLayer &&
                 !renderOptions.annotationCommit &&
+                wantedJob.rasterIdentity === rasterKey(wantedIntent, renderOptions) &&
                 isRasterTargetCurrent(wantedJob, pageNumber) &&
                 isSameSchedulerDocumentFence(wantedJob.demand.documentFence, scheduler.documentFence) &&
-                wantedJob.demand.consumerGeneration === renderVersion &&
                 (wantedJob.renderOptions.annotationCommit?.isCurrent() ?? true);
             if ((preserveStretchFirstPaint && isStretchFirstPaintReusable(pageNumber, wantedJob)) || reuseInFlightFirstPaint) {
                 wantedJob!.demand = {
@@ -864,18 +865,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 (committedRasterState === 'failed' && lane === 'navigation-target')
                     ? 'stale-scale'
                     : committedRasterState;
-            const rasterIdentity = [
-                renderVersion,
-                pageNumber,
-                outputScale,
-                options.viewRotation?.value ?? 0,
-                getRenderDocumentToken(),
-                pageRenderOptions.contentIntent ?? 'full-visible',
-                pageRenderOptions.maxCanvasPixels ?? '',
-                pageRenderOptions.openSurfaceGeneration ?? '',
-                pageRenderOptions.openSurfaceRevision ?? '',
-                pageRenderOptions.annotationCommit?.signature ?? pageRenderer.annotationPaintIdentity(pageNumber),
-            ].join(':');
+            const rasterIdentity = rasterKey(pageRenderOptions.contentIntent ?? 'full-visible', pageRenderOptions);
             // An in-flight raster is already scale-current within tolerance.
             // Keep its key so float drift in a recomputed fit cannot orphan it,
             // and keep a retained shown raster's key after deactivation so
@@ -1579,13 +1569,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         const requiredPages = demand.requiredPages.map(toPageNumber);
-        const requiredPageSet = new Set<TPageNumber>(requiredPages);
-        const currentMatchPage = toValue(options.currentSearchMatch) ? toValue(options.currentSearchMatch)!.pageIndex + 1 : null;
-        // Abort background text/annotation layer hydrations for pages that have
-        // scrolled out of view so they immediately release PDF.js worker leases
-        // instead of stalling visible page rasters behind off-screen getTextContent().
+        const requiredPageSet = new Set(requiredPages);
+        const searchMatch = toValue(options.currentSearchMatch);
+        const currentMatchPage = searchMatch ? searchMatch.pageIndex + 1 : null;
         for (const [pageNumber, resource] of pageResources.resources) {
-            if (resource.hydration !== null && !resource.textFirst && !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage) {
+            if (resource.hydration && !resource.textFirst && !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage) {
                 resource.hydration.controller.abort();
             }
         }
@@ -1772,13 +1760,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         const requiredPages = demand.requiredPages.map(toPageNumber);
-        const requiredPageSet = new Set<TPageNumber>(requiredPages);
-        const currentMatchPage = toValue(options.currentSearchMatch) ? toValue(options.currentSearchMatch)!.pageIndex + 1 : null;
-        // Abort background text/annotation layer hydrations for pages that have
-        // scrolled out of view so they immediately release PDF.js worker leases
-        // instead of stalling visible page rasters behind off-screen getTextContent().
+        const requiredPageSet = new Set(requiredPages);
+        const searchMatch = toValue(options.currentSearchMatch);
+        const currentMatchPage = searchMatch ? searchMatch.pageIndex + 1 : null;
         for (const [pageNumber, resource] of pageResources.resources) {
-            if (resource.hydration !== null && !resource.textFirst && !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage) {
+            if (resource.hydration && !resource.textFirst && !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage) {
                 resource.hydration.controller.abort();
             }
         }
@@ -1835,21 +1821,18 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 if (!promotionScrollSettleController) {
                     const controller = new AbortController();
                     promotionScrollSettleController = controller;
-                    void pdfViewportScrollActivity
-                        .waitUntilSettled(viewportEl, controller.signal)
-                        .then(() => {
-                            if (promotionScrollSettleController === controller) {
-                                promotionScrollSettleController = null;
-                                if (!disposed) {
-                                    queueFrame();
-                                }
+                    const finish = (settled: boolean) => {
+                        if (promotionScrollSettleController === controller) {
+                            promotionScrollSettleController = null;
+                            if (settled && !disposed) {
+                                queueFrame();
                             }
-                        })
-                        .catch(() => {
-                            if (promotionScrollSettleController === controller) {
-                                promotionScrollSettleController = null;
-                            }
-                        });
+                        }
+                    };
+                    void pdfViewportScrollActivity.waitUntilSettled(viewportEl, controller.signal).then(
+                        () => finish(true),
+                        () => finish(false),
+                    );
                 }
                 return;
             }
@@ -2210,7 +2193,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 isPagePainted(pageNumber) &&
                 (!viewport.demand.value.requiredPages.includes(pageNumber) ||
                     isTextLayerReady(pageNumber) ||
-                    (resource.layers === 'canvas-only' && !isPdfPageBusy(resource) && resource.shown?.quality.intent === 'settled'))
+                    ((resource.layers === 'canvas-only' || resource.layers === 'hydrating') &&
+                        resource.job?.rasterState !== 'in-flight' &&
+                        resource.shown?.quality.intent === 'settled'))
             );
         },
         isOriginalAppearance: pageResources.isOriginalAppearance,

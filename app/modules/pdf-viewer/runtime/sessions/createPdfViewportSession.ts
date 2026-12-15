@@ -1359,6 +1359,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                   },
         );
     }
+    const RESIZE_PREVIEW_TRACK_PROPS = ['width', 'minWidth', 'transform', 'transformOrigin', 'willChange'] as const;
     interface IResizePreviewState {
         readonly container: HTMLElement;
         readonly track: HTMLElement;
@@ -1368,11 +1369,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         readonly spreadColumns: 1 | 2;
         readonly scaleMode: 'fit-width' | 'fixed';
         readonly anchor: IPdfSemanticAnchor;
-        readonly previousOverflowX: string;
-        readonly previousTrackWidth: string;
-        readonly previousTrackTransform: string;
-        readonly previousTrackTransformOrigin: string;
-        readonly previousTrackWillChange: string;
+        readonly restoreStyles: () => void;
     }
     let resizePreview: IResizePreviewState | null = null;
 
@@ -1382,11 +1379,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return null;
         }
         resizePreview = null;
-        current.track.style.transform = current.previousTrackTransform;
-        current.track.style.transformOrigin = current.previousTrackTransformOrigin;
-        current.track.style.width = current.previousTrackWidth;
-        current.track.style.willChange = current.previousTrackWillChange;
-        current.container.style.overflowX = current.previousOverflowX;
+        current.restoreStyles();
         return current.anchor;
     }
 
@@ -1418,6 +1411,8 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return false;
         }
         const originY = options.continuousScroll.value ? container.scrollTop + startHeight / 2 : startHeight / 2;
+        const savedOverflowX = container.style.overflowX;
+        const savedTrackStyles = RESIZE_PREVIEW_TRACK_PROPS.map((prop) => [prop, track.style[prop]] as const);
         resizePreview = {
             container,
             track,
@@ -1427,11 +1422,12 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             spreadColumns,
             scaleMode: isFitWidth ? 'fit-width' : 'fixed',
             anchor,
-            previousOverflowX: container.style.overflowX,
-            previousTrackWidth: track.style.width,
-            previousTrackTransform: track.style.transform,
-            previousTrackTransformOrigin: track.style.transformOrigin,
-            previousTrackWillChange: track.style.willChange,
+            restoreStyles() {
+                for (const [prop, value] of savedTrackStyles) {
+                    track.style[prop] = value;
+                }
+                container.style.overflowX = savedOverflowX;
+            },
         };
         observedViewportSize = {
             width: startWidth,
@@ -1439,6 +1435,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         };
         container.style.overflowX = 'hidden';
         track.style.width = `${String(startWidth)}px`;
+        track.style.minWidth = `${String(startWidth)}px`;
         track.style.transformOrigin = `${String(startWidth / 2)}px ${String(originY)}px`;
         track.style.willChange = 'transform';
         return true;
