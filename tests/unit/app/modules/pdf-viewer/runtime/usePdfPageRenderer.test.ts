@@ -413,6 +413,35 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
             harness.root.remove();
         }
     });
+
+    it('publishes a fresh non-prioritized raster as canvas-only immediately without blocking on text layer extraction', async () => {
+        const harness = createHarness();
+        const job = createJob();
+        harness.pageResources.want(page1, job);
+        harness.pageResources.beginRaster(page1, job, harness.pageContainer);
+        const publishSpy = vi.fn((layers: IPdfPublicationReceipt['layers']) =>
+            harness.pageResources.publish(page1, job, publication(harness, layers)),
+        );
+        try {
+            await harness.renderer.renderCommittedPageLayers(
+                {
+                    pageNumber: page1,
+                    container: harness.pageContainer,
+                    renderResult: harness.renderResult,
+                    renderOptions: {},
+                },
+                publishSpy,
+            );
+
+            expect(publishSpy).toHaveBeenCalledWith('canvas-only');
+            expect(harness.document.leasePage).not.toHaveBeenCalled();
+            expect(rendererFixture.renderTextLayer).not.toHaveBeenCalled();
+            expect(harness.pageResources.get(page1).layers).toBe('canvas-only');
+            expect(harness.renderer.resolveLayerPromotionDemand([1])).not.toBeNull();
+        } finally {
+            harness.root.remove();
+        }
+    });
 });
 
 const resourcePage = requirePageNumber(4);

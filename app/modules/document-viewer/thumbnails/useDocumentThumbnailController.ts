@@ -21,6 +21,7 @@ import {
     createDocumentViewportWritePort,
     observeDocumentViewportWheelInteraction,
 } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
+import { documentViewportScrollActivity } from '@app/modules/document-viewer/runtime/documentViewportScrollActivity';
 import {
     createDocumentThumbnailScheduler,
     type IDocumentThumbnailCommittedState,
@@ -35,6 +36,7 @@ import {
 
 const MIN_CSS_WIDTH = 96;
 const CURRENT_NEIGHBOR_COUNT = 2;
+const THUMBNAIL_SCROLL_FOLLOW_SETTLE_MS = 220;
 /**
  * The scheduler re-queues a page after every failed render, so a page that
  * always fails would retry forever. Three consecutive failures of the same
@@ -178,6 +180,8 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         renderWidth: MIN_CSS_WIDTH,
     });
     let scheduledFrame: number | null = null;
+    let scrollSettleWaitController: AbortController | null = null;
+    let rootPaddingTop = 0;
     let hasMeasuredRenderedItem = false;
     let measuredItemMetricsKey: unknown = Symbol('unmeasured');
     let lastManualInteractionAtMs = 0;
@@ -190,6 +194,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     } | null = null;
     const activeScrollSegmentIndex = ref(0);
     let lastObservedScrollTop = 0;
+    let pendingPlacementCount = 0;
     let mounted = false;
 
     function setActiveScrollSegment(index: number) {
@@ -294,7 +299,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
 
     function readCurrentAnchor(allowWhileResizing = false) {
         const root = options.scrollRoot.value;
-        if (!root || root.clientHeight <= 0 || (options.isResizing.value && !allowWhileResizing)) {
+        if (!root || root.clientHeight <= 0 || pendingPlacementCount > 0 || (options.isResizing.value && !allowWhileResizing)) {
             return lastKnownAnchor;
         }
         pendingScrollAnchorState = null;
@@ -306,8 +311,8 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             };
             return lastKnownAnchor;
         }
-        const modelAnchor = resolveModelAnchorAtOffset(root.scrollTop, root.clientHeight, activeScrollSegmentIndex.value);
-        const anchor = captureDomAnchor(root) ?? modelAnchor;
+        const modelAnchor = resolveModelAnchorAtOffset(root.scrollTop, root.clientHeight, activeScrollSegmentIndex.value, rootPaddingTop);
+        const anchor = modelAnchor ?? captureDomAnchor(root);
         if (anchor) {
             lastKnownAnchor = anchor;
         }
@@ -353,46 +358,56 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
      */
     async function place(target: TDocumentThumbnailPlacementTarget, reason: string) {
         const intent = viewportWritePort.beginIntent(reason);
-        if ('anchor' in target) {
-            lastKnownAnchor = target.anchor;
-        }
-        setActiveScrollSegment(
-            'segmentIndex' in target ? target.segmentIndex : layout.getScrollSegmentIndexForPage(resolvePlacementPage(target)),
-        );
-        viewportRevision.value += 1;
-        await nextTick();
-        const root = options.scrollRoot.value;
-        if (!root?.isConnected || root.clientHeight <= 0) {
-            return null;
-        }
-        const top = resolvePlacementTop(target, root, reason);
-        if (top === null || Math.abs(root.scrollTop - top) < 1) {
+        pendingPlacementCount += 1;
+        try {
+            if ('anchor' in target) {
+                lastKnownAnchor = target.anchor;
+            } else if ('revealPage' in target) {
+                lastKnownAnchor = {
+                    page: resolvePlacementPage(target),
+                    ratio: 0.5,
+                };
+            }
+            setActiveScrollSegment(
+                'segmentIndex' in target ? target.segmentIndex : layout.getScrollSegmentIndexForPage(resolvePlacementPage(target)),
+            );
+            viewportRevision.value += 1;
+            await nextTick();
+            const root = options.scrollRoot.value;
+            if (!root?.isConnected || root.clientHeight <= 0) {
+                return null;
+            }
+            const top = resolvePlacementTop(target, root, reason);
+            if (top === null || Math.abs(root.scrollTop - top) < 1) {
+                return {
+                    applied: root.scrollTop,
+                    clamped: false,
+                };
+            }
+            lastProgrammaticScrollAtMs = Date.now();
+            if (
+                !viewportWritePort.apply(root, {
+                    intent,
+                    reason,
+                    top,
+                })
+            ) {
+                return null;
+            }
+            lastObservedScrollTop = root.scrollTop;
+            // The former relocation restore restarted cooldown through its scroll event.
+            if (reason === 'thumbnail-relocation') {
+                markManualInteraction();
+            }
+            // Mount the placed rows in the next patch, not after the scroll event.
+            viewportRevision.value += 1;
             return {
                 applied: root.scrollTop,
-                clamped: false,
+                clamped: Math.abs(root.scrollTop - top) >= 1,
             };
+        } finally {
+            pendingPlacementCount = Math.max(0, pendingPlacementCount - 1);
         }
-        lastProgrammaticScrollAtMs = Date.now();
-        if (
-            !viewportWritePort.apply(root, {
-                intent,
-                reason,
-                top,
-            })
-        ) {
-            return null;
-        }
-        lastObservedScrollTop = root.scrollTop;
-        // The former relocation restore restarted cooldown through its scroll event.
-        if (reason === 'thumbnail-relocation') {
-            markManualInteraction();
-        }
-        // Mount the placed rows in the next patch, not after the scroll event.
-        viewportRevision.value += 1;
-        return {
-            applied: root.scrollTop,
-            clamped: Math.abs(root.scrollTop - top) >= 1,
-        };
     }
 
     function resolvePageRevision(pageNumber: number) {
@@ -498,7 +513,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         keepAnchor = true,
     ) {
         if (nextWidth === cssWidth.value && nextItemChromeHeight === itemChromeHeight.value && nextAspectRatio === layout.slotAspectRatio) {
-            return;
+            return false;
         }
         const anchor = readCurrentAnchor();
         cssWidth.value = nextWidth;
@@ -513,9 +528,10 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         if (keepAnchor && anchor) {
             void place({ anchor }, 'thumbnail-geometry');
         }
+        return true;
     }
 
-    function measureViewport() {
+    function measureViewport(preserveAnchor = false) {
         const root = options.scrollRoot.value;
         const nextVisible = Boolean(root && root.clientWidth > 0 && root.clientHeight > 0);
         // A hidden inactive PDF tab reports zero box size under `display: none`.
@@ -526,14 +542,21 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         }
         isVisible.value = nextVisible;
         outputScale.value = resolveThumbnailOutputScale(window.devicePixelRatio);
+        rootPaddingTop = root && nextVisible ? Number.parseFloat(getComputedStyle(root).paddingTop) || 0 : 0;
         const measuredWidth = measureCssWidth();
+        let geometryChanged = false;
         if (measuredWidth !== null) {
             const item = root?.querySelector<HTMLElement>('.document-thumbnail-list__item');
             if (item) {
                 hasMeasuredRenderedItem = true;
                 measuredItemMetricsKey = options.itemMetricsKey.value;
             }
-            updateLayoutGeometry(measuredWidth, item ? (measureItemChromeHeight(item) ?? itemChromeHeight.value) : itemChromeHeight.value);
+            geometryChanged = updateLayoutGeometry(
+                measuredWidth,
+                item ? (measureItemChromeHeight(item) ?? itemChromeHeight.value) : itemChromeHeight.value,
+                layout.slotAspectRatio,
+                !preserveAnchor,
+            );
             // Whole device pixels: a subpixel phase makes the repeating slot
             // pattern far slower for the compositor to have ready.
             const frame = item?.querySelector<HTMLElement>('[data-document-thumbnail-frame]')?.getBoundingClientRect();
@@ -549,7 +572,9 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 slotFrameInset.value = inset;
             }
         }
-        readCurrentAnchor();
+        if (!preserveAnchor && !geometryChanged) {
+            readCurrentAnchor();
+        }
         viewportRevision.value += 1;
     }
 
@@ -600,8 +625,64 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         scheduler.reconcile(buildDemand());
     }
 
+    function cancelScrollSettleWait() {
+        scrollSettleWaitController?.abort();
+        scrollSettleWaitController = null;
+    }
+
+    function waitForViewportScrollQuiet(signal: AbortSignal) {
+        return documentViewportScrollActivity.waitUntilSettled(null, signal).then(
+            () =>
+                new Promise<void>((resolve, reject) => {
+                    if (signal.aborted) {
+                        reject(signal.reason);
+                        return;
+                    }
+                    const onAbort = () => {
+                        clearTimeout(timer);
+                        reject(signal.reason);
+                    };
+                    const timer = setTimeout(() => {
+                        signal.removeEventListener('abort', onAbort);
+                        if (documentViewportScrollActivity.isMotionActive()) {
+                            void waitForViewportScrollQuiet(signal).then(resolve, reject);
+                            return;
+                        }
+                        resolve();
+                    }, THUMBNAIL_SCROLL_FOLLOW_SETTLE_MS);
+                    signal.addEventListener('abort', onAbort, { once: true });
+                }),
+        );
+    }
+
     function refresh() {
         scheduledFrame = null;
+        if (options.isResizing.value) {
+            return;
+        }
+        // Defer thumbnail work while the main document viewport is actively
+        // scrolling so 100% of IPC/CPU/GPU budget goes to visible page paint.
+        // Manual interaction on the thumbnail rail itself bypasses this wait.
+        if (documentViewportScrollActivity.isMotionActive() && !isAutoFollowSuppressed()) {
+            if (!scrollSettleWaitController) {
+                const controller = new AbortController();
+                scrollSettleWaitController = controller;
+                void waitForViewportScrollQuiet(controller.signal)
+                    .then(() => {
+                        if (scrollSettleWaitController === controller) {
+                            scrollSettleWaitController = null;
+                            scheduleRefresh();
+                        }
+                    })
+                    .catch(() => {
+                        if (scrollSettleWaitController === controller) {
+                            scrollSettleWaitController = null;
+                        }
+                    });
+            }
+            return;
+        }
+        cancelScrollSettleWait();
         measureViewport();
         reconcileDemand();
     }
@@ -989,16 +1070,27 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     });
     watch(options.currentPage, async (_page, _previous, onCleanup) => {
         let cancelled = false;
+        const controller = new AbortController();
         onCleanup(() => {
             cancelled = true;
+            controller.abort();
         });
+        if (options.isResizing.value) {
+            return;
+        }
+        if (documentViewportScrollActivity.isMotionActive()) {
+            await waitForViewportScrollQuiet(controller.signal).catch(() => undefined);
+            if (cancelled || !mounted || options.isResizing.value) {
+                return;
+            }
+        }
         setActiveScrollSegmentForPage(options.currentPage.value);
         await nextTick();
-        if (cancelled || !mounted) {
+        if (cancelled || !mounted || options.isResizing.value) {
             return;
         }
         await revealPage(options.currentPage.value);
-        if (cancelled || !mounted) {
+        if (cancelled || !mounted || options.isResizing.value) {
             return;
         }
         readCurrentAnchor();
@@ -1047,17 +1139,28 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         options.isResizing,
         (resizing) => {
             if (resizing) {
-                if (pendingScrollAnchorState !== null) {
+                if (pendingScrollAnchorState !== null || lastKnownAnchor === null) {
                     readCurrentAnchor(true);
                 }
+                if (scheduledFrame !== null) {
+                    cancelAnimationFrame(scheduledFrame);
+                    scheduledFrame = null;
+                }
+                cancelScrollSettleWait();
+                return;
+            }
+            const preservedAnchor = lastKnownAnchor;
+            const wasVisible = isVisible.value;
+            measureViewport(preservedAnchor !== null);
+            if (!wasVisible && isVisible.value && options.isActive.value) {
+                void revealPage(options.currentPage.value, { force: true }).then(scheduleRefresh);
+                return;
+            }
+            if (!preservedAnchor) {
                 scheduleRefresh();
                 return;
             }
-            if (!lastKnownAnchor) {
-                scheduleRefresh();
-                return;
-            }
-            void place({ anchor: lastKnownAnchor }, 'thumbnail-resize').then(scheduleRefresh);
+            void place({ anchor: preservedAnchor }, 'thumbnail-resize').then(scheduleRefresh);
         },
         { flush: 'sync' },
     );
@@ -1085,6 +1188,9 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         viewportWritePort.observeWheelScrollSequence(boundary);
     });
     useResizeObserver(options.scrollRoot, () => {
+        if (options.isResizing.value) {
+            return;
+        }
         const wasVisible = isVisible.value;
         measureViewport();
         if (!wasVisible && isVisible.value && options.isActive.value) {
@@ -1115,6 +1221,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         if (scheduledFrame !== null) {
             cancelAnimationFrame(scheduledFrame);
         }
+        cancelScrollSettleWait();
         scheduler.dispose();
         states.clear();
         clearRenderFailures();

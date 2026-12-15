@@ -1,6 +1,7 @@
 import type { ComputedRef, Ref } from 'vue';
 import type { TAnnotationTool } from '@app/types/annotations';
 import { isSelectionMarkupTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { hasActiveDomSelection } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import { runGuardedTask } from '@app/utils/asyncGuard';
 
 interface IAnnotationSelectionCachePort {
@@ -177,7 +178,7 @@ export function createAnnotationSelectionInteractionController(options: ICreateA
             selectionAnchor = null;
             if (event.target instanceof Node && viewerContainer.contains(event.target)) {
                 const selection = document.getSelection();
-                if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+                if (!hasActiveDomSelection(selection)) {
                     options.selectionCache.invalidateSelectionForToolActivation();
                 }
             }
