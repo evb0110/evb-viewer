@@ -317,8 +317,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/check-build-artifacts-hygiene.mjs',
     'scripts/check-dev-environment.mjs',
     'scripts/check-publication-policy.mjs',
-    'scripts/lib/added-checks.mjs',
-    'scripts/lib/fix-chain.mjs',
     'scripts/lib/local-artifact-policy.mjs',
     'scripts/lib/sha256-file.mjs',
 ]);
