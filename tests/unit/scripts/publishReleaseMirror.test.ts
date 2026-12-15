@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import {
     AbortMultipartUploadCommand,
     CompleteMultipartUploadCommand,
@@ -25,6 +26,11 @@ import {
     requireEnvironment,
     resolveMirrorPaths,
 } from '@scripts/release/publish-release-mirror.mjs';
+import { androidAssetNames } from '@scripts/release/androidReleaseArtifacts.mjs';
+import { androidNightlyVersionCode } from '@scripts/release/androidVersionCode.mjs';
+import { generateAndVerifyReleaseChecksums } from '@scripts/release/release-checksums.mjs';
+import { githubAssetsMatchNightlyWitness, readActiveNightlyWitness } from '../../../landing/server/utils/nightlyReleaseWitness';
+import { verifyMirrorObjects } from '@scripts/release/verifyReleaseMirror.mjs';
 import { RELEASE_SHARED_ARCHIVE } from '@scripts/wasm-transfer.mjs';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 
@@ -335,6 +341,12 @@ describe('release mirror publisher', () => {
                     openUploads.delete(command.input.UploadId!);
                     return {};
                 }
+                if (command instanceof DeleteObjectsCommand) {
+                    for (const { Key } of command.input.Delete.Objects) {
+                        stored.delete(Key);
+                    }
+                    return {};
+                }
                 if (command instanceof ListObjectsV2Command) {
                     const prefix = command.input.Prefix ?? '';
                     return {
@@ -373,6 +385,317 @@ describe('release mirror publisher', () => {
             },
         };
     }
+
+    it('rejects cross-channel tags, paths, cleanup traversal, conflicting flags and wrong drill IDs before S3', async () => {
+        const { client } = createMultipartFixture();
+        const tag = 'v0.1.605-nightly.20261215.1';
+        const options = { environment, activateOnly: true, durableTransaction: true, channel: 'nightly', client, releaseTag: tag };
+        for (const releaseTag of ['v0.1.605', 'v0.0.0-nightly.drill.1', 'v0.1.605-nightly.20260230.1']) {
+            await expect(publishReleaseMirror({ ...options, releaseTag })).rejects.toThrow('Invalid release tag');
+        }
+        await expect(publishReleaseMirror({ ...options, channel: 'stable' })).rejects.toThrow('Invalid release tag');
+        for (const overrides of [
+            { MIRROR_RELEASE_PREFIX: 'evb-viewer/releases/' },
+            { MIRROR_CHANNEL_KEY: 'evb-viewer/channels/stable.json' },
+            { MIRROR_RELEASE_PREFIX: 'evb-viewer/nightly/../releases/' },
+            { EVB_RELEASE_CHANNEL: 'stable' },
+        ]) {
+            await expect(publishReleaseMirror({ ...options, environment: { ...environment, ...overrides } })).rejects.toThrow();
+        }
+        for (const prefix of ['evb-viewer/drill/', 'evb-viewer/drill/1/../../', 'evb-viewer/drill/../nightly/', 'evb-viewer/drill/2/']) {
+            await expect(cleanupMirrorPrefix({ prefix, environment: { ...environment, GITHUB_RUN_ID: '1' }, client })).rejects.toThrow();
+        }
+        const drill = {
+            ...options,
+            releaseTag: 'v0.0.0-nightly.drill.1',
+            drill: true,
+            environment: {
+                ...environment,
+                GITHUB_RUN_ID: '2',
+                MIRROR_RELEASE_PREFIX: 'evb-viewer/nightly/drill/2/releases/',
+                MIRROR_CHANNEL_KEY: 'evb-viewer/nightly/drill/2/channels/nightly.json',
+            },
+        };
+        await expect(publishReleaseMirror(drill)).rejects.toThrow('Invalid release tag');
+        await expect(reconcileReleasePromotion({ ...drill, githubState: {} })).rejects.toThrow('Invalid release tag');
+        for (const override of [
+            { GITHUB_RUN_ID: '1' },
+            { GITHUB_RUN_ID: undefined },
+            { MIRROR_RELEASE_PREFIX: 'evb-viewer/drill/2/releases/', MIRROR_CHANNEL_KEY: 'evb-viewer/drill/2/channels/nightly.json' },
+            { MIRROR_CHANNEL_KEY: 'evb-viewer/nightly/drill/2/channels/stable.json' },
+            { MIRROR_CHANNEL_KEY: 'evb-viewer/nightly/drill/3/channels/nightly.json' },
+        ]) {
+            await expect(publishReleaseMirror({ ...drill, environment: { ...drill.environment, ...override } })).rejects.toThrow(
+                'matching evb-viewer/nightly/drill/',
+            );
+        }
+        expect(client.send).not.toHaveBeenCalled();
+    });
+
+    it('requires a staged transaction before activating the Nightly pointer', async () => {
+        const { client } = createMultipartFixture();
+        const options = {
+            environment,
+            artifactDirectory: 'anything',
+            channel: 'nightly',
+            client,
+            releaseTag: 'v0.1.605-nightly.20261215.1',
+        };
+        for (const attempt of [{}, { activateOnly: true }, { durableTransaction: true }]) {
+            await expect(publishReleaseMirror({ ...options, ...attempt })).rejects.toThrow('Nightly publication requires --stage');
+        }
+        expect(client.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { tag: 'v0.1.605-nightly.20261215.2', root: 'evb-viewer/nightly/', drill: false },
+        { tag: 'v0.0.0-nightly.drill.543', root: 'evb-viewer/nightly/drill/543/', drill: true },
+    ])('stages, activates and reconciles $tag without pruning release objects', async ({ tag, root, drill }) => {
+        const { client, commands, stored } = createMultipartFixture();
+        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-stage-');
+        await writeFile(join(artifactDirectory, 'package.zip'), 'fixture');
+        const settings = {
+            client,
+            artifactDirectory,
+            channel: 'nightly',
+            releaseTag: tag,
+            drill,
+            environment: {
+                ...environment,
+                EVB_RELEASE_CHANNEL: 'nightly',
+                ...(drill
+                    ? {
+                          GITHUB_RUN_ID: '543',
+                          MIRROR_RELEASE_PREFIX: root + 'releases/',
+                          MIRROR_CHANNEL_KEY: root + 'channels/nightly.json',
+                      }
+                    : {}),
+            },
+        };
+        const channelKey = root + 'channels/nightly.json';
+        const transaction = `${root}transactions/${tag}.json`;
+        await publishReleaseMirror({ ...settings, publishChannel: false });
+        expect(stored.has(channelKey)).toBe(false);
+        await publishReleaseMirror({ ...settings, activateOnly: true, durableTransaction: true });
+        expect([...stored.keys()].sort()).toEqual(
+            [channelKey, transaction, `${root}releases/${tag}/manifest.json`, `${root}releases/${tag}/package.zip`].sort(),
+        );
+        expect(JSON.parse(stored.get(channelKey)!.bytes.toString()).release.tag).toBe(tag);
+        await expect(
+            reconcileReleasePromotion({
+                ...settings,
+                githubState: { tagName: tag, isDraft: false, isPrerelease: true, assets: [{ name: 'SHA256SUMS' }] },
+            }),
+        ).resolves.toBe('public');
+        expect(JSON.parse(stored.get(transaction)!.bytes.toString()).promotion).toBe('public');
+        expect(commands.some((command) => command instanceof DeleteObjectsCommand || command instanceof DeleteObjectCommand)).toBe(false);
+    });
+
+    it('feeds a real staged, then activated Nightly inventory and its GitHub-only producer to Landing', async () => {
+        const { client, stored } = createMultipartFixture();
+        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-landing-receipt-');
+        const tag = 'v0.1.607-nightly.20261215.2';
+        const prefix = 'EVB-Viewer-' + tag.slice(1);
+        const blobDirectory = await createTestTemporaryDirectory('evb-mirror-landing-blobs-');
+        const appBytes = Buffer.from('fixture only Android HTML');
+        const gz = gzipSync(appBytes);
+        const assetHash = createHash('sha256').update(appBytes).digest('hex');
+        await writeFile(join(blobDirectory, assetHash + '.gz'), gz);
+        const apk = Buffer.from('fixture only APK');
+        const certificate = 'b'.repeat(64);
+        const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+        const trustedKeys = 'fixture:' + publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+        const android = androidAssetNames(tag);
+        const signedManifest = Buffer.from(
+            JSON.stringify({
+                schema: 'evb-android-web-bundle/1',
+                tag,
+                version: tag.slice(1),
+                commitSha: 'a'.repeat(40),
+                bridgeAbi: 6,
+                minWebViewMajor: 124,
+                storageSchema: { reads: [1], writes: 1 },
+                minShellVersionCode: 1,
+                entry: 'index.html',
+                files: [{ path: 'index.html', sha256: assetHash, size: appBytes.length, gzSize: gz.length }],
+                totalBytes: appBytes.length,
+                apk: {
+                    name: android.apk,
+                    sha256: createHash('sha256').update(apk).digest('hex'),
+                    signingCertSha256: certificate,
+                    size: apk.length,
+                    versionCode: androidNightlyVersionCode(tag),
+                },
+            }),
+        );
+        const signature = JSON.stringify({
+            keyId: 'fixture',
+            alg: 'Ed25519',
+            sig: sign(null, signedManifest, privateKey).toString('base64'),
+        });
+        await Promise.all([
+            writeFile(join(artifactDirectory, android.apk), apk),
+            writeFile(join(artifactDirectory, android.manifest), signedManifest),
+            writeFile(join(artifactDirectory, android.signature), signature),
+            ...[
+                android.zip,
+                android.provenance,
+                prefix + '-arm64.dmg',
+                prefix + '-arm64.zip',
+                prefix + '-x64-setup.exe',
+                prefix + '-arm64-setup.exe',
+                prefix + '-amd64.deb',
+                prefix + '-arm64.deb',
+                prefix + '-win-x64-provenance.json',
+                prefix + '-win-arm64-provenance.json',
+                'latest-mac.yml',
+                'latest-win-x64.yml',
+                'latest-win-arm64.yml',
+                RELEASE_SHARED_ARCHIVE,
+            ].map((name) => writeFile(join(artifactDirectory, name), 'fixture only: ' + name)),
+        ]);
+        const checksum = await generateAndVerifyReleaseChecksums(artifactDirectory);
+        expect(MIRROR_EXCLUDED_ASSETS).toEqual(new Set([RELEASE_SHARED_ARCHIVE]));
+        const githubAssets = await Promise.all(
+            [...checksum.assetNames, 'SHA256SUMS'].map(async (name) => {
+                const bytes = await readFile(join(artifactDirectory, name));
+                return { name, size: bytes.length, digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
+            }),
+        );
+        const settings = {
+            artifactDirectory,
+            channel: 'nightly',
+            client,
+            releaseTag: tag,
+            environment: {
+                ...environment,
+                EVB_RELEASE_CHANNEL: 'nightly',
+                EVB_ANDROID_WEB_BLOBS: blobDirectory,
+                EVB_ANDROID_TRUSTED_OTA_KEYS: trustedKeys,
+                EVB_ANDROID_SIGNING_CERT_SHA256: certificate,
+            },
+        };
+        const mirrorBase = 'https://mirror.example.test/evb-viewer/nightly/releases';
+        const probes: string[] = [];
+        // Emulate only serving the AWS-written bytes over its public HTTPS paths.
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                probes.push(url);
+                const asset = stored.get(new URL(url).pathname.slice(1));
+                return asset ? new Response(Uint8Array.from(asset.bytes)) : new Response(null, { status: 404 });
+            }),
+        );
+        try {
+            await publishReleaseMirror({ ...settings, publishChannel: false });
+            await expect(readActiveNightlyWitness(mirrorBase, new Set(), 1_200)).resolves.toBeNull();
+            await publishReleaseMirror({ ...settings, activateOnly: true, durableTransaction: true });
+            const witness = await readActiveNightlyWitness(mirrorBase, new Set(), 1_200);
+            expect(witness?.tag).toBe(tag);
+            expect(witness?.assets.has(RELEASE_SHARED_ARCHIVE)).toBe(false);
+            expect(stored.has('evb-viewer/nightly/releases/' + tag + '/' + RELEASE_SHARED_ARCHIVE)).toBe(false);
+            await expect(githubAssetsMatchNightlyWitness(githubAssets, witness!, 1_200)).resolves.toBe(true);
+            expect(probes).toContain(mirrorBase + '/' + tag + '/SHA256SUMS');
+            expect(probes.some((url) => url.endsWith('/' + RELEASE_SHARED_ARCHIVE))).toBe(false);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each([
+        { channel: 'stable', tag: 'v0.0.0-drill.543', root: 'evb-viewer/drill/543/' },
+        { channel: 'nightly', tag: 'v0.0.0-nightly.drill.543', root: 'evb-viewer/nightly/drill/543/' },
+    ])('stages and privately verifies a signed raw Android CAS object in the $channel drill only', async ({ channel, tag, root }) => {
+        const { client, commands, stored } = createMultipartFixture();
+        const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-android-drill-');
+        const blobs = join(artifactDirectory, '.cas');
+        await mkdir(blobs);
+        const raw = Buffer.from('fixture app HTML');
+        const compressed = gzipSync(raw);
+        const digest = createHash('sha256').update(raw).digest('hex');
+        const apk = Buffer.from('fixture APK');
+        const certificate = 'b'.repeat(64);
+        const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+        const trustedKeys = `fixture:${publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64')}`;
+        const names = androidAssetNames(tag);
+        const manifest = Buffer.from(
+            JSON.stringify({
+                schema: 'evb-android-web-bundle/1',
+                version: tag.slice(1),
+                tag,
+                commitSha: 'a'.repeat(40),
+                bridgeAbi: 4,
+                minWebViewMajor: 124,
+                minShellVersionCode: 1,
+                storageSchema: { writes: 1, reads: [1] },
+                entry: 'index.html',
+                files: [{ path: 'index.html', sha256: digest, size: raw.byteLength, gzSize: compressed.byteLength }],
+                totalBytes: raw.byteLength,
+                apk: {
+                    name: names.apk,
+                    size: apk.byteLength,
+                    versionCode: 1,
+                    sha256: createHash('sha256').update(apk).digest('hex'),
+                    signingCertSha256: certificate,
+                },
+            }),
+        );
+        await Promise.all([
+            writeFile(join(blobs, digest + '.gz'), compressed),
+            writeFile(join(artifactDirectory, names.apk), apk),
+            writeFile(join(artifactDirectory, names.manifest), manifest),
+            writeFile(
+                join(artifactDirectory, names.signature),
+                JSON.stringify({
+                    keyId: 'fixture',
+                    alg: 'Ed25519',
+                    sig: sign(null, manifest, privateKey).toString('base64'),
+                }),
+            ),
+            writeFile(join(artifactDirectory, names.zip), 'fixture zip'),
+            writeFile(join(artifactDirectory, names.provenance), 'fixture provenance'),
+        ]);
+        const runtime = {
+            ...environment,
+            GITHUB_RUN_ID: '543',
+            EVB_RELEASE_CHANNEL: channel,
+            MIRROR_RELEASE_PREFIX: root + 'releases/',
+            MIRROR_CHANNEL_KEY: root + 'channels/' + channel + '.json',
+            EVB_ANDROID_WEB_BLOBS: blobs,
+            EVB_ANDROID_TRUSTED_OTA_KEYS: trustedKeys,
+            EVB_ANDROID_SIGNING_CERT_SHA256: certificate,
+        };
+        const settings = { channel, drill: true, client, artifactDirectory, releaseTag: tag, environment: runtime };
+        await publishReleaseMirror({ ...settings, publishChannel: false });
+        const key = `${root}android-web/blobs/sha256/${digest.slice(0, 2)}/${digest}.gz`;
+        expect(stored.get(key)?.bytes).toEqual(compressed);
+        await publishReleaseMirror({ ...settings, activateOnly: true, durableTransaction: true });
+        expect([...stored.keys()].every((storedKey) => storedKey.startsWith(root))).toBe(true);
+
+        commands.length = 0;
+        const fetchFn: typeof fetch = async (input) => {
+            expect(String(input)).toContain(root + 'channels/' + channel + '.json');
+            return new Response(null, { status: 404 });
+        };
+        await expect(
+            verifyMirrorObjects({
+                channel,
+                tag,
+                requireAndroid: true,
+                drillRunId: '543',
+                env: runtime,
+                fetchFn,
+                createMirrorClientFn: () => ({ bucket: 'releases', client: client as never }),
+            }),
+        ).resolves.toEqual({ tag, publicRoute: false });
+        expect(commands.filter((command) => command instanceof HeadObjectCommand).map((command) => command.input.Key)).toContain(key);
+        expect(
+            commands.every(
+                (command) =>
+                    (command instanceof GetObjectCommand || command instanceof HeadObjectCommand) && command.input.Key?.startsWith(root),
+            ),
+        ).toBe(true);
+    });
 
     const multipartAssetKey = 'evb-viewer/drill/123/releases/v0.0.0-drill.123/asset.zip';
 
@@ -441,7 +764,7 @@ describe('release mirror publisher', () => {
 
         await expect(
             cleanupMirrorPrefix({
-                environment,
+                environment: { ...environment, GITHUB_RUN_ID: '123' },
                 prefix: 'evb-viewer/drill/123/',
                 client,
             }),
@@ -452,11 +775,51 @@ describe('release mirror publisher', () => {
         ]);
         await expect(
             cleanupMirrorPrefix({
-                environment,
+                environment: { ...environment, GITHUB_RUN_ID: '123' },
                 prefix: 'evb-viewer/releases/',
                 client,
             }),
         ).rejects.toThrow('non-drill mirror prefix');
+    });
+
+    it('allows cleanup only in the current run and channel', async () => {
+        const { client, stored } = createMultipartFixture();
+        const stable = 'evb-viewer/drill/123/manually-staged.zip';
+        const nightlyRoot = 'evb-viewer/nightly/drill/123/';
+        const nightlyKeys = [
+            nightlyRoot + 'releases/v0.0.0-nightly.drill.123/manifest.json',
+            nightlyRoot + 'transactions/v0.0.0-nightly.drill.123.json',
+            nightlyRoot + 'channels/nightly.json',
+            nightlyRoot + 'android-web/blobs/sha256/aa/' + 'a'.repeat(64) + '.gz',
+        ];
+        const protectedKeys = [
+            stable,
+            'evb-viewer/nightly/drill/124/manifest.json',
+            'evb-viewer/nightly/channels/nightly.json',
+            'evb-viewer/channels/stable.json',
+        ];
+        for (const key of [...nightlyKeys, ...protectedKeys]) {
+            stored.set(key, { bytes: Buffer.from('fixture'), etag: '"fixture"' });
+        }
+        const nightlyEnv = { ...environment, GITHUB_RUN_ID: '123', EVB_RELEASE_CHANNEL: 'nightly' };
+        for (const [prefix, env, channel] of [
+            [nightlyRoot, environment, undefined],
+            [nightlyRoot, { ...environment, GITHUB_RUN_ID: '123' }, undefined],
+            [nightlyRoot, { ...environment, GITHUB_RUN_ID: '123' }, 'nightly'],
+            [nightlyRoot, { ...nightlyEnv, GITHUB_RUN_ID: '' }, undefined],
+            [nightlyRoot, { ...nightlyEnv, GITHUB_RUN_ID: '124' }, undefined],
+            [nightlyRoot, { ...nightlyEnv, GITHUB_RUN_ID: '12/3' }, undefined],
+            [nightlyRoot, { ...nightlyEnv, EVB_RELEASE_CHANNEL: 'stable' }, 'nightly'],
+            ['evb-viewer/drill/123/', nightlyEnv, undefined],
+            ['evb-viewer/nightly/drill/123/../', nightlyEnv, undefined],
+        ] as const) {
+            await expect(cleanupMirrorPrefix({ prefix, environment: env, client, ...(channel ? { channel } : {}) })).rejects.toThrow();
+        }
+        expect(client.send).not.toHaveBeenCalled();
+        await expect(cleanupMirrorPrefix({ prefix: nightlyRoot, environment: nightlyEnv, client })).resolves.toEqual({
+            deletedKeys: nightlyKeys,
+        });
+        expect([...stored.keys()]).toEqual(protectedKeys);
     });
 
     it('uploads verified artifacts and JSON pointers before pruning stale releases', async () => {

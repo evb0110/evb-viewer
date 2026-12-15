@@ -32,10 +32,12 @@ export const evbShell = {
     async openExternal(input: { url: string }) {
         await invoke('openExternal', input);
     },
+    getUpdateChannel: () => invoke('getUpdateChannel', {}),
+    setUpdateChannel: (input: v.InferInput<TMethods['setUpdateChannel']['input']>) => invoke('setUpdateChannel', input),
     getUpdateState: () => invoke('getUpdateState', {}),
     checkUpdate: () => invoke('checkUpdate', {}),
     downloadUpdate: () => invoke('downloadUpdate', {}),
-    installUpdate: () => invoke('installUpdate', {}),
+    installUpdate: (input: v.InferInput<TMethods['installUpdate']['input']>) => invoke('installUpdate', input),
     async deferUpdate() {
         await invoke('deferUpdate', {});
     },

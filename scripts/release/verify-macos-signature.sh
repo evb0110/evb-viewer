@@ -52,6 +52,20 @@ if [ "$check_app" -eq 1 ]; then
     exit 1
   fi
 
+  if [ "${EVB_RELEASE_CHANNEL:-stable}" = "nightly" ]; then
+    # Squirrel's native updater needs the same Developer ID team and bundle
+    # identity as the installed Stable app, not just some valid signature.
+    expected_team="${MAC_EXPECT_DEVELOPER_TEAM_ID:-}"
+    if [[ ! "$expected_team" =~ ^[A-Z0-9]{10}$ ]] ||
+       [ "${MAC_EXPECT_DEVELOPER_ID:-false}" != "true" ] ||
+       ! grep -Fxq "TeamIdentifier=$expected_team" <<<"$sign_info" ||
+       ! grep -Fxq 'Identifier=com.evb.viewer' <<<"$sign_info" ||
+       ! grep -Eq '^Authority=Developer ID Application: .+' <<<"$sign_info"; then
+      echo "::error::Nightly app signature does not match the verified Stable Developer ID team and bundle identifier"
+      exit 1
+    fi
+  fi
+
   if [ "${MAC_EXPECT_DEVELOPER_ID:-false}" = "true" ] && ! spctl --assess --type execute --verbose=4 "$app_path"; then
     echo "::error::App bundle is not accepted by macOS Gatekeeper"
     exit 1

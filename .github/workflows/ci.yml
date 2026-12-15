@@ -1655,6 +1655,11 @@ jobs:
             android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
 
+      # The channel switch regenerates Android resources. Only do it after
+      # uploading the Stable artifacts consumed by the AOSP job.
+      - name: Test Android Nightly identity and update isolation
+        run: ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
+
   android_e2e:
     name: Android AOSP E2E
     if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.android_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'android_e2e') }}
@@ -1699,6 +1704,139 @@ jobs:
             .tmp/android-e2e/*.txt
           if-no-files-found: ignore
 
+  # Put [android-update-qa] in the PR body before applying land. If
+  # the body is edited later, synchronize or reapply land to re-evaluate.
+  android_update_qa:
+    name: Android update channel QA (API 36 x86_64 supplemental)
+    if: >-
+      ${{ !cancelled() &&
+          github.event_name == 'pull_request' &&
+          !github.event.pull_request.draft &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          contains(github.event.pull_request.labels.*.name, 'land') &&
+          contains(github.event.pull_request.body, '[android-update-qa]') &&
+          (github.event.action != 'labeled' || github.event.label.name == 'land') &&
+          needs.changed_areas.result == 'success' }}
+    needs: [changed_areas, build_wasm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - name: Require the canonical browser WASM input
+        if: >-
+          ${{ !(needs.build_wasm.result == 'success' ||
+               (needs.build_wasm.result == 'skipped' &&
+                (needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' ||
+                 needs.changed_areas.outputs.wasm_cache_hit == 'true'))) }}
+        run: |
+          echo 'Opt-in Android QA has no canonical browser WASM input for this run.' >&2
+          exit 1
+
+      - name: Checkout the tested merge and historical release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
+      - uses: ./.github/actions/setup-android
+
+      - name: Restore cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            public/wasm
+            resources/wasm
+            .tmp/wasm-build-ids.json
+          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
+
+      - name: Verify cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+
+      - name: Download browser WASM builds
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: browser-wasm
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify and restore browser WASM
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+
+      - name: Build the shared Android web bundle
+        shell: bash
+        env:
+          # Synthetic first channel-aware host for the four-release QA sequence.
+          EVB_APP_VERSION: '0.1.606'
+        run: |
+          if [[ "${EVB_CONSUME_WASM_TRANSFER:-}" == 1 ]]; then
+            node scripts/build-android-web.mjs --consume-wasm-transfer
+          else
+            node scripts/build-android-web.mjs
+          fi
+
+      - name: Stage the pinned public Stable .605 fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/evb-qa-605-web.zip"
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+            --retry 3 --retry-all-errors --connect-timeout 15 --max-time 180 \
+            --output "$fixture" \
+            https://github.com/evb0110/evb-viewer/releases/download/v0.1.605/EVB-Viewer-0.1.605-android-web.zip
+
+      - name: Allow KVM only for the hosted runner user group
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod u+rw,g+rw,o-rwx /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Exercise real consent and retained data on a disposable x64 AVD
+        shell: bash
+        run: bash scripts/android/run-channel-emulator.sh "$RUNNER_TEMP/evb-qa-605-web.zip"
+
+      - name: Upload Android update QA logs and receipt only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-update-qa-x64-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/evb-android-update-qa-logs/*.log
+            ${{ runner.temp }}/evb-android-update-qa-logs/receipt.txt
+          if-no-files-found: ignore
+
   gates_ok:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && 'gates_noop_label' || (github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok') }}
     # Adding land can cancel a draft run after classification. Skip its verdict
@@ -1729,6 +1867,7 @@ jobs:
       - electron_e2e
       - android_build
       - android_e2e
+      - android_update_qa
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # Attesting here, after every gate passed, keeps Sigstore off the critical
@@ -1779,6 +1918,22 @@ jobs:
             --head-repo-id "$PR_HEAD_REPO_ID" \
             --repo-id "$REPO_ID"
 
+      - name: Require an opted-in Android update QA pass
+        if: >-
+          ${{ github.event_name == 'pull_request' &&
+          !github.event.pull_request.draft &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          contains(github.event.pull_request.labels.*.name, 'land') &&
+          contains(github.event.pull_request.body, '[android-update-qa]') &&
+          (github.event.action != 'labeled' || github.event.label.name == 'land') }}
+        env:
+          ANDROID_UPDATE_QA_RESULT: ${{ needs.android_update_qa.result }}
+        run: |
+          if [ "$ANDROID_UPDATE_QA_RESULT" != success ]; then
+            echo "Opted-in Android update channel QA did not pass: $ANDROID_UPDATE_QA_RESULT." >&2
+            exit 1
+          fi
+
       - name: Require every applicable gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1815,7 +1970,9 @@ jobs:
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
             const passed = new Set(
               Object.entries(needs)
-                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && v?.result === "success")
+                // This per-PR opt-in gate must run on that PR, never become a reusable classified receipt job.
+                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" &&
+                  k !== "android_update_qa" && v?.result === "success")
                 .map(([k]) => k),
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {

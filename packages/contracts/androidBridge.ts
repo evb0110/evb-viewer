@@ -1,7 +1,7 @@
-import { appUpdateStatusSchema } from '@contracts/updatesPlatformFeature';
+import { appUpdateStatusSchema, updateChannelSchema, updateChannelStateSchema } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
-export const ANDROID_BRIDGE_ABI_VERSION = 5;
+export const ANDROID_BRIDGE_ABI_VERSION = 6;
 export const ANDROID_MIN_WEBVIEW_MAJOR = 124;
 
 const empty = v.strictObject({});
@@ -54,10 +54,18 @@ export const ANDROID_BRIDGE_METHODS = {
         input: v.strictObject({ id, abort: v.boolean(), returnFile: v.optional(v.boolean()) }),
         output: v.strictObject({ ok: v.boolean(), file: v.optional(savedFile) }),
     },
+    getUpdateChannel: { input: empty, output: v.strictObject(updateChannelStateSchema.entries) },
+    setUpdateChannel: {
+        input: v.strictObject({ channel: updateChannelSchema }),
+        output: v.strictObject(updateChannelStateSchema.entries),
+    },
     getUpdateState: { input: empty, output: appUpdateStatusSchema },
     checkUpdate: { input: empty, output: started },
     downloadUpdate: { input: empty, output: started },
-    installUpdate: { input: empty, output: started },
+    installUpdate: {
+        input: v.strictObject({ expectedVersion: v.optional(v.pipe(v.string(), v.nonEmpty(), v.maxLength(128))) }),
+        output: started,
+    },
     deferUpdate: { input: empty, output: empty },
     skipUpdateVersion: { input: v.strictObject({ version: v.pipe(v.string(), v.nonEmpty(), v.maxLength(128)) }), output: empty },
 } as const;

@@ -2226,6 +2226,8 @@ export default {
         stable: 'Estável',
         nightly: 'Nightly',
         channelHelp: 'As versões Nightly incluem as alterações mais recentes, mas podem ser menos fiáveis.',
+        androidChannelHelp:
+            'Mudar de canal mantém os teus ficheiros e definições. O canal Nightly inclui alterações que ainda estão a ser testadas.',
         waitForStable: 'A versão {version} mantém-se instalada até estar disponível uma versão estável mais recente.',
         nightlyUnavailable: 'O canal Nightly não está disponível de momento. O canal estável continua selecionado.',
         channelSaveFailed: 'Não foi possível guardar o canal de atualizações.',

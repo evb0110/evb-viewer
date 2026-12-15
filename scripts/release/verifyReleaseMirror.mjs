@@ -5,19 +5,46 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { createMirrorClient } from './publish-release-mirror.mjs';
-import { RELEASE_TAG_PATTERN } from './releaseTag.mjs';
+import { createMirrorClient, mirrorDrillPrefix, parseMirrorChannelArgs, resolveMirrorChannel } from './publish-release-mirror.mjs';
+import { isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
 import { androidAssetNames, verifyAndroidBlobBytes, verifySignedAndroidManifest } from './androidReleaseArtifacts.mjs';
 import {
+    DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL,
+    DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
     DEFAULT_UPDATES_MIRROR_METADATA_URL,
     DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
 } from '../../packages/contracts/updateMirrorDefaults.mjs';
 
-/** @param {string} url @param {string} runId @returns {string} */
-function mirrorUrl(url, runId) {
-    return url
-        .replace('evb-viewer/channels/stable.json', `evb-viewer/drill/${runId}/channels/stable.json`)
-        .replace('evb-viewer/releases', `evb-viewer/drill/${runId}/releases`);
+/** @param {string} tag @param {'stable'|'nightly'} channel @param {string} [runId] */
+function mirrorUrls(tag, channel, runId) {
+    if (!isReleaseTagForChannel(tag, channel, runId !== undefined)) {
+        throw new Error(`Expected a ${channel} ${runId ? 'drill' : 'release'} tag, received ${tag}`);
+    }
+    if (runId !== undefined) {
+        if (!/^\d+$/u.test(runId) || !tag.endsWith('.' + runId)) {
+            throw new Error('Drill run ID must match the release tag');
+        }
+        const releaseBase =
+            channel === 'nightly' ? DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL : DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL;
+        const root = releaseBase.replace(/\/releases$/u, '/drill/' + runId);
+        return { metadataUrl: root + '/channels/' + channel + '.json', releaseBase: root + '/releases' };
+    }
+    return channel === 'nightly'
+        ? { metadataUrl: DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL, releaseBase: DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL }
+        : { metadataUrl: DEFAULT_UPDATES_MIRROR_METADATA_URL, releaseBase: DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL };
+}
+
+/** @param {Array<{name: string}>} assets @param {string} tag @param {boolean} required */
+function hasAndroidPackage(assets, tag, required) {
+    const names = new Set(assets.map((asset) => asset.name).filter((name) => /^EVB-Viewer-.+-android-/u.test(name)));
+    if (!names.size && !required) {
+        return false;
+    }
+    const expected = Object.values(androidAssetNames(tag));
+    if (names.size !== expected.length || !expected.every((name) => names.has(name))) {
+        throw new Error('Incomplete or unexpected Android mirror assets');
+    }
+    return true;
 }
 
 // A gateway status or a rejected fetch is the network, not the mirror's
@@ -122,11 +149,10 @@ function androidBlobUrl(releaseBase, sha256) {
 
 // Staging verifies all S3 bytes, but that does not exercise the public HTTP gateway.
 // Probe one real signed entry before publication, without consulting or changing stable.
-/** @param {{artifactDirectory: string, tag: string, trustedKeys: string, certificate: string}} options @param {typeof fetch} [fetchFn] */
+/** @param {{artifactDirectory: string, tag: string, channel?: string, drillRunId?: string, trustedKeys: string, certificate: string}} options @param {typeof fetch} [fetchFn] */
 export async function probeStagedAndroidRoute(options, fetchFn = fetch) {
-    if (!RELEASE_TAG_PATTERN.test(options.tag)) {
-        throw new Error('A public Android route probe requires a numeric release tag');
-    }
+    const channel = parseReleaseChannel(options.channel ?? 'stable');
+    const { releaseBase } = mirrorUrls(options.tag, channel, options.drillRunId);
     const names = androidAssetNames(options.tag);
     const manifest = verifySignedAndroidManifest(
         await readFile(path.join(options.artifactDirectory, names.manifest)),
@@ -134,7 +160,7 @@ export async function probeStagedAndroidRoute(options, fetchFn = fetch) {
         options,
     );
     const entry = manifest.files.find((/** @type {{path: string}} */ file) => file.path === manifest.entry);
-    const url = androidBlobUrl(DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL, entry.sha256);
+    const url = androidBlobUrl(releaseBase, entry.sha256);
     const transport = { fetchFn, delayFn: wait };
     const headers = { 'Accept-Encoding': 'identity' };
     const head = await readPublic(transport, url, { method: 'HEAD', headers });
@@ -158,9 +184,11 @@ export async function probeStagedAndroidRoute(options, fetchFn = fetch) {
     }
 }
 
-/** @param {{tag: string, drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, delayFn?: TDelay, createMirrorClientFn?: typeof createMirrorClient}} options */
+/** @param {{tag: string, channel?: string, requireAndroid?: boolean, drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, delayFn?: TDelay, createMirrorClientFn?: typeof createMirrorClient}} options */
 async function verifyMirrorObjects({
     tag,
+    channel: requestedChannel,
+    requireAndroid = false,
     drillRunId,
     env = process.env,
     fetchFn = fetch,
@@ -168,15 +196,17 @@ async function verifyMirrorObjects({
     createMirrorClientFn = createMirrorClient,
 }) {
     const transport = { fetchFn, delayFn };
-    const metadataUrl = drillRunId ? mirrorUrl(DEFAULT_UPDATES_MIRROR_METADATA_URL, drillRunId) : DEFAULT_UPDATES_MIRROR_METADATA_URL;
-    const releaseBase = drillRunId
-        ? mirrorUrl(DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL, drillRunId)
-        : DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL;
+    const channel = resolveMirrorChannel(env, requestedChannel);
+    if (drillRunId !== undefined && (channel === 'nightly' || env.GITHUB_RUN_ID !== undefined) && env.GITHUB_RUN_ID !== drillRunId) {
+        throw new Error('Drill run ID differs from GITHUB_RUN_ID');
+    }
+    const { metadataUrl, releaseBase } = mirrorUrls(tag, channel, drillRunId);
     let metadata;
     let manifest;
-    let publicRoute = true;
+    let publicRoute = false;
     try {
         const channelResponse = await readPublic(transport, metadataUrl);
+        publicRoute = true;
         metadata = await channelResponse.json();
         if (metadata?.release?.tag !== tag) {
             throw new Error(`Mirror channel points to ${metadata?.release?.tag ?? 'no tag'}, expected ${tag}`);
@@ -190,7 +220,13 @@ async function verifyMirrorObjects({
             throw new Error('Mirror channel has no release asset');
         }
         await runOrderedWithConcurrency(manifest.assets, ASSET_VERIFY_CONCURRENCY, async (asset) => {
-            if (typeof asset?.name !== 'string' || asset.name.length === 0) {
+            if (
+                typeof asset?.name !== 'string' ||
+                asset.name.length === 0 ||
+                asset.name === '.' ||
+                asset.name === '..' ||
+                /[/\\]/u.test(asset.name)
+            ) {
                 throw new Error('Mirror release asset has no name');
             }
             const assetUrl = `${releaseBase}/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)}`;
@@ -203,7 +239,7 @@ async function verifyMirrorObjects({
             }
         });
         const androidNames = androidAssetNames(tag);
-        if (manifest.assets.some((/** @type {{name: string}} */ asset) => asset.name === androidNames.apk)) {
+        if (hasAndroidPackage(manifest.assets, tag, requireAndroid)) {
             const base = `${releaseBase}/${encodeURIComponent(tag)}`;
             const [raw, signature] = await Promise.all([
                 readPublic(transport, `${base}/${androidNames.manifest}`).then(async (response) =>
@@ -213,6 +249,7 @@ async function verifyMirrorObjects({
             ]);
             const ota = verifySignedAndroidManifest(raw, signature, {
                 tag,
+                channel,
                 trustedKeys: env.EVB_ANDROID_TRUSTED_OTA_KEYS ?? '',
                 certificate: env.EVB_ANDROID_SIGNING_CERT_SHA256 ?? '',
             });
@@ -228,13 +265,13 @@ async function verifyMirrorObjects({
             });
         }
     } catch (error) {
-        if (!drillRunId) {
+        if (!drillRunId || publicRoute) {
             throw error;
         }
-        publicRoute = false;
         const { bucket, client } = createMirrorClientFn(env);
-        const channelKey = `evb-viewer/drill/${drillRunId}/channels/stable.json`;
-        const releaseKey = `evb-viewer/drill/${drillRunId}/releases/${tag}`;
+        const root = mirrorDrillPrefix(channel, drillRunId);
+        const channelKey = `${root}channels/${channel}.json`;
+        const releaseKey = `${root}releases/${tag}`;
         const channelObject = await client.send(
             new GetObjectCommand({
                 Bucket: bucket,
@@ -267,7 +304,13 @@ async function verifyMirrorObjects({
             throw new Error('Drill mirror release object has no asset', { cause: error });
         }
         await runOrderedWithConcurrency(manifest.assets, ASSET_VERIFY_CONCURRENCY, async (asset) => {
-            if (typeof asset?.name !== 'string' || asset.name.length === 0) {
+            if (
+                typeof asset?.name !== 'string' ||
+                asset.name.length === 0 ||
+                asset.name === '.' ||
+                asset.name === '..' ||
+                /[/\\]/u.test(asset.name)
+            ) {
                 throw new Error('Drill mirror release asset has no name', { cause: error });
             }
             await client.send(
@@ -278,7 +321,7 @@ async function verifyMirrorObjects({
             );
         });
         const androidNames = androidAssetNames(tag);
-        if (manifest.assets.some((/** @type {{name: string}} */ asset) => asset.name === androidNames.apk)) {
+        if (hasAndroidPackage(manifest.assets, tag, requireAndroid)) {
             const signed = await client.send(new GetObjectCommand({ Bucket: bucket, Key: `${releaseKey}/${androidNames.manifest}` }));
             const sig = await client.send(new GetObjectCommand({ Bucket: bucket, Key: `${releaseKey}/${androidNames.signature}` }));
             if (!signed.Body || !sig.Body) {
@@ -289,6 +332,7 @@ async function verifyMirrorObjects({
                 await sig.Body.transformToString(),
                 {
                     tag,
+                    channel,
                     trustedKeys: env.EVB_ANDROID_TRUSTED_OTA_KEYS ?? '',
                     certificate: env.EVB_ANDROID_SIGNING_CERT_SHA256 ?? '',
                 },
@@ -298,7 +342,7 @@ async function verifyMirrorObjects({
                 ...new Map(ota.files.map((/** @type {{sha256: string, gzSize: number}} */ file) => [file.sha256, file])).values(),
             ];
             await runOrderedWithConcurrency(unique, ASSET_VERIFY_CONCURRENCY, async ({ sha256, gzSize }) => {
-                const key = `evb-viewer/drill/${drillRunId}/android-web/blobs/sha256/${sha256.slice(0, 2)}/${sha256}.gz`;
+                const key = `${root}android-web/blobs/sha256/${sha256.slice(0, 2)}/${sha256}.gz`;
                 const blob = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
                 if (blob.ContentLength !== gzSize) {
                     throw new Error(`Private Android drill blob length mismatch: ${key}`, { cause: error });
@@ -315,11 +359,12 @@ async function verifyMirrorObjects({
     };
 }
 
-/** @param {string} tag @param {{repository?: string, drillRunId?: string, fetchFn?: typeof fetch, delayFn?: TDelay, env?: NodeJS.ProcessEnv, createMirrorClientFn?: typeof createMirrorClient}} [options] */
+/** @param {string} tag @param {{repository?: string, channel?: string, drillRunId?: string, fetchFn?: typeof fetch, delayFn?: TDelay, env?: NodeJS.ProcessEnv, createMirrorClientFn?: typeof createMirrorClient}} [options] */
 async function verify(
     tag,
     {
         repository = process.env.GITHUB_REPOSITORY,
+        channel: requestedChannel,
         drillRunId,
         fetchFn = fetch,
         delayFn = wait,
@@ -330,6 +375,11 @@ async function verify(
     if (!tag || !repository) {
         throw new Error('Expected a release tag and GITHUB_REPOSITORY');
     }
+    const channel = resolveMirrorChannel(env, requestedChannel);
+    if (tag !== '--latest' || channel !== 'stable' || drillRunId !== undefined) {
+        mirrorUrls(tag, channel, drillRunId);
+    }
+    let requireAndroid = false;
     if (!drillRunId) {
         // An anonymous call shares its runner's address-wide limit of 60 an hour; a token has its own.
         const token = env.GH_TOKEN || env.GITHUB_TOKEN;
@@ -339,15 +389,31 @@ async function verify(
             token ? { headers: { authorization: `Bearer ${token}` } } : undefined,
         );
         const release = await response.json();
-        if (tag !== '--latest' && release.tag_name !== tag) {
-            throw new Error(`GitHub latest release is ${release.tag_name ?? 'missing'}, expected ${tag}`);
+        if (!isReleaseTagForChannel(release.tag_name, 'stable') || release.draft === true || release.prerelease === true) {
+            throw new Error('GitHub latest is not a published stable release');
         }
-        if (tag === '--latest') {
+        if (channel === 'nightly') {
+            const nightly = await readPublic(
+                { fetchFn, delayFn },
+                `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`,
+                token ? { headers: { authorization: `Bearer ${token}` } } : undefined,
+            );
+            const published = await nightly.json();
+            if (published.tag_name !== tag || published.prerelease !== true || published.draft !== false || !published.published_at) {
+                throw new Error(`GitHub nightly ${tag} is not a published prerelease`);
+            }
+            requireAndroid = hasAndroidPackage(published.assets ?? [], tag, false);
+        } else if (tag !== '--latest' && release.tag_name !== tag) {
+            throw new Error(`GitHub latest release is ${release.tag_name ?? 'missing'}, expected ${tag}`);
+        } else {
             tag = release.tag_name;
+            requireAndroid = hasAndroidPackage(release.assets ?? [], tag, false);
         }
     }
     return verifyMirrorObjects({
         tag,
+        channel,
+        requireAndroid,
         ...(drillRunId ? { drillRunId } : {}),
         fetchFn,
         delayFn,
@@ -359,12 +425,13 @@ async function verify(
 export { verify, verifyMirrorObjects };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
-    const [tag, drillFlag, runId] = process.argv.slice(2);
     try {
-        if (!tag) {
-            throw new Error('Usage: verifyReleaseMirror.mjs <release tag|--latest> [--drill <run id>]');
+        const { args, channel } = parseMirrorChannelArgs(process.argv.slice(2));
+        const [tag, drillFlag, runId] = args;
+        if (!tag || !(args.length === 1 || (args.length === 3 && drillFlag === '--drill' && runId))) {
+            throw new Error('Usage: verifyReleaseMirror.mjs <release tag|--latest> [--channel stable|nightly] [--drill <run id>]');
         }
-        const result = await verify(tag, drillFlag === '--drill' && runId ? { drillRunId: runId } : {});
+        const result = await verify(tag, { channel, ...(runId ? { drillRunId: runId } : {}) });
         process.stdout.write(
             result.publicRoute
                 ? `Public GitHub and updater mirror both serve ${tag}.\n`

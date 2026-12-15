@@ -1274,8 +1274,10 @@ describe('changed-area classifier', () => {
         }
 
         it('depends on the complete required graph and preserves build dependencies', () => {
-            expect(gate.needs).toEqual(expect.arrayContaining(['changed_areas', 'browser_integration_esbuild', ...ALL_JOBS]));
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 2);
+            expect(gate.needs).toEqual(
+                expect.arrayContaining(['changed_areas', 'browser_integration_esbuild', 'android_update_qa', ...ALL_JOBS]),
+            );
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 3);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.unit_app?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.unit?.needs).toEqual(['changed_areas', 'build_wasm']);

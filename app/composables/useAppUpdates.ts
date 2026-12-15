@@ -58,6 +58,7 @@ interface IAppWithUnmountHook {
 export interface IAppUpdatesOwner {
     readonly status: Ref<IAppUpdateStatus>;
     readonly channelState: Readonly<Ref<IAppUpdateChannelState | null>>;
+    readonly isChangingChannel: Readonly<Ref<boolean>>;
     setUpdateChannel: (channel: TAppUpdateChannel) => Promise<TUpdateFailureCapture | 'nightly-unavailable' | null>;
     readonly dialogOpen: Readonly<Ref<boolean>>;
     readonly activeUpdateFailure: Readonly<Ref<TUpdateFailureCapture | null>>;
@@ -228,6 +229,9 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     async function downloadUpdate() {
+        if (savingChannel.value) {
+            return;
+        }
         const generation = ownerGeneration;
         closeDialog();
         try {
@@ -272,6 +276,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         const generation = ownerGeneration;
         const revision = ++channelRevision;
         savingChannel.value = true;
+        closeDialog();
         try {
             const state = await getUpdatesCapability()?.setChannel(channel);
             if (revision === channelRevision && state) {
@@ -394,8 +399,11 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
 
     async function checkForUpdates() {
         const generation = ownerGeneration;
+        if (savingChannel.value) {
+            return;
+        }
         try {
-            if (!(await ensureInitialized()) || generation !== ownerGeneration) {
+            if (!(await ensureInitialized()) || generation !== ownerGeneration || savingChannel.value) {
                 return;
             }
             await getUpdatesCapability()?.check();
@@ -420,6 +428,9 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     async function installUpdateNow() {
+        if (savingChannel.value) {
+            return;
+        }
         const generation = ownerGeneration;
         try {
             closeDialog();
@@ -445,6 +456,9 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     async function deferUpdate() {
+        if (savingChannel.value) {
+            return;
+        }
         const generation = ownerGeneration;
         try {
             closeDialog();
@@ -470,6 +484,9 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     async function skipUpdateVersion() {
+        if (savingChannel.value) {
+            return;
+        }
         const version = status.value.version;
         if (!version) {
             closeDialog();
@@ -527,6 +544,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     return {
         status,
         channelState: shallowReadonly(channelState),
+        isChangingChannel: readonly(savingChannel),
         setUpdateChannel,
         dialogOpen: readonly(dialogOpen),
         activeUpdateFailure: shallowReadonly(activeUpdateFailure),
@@ -580,7 +598,7 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
     const presentedDialog = computed<IUpdateDialogState>(() => {
         const current = owner.status.value;
         return Object.freeze({
-            open: owner.dialogOpen.value,
+            open: owner.dialogOpen.value && !owner.isChangingChannel.value,
             kind: current.phase === 'downloaded' ? 'ready' : current.phase === 'available' ? 'available' : 'status',
             phase:
                 current.phase === 'idle'
@@ -604,6 +622,7 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
     return {
         status: owner.status,
         channelState: owner.channelState,
+        isChangingChannel: owner.isChangingChannel,
         setUpdateChannel: owner.setUpdateChannel,
         dialog: presentedDialog,
         dialogOpen: owner.dialogOpen,
