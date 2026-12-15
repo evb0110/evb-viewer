@@ -67,7 +67,7 @@ interface IMockElectronState {
 const mockState = vi.hoisted<IMockElectronState>(() => ({
     appReady: false,
     nextWebContentsId: 100,
-    nextPid: 50_000,
+    nextPid: process.pid + 1,
     windowSessions: [],
     sessionProxyConfigs: [],
     browserWindowCalls: 0,
