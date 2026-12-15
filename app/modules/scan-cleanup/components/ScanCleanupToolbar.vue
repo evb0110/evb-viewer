@@ -38,6 +38,7 @@
                 <ScanCleanupActivityMeter
                     v-if="meterVisible && activity"
                     :activity="activity"
+                    :compact="compact"
                     :timeline="activityTimeline"
                     :notice="cancelStatusText"
                 />
@@ -145,9 +146,12 @@
                     </div>
                 </template>
             </div>
-            <div class="scan-cleanup-toolbar-trailing-slot">
+            <div
+                v-if="!compact || showDetectionCancel"
+                class="scan-cleanup-toolbar-trailing-slot"
+            >
                 <AppTooltip
-                    v-if="meterVisible && isDetecting && !isRunning"
+                    v-if="showDetectionCancel"
                     :text="detectionCancelLabel"
                     usefulness="always"
                 >
@@ -217,6 +221,7 @@
 import ScanCleanupActivityMeter from '@app/modules/scan-cleanup/components/ScanCleanupActivityMeter.vue';
 import type { IScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import type { IScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import { resolveScanCleanupCancelStateKey } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 
 interface IScanCleanupOtherDocumentRun {
     cancelable: boolean;
@@ -278,11 +283,9 @@ const emit = defineEmits<{
 const { t } = useTypedI18n();
 // A failed run stays readable until dismissed, even while analysis restarts.
 const meterVisible = computed(() => activity !== null && (activity.run || runError === ''));
-// Cancelling detection is not destructive: pages already detected keep their
-// results, so the control names that outcome instead of a bare “Cancel”.
-const cancelLabel = computed(() =>
-    t(finishing ? 'scanCleanup.finishing' : cancelRequested ? 'scanCleanup.canceling' : 'scanCleanup.cancel'),
-);
+const showDetectionCancel = computed(() => meterVisible.value && isDetecting && !isRunning);
+const cancelLabel = computed(() => t(resolveScanCleanupCancelStateKey(finishing, cancelRequested) ?? 'scanCleanup.cancel'));
+// Cancelling detection keeps pages already detected, so name that outcome.
 const detectionCancelLabel = computed(() =>
     t(detectionCancelRequested ? 'scanCleanup.detectAll.canceling' : 'scanCleanup.detectAll.cancelDetection'),
 );
@@ -504,6 +507,9 @@ const detectionCancelLabel = computed(() =>
     justify-content: center;
     padding-block-start: env(safe-area-inset-top, 0);
     min-block-size: var(--app-compact-topbar-height);
+    height: auto;
+    overflow: visible;
+    white-space: normal;
 }
 
 .scan-cleanup-toolbar.is-compact-scan-toolbar > :is(.scan-cleanup-toolbar-zone-left, .scan-cleanup-toolbar-zone-right) {
@@ -512,5 +518,30 @@ const detectionCancelLabel = computed(() =>
 
 .scan-cleanup-toolbar.is-compact-scan-toolbar > .scan-cleanup-toolbar-zone-center {
     flex: 1;
+}
+
+.is-compact-scan-toolbar :is(.scan-cleanup-toolbar-zone-center, .scan-cleanup-toolbar-status-slot) {
+    height: auto;
+    overflow: visible;
+}
+
+.is-compact-scan-toolbar :is(.scan-cleanup-toolbar-estimate, .scan-cleanup-toolbar-error) {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: var(--app-line-height-text);
+}
+
+.is-compact-scan-toolbar .scan-cleanup-toolbar-other-run {
+    flex-wrap: wrap;
+}
+
+.is-compact-scan-toolbar :is(.scan-cleanup-toolbar-cancel-detection, .scan-cleanup-toolbar-dismiss-error) {
+    min-width: var(--app-compact-touch-target);
+    min-height: var(--app-compact-touch-target);
+}
+
+.is-compact-scan-toolbar .scan-cleanup-toolbar-trailing-slot {
+    width: auto;
 }
 </style>

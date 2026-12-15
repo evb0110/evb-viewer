@@ -422,11 +422,16 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     if (info.saveDotState === 'dirty' || info.saveDotState === 'failed') {
         save.class = 'compact-save-primary';
     }
+    const primary = [
+        save,
+        ...sharePdfItems(info.sharePdfState),
+        createMenuEventItem('onMenuSaveAs', t('toolbar.saveAs'), 'i-ph-download-simple', { disabled: mutationDisabled || !canSaveAs }),
+        ...(canConvertToPdf
+            ? [createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', { disabled: mutationDisabled })]
+            : []),
+    ];
     const groups = {
         file: [
-            save,
-            ...sharePdfItems(info.sharePdfState),
-            createMenuEventItem('onMenuSaveAs', t('toolbar.saveAs'), 'i-ph-download-simple', { disabled: mutationDisabled || !canSaveAs }),
             ...(info.canRepairSave
                 ? [createMenuEventItem('onMenuRepairSave', t('menu.repairAndSave'), 'i-ph-magic-wand', { disabled: mutationDisabled })]
                 : []),
@@ -446,9 +451,6 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
             createMenuEventItem('onMenuExportMultiPageTiff', t('menu.exportMultiPageTiff'), 'i-ph-images', {
                 disabled: documentBusy === true,
             }),
-            ...(canConvertToPdf
-                ? [createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', { disabled: mutationDisabled })]
-                : []),
             createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }),
         ],
         edit: [
@@ -508,12 +510,12 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     const labels = {
         file: t('menu.file'),
         edit: t('menu.edit'),
-        tools: t('toolbar.annotations'),
+        tools: t('toolbar.moreTools'),
         pages: t('menu.pages'),
         view: t('menu.view'),
     };
     return [
-        [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }],
+        [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }, ...primary],
         ...COMPACT_MENU_PARTITION.document.map((kind) => createMenuSection(labels[kind], groups[kind])),
     ];
 }
@@ -1005,6 +1007,13 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
         overflow-y: auto;
     }
 
+    :global(html[data-shell-runtime='browser'] .overflow-menu .overflow-menu-label) {
+        overflow: visible;
+        white-space: normal;
+        text-overflow: clip;
+        line-height: var(--app-line-height-text);
+    }
+
     :global(html[data-shell-runtime='browser'] .compact-save-primary) {
         color: var(--ui-primary);
         font-weight: var(--app-font-weight-semibold);
@@ -1021,8 +1030,10 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 .compact-document-info {
     display: flex;
     flex-direction: column;
+    min-inline-size: 0;
     overflow-wrap: anywhere;
     padding: var(--app-space-md);
     text-transform: none;
+    white-space: normal;
 }
 </style>

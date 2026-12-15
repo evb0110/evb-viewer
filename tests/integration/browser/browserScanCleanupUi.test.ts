@@ -20,6 +20,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
     collectConsoleProblems,
     lifecycle,
+    openPdfFromChooser,
     readDownloadBytes,
     readPersistedDocumentBytes,
     settleActiveOpen,
@@ -496,6 +497,112 @@ async function exerciseDarkThemeCleanedPaper(page: Page) {
 }
 
 describe('browser Scan Cleanup workspace', () => {
+    it(
+        'keeps compact cleanup progress and completion actions readable and reachable',
+        async () => {
+            const context = await lifecycle.browser.newContext({
+                viewport: { width: 360, height: 786 },
+                hasTouch: true,
+                isMobile: true,
+                reducedMotion: 'reduce',
+            });
+            try {
+                const page = await context.newPage();
+                const pdf = await PDFDocument.create();
+                for (let index = 0; index < 12; index += 1) {
+                    pdf.addPage([612, 792]).drawText(`Cleanup page ${String(index + 1)}`, { x: 60, y: 700 });
+                }
+                await openPdfFromChooser(page, {
+                    name: 'compact-cleanup.pdf',
+                    mimeType: 'application/pdf',
+                    buffer: Buffer.from(await pdf.save()),
+                });
+                await settleActiveOpen(page);
+                await page.getByRole('button', { name: 'More tools' }).tap();
+                await page.getByRole('menuitem', { name: 'Scan cleanup' }).tap();
+                const surface = page.locator('.scan-cleanup-surface');
+                await surface.waitFor();
+                const zoom = surface.locator('.preview-zoom-button').first();
+                const comparison = surface.locator('.preview-comparison-control button').first();
+                for (const button of [zoom, comparison]) {
+                    await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+                    expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(44);
+                }
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Hide', exact: true }).waitFor();
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Cancel', exact: true }).waitFor();
+                for (const selector of [
+                    '.scan-cleanup-activity-detail',
+                    '.scan-cleanup-activity-line',
+                    '.preview-viewport-caption.is-cleaning',
+                ]) {
+                    const element = page.locator(selector).filter({ visible: true }).first();
+                    await element.waitFor();
+                    const dimensions = await element.evaluate((node) => {
+                        const style = getComputedStyle(node);
+                        return {
+                            width: node.clientWidth,
+                            height: node.clientHeight,
+                            scrollWidth: node.scrollWidth,
+                            scrollHeight: node.scrollHeight,
+                            lineHeight: parseFloat(style.lineHeight),
+                            fontSize: parseFloat(style.fontSize),
+                        };
+                    });
+                    expect(dimensions.width).toBeGreaterThan(0);
+                    expect(dimensions.height).toBeGreaterThan(0);
+                    expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.width + 1);
+                    expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.height + 1);
+                    expect(dimensions.lineHeight).toBeGreaterThanOrEqual(dimensions.fontSize);
+                }
+                const toast = page.locator('.app-toast').filter({ hasText: 'Scan cleanup complete' });
+                await toast.waitFor({ timeout: scanCleanupUiTimeoutMs });
+                const save = toast.getByRole('button', { name: 'Save as…' });
+                await save.waitFor();
+                expect((await save.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+                const badge = page.locator('.compact-tab-count');
+                await badge.waitFor();
+                const [badgeBox, iconBox] = await Promise.all([badge.boundingBox(), page.locator('.app-menu-trigger-icon').boundingBox()]);
+                expect(badgeBox).not.toBeNull();
+                expect(iconBox).not.toBeNull();
+                expect(iconBox!.x + iconBox!.width).toBeLessThanOrEqual(badgeBox!.x);
+                await page.getByRole('button', { name: 'More tools' }).tap();
+                await expect
+                    .poll(() =>
+                        page.getByRole('menuitem').evaluateAll((items) => {
+                            const openToast = document.querySelector<HTMLElement>(".app-toast[data-state='open']");
+                            if (!openToast || !openToast.textContent?.includes('Scan cleanup complete')) {
+                                return false;
+                            }
+                            const toastRect = openToast.getBoundingClientRect();
+                            return items.some((item) => {
+                                const rect = item.getBoundingClientRect();
+                                const x = rect.left + rect.width / 2;
+                                const y = rect.top + rect.height / 2;
+                                if (
+                                    rect.width === 0 ||
+                                    rect.height === 0 ||
+                                    item.getAttribute('aria-disabled') === 'true' ||
+                                    x < toastRect.x ||
+                                    x > toastRect.x + toastRect.width ||
+                                    y < toastRect.y ||
+                                    y > toastRect.y + toastRect.height
+                                ) {
+                                    return false;
+                                }
+                                const hit = document.elementFromPoint(x, y);
+                                return hit === item || item.contains(hit);
+                            });
+                        }),
+                    )
+                    .toBe(true);
+            } finally {
+                await context.close();
+            }
+        },
+        scanCleanupUiTimeoutMs,
+    );
+
     it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
         const context = await lifecycle.browser.newContext({ viewport: { width: 1440, height: 600 } });
         try {

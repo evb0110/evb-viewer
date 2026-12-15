@@ -1,11 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     lifecycle,
+    openPdfFromChooser,
     waitForOpenFileReady,
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
@@ -301,4 +302,86 @@ describe('browser document lifecycle UI', () => {
             await rm(dir, { recursive: true, force: true });
         }
     }, 240_000);
+});
+
+it('keeps the DjVu banner and conversion dialog usable on a compact touch screen', async () => {
+    const context = await lifecycle.browser.newContext({
+        viewport: { width: 360, height: 786 },
+        hasTouch: true,
+        isMobile: true,
+        locale: 'en-US',
+        reducedMotion: 'reduce',
+    });
+    try {
+        const page = await context.newPage();
+        const name = 'a-long-document-filename-for-compact-djvu-conversion-reader-test.djvu';
+        const buffer = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/search-marker.djvu'));
+        await openPdfFromChooser(page, { name, mimeType: 'image/vnd.djvu', buffer });
+        const image = page.locator('[data-testid="document-page-source-image"]').first();
+        await image.waitFor({ state: 'visible', timeout: 60_000 });
+        await expect
+            .poll(() => image.evaluate((element) => element instanceof HTMLImageElement && element.complete && element.naturalWidth > 0))
+            .toBe(true);
+        const banner = page.locator('.djvu-banner');
+        const hint = banner.locator('.djvu-banner-text');
+        expect(
+            await hint.evaluate(
+                (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
+            ),
+        ).toBe(true);
+        const pageTop = await page
+            .locator('[data-document-page-number="1"]')
+            .first()
+            .evaluate((element) => element.getBoundingClientRect().top);
+        const bannerBottom = await banner.evaluate((element) => element.getBoundingClientRect().bottom);
+        expect(bannerBottom).toBeLessThanOrEqual(pageTop);
+        const convert = banner.getByRole('button', { name: 'Convert to PDF...', exact: true });
+        const close = banner.getByRole('button', { name: 'Close', exact: true });
+        for (const button of [convert, close]) {
+            const size = await button.evaluate((element) => ({
+                width: element.getBoundingClientRect().width,
+                height: element.getBoundingClientRect().height,
+            }));
+            expect(size.width).toBeGreaterThanOrEqual(44);
+            expect(size.height).toBeGreaterThanOrEqual(44);
+        }
+        await convert.tap();
+        const dialog = page.getByRole('dialog', { name: 'Convert DjVu to PDF' });
+        await dialog.waitFor();
+        const geometry = await dialog.evaluate((element) => ({
+            left: element.getBoundingClientRect().left,
+            right: element.getBoundingClientRect().right,
+            width: innerWidth,
+            fits: element.scrollWidth <= element.clientWidth + 1,
+        }));
+        expect(geometry.left).toBeGreaterThanOrEqual(0);
+        expect(geometry.right).toBeLessThanOrEqual(geometry.width);
+        expect(geometry.fits).toBe(true);
+        const filename = dialog.getByText(name, { exact: true });
+        expect(
+            await filename.evaluate(
+                (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
+            ),
+        ).toBe(true);
+        for (const label of ['Cancel', 'Convert', 'Close']) {
+            const button = dialog.getByRole('button', { name: label, exact: true });
+            const box = await button.evaluate((element) => ({
+                ...element.getBoundingClientRect().toJSON(),
+                widthLimit: innerWidth,
+                heightLimit: innerHeight,
+            }));
+            expect(box.width).toBeGreaterThanOrEqual(44);
+            expect(box.height).toBeGreaterThanOrEqual(44);
+            expect(box.left).toBeGreaterThanOrEqual(0);
+            expect(box.right).toBeLessThanOrEqual(box.widthLimit);
+            expect(box.top).toBeGreaterThanOrEqual(0);
+            expect(box.bottom).toBeLessThanOrEqual(box.heightLimit);
+        }
+        await dialog.getByRole('button', { name: 'Cancel', exact: true }).tap();
+        await dialog.waitFor({ state: 'hidden' });
+        expect(await convert.evaluate((element) => element === document.activeElement)).toBe(true);
+        expect(await image.isVisible()).toBe(true);
+    } finally {
+        await context.close();
+    }
 });

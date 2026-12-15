@@ -7,6 +7,11 @@
         @keydown="handlePaneKeydown"
     >
         <header class="preview-header">
+            <span
+                v-if="disabled"
+                class="preview-inactive-label"
+                >{{ t('scanCleanup.preview.title') }}</span
+            >
             <ScanCleanupStableWidthText
                 class="page-label"
                 align="start"
@@ -97,6 +102,7 @@
                         usefulness="always"
                     >
                         <AppSegmentedControl
+                            class="preview-comparison-control"
                             :aria-describedby="comparisonHintId"
                             :model-value="effectiveViewMode"
                             :items="viewModes"
@@ -1029,8 +1035,7 @@ const cleanedLayerVisible = computed(() => Boolean(presentationResult.value) && 
  * Matched page size draws every page on one rectangle, measured from the
  * document's geometry and from the layouts detection has settled, so two things
  * can move it — and each is named here rather than left to be discovered as an
- * unexplained relayout. The caption line is always laid out, so saying this
- * costs no shift.
+ * unexplained relayout. The caption reserves one line and can grow on compact screens.
  */
 const canvasNoticeKind = computed(() => {
     if (!presentationResult.value) {
@@ -2651,5 +2656,18 @@ watch(
 .preview-surface.is-disabled .preview-result-layer :deep(*),
 .preview-surface.is-disabled .preview-empty-layer :deep(*) {
     pointer-events: none;
+}
+/* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    :global(html[data-shell-runtime='browser']) .preview-viewport-stage-slot :deep(.scan-cleanup-stable-width-value) {
+        overflow: visible;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    :global(html[data-shell-runtime='browser']) .preview-header :deep(button) {
+        min-width: var(--app-compact-touch-target);
+        min-height: var(--app-compact-touch-target);
+    }
 }
 </style>

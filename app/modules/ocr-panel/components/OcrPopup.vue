@@ -147,7 +147,7 @@
                                 :items="qualityProfileItems"
                                 value-key="value"
                                 variant="table"
-                                orientation="horizontal"
+                                :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                                 indicator="hidden"
                                 :ui="segmentedRadioGroupUi"
                             >
@@ -224,7 +224,7 @@
                                 v-if="showLanguageSearch"
                                 v-model="languageSearchQueryModel"
                                 icon="i-ph-magnifying-glass"
-                                :placeholder="t('ocr.languagePicker.searchPlaceholder')"
+                                :placeholder="isCompactViewport ? t('sidebar.search') : t('ocr.languagePicker.searchPlaceholder')"
                                 :aria-label="t('ocr.languagePicker.searchPlaceholder')"
                                 class="language-search"
                             />
@@ -308,7 +308,16 @@
                                                         :class="{ 'animate-spin': item.modelState === 'downloading' }"
                                                         aria-hidden="true"
                                                     />
-                                                    {{ t(getLanguageModelStateLabelKey(item.modelState), undefined) }}
+                                                    <span
+                                                        :class="{
+                                                            'sr-only':
+                                                                isCompactViewport &&
+                                                                group.key === 'missing' &&
+                                                                item.modelState === 'missing',
+                                                        }"
+                                                    >
+                                                        {{ t(getLanguageModelStateLabelKey(item.modelState), undefined) }}
+                                                    </span>
                                                 </span>
                                             </button>
                                             <button
@@ -468,6 +477,9 @@
                 />
                 <UButton
                     color="primary"
+                    class="ocr-run-button"
+                    :class="{ 'has-download': hasSelectedLanguageDownload }"
+                    :ui="{ label: 'ocr-run-label', leadingIcon: 'ocr-run-icon' }"
                     icon="i-ph-play"
                     :label="
                         hasSelectedLanguageDownload
@@ -494,9 +506,11 @@ import type { TOcrLanguageModelDisplayState, TOcrPopupPresenter } from '@app/mod
 import type { TOcrPageRange } from '@app/utils/ocr/ocrTypes';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 import { useWindowSize } from '@vueuse/core';
+import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { I18nT } from 'vue-i18n';
 
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 type TOcrPageSegmentationLabelKey = Extract<TTranslationKey, `ocr.pageSegmentation.options.${string}`>;
 type TOcrPageSegmentationHelpKey = Extract<TTranslationKey, `ocr.pageSegmentation.help.${string}`>;
 type TOcrSupersessionChoice = 'missing-only' | 'repeat';
@@ -628,8 +642,10 @@ function handleExportDocx() {
 
 const isConfiguring = computed(() => viewState.value === 'configure' || viewState.value === 'error');
 const ocrModalUi = computed(() => ({
-    content: isConfiguring.value ? 'ocr-dialog-content is-configuring' : 'ocr-dialog-content',
+    content: `ocr-dialog-content${isConfiguring.value ? ' is-configuring' : ''}${isCompactViewport.value ? ' is-compact' : ''}`,
     body: 'ocr-dialog-body',
+    header: 'ocr-dialog-header',
+    close: 'ocr-dialog-close',
     footer: 'ocr-dialog-footer',
 }));
 
@@ -1223,5 +1239,113 @@ function getLanguageModelStateIcon(state: string) {
     align-self: flex-start;
     width: auto;
     flex: none;
+}
+
+.ocr-body {
+    @include app.compact-browser {
+        :deep(.ocr-segmented-item) {
+            min-block-size: var(--app-compact-touch-target);
+        }
+
+        :deep(.ocr-segmented-label) {
+            overflow-wrap: normal;
+        }
+
+        .language-picker-header {
+            position: sticky;
+            top: 0;
+            z-index: var(--app-z-local-raised);
+            padding-block: var(--app-space-sm);
+            background: var(--ui-bg);
+            box-shadow: 0 calc(-1 * var(--app-space-12xl)) 0 var(--ui-bg);
+        }
+
+        .language-chip-group {
+            flex-direction: column;
+        }
+
+        .language-chip {
+            width: 100%;
+            flex-wrap: nowrap;
+            scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-3xl));
+        }
+
+        .language-chip-toggle,
+        .chip-promote-button {
+            min-block-size: var(--app-compact-touch-target);
+        }
+
+        .language-chip.is-selected {
+            flex-wrap: wrap;
+        }
+
+        .language-chip.is-selected .language-chip-toggle,
+        .language-chip.is-selected .chip-promote-button {
+            flex: 1 0 100%;
+        }
+
+        .language-chip-toggle,
+        .chip-promote-button {
+            scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-12xl));
+        }
+
+        .chip-promote-button {
+            flex: 0 0 auto;
+            min-inline-size: var(--app-compact-touch-target);
+            justify-content: center;
+        }
+
+        .chip-code {
+            order: 1;
+            margin-inline-start: auto;
+        }
+    }
+}
+
+:global(.ocr-dialog-content.is-compact .ocr-dialog-footer) {
+    flex-wrap: nowrap;
+    gap: var(--app-space-3xl);
+    padding: var(--app-space-3xl) var(--app-space-6xl);
+}
+
+:global(.ocr-dialog-content.is-compact .ocr-dialog-header) {
+    padding: var(--app-space-3xl) var(--app-space-6xl);
+}
+
+:global(.ocr-dialog-content.is-compact .ocr-dialog-close) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    justify-content: center;
+}
+
+:global(.ocr-dialog-content.is-compact .ocr-dialog-footer .ocr-run-button) {
+    flex: 1 1 0;
+    min-width: 0;
+    min-block-size: var(--app-compact-touch-target);
+    justify-content: center;
+}
+
+:global(.ocr-dialog-content.is-compact .ocr-dialog-footer button) {
+    min-block-size: var(--app-compact-touch-target);
+}
+
+:global(.ocr-dialog-content.is-compact .ocr-dialog-footer button > .truncate) {
+    white-space: normal;
+    overflow-wrap: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: var(--app-line-height-text);
+}
+
+:global(.ocr-dialog-content.is-compact .ocr-run-button.has-download .ocr-run-icon) {
+    display: none;
+}
+
+@media (height <= 500px) {
+    :global(.ocr-dialog-content.is-compact.is-configuring) {
+        top: var(--app-space-3xl);
+        max-height: calc(100dvh - 2 * var(--app-space-3xl));
+        min-height: 0;
+    }
 }
 </style>

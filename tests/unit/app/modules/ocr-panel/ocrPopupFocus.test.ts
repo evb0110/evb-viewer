@@ -33,6 +33,7 @@ function resolveEnglishMessage(key: string, params?: Record<string, unknown>): s
     return value.replace(/\{(\w+)\}/gu, (_match, name: string) => String(params[name] ?? ''));
 }
 
+vi.mock('@app/composables/useCompactViewport', () => ({ useCompactViewport: () => ({ isCompactViewport: ref(false) }) }));
 vi.mock('@app/composables/useOcr', () => ({ useOcr: useOcrMock }));
 vi.mock('vue-i18n', async (importOriginal) => importOriginal());
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({

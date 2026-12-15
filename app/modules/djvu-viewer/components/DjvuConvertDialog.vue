@@ -2,6 +2,7 @@
     <UModal
         v-model:open="open"
         :title="t('djvu.convertDialog.title')"
+        :ui="{ title: 'djvu-convert-title', close: 'djvu-convert-close', footer: 'djvu-convert-footer' }"
     >
         <template #description>
             <span class="sr-only">
@@ -12,7 +13,7 @@
         <template #body>
             <div class="flex flex-col gap-4">
                 <dl class="convert-info">
-                    <div class="convert-info-row">
+                    <div class="convert-info-row convert-file-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.file') }}</dt>
                         <dd class="convert-info-value">{{ fileName }}</dd>
                     </div>
@@ -559,6 +560,14 @@ function handleConvert() {
     color: var(--ui-text);
 }
 
+.convert-file-row {
+    @include app.compact-browser {
+        > * {
+            grid-column: 1 / -1;
+        }
+    }
+}
+
 .convert-preset-label {
     display: flex;
     align-items: center;
@@ -567,6 +576,11 @@ function handleConvert() {
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     color: var(--ui-text);
+
+    @include app.compact-browser {
+        flex-wrap: wrap;
+        gap: var(--app-space-xs) var(--app-space-sm);
+    }
 }
 
 .convert-preset-dpi {
@@ -577,6 +591,10 @@ function handleConvert() {
 
 .convert-preset-badge {
     flex-shrink: 0;
+
+    @include app.compact-browser {
+        font-size: var(--app-text-size-caption);
+    }
 }
 
 .convert-preset-description {
@@ -607,6 +625,33 @@ function handleConvert() {
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
+
+    @include app.compact-browser {
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    :global(html[data-shell-runtime='browser'] .djvu-convert-title) {
+        padding-inline-end: var(--app-compact-touch-target);
+        white-space: normal;
+        overflow-wrap: normal;
+    }
+
+    :global(html[data-shell-runtime='browser'] .djvu-convert-close) {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    :global(html[data-shell-runtime='browser'] .djvu-convert-close),
+    :global(html[data-shell-runtime='browser'] .djvu-convert-footer button) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        white-space: normal;
+        overflow-wrap: normal;
+    }
 }
 
 .convert-advanced-icon {

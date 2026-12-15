@@ -1,6 +1,7 @@
 <template>
     <div
         class="document-activity-chip"
+        :class="{ 'is-reader': surfaceMode === 'reader' }"
         role="group"
         :aria-label="t('activity.regionLabel')"
         :hidden="rows.length === 0"
@@ -338,5 +339,51 @@ watch(
     justify-content: center;
     color: var(--ui-text-muted);
     font-size: var(--app-activity-detail-font-size);
+}
+
+.document-activity-chip.is-reader {
+    @include app.compact-browser {
+        position: static;
+        inline-size: 100%;
+        max-block-size: 33dvh;
+        flex: none;
+        overflow-y: auto;
+        border: 0;
+        border-block-start: 1px solid var(--ui-border);
+        border-radius: 0;
+        margin-block-end: var(--app-bottom-lane-inset);
+        box-shadow: none;
+    }
+}
+
+.document-activity-chip.is-reader .document-activity-row {
+    @include app.compact-browser {
+        block-size: auto;
+        min-block-size: var(--app-activity-row-block-size);
+        grid-template-rows: auto auto;
+        padding-block: var(--app-space-sm);
+    }
+}
+
+.document-activity-chip.is-reader :is(.document-activity-label, .document-activity-detail) {
+    @include app.compact-browser {
+        overflow: visible;
+        overflow-wrap: anywhere;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
+    }
+}
+
+.document-activity-chip.is-reader .document-activity-actions {
+    @include app.compact-browser {
+        flex-wrap: wrap;
+    }
+}
+
+.document-activity-chip.is-reader .document-activity-actions :deep(button) {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
 }
 </style>

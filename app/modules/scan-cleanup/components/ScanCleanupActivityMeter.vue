@@ -1,7 +1,7 @@
 <template>
     <div
         class="scan-cleanup-activity"
-        :class="{ [SCAN_CLEANUP_RUN_METER_CLASS]: activity.run }"
+        :class="{ [SCAN_CLEANUP_RUN_METER_CLASS]: activity.run, 'is-compact': compact }"
         :data-phase="activity.phase"
         :data-step="activity.step"
     >
@@ -33,7 +33,7 @@
                     <!-- The dot travels with what it introduces, so a part that
                          wraps out of the line leaves nothing behind. -->
                     <span
-                        v-if="countText"
+                        v-if="countText && !(compact && notice)"
                         class="scan-cleanup-activity-counter"
                     >
                         <span
@@ -48,8 +48,8 @@
                             :class="{ [SCAN_CLEANUP_TOOLBAR_COUNT_CLASS]: !activity.run }"
                             align="start"
                             :aria-label="countText"
-                            :text="countText"
-                            :widest="countWidestText"
+                            :text="visibleCountText"
+                            :widest="compact ? visibleCountText : countWidestText"
                         />
                     </span>
                     <span
@@ -80,6 +80,7 @@
             <template #content>
                 <section
                     class="scan-cleanup-activity-details"
+                    :class="{ 'is-compact app-floating-scroll-region app-scrollbar': compact }"
                     :aria-label="t('scanCleanup.activity.title')"
                 >
                     <header class="scan-cleanup-activity-details-header">
@@ -91,6 +92,12 @@
                         class="scan-cleanup-activity-queued-hint"
                     >
                         {{ t('scanCleanup.activity.cleanupQueuedHint') }}
+                    </p>
+                    <p
+                        v-if="compact && activity.etaSeconds !== undefined"
+                        class="scan-cleanup-activity-eta"
+                    >
+                        {{ formatScanCleanupEta(activity.etaSeconds, t) }}
                     </p>
                     <ol class="scan-cleanup-activity-steps">
                         <li
@@ -108,8 +115,16 @@
                                 :aria-label="t(`scanCleanup.activity.stepState.${step.state}`)"
                             />
                             <span class="scan-cleanup-activity-step-label">{{ t(`scanCleanup.activity.step.${step.id}`) }}</span>
-                            <span class="scan-cleanup-activity-step-count">{{ step.countText }}</span>
-                            <span class="scan-cleanup-activity-step-time">{{ step.timeText }}</span>
+                            <span
+                                v-if="!compact || step.countText"
+                                class="scan-cleanup-activity-step-count"
+                                >{{ step.countText }}</span
+                            >
+                            <span
+                                v-if="!compact || step.timeText"
+                                class="scan-cleanup-activity-step-time"
+                                >{{ step.timeText }}</span
+                            >
                             <span class="scan-cleanup-activity-step-hint">{{ t(`scanCleanup.activity.stepHint.${step.id}`) }}</span>
                         </li>
                     </ol>
@@ -152,8 +167,10 @@ const {
     activity,
     timeline = null,
     notice = '',
+    compact = false,
 } = defineProps<{
     activity: IScanCleanupActivity;
+    compact?: boolean;
     timeline?: IScanCleanupActivityTimeline | null;
     /** Replaces the activity sentence, such as a refused cancellation. */
     notice?: string;
@@ -170,6 +187,11 @@ const STEP_ICONS: Record<TScanCleanupActivityStepState, string> = {
 
 const detailText = computed(() => t(`scanCleanup.activity.detail.${activity.detail}`));
 const countText = computed(() => (activity.count === null ? '' : formatScanCleanupActivityCount(activity.count, t)));
+const visibleCountText = computed(() =>
+    compact && activity.count?.total !== undefined
+        ? t('mobile.pageProgress', { current: activity.count.completed, total: activity.count.total })
+        : countText.value,
+);
 // The count reserves the width of the most it can reach: its total, or for a
 // count without one, such as pages re-checked, the job's page bound.
 const countWidestText = computed(() => {
@@ -508,5 +530,61 @@ const steps = computed(() =>
     color: var(--ui-text-dimmed);
     font-size: var(--app-text-size-caption);
     grid-column: 2 / -1;
+}
+
+.scan-cleanup-activity.is-compact .scan-cleanup-activity-trigger {
+    min-block-size: var(--app-compact-touch-target);
+    white-space: normal;
+}
+
+.scan-cleanup-activity.is-compact .scan-cleanup-activity-line {
+    height: auto;
+    overflow: visible;
+    line-height: var(--app-line-height-text);
+}
+
+.scan-cleanup-activity.is-compact .scan-cleanup-activity-detail {
+    min-width: 0;
+    overflow: visible;
+    overflow-wrap: anywhere;
+}
+
+.scan-cleanup-activity.is-compact .scan-cleanup-activity-counter {
+    margin-inline-start: auto;
+}
+
+.scan-cleanup-activity.is-compact :is(.scan-cleanup-activity-dot, .scan-cleanup-activity-time) {
+    display: none;
+}
+
+.scan-cleanup-activity-details.is-compact .scan-cleanup-activity-details-header {
+    flex-wrap: wrap;
+}
+
+.scan-cleanup-activity-details.is-compact .scan-cleanup-activity-step {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.scan-cleanup-activity-details.is-compact .scan-cleanup-activity-step-label {
+    grid-column: 2 / -1;
+    overflow-wrap: anywhere;
+}
+
+.scan-cleanup-activity-details.is-compact .scan-cleanup-activity-step-count {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.scan-cleanup-activity-details.is-compact .scan-cleanup-activity-step-time {
+    grid-column: 3;
+    grid-row: 2;
+}
+
+.scan-cleanup-activity-eta {
+    margin: 0;
+    color: var(--ui-text-muted);
 }
 </style>

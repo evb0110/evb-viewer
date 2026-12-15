@@ -1036,6 +1036,14 @@ function getMenuShortcut(item: unknown) {
     @include app.truncate-single-line;
 }
 
+.app-menu-trigger:has(.compact-tab-count) {
+    @include app.compact-browser {
+        inline-size: auto;
+        gap: var(--app-space-xs);
+        padding-inline: var(--app-space-xs);
+    }
+}
+
 .app-menu-trigger-icon {
     display: none;
 }
@@ -1094,8 +1102,8 @@ function getMenuShortcut(item: unknown) {
 
 .app-menu-trigger {
     @include app.compact-browser {
-        position: relative;
         justify-content: center;
+        min-inline-size: var(--app-compact-touch-target);
         inline-size: var(--app-compact-touch-target);
         block-size: var(--app-compact-touch-target);
         padding: 0;
@@ -1118,11 +1126,9 @@ function getMenuShortcut(item: unknown) {
 }
 
 .compact-tab-count {
-    position: absolute;
-    inset-block-start: var(--app-compact-badge-offset);
-    inset-inline-end: var(--app-compact-badge-offset);
     min-inline-size: var(--app-compact-badge-size);
     border-radius: var(--app-radius-full);
+    padding-inline: var(--app-space-xs);
     background: var(--ui-bg-muted);
     font-size: var(--app-text-size-caption);
 }

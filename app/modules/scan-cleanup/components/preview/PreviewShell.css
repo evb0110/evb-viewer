@@ -67,6 +67,10 @@
     padding-inline: var(--app-space-12xl);
 }
 
+.preview-inactive-label {
+    display: none;
+}
+
 .preview-controls {
     gap: var(--app-space-3xl);
 }
@@ -468,5 +472,71 @@
 
     .preview-surface {
         padding: var(--app-space-lg);
+    }
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .preview-viewport-layout {
+        grid-template-rows: minmax(0, 1fr) auto;
+    }
+
+    html[data-shell-runtime='browser'] .preview-viewport-caption {
+        min-block-size: var(--app-control-height-sm);
+        overflow: visible;
+        line-height: var(--app-line-height-text);
+    }
+
+    html[data-shell-runtime='browser'] .preview-viewport-caption.is-cleaning {
+        flex-wrap: wrap;
+    }
+
+    html[data-shell-runtime='browser'] .preview-viewport-stage-slot {
+        flex: 1 1 auto;
+        overflow: visible;
+    }
+
+    html[data-shell-runtime='browser'] .preview-viewport-notice {
+        flex: 1 0 100%;
+        margin-inline-start: 0;
+        overflow: visible;
+        text-align: start;
+        white-space: normal;
+    }
+
+    html[data-shell-runtime='browser'] .preview-zoom-controls {
+        height: auto;
+    }
+
+    html[data-shell-runtime='browser'] .preview-pane[aria-disabled='true'] .preview-inactive-label {
+        display: inline;
+        color: var(--ui-text-muted);
+        font-size: var(--app-text-size-body-sm);
+        line-height: var(--app-line-height-text);
+    }
+
+    html[data-shell-runtime='browser'] .preview-pane[aria-disabled='true'] .preview-header {
+        min-height: var(--app-control-height-sm);
+        flex-wrap: wrap;
+        justify-content: center;
+    }
+
+    html[data-shell-runtime='browser'] .preview-pane[aria-disabled='true'] .preview-controls {
+        display: none;
+    }
+
+    html[data-shell-runtime='browser'] .preview-header {
+        height: auto;
+        flex-basis: auto;
+    }
+
+    @container (width <= 34rem) {
+        html[data-shell-runtime='browser'] .preview-controls {
+            display: contents;
+        }
+
+        html[data-shell-runtime='browser'] .preview-comparison-control {
+            width: 100%;
+        }
     }
 }

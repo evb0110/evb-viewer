@@ -256,7 +256,7 @@
                     v-if="isRunning"
                     variant="outline"
                     color="neutral"
-                    :label="t('common.cancel')"
+                    :label="cancelLabel"
                     :disabled="cancelRequested || finishing"
                     @click="cancel"
                 />
@@ -271,7 +271,7 @@
                 <UButton
                     variant="ghost"
                     color="neutral"
-                    :label="t('mobile.modeDone')"
+                    :label="isRunning ? t('common.hide') : t('mobile.modeDone')"
                     @click="done"
                 />
             </div>
@@ -353,6 +353,7 @@ import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/p
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
 import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanCleanupThumbnailRail.vue';
 import ScanCleanupToolbar from '@app/modules/scan-cleanup/components/ScanCleanupToolbar.vue';
+import { resolveScanCleanupCancelStateKey } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
 import AppResizeSash from '@app/components/AppResizeSash.vue';
 import { useResizablePanelWidth } from '@app/composables/useResizablePanelWidth';
@@ -628,6 +629,7 @@ const {
     starting: runStarting,
     waitingForDetection,
 } = workspaceSession.run;
+const cancelLabel = computed(() => t(resolveScanCleanupCancelStateKey(finishing.value, cancelRequested.value) ?? 'common.cancel'));
 const hasBackgroundWork = computed(
     () =>
         detectionPending.value ||
@@ -1424,6 +1426,7 @@ whenever(isRunning, () => {
     @include app.compact-browser {
         display: flex;
         flex-shrink: 0;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: center;
         gap: var(--app-compact-modebar-gap);
