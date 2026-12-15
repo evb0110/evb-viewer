@@ -674,6 +674,7 @@ function clearAll() {
         :deep(button[data-slot='base']),
         :deep([data-slot='item']) {
             min-block-size: var(--app-compact-touch-target);
+            align-items: center;
         }
 
         .pdf-sidebar-pages-disclosure,

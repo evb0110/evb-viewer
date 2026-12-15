@@ -193,4 +193,38 @@ function onDeselect() {
     white-space: nowrap;
     flex-shrink: 0;
 }
+
+.page-selection-bar {
+    @include app.touch-browser {
+        .page-selection-bar-label {
+            flex: 1 0 100%;
+            overflow: visible;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            text-overflow: clip;
+        }
+
+        .page-selection-bar-actions {
+            flex: 1 1 100%;
+            flex-wrap: wrap;
+            justify-content: space-evenly;
+            margin-inline-start: 0;
+        }
+
+        .page-selection-bar-button {
+            min-inline-size: var(--app-compact-touch-target);
+            min-block-size: var(--app-compact-touch-target);
+            justify-content: center;
+        }
+
+        .page-selection-bar-deselect {
+            flex: 1 1 100%;
+            min-block-size: var(--app-compact-touch-target);
+            justify-content: center;
+            margin-inline-start: 0;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+    }
+}
 </style>
