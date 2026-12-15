@@ -1,8 +1,10 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { decode } from 'fast-png';
 import { chromium } from 'playwright';
 import { describe, expect, it } from 'vitest';
+import { openBrowserViewer } from './browserViewer';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -14,6 +16,33 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('shows the switch thumb moving in forced colors after focus leaves settings controls', async () => {
+        const page = await lifecycle.browser.newPage({ forcedColors: 'active', viewport: { width: 1440, height: 900 } });
+        try {
+            await openBrowserViewer(page, lifecycle.origin);
+            await page.locator('.start-shell').getByRole('button', { name: 'Settings', exact: true }).click();
+            const toggle = page.getByRole('switch', { name: 'Reopen documents where I left off' });
+            // Sample inside the track. A focus border can change even if the thumb is invisible.
+            const sample = async () => {
+                const { data, width, height, channels } = decode(await toggle.screenshot({ scale: 'css', animations: 'disabled' }));
+                const pixel = (fraction: number) => {
+                    const start = (Math.floor(height / 2) * width + Math.floor(width * fraction)) * channels;
+                    return Array.from(data.slice(start, start + channels));
+                };
+                return [pixel(0.25), pixel(0.75)];
+            };
+            const [left, right] = await sample();
+            await toggle.click();
+            await page.mouse.move(0, 0);
+            await page.keyboard.press('Tab');
+            expect(await toggle.isChecked()).toBe(true);
+            expect(left).not.toEqual(right);
+            expect(await sample()).toEqual([right, left]);
+        } finally {
+            await page.close();
+        }
+    });
+
     it.each(['corrupt', 'clean', 'future-storage', 'future-cookie', 'future-between-pages'] as const)(
         'recovers browser settings without overwriting another version (%s)',
         async (scenario) => {
