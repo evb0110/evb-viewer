@@ -21,8 +21,12 @@ export type TBrowserMenuEventArgs = {
     [TName in TDocumentMenuEventName]: TMenuCallbackArgs<IDocumentsMenuCapability[TName]>;
 } & {
     [TName in TWindowTabsMenuEventName]: TMenuCallbackArgs<IWindowTabsCapability[TName]>;
-} & { onMenuSelectAll: [] };
-// onMenuSelectAll is page-local: desktop's Edit > Select All sends real key input instead.
+} & {
+    // Page-local commands: desktop sends real key input for Select All and
+    // doesn't have the Android share sheet.
+    onMenuSelectAll: [];
+    onMenuSharePdf: [];
+};
 export type TBrowserMenuEventName = keyof TBrowserMenuEventArgs;
 type TBrowserMenuListener<TName extends TBrowserMenuEventName> = (...args: TBrowserMenuEventArgs[TName]) => void;
 type TBrowserMenuDocumentStateListener = (state: IApplicationMenuDocumentState | null) => void;

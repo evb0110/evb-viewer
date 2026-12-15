@@ -658,6 +658,7 @@ const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     scanCleanupDisabled: presentation.scanCleanupDisabled,
     canRepairSave: presentation.canRepairSave,
     canOptimizePdf: presentation.canOptimizePdf,
+    sharePdfState: presentation.sharePdfState,
     canExportDocx,
     viewerCapabilities,
     waitForDocumentOpenSettled: presentation.waitForDocumentOpenSettled,

@@ -586,6 +586,8 @@ export default {
         more: 'Azioni per {name}',
         exportSaved: 'Esporta copia salvata',
         shareSaved: 'Condividi copia salvata',
+        shareCurrent: 'Condividi PDF',
+        preparingShare: 'Preparazione del PDF…',
         delete: 'Elimina',
         deleteTitle: 'Eliminare da EVB?',
         deleteDescription:
@@ -596,6 +598,7 @@ export default {
         closeFirst: 'Chiudi questo PDF in tutte le schede prima di eliminarlo.',
         exportFailed: 'Impossibile esportare la copia salvata.',
         shareFailed: 'Impossibile condividere la copia salvata.',
+        shareCurrentFailed: 'Impossibile condividere questo PDF.',
     },
     androidShell: {
         engineChannel: 'Elaborazione documenti',

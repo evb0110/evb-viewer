@@ -587,6 +587,8 @@ export default {
         more: 'Acties voor {name}',
         exportSaved: 'Opgeslagen kopie exporteren',
         shareSaved: 'Opgeslagen kopie delen',
+        shareCurrent: 'PDF delen',
+        preparingShare: 'PDF voorbereiden…',
         delete: 'Verwijderen',
         deleteTitle: 'Verwijderen uit EVB?',
         deleteDescription:
@@ -597,6 +599,7 @@ export default {
         closeFirst: 'Sluit deze pdf in alle tabbladen voordat je hem verwijdert.',
         exportFailed: 'Kan de opgeslagen kopie niet exporteren.',
         shareFailed: 'Kan de opgeslagen kopie niet delen.',
+        shareCurrentFailed: 'Kan deze PDF niet delen.',
     },
     androidShell: {
         engineChannel: 'Documentverwerking',

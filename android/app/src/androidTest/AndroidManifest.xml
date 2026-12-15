@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- A separate UID for the AOSP smoke. Never installed with the viewer itself. -->
+    <application android:label="EVB Probe">
+        <activity
+            android:name="com.evbviewer.app.ShareProbeActivity"
+            android:exported="true"
+            android:label="EVB Probe">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

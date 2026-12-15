@@ -5,7 +5,7 @@ import type { INativePdfSaveTransactionOptions } from '@app/modules/workspace-sh
 import type { IPdfViewerNativeMaterializationRequest, IPdfViewerSaveTransactionResult } from '@app/modules/pdf-viewer/public';
 import { isBrowserLegacyDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
-import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import type { IDocumentOperationOwnership, TDocumentOperationKind } from '@app/types/documentOperationKind';
 import { runWithoutDocumentOperationLease } from '@app/utils/runWithoutDocumentOperationLease';
 import { readDocumentBytes } from '@app/utils/documentBytes';
 import { consumeNativePdfMutationProjection } from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
@@ -222,14 +222,18 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
         };
     }
 
-    async function createPrintableSourceBlob(options?: { signal?: AbortSignal }): Promise<IPrintableSourceBlob | null> {
+    async function createPrintableSourceBlob(options?: {
+        signal?: AbortSignal;
+        holder?: IDocumentOperationOwnership;
+    }): Promise<IPrintableSourceBlob | null> {
+        options?.holder?.assertCurrent();
         if (options?.signal?.aborted) {
             return null;
         }
         if (!deps.hasPendingUnsavedChanges.value) {
             return resolveCleanPrintableSourceBlob(options);
         }
-        return runWithDocumentOperationLease('print-materialize', async () => {
+        const materialize = async () => {
             if (options?.signal?.aborted) {
                 return null;
             }
@@ -282,7 +286,10 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
             } finally {
                 await snapshot.dispose();
             }
-        });
+        };
+        // Sharing already owns the lease from editor flush through the native
+        // handoff. It needs this same detached PDF, before any print layout.
+        return options?.holder ? materialize() : runWithDocumentOperationLease('print-materialize', materialize);
     }
 
     return {

@@ -573,6 +573,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
 
         void (async () => {
             const windowTabsCapability = getWindowTabsCapability();
+            const checkpointRestore = startStartupWorkspaceCheckpointRestore(windowTabsCapability);
             const registeredMenuCleanups = registerTabsMenuBindings(
                 {
                     documentMenu: getDocumentMenuCapability(),
@@ -597,11 +598,11 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     handleWindowTabsAction,
                     toggleAssistant,
                 },
+                checkpointRestore.completion,
             );
             menuCleanups.push(...registeredMenuCleanups);
             traceRendererStartup('tabs shell menu bindings registered');
 
-            const checkpointRestore = startStartupWorkspaceCheckpointRestore(windowTabsCapability);
             await checkpointRestore.readyForShell;
             if (lifecycle.isDisposed.valueOf()) {
                 return;

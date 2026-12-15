@@ -41,7 +41,7 @@ export function createHarness(
         },
         annotationComments,
         deletedAnnotationIds,
-        updateAnnotationCommentInViewer: vi.fn<(annotationId: AnnotationId, text: string) => boolean>(() => true),
+        updateAnnotationCommentInViewer: vi.fn<(annotationId: AnnotationId, text: string) => boolean | Promise<boolean>>(() => true),
     };
 
     const scope = effectScope();

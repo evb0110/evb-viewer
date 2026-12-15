@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { runShareSmoke } from './shareSmoke.mjs';
 
 // A direct OPFS createWritable round trip passes on WebView 124 even though
 // worker-owned manifest move() throws. Require an actual workspace import.
 export async function runDocumentSmoke(page, serial) {
+    await openDocument(page, serial, 'VIEW');
+    await openDocument(page, serial, 'SEND');
+}
+
+async function openDocument(page, serial, action) {
     assert.match(serial, /^emulator-\d+$/u);
     const fixture = readFileSync(new URL('../../fixtures/release/packaged-core-smoke.pdf', import.meta.url));
     const name = 'EVB-' + randomUUID() + '.pdf';
@@ -26,9 +32,15 @@ export async function runDocumentSmoke(page, serial) {
     try {
         shell('content write --uri ' + uri, fixture);
         assert.deepEqual(adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
+        // Unlike Activity.startActivity, adb shell am doesn't copy EXTRA_STREAM to
+        // ClipData. Also pass the same data URI so the system grants read access.
+        const stream = action === 'SEND' ? ' --eu android.intent.extra.STREAM ' + uri : '';
         shell(
-            'am start -W -n com.evbviewer.app/.MainActivity -a android.intent.action.VIEW -d ' +
+            'am start -W -p com.evbviewer.app -a android.intent.action.' +
+                action +
+                ' -d ' +
                 uri +
+                stream +
                 ' -t application/pdf --grant-read-uri-permission',
         );
         await page.waitForFunction(
@@ -62,11 +74,14 @@ export async function runDocumentSmoke(page, serial) {
         );
         await page.waitForFunction((fileName) => document.title.includes(fileName), name, { timeout: 60_000 });
         await page
-            .locator('.editor-pane.is-active .page_container[data-page="1"][data-page-visual="ready"]')
+            .locator('.editor-pane.is-active .page_container[data-page="1"][data-page-visual="ready"]:visible')
             .first()
             .waitFor({ state: 'visible', timeout: 60_000 });
+        if (action === 'SEND') {
+            await runShareSmoke(page, adb, name);
+        }
         assert.deepEqual(adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
-        console.log('Android VIEW opened the fixture, persisted the document manifest and left the source unchanged.');
+        console.log('Android ' + action + ' opened the fixture, persisted the document manifest and left the source unchanged.');
     } finally {
         shell('content delete --uri ' + uri);
     }

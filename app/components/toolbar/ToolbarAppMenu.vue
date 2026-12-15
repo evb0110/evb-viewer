@@ -107,6 +107,7 @@ import { keepMovedFocus } from '@app/utils/menuFocus';
 import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { useBrowserMenuItems, type IBrowserMenuCommandItem } from '@app/composables/useBrowserMenuItems';
 import type { ICompactTabGroup } from '@app/types/tabs';
+import type { TSharePdfState } from '@app/types/workspaceExpose';
 import { useRecentFiles } from '@app/composables/useRecentFiles';
 import { dispatchBrowserMenuEvent } from '@app/platform/browserMenuBar';
 
@@ -136,6 +137,7 @@ interface IProps {
     canPrint?: boolean;
     canSave: boolean;
     saveLabel?: string | undefined;
+    sharePdfState?: TSharePdfState | undefined;
     canSaveAs?: boolean;
     canRepairSave: boolean;
     canOptimizePdf: boolean;
@@ -159,6 +161,7 @@ const {
     canRepairSave,
     canSave,
     saveLabel,
+    sharePdfState,
     canSaveAs = true,
     canPrint = true,
     canUndo,
@@ -187,7 +190,7 @@ const emit = defineEmits<{
 const shortcutLabels = useShortcutLabels();
 // The state the renderer reports for desktop's native menu (useMenuSync); the
 // items below that desktop's menu also shows take their availability from it.
-const { menuState, createMenuEventItem } = useBrowserMenuItems(close);
+const { menuState, createMenuEventItem, sharePdfItems } = useBrowserMenuItems(close);
 const hasInteractiveDocument = computed(() => hasPdf && documentBusy !== true);
 const hasExportableRasterSource = computed(() => (hasPdf || isDjvuMode) && documentBusy !== true);
 const isPrintCommandDisabled = computed(() =>
@@ -667,6 +670,7 @@ function buildFileItems(): TToolbarAppMenuItem[] {
             disabled: writeBlocked || !canSave || isDjvuMode,
             shortcut: shortcutLabels.value.save,
         }),
+        ...sharePdfItems(sharePdfState),
         createMenuEventItem('onMenuRepairSave', t('menu.repairAndSave'), 'i-ph-magic-wand', {
             disabled: writeBlocked || !canRepairSave || isDjvuMode,
         }),

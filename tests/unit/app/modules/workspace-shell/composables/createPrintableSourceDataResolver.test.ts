@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { computed, ref, shallowRef } from 'vue';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, effectScope, ref, shallowRef } from 'vue';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
@@ -15,8 +15,13 @@ import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annot
 import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { usePdfViewerSaveTransaction } from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
 import { createPrintableSourceDataResolver } from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
+import { useWorkspacePdfShare } from '@app/modules/workspace-shell/composables/useWorkspacePdfShare';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { TEST_PDF_SAVE_BYTE_ROUTE_DECISION } from '@tests/unit/app/modules/pdf-viewer/runtime/save/testPdfSaveByteRouteDecision';
+import {
+    createComment,
+    createHarness as createNoteHarness,
+} from '@tests/unit/app/modules/workspace-shell/composables/useAnnotationNoteWindowsTestFixtures';
 
 const PRINT_FRONTIER_REVISION = requireDocumentRevisionToken('print-frontier-revision');
 const WORKING_COPY_REF = requireDocumentRef('browser://documents/print-working');
@@ -155,6 +160,61 @@ function createResolverHarness(
     };
 }
 
+function createShareHarness(notes?: ReturnType<typeof createNoteHarness>['windows']) {
+    const controller = createWorkspaceDocumentController({ tabId: 'share' });
+    const workingCopyPath = ref<TDocumentRef | null>(WORKING_COPY_REF);
+    const activeTabId = ref<string | undefined>('share');
+    const fileName = ref('Annotations.pdf');
+    const wasEncrypted = ref<boolean | undefined>(false);
+    const frontier = ref('first edit');
+    const share = vi.fn<NonNullable<Parameters<typeof useWorkspacePdfShare>[0]['share']>>().mockResolvedValue(undefined);
+    const reportFailure = vi.fn();
+    const commitAnnotationSave = vi.fn();
+    const runSaveTransaction = vi.fn<IPrintTestViewer['runSaveTransaction']>(async () =>
+        createTransactionResult(Uint8Array.of(3, 4), { commitAnnotationSave }),
+    );
+    const runWithDocumentOperationLease = controller.operationLease.runExclusive;
+    const harness = createResolverHarness({ viewer: { runSaveTransaction }, runWithDocumentOperationLease });
+    clonedBytesByRef.set(WORKING_COPY_REF, Uint8Array.of(1, 2));
+    const scope = effectScope();
+    onTestFinished(() => scope.stop());
+    const workspace = scope.run(() =>
+        useWorkspacePdfShare({
+            share,
+            fileName,
+            workingCopyPath,
+            activeTabId,
+            wasEncrypted,
+            prepareDrafts: () => notes?.persistAllAnnotationNotes() ?? Promise.resolve(true),
+            hasAnnotationDrafts: () => Boolean(notes?.getAnnotationNoteDraftsChangeSignature().length),
+            runWithDocumentOperationLease,
+            readMutationFrontier: () => frontier.value,
+            createPrintableSourceBlob: harness.createPrintableSourceBlob,
+            reportFailure,
+        }),
+    )!;
+    function expectUncommitted() {
+        expect(commitAnnotationSave).not.toHaveBeenCalled();
+        expect(harness.hasPendingUnsavedChanges.value).toBe(true);
+        expect(controller.operationLease.isBusy.value).toBe(false);
+        expect(workspace.isSharingPdf.value).toBe(false);
+        expect(clonedBytesByRef.size).toBe(1);
+        expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(Uint8Array.of(1, 2));
+    }
+    return {
+        workspace,
+        share,
+        fileName,
+        workingCopyPath,
+        activeTabId,
+        wasEncrypted,
+        frontier,
+        reportFailure,
+        runSaveTransaction,
+        expectUncommitted,
+    };
+}
+
 describe('createPrintableSourceDataResolver', () => {
     beforeEach(() => {
         clonedBytesByRef.clear();
@@ -180,6 +240,134 @@ describe('createPrintableSourceDataResolver', () => {
                 },
             };
         });
+    });
+
+    it('does not snapshot or share a PDF if another annotation draft appeared during the flush', async () => {
+        const first = createComment();
+        const other = createComment({ id: 'other', annotationId: 'other', stableKey: 'ann:0:other:0' });
+        const { deps, windows } = createNoteHarness(first);
+        deps.annotationComments.value = [first, other];
+        windows.handleOpenAnnotationNote(first);
+        windows.handleOpenAnnotationNote(other);
+        windows.updateAnnotationNoteText(first.stableKey, 'First draft');
+        const saving = Promise.withResolvers<void>();
+        const saved = Promise.withResolvers<boolean>();
+        deps.updateAnnotationCommentInViewer.mockImplementationOnce(() => {
+            saving.resolve();
+            return saved.promise;
+        });
+
+        const h = createShareHarness(windows);
+        const pending = h.workspace.handleSharePdf();
+        await saving.promise;
+        windows.updateAnnotationNoteText(other.stableKey, 'Second draft');
+        saved.resolve(true);
+        await pending;
+
+        expect(windows.findAnnotationNoteWindow(other.stableKey)).toMatchObject({ dirty: true, draftText: 'Second draft' });
+        expect(h.runSaveTransaction).not.toHaveBeenCalled();
+        expect(h.share).not.toHaveBeenCalled();
+        expect(h.reportFailure).toHaveBeenCalledOnce();
+        h.expectUncommitted();
+    });
+
+    it('shares the unsaved annotation snapshot with its own name, without committing it or replacing the working copy', async () => {
+        const h = createShareHarness();
+        await h.workspace.handleSharePdf();
+        expect(h.share).toHaveBeenCalledOnce();
+        const [name, blob] = h.share.mock.calls[0]!;
+        expect(name).toBe('Annotations.pdf');
+        expect(new Uint8Array(await blob.arrayBuffer())).toEqual(Uint8Array.of(3, 4));
+        expect(h.reportFailure).not.toHaveBeenCalled();
+        h.expectUncommitted();
+    });
+
+    it('shares the working OCR bytes when no further mutations are needed, not the original file', async () => {
+        const h = createShareHarness();
+        clonedBytesByRef.set(ORIGINAL_REF, Uint8Array.of(0));
+        h.runSaveTransaction.mockResolvedValueOnce({
+            source: 'native-required-failure',
+            nativeMutationProjection: null,
+            verifiedUnchangedWorkingCopy: true,
+            fallbackDecision: TEST_PDF_SAVE_BYTE_ROUTE_DECISION,
+            annotationSavePlan: TEST_PDF_SAVE_BYTE_ROUTE_DECISION.annotationPlan,
+        });
+        await h.workspace.handleSharePdf();
+        expect(h.share).toHaveBeenCalledOnce();
+        expect(new Uint8Array(await h.share.mock.calls[0]![1].arrayBuffer())).toEqual(Uint8Array.of(1, 2));
+        expect(clonedBytesByRef.get(ORIGINAL_REF)).toEqual(Uint8Array.of(0));
+        expect(clonedBytesByRef.size).toBe(2);
+    });
+
+    it.each(['cancel', 'replace', 'switch tab', 'edit'])('does not share a superseded PDF during serialization: %s', async (action) => {
+        const h = createShareHarness();
+        const started = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        h.runSaveTransaction.mockImplementationOnce(async () => {
+            started.resolve();
+            await finish.promise;
+            return createTransactionResult(Uint8Array.of(3, 4));
+        });
+        const pending = h.workspace.handleSharePdf();
+        await started.promise;
+        expect(h.workspace.isSharingPdf.value).toBe(true);
+        if (action === 'replace') {
+            h.fileName.value = 'B.pdf';
+            h.workingCopyPath.value = requireDocumentRef('browser://documents/other/B.pdf');
+        } else if (action === 'switch tab') {
+            // The original view remains mounted, with the *same* working path.
+            h.activeTabId.value = undefined;
+            h.activeTabId.value = 'share';
+        } else if (action === 'cancel') {
+            h.workspace.cancelSharePdf();
+        } else {
+            h.frontier.value = 'later bookmark';
+        }
+        finish.resolve();
+        await pending;
+        expect(h.share).not.toHaveBeenCalled();
+        expect(h.reportFailure).toHaveBeenCalledTimes(action === 'edit' ? 1 : 0);
+        h.expectUncommitted();
+    });
+
+    it('cancels the stream before handoff if focus moves to another linked view of this PDF', async () => {
+        const h = createShareHarness();
+        const present = vi.fn();
+        h.share.mockImplementation(async (_name, _blob, beforeHandoff) => {
+            h.activeTabId.value = 'linked';
+            await beforeHandoff();
+            present();
+        });
+        await h.workspace.handleSharePdf();
+        expect(h.share).toHaveBeenCalledOnce();
+        expect(present).not.toHaveBeenCalled();
+        expect(h.reportFailure).not.toHaveBeenCalled();
+        h.expectUncommitted();
+    });
+
+    it('withdraws Cancel once the native layer has committed to verify and present the PDF', async () => {
+        const h = createShareHarness();
+        h.share.mockImplementation(async (_name, _blob, beforeHandoff, signal) => {
+            expect(h.workspace.canCancelSharePdf.value).toBe(true);
+            await beforeHandoff();
+            expect(h.workspace.canCancelSharePdf.value).toBe(false);
+            expect(h.workspace.isSharingPdf.value).toBe(true);
+            h.workspace.cancelSharePdf();
+            expect(signal.aborted).toBe(false);
+        });
+        await h.workspace.handleSharePdf();
+        expect(h.share).toHaveBeenCalledOnce();
+        expect(h.reportFailure).not.toHaveBeenCalled();
+        h.expectUncommitted();
+    });
+
+    it.each([true, undefined])('does not share a decrypted or unproven recovered copy (%s)', async (wasEncrypted) => {
+        const h = createShareHarness();
+        h.wasEncrypted.value = wasEncrypted;
+        expect(h.workspace.sharePdfAvailable.value).toBe(false);
+        await h.workspace.handleSharePdf();
+        expect(h.share).not.toHaveBeenCalled();
+        h.expectUncommitted();
     });
 
     it('prints the clean document bytes', async () => {

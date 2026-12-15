@@ -1901,6 +1901,7 @@ function focusContentBox(half: TScanCleanupOutputHalf) {
 
 defineExpose({
     focusContentBox,
+    isDragging: () => dragTransaction.active.value,
     revealLatestFrame,
     scheduleDetailRequest,
 });
