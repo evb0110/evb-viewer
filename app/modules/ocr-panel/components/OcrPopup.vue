@@ -1,10 +1,26 @@
 <template>
     <UModal
         v-if="props.workingCopyPath"
-        v-model:open="isOpen"
+        :open="isOpen"
         :title="t('ocr.runTitle')"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :ui="ocrModalUi"
+        @update:open="updateDialogOpen"
     >
+        <template
+            v-if="isCompactViewport && languagePage"
+            #header
+        >
+            <UButton
+                color="neutral"
+                variant="ghost"
+                icon="i-ph-arrow-left"
+                :aria-label="t('common.back')"
+                @click="closeLanguagePage"
+            />
+            <DialogTitle data-slot="title">{{ t('ocr.languages') }}</DialogTitle>
+        </template>
         <template #description>
             <span class="sr-only">
                 {{ t('ocr.dialogDescription') }}
@@ -20,7 +36,10 @@
             >
                 <!-- Configuration stays editable after an OCR error so errors remain recoverable -->
                 <template v-if="isConfiguring">
-                    <div class="ocr-settings app-scrollbar app-scroll-region--balanced flex flex-col gap-4">
+                    <div
+                        v-show="!isCompactViewport || !languagePage"
+                        class="ocr-settings app-scrollbar app-scroll-region--balanced flex flex-col gap-4"
+                    >
                         <div
                             v-if="viewState === 'error'"
                             class="error"
@@ -57,6 +76,20 @@
                                 </AppTooltip>
                             </div>
                         </div>
+
+                        <button
+                            v-if="isCompactViewport"
+                            ref="languageSummaryRef"
+                            type="button"
+                            class="language-summary"
+                            @click="languagePage = true"
+                        >
+                            <span
+                                ><strong>{{ t('ocr.languages') }}</strong
+                                ><span>{{ selectedLanguageSummary }}</span></span
+                            >
+                            <UIcon name="i-ph-caret-right" />
+                        </button>
 
                         <div class="section">
                             <URadioGroup
@@ -102,6 +135,7 @@
                                 <template #legend>
                                     {{ t('ocr.supersession.label') }}
                                     <OcrSettingHelpTooltip
+                                        v-if="!isCompactViewport"
                                         :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.supersession.label') })"
                                         :options="supersessionPolicyHelpItems"
                                     />
@@ -144,76 +178,95 @@
                             </UCollapsible>
                         </div>
 
-                        <div class="section">
-                            <URadioGroup
-                                v-model="qualityProfileModel"
-                                :name="qualityProfileRadioName"
-                                :legend="t('ocr.qualityProfile.label')"
-                                :aria-label="t('ocr.qualityProfile.label')"
-                                :items="qualityProfileItems"
-                                value-key="value"
-                                variant="table"
-                                :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
-                                indicator="hidden"
-                                :ui="segmentedRadioGroupUi"
-                            >
-                                <template #legend>
-                                    {{ t('ocr.qualityProfile.label') }}
-                                    <OcrSettingHelpTooltip
-                                        :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.qualityProfile.label') })"
-                                        :options="qualityProfileHelpItems"
-                                    />
-                                </template>
-                            </URadioGroup>
-                        </div>
-
-                        <div class="section-row">
+                        <button
+                            v-if="isCompactViewport"
+                            type="button"
+                            class="app-disclosure recognition-toggle"
+                            :aria-expanded="recognitionOpen"
+                            @click="recognitionOpen = !recognitionOpen"
+                        >
+                            <UIcon :name="recognitionOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'" />
+                            <span>{{ t('ocr.recognitionOptions') }}: {{ recognitionSummary }}</span>
+                        </button>
+                        <template v-if="!isCompactViewport || recognitionOpen">
                             <div class="section">
                                 <URadioGroup
-                                    v-model="preprocessingModeModel"
-                                    :name="preprocessingRadioName"
-                                    :legend="t('ocr.preprocessing.label')"
-                                    :aria-label="t('ocr.preprocessing.label')"
-                                    :items="preprocessingModeItems"
+                                    v-model="qualityProfileModel"
+                                    :name="qualityProfileRadioName"
+                                    :legend="t('ocr.qualityProfile.label')"
+                                    :aria-label="t('ocr.qualityProfile.label')"
+                                    :items="qualityProfileItems"
                                     value-key="value"
                                     variant="table"
-                                    orientation="horizontal"
+                                    :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                                     indicator="hidden"
                                     :ui="segmentedRadioGroupUi"
                                 >
                                     <template #legend>
-                                        {{ t('ocr.preprocessing.label') }}
+                                        {{ t('ocr.qualityProfile.label') }}
                                         <OcrSettingHelpTooltip
-                                            :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.preprocessing.label') })"
-                                            :options="preprocessingModeHelpItems"
+                                            :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.qualityProfile.label') })"
+                                            :options="qualityProfileHelpItems"
                                         />
                                     </template>
                                 </URadioGroup>
                             </div>
 
-                            <div class="section">
-                                <div class="app-inspector-title ocr-setting-legend">
-                                    <label :for="pageSegmentationModeId">{{ t('ocr.pageSegmentation.label') }}</label>
-                                    <OcrSettingHelpTooltip
-                                        :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.pageSegmentation.label') })"
-                                        :options="pageSegmentationHelpItems"
+                            <div class="section-row">
+                                <div class="section">
+                                    <URadioGroup
+                                        v-model="preprocessingModeModel"
+                                        :name="preprocessingRadioName"
+                                        :legend="t('ocr.preprocessing.label')"
+                                        :aria-label="t('ocr.preprocessing.label')"
+                                        :items="preprocessingModeItems"
+                                        value-key="value"
+                                        variant="table"
+                                        orientation="horizontal"
+                                        indicator="hidden"
+                                        :ui="segmentedRadioGroupUi"
+                                    >
+                                        <template #legend>
+                                            {{ t('ocr.preprocessing.label') }}
+                                            <OcrSettingHelpTooltip
+                                                :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.preprocessing.label') })"
+                                                :options="preprocessingModeHelpItems"
+                                            />
+                                        </template>
+                                    </URadioGroup>
+                                </div>
+
+                                <div class="section">
+                                    <div class="app-inspector-title ocr-setting-legend">
+                                        <label :for="pageSegmentationModeId">{{ t('ocr.pageSegmentation.label') }}</label>
+                                        <OcrSettingHelpTooltip
+                                            :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.pageSegmentation.label') })"
+                                            :options="pageSegmentationHelpItems"
+                                        />
+                                    </div>
+                                    <USelect
+                                        :id="pageSegmentationModeId"
+                                        v-model="pageSegmentationModeSelectValue"
+                                        :aria-label="t('ocr.pageSegmentation.label')"
+                                        :items="pageSegmentationItems"
+                                        value-key="value"
+                                        class="ocr-layout-select w-full"
                                     />
                                 </div>
-                                <USelect
-                                    :id="pageSegmentationModeId"
-                                    v-model="pageSegmentationModeSelectValue"
-                                    :aria-label="t('ocr.pageSegmentation.label')"
-                                    :items="pageSegmentationItems"
-                                    value-key="value"
-                                    class="ocr-layout-select w-full"
-                                />
                             </div>
-                        </div>
+                        </template>
                     </div>
-                    <div class="section language-picker">
+                    <div
+                        v-show="!isCompactViewport || languagePage"
+                        class="section language-picker"
+                    >
                         <div class="language-picker-header">
                             <div class="language-picker-heading">
-                                <span class="app-inspector-title ocr-setting-legend">{{ t('ocr.languages') }}</span>
+                                <span
+                                    v-if="!isCompactViewport"
+                                    class="app-inspector-title ocr-setting-legend"
+                                    >{{ t('ocr.languages') }}</span
+                                >
                                 <span class="app-inspector-note language-selection-count">
                                     {{
                                         t('ocr.languagePicker.selectionCount', {
@@ -345,19 +398,19 @@
                             >
                                 {{ t('ocr.languagePicker.noResults') }}
                             </p>
+                            <p
+                                v-if="hasMultipleSelectedLanguages"
+                                class="app-inspector-note language-multilingual-note"
+                                role="note"
+                            >
+                                <UIcon
+                                    name="i-ph-info"
+                                    class="language-multilingual-note-icon size-3.5"
+                                    aria-hidden="true"
+                                />
+                                <span>{{ t('ocr.languagePicker.multiLanguageNote') }}</span>
+                            </p>
                         </div>
-                        <p
-                            v-if="hasMultipleSelectedLanguages"
-                            class="app-inspector-note language-multilingual-note"
-                            role="note"
-                        >
-                            <UIcon
-                                name="i-ph-info"
-                                class="language-multilingual-note-icon size-3.5"
-                                aria-hidden="true"
-                            />
-                            <span>{{ t('ocr.languagePicker.multiLanguageNote') }}</span>
-                        </p>
                     </div>
                 </template>
 
@@ -368,7 +421,21 @@
                     aria-live="polite"
                 >
                     <AppProgressBar :value="progressPercent" />
-                    <span class="app-inspector-note progress-text">
+                    <span
+                        v-if="isCompactViewport"
+                        class="sr-only"
+                        >{{
+                            viewState === 'applying'
+                                ? applyingStatusText
+                                : progressPercent === null
+                                  ? progressStatusText
+                                  : `${Math.floor(progressPercent / 10) * 10}%`
+                        }}</span
+                    >
+                    <span
+                        class="app-inspector-note progress-text"
+                        :aria-hidden="isCompactViewport ? 'true' : undefined"
+                    >
                         <I18nT
                             v-if="viewState === 'running' && progress.phase === 'processing'"
                             keypath="ocr.processingPages"
@@ -436,7 +503,10 @@
             </div>
         </template>
 
-        <template #footer>
+        <template
+            v-if="!isCompactViewport || !languagePage"
+            #footer
+        >
             <template v-if="viewState === 'running' || viewState === 'applying'">
                 <UButton
                     v-if="viewState === 'running'"
@@ -471,6 +541,7 @@
             </template>
             <template v-else>
                 <UButton
+                    v-if="!isCompactViewport"
                     color="neutral"
                     variant="outline"
                     :label="t('common.cancel')"
@@ -509,6 +580,9 @@ import AppSearchInput from '@app/components/AppSearchInput.vue';
 import { useMediaQuery, useWindowSize } from '@vueuse/core';
 import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { I18nT } from 'vue-i18n';
+import { DialogTitle } from 'reka-ui';
+import { useBackDismissal } from '@app/composables/androidBackStack';
+import { OCR_LANGUAGE_NAME_KEYS } from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
 
 const { t } = useTypedI18n();
 const { isCompactViewport } = useCompactViewport();
@@ -642,7 +716,7 @@ function handleExportDocx() {
 const isConfiguring = computed(() => viewState.value === 'configure' || viewState.value === 'error');
 const ocrModalUi = computed(() => ({
     content: `ocr-dialog-content${isConfiguring.value ? ' is-configuring' : ''}${isCompactViewport.value ? ' is-compact' : ''}`,
-    body: 'ocr-dialog-body',
+    body: `ocr-dialog-body${isCompactViewport.value ? ' app-task-page-panel' : ''}`,
     header: 'ocr-dialog-header',
     close: 'ocr-dialog-close',
     footer: 'ocr-dialog-footer',
@@ -660,10 +734,56 @@ watch(
 );
 const searchFrameStyle = computed(() => {
     const frame = languageSearchFrame.value;
-    if (!isConfiguring.value || frame === null) {
+    if (isCompactViewport.value || !isConfiguring.value || frame === null) {
         return undefined;
     }
     return { minHeight: `${frame.bodyHeight - Math.max(0, frame.windowHeight - windowHeight.value)}px` };
+});
+
+const languagePage = ref(false);
+const recognitionOpen = ref(false);
+const languageSummaryRef = useTemplateRef<HTMLButtonElement>('languageSummaryRef');
+const selectedLanguageSummary = computed(() =>
+    selectedLanguagesModel.value
+        .map((code, index) => {
+            const item = languagePickerItems.value.find((candidate) => candidate.value === code);
+            return [
+                t(OCR_LANGUAGE_NAME_KEYS[code], undefined),
+                index === 0 ? t('ocr.languagePicker.primaryBadge') : '',
+                item && item.modelState !== 'ready' ? t(getLanguageModelStateLabelKey(item.modelState), undefined) : '',
+            ]
+                .filter(Boolean)
+                .join(' · ');
+        })
+        .join(', '),
+);
+const recognitionSummary = computed(() =>
+    [
+        qualityProfileItems.value.find((item) => item.value === qualityProfileModel.value)?.label,
+        preprocessingModeItems.value.find((item) => item.value === preprocessingModeModel.value)?.label,
+        pageSegmentationItems.value.find((item) => item.value === pageSegmentationModeSelectValue.value)?.label,
+    ]
+        .filter(Boolean)
+        .join(' · '),
+);
+function closeLanguagePage() {
+    languagePage.value = false;
+    languageSearchQueryModel.value = '';
+    void nextTick(() => languageSummaryRef.value?.focus());
+}
+useBackDismissal(languagePage, closeLanguagePage);
+function updateDialogOpen(open: boolean) {
+    if (!open && languagePage.value && isCompactViewport.value) {
+        closeLanguagePage();
+    } else {
+        isOpen.value = open;
+    }
+}
+watch([isOpen, isCompactViewport], ([open, compact]) => {
+    if (!open || !compact) {
+        languagePage.value = false;
+        recognitionOpen.value = false;
+    }
 });
 
 const repeatAdvancedOpen = ref(false);
@@ -1277,12 +1397,50 @@ function getLanguageModelStateIcon(state: string) {
 
     @include app.compact-browser {
         .language-picker-header {
-            position: sticky;
-            top: 0;
-            z-index: var(--app-z-local-raised);
             padding-block: var(--app-space-sm);
             background: var(--ui-bg);
-            box-shadow: 0 calc(-1 * var(--app-space-12xl)) 0 var(--ui-bg);
+        }
+
+        .ocr-settings,
+        .language-picker-list {
+            min-block-size: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+        }
+
+        .language-picker {
+            display: flex;
+            flex: 1 1 auto;
+            min-block-size: 0;
+            flex-direction: column;
+        }
+
+        .language-picker-list {
+            flex: 1 1 auto;
+        }
+
+        .language-summary,
+        .recognition-toggle {
+            display: flex;
+            align-items: center;
+            gap: var(--app-space-3xl);
+            min-block-size: var(--app-compact-touch-target);
+            width: 100%;
+            text-align: start;
+        }
+
+        .language-summary {
+            justify-content: space-between;
+            padding: var(--app-space-3xl);
+            border: 1px solid var(--ui-border);
+            border-radius: var(--app-radius-md);
+        }
+
+        .language-summary > span {
+            display: flex;
+            min-inline-size: 0;
+            flex-direction: column;
+            overflow-wrap: anywhere;
         }
 
         .language-picker-heading {
@@ -1359,11 +1517,7 @@ function getLanguageModelStateIcon(state: string) {
     display: none;
 }
 
-@media (height <= 500px) {
-    :global(.ocr-dialog-content.is-compact.is-configuring) {
-        top: var(--app-space-3xl);
-        max-height: calc(100dvh - 2 * var(--app-space-3xl));
-        min-height: 0;
-    }
+:global(.ocr-dialog-content.is-compact.is-configuring) {
+    min-height: 0;
 }
 </style>

@@ -1,8 +1,8 @@
 <template>
     <DefineHelpContent>
         <div
-            class="ocr-setting-help-scroll app-floating-scroll-region app-scrollbar"
-            :class="{ 'is-popover': usesPopover }"
+            class="ocr-setting-help-scroll"
+            :class="{ 'is-popover app-floating-scroll-region app-scrollbar': usesPopover && !isCompactViewport }"
             :role="usesPopover ? 'region' : undefined"
             :aria-label="usesPopover ? triggerLabel : undefined"
             :tabindex="usesPopover ? 0 : undefined"
@@ -19,8 +19,15 @@
             </dl>
         </div>
     </DefineHelpContent>
+    <details
+        v-if="isCompactViewport"
+        class="ocr-setting-help-inline"
+    >
+        <summary :aria-label="triggerLabel"><UIcon name="i-ph-info" /></summary>
+        <ReuseHelpContent />
+    </details>
     <UPopover
-        v-if="usesPopover"
+        v-else-if="usesPopover"
         :content="popoverContent"
         :ui="{ content: 'ocr-setting-help-popover' }"
     >
@@ -80,6 +87,15 @@ const triggerProps = {
 </script>
 
 <style lang="scss" scoped>
+.ocr-setting-help-inline summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    cursor: pointer;
+}
+
 .ocr-setting-help-trigger {
     color: var(--ui-text-muted);
 }

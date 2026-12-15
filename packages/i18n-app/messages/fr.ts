@@ -1085,6 +1085,7 @@ export default {
         shape: 'Forme',
     },
     ocr: {
+        recognitionOptions: 'Options de reconnaissance',
         button: 'OCR',
         dialogDescription: 'Configurez la reconnaissance optique des caractères et consultez ses résultats.',
         runTitle: 'Lancer l’OCR',

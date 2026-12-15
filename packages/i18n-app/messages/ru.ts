@@ -525,6 +525,7 @@ export default {
         shape: 'Фигура',
     },
     ocr: {
+        recognitionOptions: 'Параметры распознавания',
         button: 'OCR',
         dialogDescription: 'Настройте распознавание текста и просмотрите результаты.',
         runTitle: 'Запустить OCR',

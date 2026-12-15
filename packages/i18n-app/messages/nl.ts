@@ -1084,6 +1084,7 @@ export default {
         shape: 'Vorm',
     },
     ocr: {
+        recognitionOptions: 'Herkenningsopties',
         button: 'OCR',
         dialogDescription: 'Configureer optische tekenherkenning en bekijk de resultaten.',
         runTitle: 'OCR uitvoeren',

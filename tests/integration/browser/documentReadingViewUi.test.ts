@@ -1415,6 +1415,24 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Pages', exact: true }).count()).toBe(1);
         await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Existing text', exact: true }).count()).toBe(1);
         await page.setViewportSize({ width: 320, height: 786 });
+        await dialog.locator('.language-summary').tap();
+        const languageDialog = page.getByRole('dialog', { name: 'Recognition languages', exact: true });
+        await languageDialog.waitFor();
+        const languageBack = languageDialog.getByRole('button', { name: 'Back', exact: true });
+        expect((await languageBack.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        expect(
+            await languageDialog.getByRole('textbox', { name: 'Search by name or code' }).evaluate((el) => document.activeElement === el),
+        ).toBe(false);
+        await page.setViewportSize({ width: 320, height: 480 });
+        expect(await languageDialog.locator('.language-picker-list').evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto');
+        const german = languageDialog.locator('[data-language-code="deu"] .language-chip-toggle');
+        await german.tap();
+        expect(await german.getAttribute('aria-checked')).toBe('true');
+        expect(await german.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(48);
+        expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
+        await dialog.waitFor();
+        await page.setViewportSize({ width: 320, height: 786 });
+        await dialog.getByRole('button', { name: /Recognition options/ }).tap();
         const dictionaries = dialog.getByText('Use dictionaries', { exact: true });
         const fragments = await dictionaries.evaluate((element) => {
             const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -1432,10 +1450,6 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
             return 0;
         });
         expect(fragments).toBe(1);
-        const german = dialog.locator('[data-language-code="deu"] .language-chip-toggle');
-        await german.tap();
-        expect(await german.getAttribute('aria-checked')).toBe('true');
-        expect(await german.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(48);
         const footer = dialog.locator('.ocr-dialog-footer');
         const primary = footer.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/ });
         const footerGeometry = await primary.evaluate((element) => {
@@ -1621,7 +1635,7 @@ it.each([
         moreTools: 'More tools',
         dialogName: 'Run OCR',
         close: 'Close',
-        help: 'About Existing text',
+        help: 'About Recognition mode',
         search: 'Search by name or code',
         clear: 'Clear search',
     },
@@ -1632,7 +1646,7 @@ it.each([
         moreTools: 'Weitere Werkzeuge',
         dialogName: 'OCR ausführen',
         close: 'Schließen',
-        help: 'Über Vorhandener Text',
+        help: 'Über Erkennungsmodus',
         search: 'Nach Name oder Code suchen',
         clear: 'Suche löschen',
     },
@@ -1643,7 +1657,7 @@ it.each([
         moreTools: 'Ещё',
         dialogName: 'Запустить OCR',
         close: 'Закрыть',
-        help: 'О параметре «Существующий текст»',
+        help: 'О параметре «Режим распознавания»',
         search: 'Поиск по названию или коду',
         clear: 'Очистить поиск',
     },
@@ -1679,23 +1693,42 @@ it.each([
             const dialog = page.getByRole('dialog', { name: dialogName });
             const closeButton = dialog.getByRole('button', { name: close, exact: true });
             expect((await closeButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-            await expectTouchButtonRows(dialog.locator('.ocr-dialog-footer button'), 2);
+            await expectTouchButtonRows(dialog.locator('.ocr-dialog-footer button'), 1);
+            await dialog.locator('.recognition-toggle').tap();
             const helpTrigger = dialog.getByRole('button', { name: help, exact: true });
             expect((await helpTrigger.boundingBox())!.height).toBeGreaterThanOrEqual(48);
             expect((await helpTrigger.boundingBox())!.width).toBeGreaterThanOrEqual(48);
             await helpTrigger.tap();
             await page.locator('.ocr-setting-help-options').waitFor({ state: 'visible' });
-            await page.keyboard.press('Escape');
+            await helpTrigger.tap();
             await page.locator('.ocr-setting-help-options').waitFor({ state: 'hidden' });
             expect(await helpTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
-            const searchInput = dialog.getByRole('textbox', { name: search, exact: true });
+            await dialog.locator('.language-summary').tap();
+            const languagePage = page.locator('.ocr-dialog-content');
+            const searchInput = languagePage.getByRole('textbox', { name: search, exact: true });
             expect((await searchInput.boundingBox())!.height).toBeGreaterThanOrEqual(48);
             await searchInput.fill('German');
-            const clearButton = dialog.getByRole('button', { name: clear, exact: true });
+            const clearButton = languagePage.getByRole('button', { name: clear, exact: true });
             expect((await clearButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
             expect((await clearButton.boundingBox())!.width).toBeGreaterThanOrEqual(48);
             await clearButton.tap();
             expect(await searchInput.inputValue()).toBe('');
+            const german = languagePage.locator('[data-language-code="deu"] .language-chip-toggle');
+            await german.tap();
+            expect(await german.getAttribute('aria-checked')).toBe('true');
+            const geometry = await german.evaluate((toggle) => {
+                const word = toggle.querySelector('.chip-name')!;
+                const range = document.createRange();
+                range.selectNodeContents(word);
+                const toggleBox = toggle.getBoundingClientRect();
+                const promoteBox = toggle.parentElement!.querySelector('.chip-promote-button')!.getBoundingClientRect();
+                return { lines: range.getClientRects().length, toggleBottom: toggleBox.bottom, promoteTop: promoteBox.top };
+            });
+            expect(geometry.lines).toBe(1);
+            expect(geometry.promoteTop).toBeGreaterThanOrEqual(geometry.toggleBottom - 1);
+            expect(await languagePage.locator('.language-selection-count').isVisible()).toBe(true);
+            await page.keyboard.press('Escape');
+            await dialog.waitFor();
             const combobox = dialog.getByRole('combobox').first();
             expect((await combobox.boundingBox())!.height).toBeGreaterThanOrEqual(48);
             const pageLabels = dialog.locator('.ocr-settings > .section').first().locator('.ocr-segmented-label');
@@ -1718,27 +1751,6 @@ it.each([
                 expect(label.right).toBeLessThanOrEqual(label.bodyRight);
                 expect(label.fits).toBe(true);
             }
-            const german = dialog.locator('[data-language-code="deu"] .language-chip-toggle');
-            await german.tap();
-            expect(await german.getAttribute('aria-checked')).toBe('true');
-            const geometry = await german.evaluate((toggle) => {
-                const word = toggle.querySelector('.chip-name')!;
-                const range = document.createRange();
-                range.selectNodeContents(word);
-                const toggleBox = toggle.getBoundingClientRect();
-                const promoteBox = toggle.parentElement!.querySelector('.chip-promote-button')!.getBoundingClientRect();
-                return { lines: range.getClientRects().length, toggleBottom: toggleBox.bottom, promoteTop: promoteBox.top };
-            });
-            expect(geometry.lines).toBe(1);
-            expect(geometry.promoteTop).toBeGreaterThanOrEqual(geometry.toggleBottom - 1);
-            const heading = dialog.locator('.language-picker-heading');
-            await heading.scrollIntoViewIfNeeded();
-            const overlaps = await heading.evaluate((element) => {
-                const title = element.querySelector('.ocr-setting-legend')!.getBoundingClientRect();
-                const count = element.querySelector('.language-selection-count')!.getBoundingClientRect();
-                return title.left < count.right && count.left < title.right && title.top < count.bottom && count.top < title.bottom;
-            });
-            expect(overlaps).toBe(false);
         } finally {
             await context.close();
         }

@@ -516,6 +516,7 @@ export default {
         shape: 'Shape',
     },
     ocr: {
+        recognitionOptions: 'Recognition options',
         button: 'OCR',
         dialogDescription: 'Configure optical character recognition and review its results.',
         runTitle: 'Run OCR',

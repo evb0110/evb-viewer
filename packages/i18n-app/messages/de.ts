@@ -1092,6 +1092,7 @@ export default {
         shape: 'Form',
     },
     ocr: {
+        recognitionOptions: 'Erkennungsoptionen',
         button: 'OCR',
         dialogDescription: 'Konfigurieren Sie die Texterkennung und überprüfen Sie die Ergebnisse.',
         runTitle: 'OCR ausführen',
