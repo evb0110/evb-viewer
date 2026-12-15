@@ -14,7 +14,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 getrandom = "0.4.3"
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
-evb-pdf-reader = { version = "0.1.2", git = "https://github.com/evb0110/evb-pdf-rs", rev = "0766ac38dc818b852c7ad187e510f4999e1dea9b" }
+evb-pdf-reader = { version = "0.1.3", git = "https://github.com/evb0110/evb-pdf-rs", rev = "61e4c72312df3b658bb684c1bd3842b1edc64998" }
 lopdf = { version = "0.47.0", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
