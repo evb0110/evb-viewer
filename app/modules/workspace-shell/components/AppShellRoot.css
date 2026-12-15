@@ -260,11 +260,6 @@
         font-size: var(--app-compact-topbar-icon-size);
     }
 
-    html[data-shell-runtime='browser'] .compact-topbar-icon {
-        inline-size: var(--app-compact-topbar-icon-size);
-        block-size: var(--app-compact-topbar-icon-size);
-    }
-
     html[data-shell-runtime='browser'] .compact-shell-button:focus-visible {
         outline: var(--app-hairline-height) solid var(--ui-primary);
         outline-offset: calc(-1 * var(--app-hairline-height));

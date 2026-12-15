@@ -44,7 +44,7 @@
                 @update:model-value="selectReviewPane"
             />
         </template>
-        <span v-else-if="mode === 'crop' || mode === 'capture'">{{ t(mode === 'crop' ? 'toolbar.cropHint' : 'toolbar.captureHint') }}</span>
+        <span v-else-if="mode === 'crop' || mode === 'capture'">{{ t(mode === 'crop' ? 'mobile.cropHint' : 'mobile.captureHint') }}</span>
         <button
             type="button"
             class="compact-mode-exit"
@@ -98,6 +98,7 @@ function selectReviewPane(value: string) {
     justify-content: center;
     gap: var(--app-compact-modebar-gap);
     min-block-size: var(--app-compact-modebar-height);
+    padding-block: var(--app-space-sm);
     padding-inline: var(--app-compact-topbar-padding-inline);
     background: var(--app-toolbar-bg);
     border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
@@ -106,6 +107,7 @@ function selectReviewPane(value: string) {
 
 .compact-mode-bar > span {
     align-self: center;
+    padding-inline: calc(var(--app-compact-page-inset) - var(--app-compact-topbar-padding-inline));
     text-align: center;
 }
 

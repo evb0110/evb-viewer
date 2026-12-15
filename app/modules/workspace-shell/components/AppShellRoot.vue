@@ -42,16 +42,16 @@
              the workspace mounts and tabs change. -->
         <div
             class="editor-global-toolbar-shell"
-            :role="isCompactViewport && showShellMenus ? 'banner' : undefined"
+            :role="isCompactViewport && shellMenusShown ? 'banner' : undefined"
             :data-collapse-tier="shellToolbarCollapseTier"
-            :data-shell-menus="showShellMenus"
+            :data-shell-menus="shellMenusShown"
             :data-shell-document="shellToolbarHasPdf"
             :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar || isCompactSidebarOverlay }"
             :inert="hideImmersiveToolbar || isCompactSidebarOverlay"
             :aria-hidden="isCompactSidebarOverlay ? 'true' : undefined"
         >
             <div
-                v-show="showShellMenus"
+                v-show="shellMenusShown"
                 class="shell-toolbar-menu shell-toolbar-menu--start"
             >
                 <ToolbarAppMenu
@@ -88,7 +88,6 @@
                 :title="shellToolbarSnapshot.documentTitle"
                 :save-state="shellToolbarSnapshot.saveDotState"
                 :save-label="shellToolbarSnapshot.saveDotAriaLabel"
-                @open="shellToolbarOverflowMenuOpen = true"
             />
             <button
                 v-if="isBrowserShellRoute && shellToolbarHasPdf"
@@ -112,7 +111,7 @@
                 class="editor-global-toolbar-host"
             >
                 <WorkspacePdfToolbarView
-                    v-show="showShellMenus"
+                    v-show="shellMenusShown"
                     ref="readerToolbarRef"
                     v-bind="readerToolbarState"
                     :toolbar-surface="readerToolbarSurface"
@@ -125,7 +124,7 @@
                 />
             </div>
             <div
-                v-show="showShellMenus"
+                v-show="shellMenusShown"
                 class="shell-toolbar-menu shell-toolbar-menu--end"
             >
                 <ToolbarOverflowMenu
@@ -1064,6 +1063,16 @@ const isBrowserShellRoute = computed(() => !isElectronRoutePath(route.path));
 const { isCompactViewport } = useCompactViewport();
 // Phone chrome scales its icons with Android's system text size.
 useTextZoom();
+// On a phone, Settings and Combine are pages with their own Back header, which
+// stands in for the window's top bar instead of stacking under it.
+const compactToolPageActive = computed(
+    () =>
+        isCompactViewport.value &&
+        !shellToolbarHasPdf.value &&
+        activeTabId.value !== null &&
+        (startPresentationByTabId.value[activeTabId.value]?.section ?? 'recent') !== 'recent',
+);
+const shellMenusShown = computed(() => showShellMenus.value && !compactToolPageActive.value);
 const isCompactSidebarOverlay = computed(
     () =>
         isShellActive.value &&
@@ -1095,7 +1104,8 @@ const compactTabGroups = computed<ICompactTabGroup[]>(() =>
                             assistantTabStore.assistantBusyTabIds.value.has(id),
                     },
                     pane.paneId === activePaneId.value ? pane.activeTabId : null,
-                    t('tabs.newTab'),
+                    // The phone's top bar names an empty tab Start; its menu row says the same.
+                    t('emptyState.start'),
                 ),
             ];
         }),

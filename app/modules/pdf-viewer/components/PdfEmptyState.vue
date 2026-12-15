@@ -148,27 +148,6 @@
                         />
                     </section>
 
-                    <nav
-                        v-if="isCompactViewport"
-                        class="start-compact-actions"
-                        :aria-label="t('emptyState.workspace')"
-                    >
-                        <UButton
-                            v-if="canCombineFiles"
-                            variant="outline"
-                            color="neutral"
-                            icon="i-ph-stack-plus"
-                            :label="t('dialogs.combineFiles')"
-                            @click="selectSection('combine')"
-                        />
-                        <UButton
-                            variant="outline"
-                            color="neutral"
-                            icon="i-ph-gear"
-                            :label="t('toolbar.settings')"
-                            @click="selectSection('settings')"
-                        />
-                    </nav>
                     <StartRecentFiles
                         v-model:search="recentSearch"
                         :recent-files="recentFiles"
@@ -954,26 +933,18 @@ function openFile() {
 
 .empty-state {
     @include app.compact-browser {
-        /* Equal columns while both labels fit, one full-width row each when they do not. */
-        .start-compact-actions {
-            display: flex;
-            flex-wrap: wrap;
+        /* Flat sections on the 16px page margin, as Android lists are, instead of
+           cards nested in a padded page. Combine and Settings live in the menu. */
+        .start-shell {
+            padding-inline: 0;
+        }
+
+        .start-open-panel {
             gap: var(--app-space-3xl);
-        }
-
-        .start-compact-actions :deep(button) {
-            flex: 1 1 0;
-            justify-content: center;
-            min-block-size: var(--app-compact-touch-target);
-            min-inline-size: min(100%, max-content);
-            white-space: normal;
-        }
-
-        .start-compact-actions :deep([data-slot='label']) {
-            overflow: visible;
-            text-overflow: clip;
-            white-space: normal;
-            overflow-wrap: break-word;
+            padding: var(--app-space-3xl) var(--app-compact-page-inset);
+            border: 0;
+            border-radius: 0;
+            background: transparent;
         }
 
         .open-panel-art,

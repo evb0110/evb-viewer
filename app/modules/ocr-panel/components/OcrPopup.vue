@@ -86,7 +86,10 @@
                                 ><strong>{{ t('ocr.languages') }}</strong
                                 ><span>{{ selectedLanguageSummary }}</span></span
                             >
-                            <UIcon name="i-ph-caret-right" />
+                            <UIcon
+                                name="i-ph-caret-right"
+                                class="compact-topbar-icon shrink-0"
+                            />
                         </button>
 
                         <div class="section">

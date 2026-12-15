@@ -258,7 +258,7 @@
                         <div
                             class="app-inspector-row scan-cleanup-row scan-cleanup-margins-row"
                             :class="{
-                                'is-stacked': isMultiPageTab && marginsLinked,
+                                'is-stacked': (isMultiPageTab || compact) && marginsLinked,
                                 'is-unlinked': !marginsLinked,
                             }"
                         >
@@ -1342,6 +1342,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     align-content: start;
     padding-block: 0 var(--app-space-16xl);
     padding-inline: var(--app-space-12xl);
+
+    /* The phone page already insets its body by the page margin. */
+    @include app.compact-browser {
+        padding-inline: 0;
+    }
 }
 
 .scan-cleanup-primary-field {
@@ -1683,6 +1688,7 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 /* A standalone toggle, raised like the toolbar's toggles. */
 .scan-cleanup-margins-link {
     flex: none;
+    justify-content: center;
 }
 
 .scan-cleanup-margins-link.is-linked {

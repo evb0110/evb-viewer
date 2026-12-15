@@ -211,6 +211,14 @@
     --app-compact-topbar-height: calc(var(--app-compact-touch-target) * var(--app-chrome-zoom));
     --app-compact-touch-target: max(48px, 2.75rem);
     --app-compact-topbar-padding-inline: 0.25rem;
+
+    /* Material's phone grid: 16dp page margins and 56dp list rows. */
+    --app-compact-page-inset: 16px;
+    --app-compact-list-row-height: 56px;
+
+    /* Titles are chrome: they grow with the icons up to the chrome cap instead of
+       doubling with Android's text zoom, as Android's nonlinear font scaling does. */
+    --app-compact-title-size: calc(1.25rem * var(--app-chrome-zoom) / var(--app-text-zoom, 1));
     --app-compact-topbar-icon-size: calc(1.25rem * var(--app-chrome-zoom));
     --app-compact-badge-size: 1rem;
     --app-compact-save-dot-size: 0.5rem;
@@ -1695,6 +1703,12 @@ textarea,
     html[data-shell-runtime='browser'] .toolbar-menu-panel {
         z-index: var(--app-z-menu);
     }
+
+    /* One icon size for every phone top bar: the reader's, task pages' and tools'. */
+    html[data-shell-runtime='browser'] .compact-topbar-icon {
+        inline-size: var(--app-compact-topbar-icon-size);
+        block-size: var(--app-compact-topbar-icon-size);
+    }
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
@@ -1734,7 +1748,38 @@ textarea,
         > :is([data-slot='header'], [data-slot='footer']) {
         flex: 0 0 auto;
         min-block-size: 0;
-        padding: var(--app-space-sm) var(--app-space-3xl);
+        padding: var(--app-space-3xl) var(--app-compact-page-inset);
+    }
+
+    /* A task page's header is the phone's top app bar: the same height, a leading
+       Close or Back icon where the reader keeps its menu icon, then the title. */
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='header'] {
+        align-items: center;
+        gap: var(--app-space-sm);
+        min-block-size: var(--app-compact-topbar-height);
+        padding-block: 0;
+        padding-inline: var(--app-space-sm);
+    }
+
+    html[data-shell-runtime='browser']
+        [role='dialog'].app-task-page[data-slot='content']
+        > [data-slot='header']:not(:has(> [data-slot='close']))
+        > [data-slot='wrapper'] {
+        padding-inline-start: calc(var(--app-compact-page-inset) - var(--app-space-sm));
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='header'] [data-slot='title'] {
+        font-size: var(--app-compact-title-size);
+        line-height: 1.2;
+    }
+
+    html[data-shell-runtime='browser']
+        [role='dialog'].app-task-page[data-slot='content']
+        > [data-slot='header']
+        > [data-slot='close']
+        :is([data-slot='leadingIcon'], .iconify) {
+        inline-size: var(--app-compact-topbar-icon-size);
+        block-size: var(--app-compact-topbar-icon-size);
     }
 
     html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body'] {
@@ -1824,7 +1869,9 @@ textarea,
         min-block-size: var(--app-compact-touch-target);
     }
 
-    /* A task page's Back arrow leads the title, as Android's Up affordance does. */
+    /* A task page's Close or Back leads the title, as Android's full-screen dialogs
+       and Up affordance do. */
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='header'] > [data-slot='close'],
     html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='close'].app-task-back {
         order: -1;
         margin-inline-start: 0;

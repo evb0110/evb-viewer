@@ -1,23 +1,11 @@
 <template>
-    <button
+    <!-- A label, as on Android's top app bar: More tools (⋮) is the one way into the
+         document's commands and starts with its full name and details. -->
+    <div
         v-if="hasDocument"
-        type="button"
-        class="compact-document-identity compact-document-button"
-        :aria-label="title"
-        :aria-describedby="hasSaveStatus ? saveDescriptionId : undefined"
-        aria-haspopup="menu"
-        @click="emit('open')"
+        class="compact-document-identity"
     >
-        <span
-            class="compact-document-name"
-            aria-hidden="true"
-            >{{ title }}</span
-        >
-        <UIcon
-            name="i-ph-caret-down"
-            class="compact-document-caret"
-            aria-hidden="true"
-        />
+        <span class="compact-document-name">{{ title }}</span>
         <span
             v-if="hasSaveStatus"
             class="compact-save-status"
@@ -39,11 +27,10 @@
         </span>
         <span
             v-if="hasSaveStatus"
-            :id="saveDescriptionId"
             class="sr-only"
             >{{ saveLabel }}</span
         >
-    </button>
+    </div>
     <span
         v-else
         class="compact-document-identity"
@@ -61,10 +48,8 @@ const { title, hasDocument, saveState, saveLabel } = defineProps<{
     saveState: TSaveDotState;
     saveLabel: string;
 }>();
-const emit = defineEmits<{ open: [] }>();
 const { t } = useTypedI18n();
 const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clean');
-const saveDescriptionId = useId();
 </script>
 
 <style lang="scss" scoped>
@@ -83,10 +68,6 @@ const saveDescriptionId = useId();
     }
 }
 
-.compact-document-button:focus-visible {
-    @include app.focus-ring-inset;
-}
-
 /* A label, not a headline: Android text zoom would double a title-sized name
    beside fixed icons. Undo the zoom, then grow with the icons up to the chrome cap,
    and give long names a second line instead of cutting their middle. */
@@ -101,13 +82,6 @@ const saveDescriptionId = useId();
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
-}
-
-.compact-document-caret {
-    flex: none;
-    inline-size: calc(var(--app-icon-size-sm) * var(--app-chrome-zoom));
-    block-size: calc(var(--app-icon-size-sm) * var(--app-chrome-zoom));
-    color: var(--ui-text-muted);
 }
 
 .compact-save-status {

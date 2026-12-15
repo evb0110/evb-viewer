@@ -18,6 +18,7 @@
                     variant="ghost"
                     size="sm"
                     :icon="compact ? 'i-ph-x' : 'i-ph-caret-left'"
+                    :ui="{ leadingIcon: 'compact-topbar-icon' }"
                     :label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
                     :aria-label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
                     @click="emit('done')"
@@ -516,9 +517,31 @@ const detectionCancelLabel = computed(() =>
     display: none;
 }
 
-.is-compact-scan-toolbar .scan-cleanup-toolbar-title,
 .is-compact-scan-toolbar .scan-cleanup-toolbar-done :deep([data-slot='label']) {
     display: none;
+}
+
+/* While no meter or message needs the bar, the phone's top app bar names the
+   page beside its Close icon, as task pages do. */
+.is-compact-scan-toolbar .scan-cleanup-toolbar-zone-left {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+}
+
+.is-compact-scan-toolbar:has(.scan-cleanup-toolbar-status-placeholder) > .scan-cleanup-toolbar-zone-center {
+    display: none;
+}
+
+.is-compact-scan-toolbar:has(.scan-cleanup-toolbar-status-placeholder) .scan-cleanup-toolbar-title {
+    display: block;
+}
+
+.is-compact-scan-toolbar .scan-cleanup-toolbar-title {
+    min-inline-size: 0;
+    font-size: var(--app-compact-title-size);
+    line-height: 1.2;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .is-compact-scan-toolbar .scan-cleanup-toolbar-done {
@@ -527,7 +550,7 @@ const detectionCancelLabel = computed(() =>
 }
 
 .scan-cleanup-toolbar.is-compact-scan-toolbar > .scan-cleanup-toolbar-zone-center {
-    flex: 1;
+    flex: 0 1 auto;
 }
 
 .is-compact-scan-toolbar :is(.scan-cleanup-toolbar-zone-center, .scan-cleanup-toolbar-status-slot) {

@@ -1083,19 +1083,19 @@ function getMenuShortcut(item: unknown) {
     @include app.truncate-single-line;
 }
 
-.app-menu-trigger:has(.compact-tab-count) {
-    @include app.compact-browser {
-        inline-size: auto;
-        gap: var(--app-space-xs);
-        padding-inline: var(--app-space-xs);
-    }
-}
-
 .app-menu-trigger-icon {
     display: none;
 }
 
-.app-menu-trigger:hover,
+/* A tap leaves :hover on a touch screen until the next tap elsewhere. */
+@media (hover: hover) {
+    .app-menu-trigger:hover {
+        background: var(--app-toolbar-control-hover-bg);
+        border-color: var(--app-toolbar-control-hover-border);
+        color: var(--ui-text);
+    }
+}
+
 .app-menu-trigger.is-open {
     background: var(--app-toolbar-control-hover-bg);
     border-color: var(--app-toolbar-control-hover-border);
@@ -1107,9 +1107,11 @@ function getMenuShortcut(item: unknown) {
     border-color: var(--app-toolbar-control-active-border);
 }
 
-.app-menu-trigger.is-open:hover {
-    background: var(--app-toolbar-control-active-hover-bg);
-    border-color: var(--app-toolbar-control-active-hover-border);
+@media (hover: hover) {
+    .app-menu-trigger.is-open:hover {
+        background: var(--app-toolbar-control-active-hover-bg);
+        border-color: var(--app-toolbar-control-active-hover-border);
+    }
 }
 
 .app-menu-trigger:focus-visible {
@@ -1149,6 +1151,7 @@ function getMenuShortcut(item: unknown) {
 
 .app-menu-trigger {
     @include app.compact-browser {
+        position: relative;
         justify-content: center;
         min-inline-size: var(--app-compact-touch-target);
         inline-size: var(--app-compact-touch-target);
@@ -1172,12 +1175,26 @@ function getMenuShortcut(item: unknown) {
     }
 }
 
+/* Material's badge: a count on the icon's corner rather than a second item beside
+   it. It grows with the top bar's icons; the WebView's 8px minimum font and its
+   zoom of px line heights rule out a fixed-size digit, so the digit is centred. */
 .compact-tab-count {
-    min-inline-size: var(--app-compact-badge-size);
+    position: absolute;
+    inset-block-start: var(--app-space-sm);
+    inset-inline-end: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: calc(var(--app-compact-badge-size) * var(--app-chrome-zoom));
+    block-size: calc(var(--app-compact-badge-size) * var(--app-chrome-zoom));
     border-radius: var(--app-radius-full);
     padding-inline: var(--app-space-xs);
-    background: var(--ui-bg-muted);
-    font-size: var(--app-text-size-caption);
+    background: var(--ui-primary);
+    color: var(--ui-bg);
+    font-size: max(8px, calc(var(--app-text-size-micro) / var(--app-text-zoom, 1)));
+    font-weight: var(--app-font-weight-semibold);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
 }
 
 .compact-tab-close {

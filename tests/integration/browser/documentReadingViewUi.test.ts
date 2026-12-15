@@ -963,8 +963,9 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         expect(await visibleMain.getByRole('heading', { name: 'Start', exact: true }).count()).toBe(1);
 
         // Switch Start section to Settings and confirm no nested <main> landmark is mounted.
-        // On a phone Start offers Settings beside Combine; Back returns to Recent.
-        await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Settings', exact: true }).click();
+        // On a phone Settings is in the app menu, as Combine is; Back returns to Recent.
+        await page.getByRole('button', { name: 'Menu', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
         await page.locator('.settings-grid').waitFor({
             state: 'visible',
             timeout: 15_000,
@@ -1126,7 +1127,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             timeout: 10_000,
         });
 
-        // Mobile crop overlay prevents scroll-hijacking (touch-action: none) and provides a tappable Cancel button.
+        // Mobile crop overlay prevents scroll-hijacking (touch-action: none); the mode bar under the page has a tappable Cancel.
         await page.getByRole('button', { name: 'More tools' }).click();
         await page.getByRole('menuitem', { name: 'Crop Pages' }).click();
         const cropOverlay = page.locator('.crop-overlay.is-active');
@@ -1135,7 +1136,10 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             timeout: 10_000,
         });
         expect(await cropOverlay.evaluate((element) => getComputedStyle(element).touchAction)).toBe('none');
-        await cropOverlay.getByRole('button', { name: 'Cancel' }).click();
+        expect(await cropOverlay.getByRole('button', { name: 'Cancel' }).isVisible()).toBe(false);
+        const cropCancel = page.locator('#compact-bottom-modebar-host').getByRole('button', { name: 'Cancel', exact: true });
+        expect((await cropCancel.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        await cropCancel.click();
         await cropOverlay.waitFor({
             state: 'hidden',
             timeout: 10_000,
@@ -1334,6 +1338,7 @@ it.each([
             await monitor.dispose();
 
             await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'View', exact: true }).click();
             await page.getByRole('menuitem', { name: 'Zoom In', exact: true }).click();
             const fitWidth = page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' });
             await fitWidth.waitFor();
@@ -1356,7 +1361,8 @@ it.each([
             await reader.waitFor();
             const cropOverlay = page.locator('.crop-overlay.is-active');
             await cropOverlay.waitFor();
-            await cropOverlay.getByRole('button', { name: 'Cancel' }).click();
+            // A phone's crop hint and Cancel live in the mode bar under the page.
+            await page.locator('#compact-bottom-modebar-host').getByRole('button', { name: 'Cancel', exact: true }).click();
             await cropOverlay.waitFor({ state: 'hidden' });
             await page.getByRole('radio', { name: 'Text', exact: true }).click();
             await page.locator('.review').waitFor();
@@ -1402,13 +1408,22 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
             expect(geometry.bottom).toBeLessThanOrEqual(geometry.height);
             expect(geometry.hit).toBe(true);
         }
-        const labels = page.locator('.overflow-menu-label');
-        const labelDetails = await labels.evaluateAll((elements) =>
-            elements.map((element) => ({
-                text: element.textContent?.trim(),
-                fits: element.scrollWidth <= element.clientWidth + 1,
-            })),
-        );
+        const readLabels = () =>
+            page.locator('.overflow-menu-label').evaluateAll((elements) =>
+                elements.map((element) => ({
+                    text: element.textContent?.trim(),
+                    fits: element.scrollWidth <= element.clientWidth + 1,
+                })),
+            );
+        const labelDetails = await readLabels();
+        // Edit and Pages are pages of their own on a phone; Back returns to the tools.
+        for (const section of ['Edit', 'Pages']) {
+            await page.getByRole('menuitem', { name: section, exact: true }).tap();
+            await page.getByRole('dialog', { name: section, exact: true }).waitFor();
+            labelDetails.push(...(await readLabels()));
+            await page.getByRole('button', { name: 'Back', exact: true }).tap();
+            await page.getByRole('dialog', { name: 'More tools', exact: true }).waitFor();
+        }
         for (const text of ['Paste Image from Clipboard', 'Rotate Clockwise', 'Rotate Counterclockwise']) {
             expect(labelDetails.some((label) => label.text === text)).toBe(true);
         }
@@ -1496,7 +1511,7 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         expect((await scanPages.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         const recentSearch = page.getByRole('searchbox', { name: 'Search recent files' });
         expect((await recentSearch.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-        expect((await start.getByRole('navigation', { name: 'Workspace' }).boundingBox())!.y).toBeGreaterThanOrEqual(48);
+        expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.y).toBeGreaterThanOrEqual(48);
         await page.setViewportSize({ width: 900, height: 1100 });
         expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
             48,
