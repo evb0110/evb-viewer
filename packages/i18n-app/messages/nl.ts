@@ -1084,6 +1084,7 @@ export default {
         shape: 'Vorm',
     },
     ocr: {
+        recognitionOptions: 'Herkenningsopties',
         button: 'OCR',
         dialogDescription: 'Configureer optische tekenherkenning en bekijk de resultaten.',
         runTitle: 'OCR uitvoeren',
@@ -1793,6 +1794,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Documentinformatie',
         jumpToPage: 'Ga naar pagina',
+        invalidPage: 'Voer een paginanummer van 1 tot en met {total} in.',
         annotate: 'Annoteren',
         annotationStyle: 'Stijl',
         modeDone: 'Klaar',

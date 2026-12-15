@@ -22,6 +22,7 @@
         </span>
         <span
             class="document-thumbnail-item__label"
+            :role="selected !== undefined ? 'gridcell' : undefined"
             data-document-thumbnail-label
         >
             <slot name="label" />
@@ -33,7 +34,7 @@
 const {
     aspectRatio = undefined,
     current = false,
-    selected = false,
+    selected = undefined,
     tag = 'button',
     disabled = false,
 } = defineProps<{

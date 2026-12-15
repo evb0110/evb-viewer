@@ -19,7 +19,9 @@ import type { BrowserContext, Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
     collectConsoleProblems,
+    expectTouchButtonRows,
     lifecycle,
+    openPdfFromChooser,
     readDownloadBytes,
     readPersistedDocumentBytes,
     settleActiveOpen,
@@ -512,6 +514,253 @@ async function exerciseDarkThemeCleanedPaper(page: Page) {
 }
 
 describe('browser Scan Cleanup workspace', () => {
+    it(
+        'keeps compact cleanup progress and completion actions readable and reachable',
+        async () => {
+            const context = await lifecycle.browser.newContext({
+                viewport: { width: 360, height: 786 },
+                hasTouch: true,
+                isMobile: true,
+                reducedMotion: 'reduce',
+            });
+            try {
+                const page = await context.newPage();
+                const pdf = await PDFDocument.create();
+                for (let index = 0; index < 12; index += 1) {
+                    pdf.addPage([612, 792]).drawText(`Cleanup page ${String(index + 1)}`, { x: 60, y: 700 });
+                }
+                await openPdfFromChooser(page, {
+                    name: 'compact-cleanup.pdf',
+                    mimeType: 'application/pdf',
+                    buffer: Buffer.from(await pdf.save()),
+                });
+                await settleActiveOpen(page);
+                await page.getByRole('button', { name: 'More tools' }).tap();
+                await page.getByRole('menuitem', { name: 'Scan cleanup' }).tap();
+                const surface = page.locator('.scan-cleanup-surface');
+                await surface.waitFor();
+                await expect.poll(() => page.getByRole('main', { name: 'Scan cleanup', exact: true }).count()).toBe(1);
+                await expect.poll(() => surface.getByRole('heading', { name: 'Scan cleanup', level: 1, exact: true }).count()).toBe(1);
+                const zoom = surface.getByRole('button', { name: 'Zoom in', exact: true });
+                const comparison = surface.locator('.preview-comparison-control button').first();
+                for (const button of [zoom, comparison]) {
+                    await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
+                    expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(48);
+                }
+                await page.setViewportSize({ width: 320, height: 720 });
+                const bar = page.locator('.compact-scan-mode-bar');
+                await expectTouchButtonRows(bar.locator('button'), 2);
+                expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+                const controlsTrigger = bar.getByRole('button', { name: 'Controls', exact: true });
+                await controlsTrigger.tap();
+                const controls = page.getByRole('dialog', { name: 'Scan cleanup', exact: true });
+                const controlsBounds = await controls.boundingBox();
+                expect(controlsBounds).toMatchObject({ x: 0, y: 0, width: 320, height: 720 });
+                expect(await controls.locator('[data-slot="body"]').evaluate((element) => getComputedStyle(element).overflowY)).toBe(
+                    'hidden',
+                );
+                expect(
+                    await controls.locator('.scan-cleanup-settings-scroll').evaluate((element) => getComputedStyle(element).overflowY),
+                ).toBe('auto');
+                expect(await surface.locator('.scan-cleanup-workspace').getAttribute('aria-hidden')).toBe('true');
+                expect(
+                    await surface.locator('.scan-cleanup-workspace').evaluate((element) => element instanceof HTMLElement && element.inert),
+                ).toBe(true);
+                const details = controls.locator('.scan-cleanup-details-trigger');
+                await expect.poll(async () => (await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
+                await details.tap();
+                const disclosure = controls.locator('.scan-cleanup-inline-details');
+                const copy = disclosure.locator('.scan-cleanup-details-copy');
+                await expect.poll(() => disclosure.getAttribute('open')).not.toBeNull();
+                expect(await copy.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+                const lastParagraph = copy.locator('p').last();
+                await lastParagraph.scrollIntoViewIfNeeded();
+                expect(
+                    await lastParagraph.evaluate((element) => {
+                        const box = element.getBoundingClientRect();
+                        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                        return hit !== null && (hit === element || element.contains(hit));
+                    }),
+                ).toBe(true);
+                await controls.getByRole('button', { name: 'Pages', exact: true }).tap();
+                const sourcePages = controls.getByRole('grid', { name: 'Source pages' });
+                await sourcePages.waitFor({ state: 'visible' });
+                expect(await sourcePages.getAttribute('aria-rowcount')).toBe('12');
+                const selectedRow = sourcePages.getByRole('row', { name: 'Go to page 1', exact: true, selected: true });
+                await selectedRow.waitFor({ state: 'visible' });
+                const pageToggle = selectedRow.getByRole('gridcell').getByRole('switch').first();
+                expect(await pageToggle.getAttribute('aria-label')).toBe('Include in output');
+                await pageToggle.tap();
+                await expect.poll(() => pageToggle.getAttribute('aria-checked')).toBe('false');
+                expect(await pageToggle.getAttribute('aria-label')).toBe('Excluded from output');
+                await pageToggle.tap();
+                await expect.poll(() => pageToggle.getAttribute('aria-checked')).toBe('true');
+                expect(await pageToggle.getAttribute('aria-label')).toBe('Include in output');
+                expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
+                await controls.waitFor({ state: 'hidden' });
+                await expect.poll(() => controlsTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
+                await controlsTrigger.tap();
+                await sourcePages.waitFor({ state: 'visible' });
+                await controls.getByRole('button', { name: 'Settings', exact: true }).tap();
+                if ((await disclosure.getAttribute('open')) !== null) {
+                    await details.tap();
+                }
+                const rotation = controls.getByRole('radiogroup', { name: 'Rotation', exact: true });
+                for (const viewport of [
+                    { width: 320, height: 720 },
+                    { width: 390, height: 844 },
+                    { width: 360, height: 786 },
+                    { width: 412, height: 915 },
+                ]) {
+                    await page.setViewportSize(viewport);
+                    await expectTouchButtonRows(rotation.getByRole('radio'), 4);
+                }
+                const rotate270 = rotation.getByRole('radio', { name: '270°', exact: true });
+                await rotate270.scrollIntoViewIfNeeded();
+                const rotationBox = await rotate270.boundingBox();
+                if (!rotationBox) {
+                    throw new Error('Rotation button has no bounding box');
+                }
+                await page.touchscreen.tap(rotationBox.x + rotationBox.width - 2, rotationBox.y + rotationBox.height / 2);
+                await expect.poll(() => rotate270.getAttribute('aria-checked')).toBe('true');
+                const rotate0 = rotation.getByRole('radio', { name: '0°', exact: true });
+                await rotate0.tap();
+                await expect.poll(() => rotate0.getAttribute('aria-checked')).toBe('true');
+                const skipBlank = page.getByRole('checkbox', { name: 'Skip blank pages', exact: true });
+                const skipRow = controls.locator('.scan-cleanup-check').filter({ has: skipBlank });
+                await skipRow.scrollIntoViewIfNeeded();
+                const rowBox = await skipRow.boundingBox();
+                const checkboxBox = await skipBlank.boundingBox();
+                if (!rowBox || !checkboxBox) {
+                    throw new Error('Checkbox row has no bounding box');
+                }
+                const tapX = rowBox.x + 2;
+                const tapY = rowBox.y + 2;
+                expect(rowBox.height).toBeGreaterThanOrEqual(48);
+                expect(Math.abs(rowBox.y + rowBox.height / 2 - checkboxBox.y - checkboxBox.height / 2)).toBeLessThanOrEqual(1);
+                const checked = await skipBlank.getAttribute('aria-checked');
+                await page.touchscreen.tap(tapX, tapY);
+                await expect.poll(() => skipBlank.getAttribute('aria-checked')).not.toBe(checked);
+                await page.touchscreen.tap(tapX, tapY);
+                await expect.poll(() => skipBlank.getAttribute('aria-checked')).toBe(checked);
+                const output = controls.getByRole('combobox', { name: 'Output', exact: true });
+                await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
+                await output.tap();
+                await page.getByRole('option', { name: 'Black and white', exact: true }).tap();
+                expect(await output.innerText()).toContain('Black and white');
+                await output.tap();
+                await page.getByRole('option', { name: 'Auto per page', exact: true }).tap();
+                expect(await output.innerText()).toContain('Auto per page');
+                await page.keyboard.press('Escape');
+                await controls.waitFor({ state: 'hidden' });
+                await expect.poll(() => controlsTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
+                await controlsTrigger.tap();
+                expect(await controls.getByRole('button', { name: 'Settings', exact: true }).getAttribute('aria-pressed')).toBe('true');
+                await controls.getByRole('button', { name: 'Back', exact: true }).tap();
+                await controls.waitFor({ state: 'hidden' });
+                await expect.poll(() => zoom.isEnabled()).toBe(true);
+                await zoom.tap();
+                await expect.poll(() => surface.getByRole('button', { name: 'Zoom out', exact: true }).isEnabled()).toBe(true);
+                expect(await zoom.evaluate((element) => element.closest('[inert], [aria-hidden="true"]') === null)).toBe(true);
+                await page.setViewportSize({ width: 844, height: 390 });
+                expect((await surface.locator('.preview-surface').boundingBox())?.height).toBeGreaterThanOrEqual(48);
+                await expectTouchButtonRows(bar.locator('button'), 2);
+                expect(await surface.locator('.scan-cleanup-workspace').evaluate((element) => getComputedStyle(element).overflowY)).toBe(
+                    'hidden',
+                );
+                await page.setViewportSize({ width: 360, height: 786 });
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
+                await page.getByRole('button', { name: 'Hide', exact: true }).waitFor();
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Cancel', exact: true }).waitFor();
+                await page.locator('.scan-cleanup-activity-trigger').tap();
+                const timeline = page.getByRole('dialog', { name: 'Scan cleanup progress', exact: true });
+                await timeline.waitFor();
+                expect(await timeline.boundingBox()).toMatchObject({ x: 0, y: 0, width: 360, height: 786 });
+                expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
+                await timeline.waitFor({ state: 'hidden' });
+                await page.locator('.preview-viewport-caption.is-cleaning').filter({ visible: true }).first().waitFor();
+                const measurements = await page.evaluate(() =>
+                    ['.scan-cleanup-activity-detail', '.scan-cleanup-activity-line', '.preview-viewport-caption.is-cleaning'].map(
+                        (selector) => {
+                            const node = Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
+                                (element) => element.getClientRects().length > 0,
+                            );
+                            if (!node) {
+                                return { selector, dimensions: null };
+                            }
+                            const style = getComputedStyle(node);
+                            return {
+                                selector,
+                                dimensions: {
+                                    width: node.clientWidth,
+                                    height: node.clientHeight,
+                                    scrollWidth: node.scrollWidth,
+                                    scrollHeight: node.scrollHeight,
+                                    lineHeight: parseFloat(style.lineHeight),
+                                    fontSize: parseFloat(style.fontSize),
+                                },
+                            };
+                        },
+                    ),
+                );
+                for (const { selector, dimensions } of measurements) {
+                    if (!dimensions) {
+                        throw new Error(`No visible element for ${selector}`);
+                    }
+                    expect(dimensions.width, selector).toBeGreaterThan(0);
+                    expect(dimensions.height, selector).toBeGreaterThan(0);
+                    expect(dimensions.scrollWidth, selector).toBeLessThanOrEqual(dimensions.width + 1);
+                    expect(dimensions.scrollHeight, selector).toBeLessThanOrEqual(dimensions.height + 1);
+                    expect(dimensions.lineHeight, selector).toBeGreaterThanOrEqual(dimensions.fontSize);
+                }
+                const toast = page.locator('.app-toast').filter({ hasText: 'Scan cleanup complete' });
+                await toast.waitFor({ timeout: scanCleanupUiTimeoutMs });
+                const save = toast.getByRole('button', { name: 'Save as…' });
+                await save.waitFor();
+                expect((await save.boundingBox())?.height).toBeGreaterThanOrEqual(48);
+                const badge = page.locator('.compact-tab-count');
+                await badge.waitFor();
+                const [badgeBox, iconBox] = await Promise.all([badge.boundingBox(), page.locator('.app-menu-trigger-icon').boundingBox()]);
+                expect(badgeBox).not.toBeNull();
+                expect(iconBox).not.toBeNull();
+                expect(iconBox!.x + iconBox!.width).toBeLessThanOrEqual(badgeBox!.x);
+                await page.getByRole('button', { name: 'More tools' }).tap();
+                await expect
+                    .poll(() =>
+                        page.getByRole('menuitem').evaluateAll((items) => {
+                            const openToast = document.querySelector<HTMLElement>(".app-toast[data-state='open']");
+                            if (!openToast || !openToast.textContent?.includes('Scan cleanup complete')) {
+                                return false;
+                            }
+                            const toastRect = openToast.getBoundingClientRect();
+                            return items.some((item) => {
+                                const rect = item.getBoundingClientRect();
+                                const x = rect.left + rect.width / 2;
+                                const y = rect.top + rect.height / 2;
+                                if (
+                                    rect.width === 0 ||
+                                    rect.height === 0 ||
+                                    item.getAttribute('aria-disabled') === 'true' ||
+                                    x < toastRect.x ||
+                                    x > toastRect.x + toastRect.width ||
+                                    y < toastRect.y ||
+                                    y > toastRect.y + toastRect.height
+                                ) {
+                                    return false;
+                                }
+                                const hit = document.elementFromPoint(x, y);
+                                return hit === item || item.contains(hit);
+                            });
+                        }),
+                    )
+                    .toBe(true);
+            } finally {
+                await context.close();
+            }
+        },
+        scanCleanupUiTimeoutMs,
+    );
+
     it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
         const context = await lifecycle.browser.newContext({ viewport: { width: 1440, height: 600 } });
         try {

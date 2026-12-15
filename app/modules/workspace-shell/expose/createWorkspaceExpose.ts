@@ -46,6 +46,7 @@ export interface IWorkspaceExposeOwners extends Pick<
     toolbarHasPdf: Readonly<Ref<boolean>>;
     documentBusy: Readonly<Ref<boolean>>;
     canToggleSidebar: Readonly<Ref<boolean>>;
+    sidebarVisible: Readonly<Ref<boolean>>;
     ocrActionDisabled: Readonly<Ref<boolean>>;
     ocrTriggerDisabled: Readonly<Ref<boolean>>;
     scanCleanupDisabled: Readonly<Ref<boolean>>;
@@ -144,6 +145,7 @@ export function createWorkspaceExpose(
             isFitWidthActive: navigation.isFitWidthActive.value,
             isFitHeightActive: navigation.isFitHeightActive.value,
             showSidebar: view.showSidebar.value,
+            sidebarVisible: owners.sidebarVisible.value,
             sidebarTab: view.sidebarTab.value,
             sidebarWidth: search.sidebarWidth.value,
             showTextReview: view.showTextReview.value,

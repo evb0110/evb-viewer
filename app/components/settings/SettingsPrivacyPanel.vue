@@ -81,4 +81,12 @@ const settingsFormFieldUi = { help: 'settings-field-hint app-inspector-note mt-1
 
     @include app.focus-ring-forced-colors(2px);
 }
+
+@media (pointer: coarse) {
+    .settings-privacy-link {
+        display: inline-flex;
+        align-items: center;
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
 </style>

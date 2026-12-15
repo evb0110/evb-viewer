@@ -516,6 +516,7 @@ export default {
         shape: 'Shape',
     },
     ocr: {
+        recognitionOptions: 'Recognition options',
         button: 'OCR',
         dialogDescription: 'Configure optical character recognition and review its results.',
         runTitle: 'Run OCR',
@@ -1767,6 +1768,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Document info',
         jumpToPage: 'Jump to page',
+        invalidPage: 'Enter a page number from 1 to {total}.',
         annotate: 'Annotate',
         annotationStyle: 'Style',
         modeDone: 'Done',

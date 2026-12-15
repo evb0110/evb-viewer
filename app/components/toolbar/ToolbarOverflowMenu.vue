@@ -5,8 +5,22 @@
             :text="t('toolbar.moreTools')"
             :delay-duration="1200"
         >
+            <UButton
+                v-if="isCompactViewport"
+                :icon="triggerIcon"
+                variant="ghost"
+                color="neutral"
+                class="toolbar-icon-button"
+                :aria-label="t('toolbar.moreTools')"
+                aria-haspopup="menu"
+                :aria-expanded="hasOverflowMenuCommands ? isOpen : false"
+                :disabled="!hasOverflowMenuCommands"
+                @click="isOpen = true"
+            />
             <UDropdownMenu
+                v-else
                 v-model:open="isOpen"
+                :modal="!isCompactViewport"
                 :items="overflowMenuItems"
                 :content="contentOptions"
                 :ui="overflowMenuUi"
@@ -63,10 +77,19 @@
                 </template>
             </UDropdownMenu>
         </AppTooltip>
+        <CompactTaskMenu
+            v-if="isCompactViewport"
+            v-model:open="isOpen"
+            :title="t('toolbar.moreTools')"
+            :items="overflowMenuItems"
+            :document-title="documentInfo?.documentTitle"
+            :document-details="compactDocumentDetails"
+        />
     </span>
 </template>
 
 <script setup lang="ts">
+import CompactTaskMenu from '@app/components/toolbar/CompactTaskMenu.vue';
 import { useBrowserMenuItems } from '@app/composables/useBrowserMenuItems';
 import { COMPACT_MENU_PARTITION } from '@app/utils/compactMenuPartition';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
@@ -131,6 +154,7 @@ interface IToolbarOverflowMenuCommandItem {
     slot?: string;
     disabled?: boolean;
     checked?: boolean;
+    featured?: boolean;
     class?: string;
     onSelect: () => void;
 }
@@ -422,11 +446,16 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     if (info.saveDotState === 'dirty' || info.saveDotState === 'failed') {
         save.class = 'compact-save-primary';
     }
+    const primary = [
+        save,
+        createMenuEventItem('onMenuSaveAs', t('toolbar.saveAs'), 'i-ph-download-simple', { disabled: mutationDisabled || !canSaveAs }),
+        ...sharePdfItems(info.sharePdfState),
+        ...(canConvertToPdf
+            ? [createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', { disabled: mutationDisabled })]
+            : []),
+    ];
     const groups = {
         file: [
-            save,
-            ...sharePdfItems(info.sharePdfState),
-            createMenuEventItem('onMenuSaveAs', t('toolbar.saveAs'), 'i-ph-download-simple', { disabled: mutationDisabled || !canSaveAs }),
             ...(info.canRepairSave
                 ? [createMenuEventItem('onMenuRepairSave', t('menu.repairAndSave'), 'i-ph-magic-wand', { disabled: mutationDisabled })]
                 : []),
@@ -446,9 +475,6 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
             createMenuEventItem('onMenuExportMultiPageTiff', t('menu.exportMultiPageTiff'), 'i-ph-images', {
                 disabled: documentBusy === true,
             }),
-            ...(canConvertToPdf
-                ? [createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', { disabled: mutationDisabled })]
-                : []),
             createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }),
         ],
         edit: [
@@ -508,13 +534,16 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     const labels = {
         file: t('menu.file'),
         edit: t('menu.edit'),
-        tools: t('toolbar.annotations'),
+        tools: t('toolbar.moreTools'),
         pages: t('menu.pages'),
         view: t('menu.view'),
     };
+    const featured = groups.tools.filter((item) => item.featured);
+    const remainingTools = groups.tools.filter((item) => !featured.includes(item));
     return [
-        [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }],
-        ...COMPACT_MENU_PARTITION.document.map((kind) => createMenuSection(labels[kind], groups[kind])),
+        [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }, ...primary],
+        featured,
+        ...COMPACT_MENU_PARTITION.document.map((kind) => createMenuSection(labels[kind], kind === 'tools' ? remainingTools : groups[kind])),
     ];
 }
 
@@ -670,12 +699,13 @@ function buildToolItems() {
                 checked: scanCleanupRunning,
                 disabled: scanCleanupDisabled,
                 slot: 'scan-cleanup',
+                featured: true,
             }),
         );
     }
 
     if (shouldShowMenuCommand('ocr', 1)) {
-        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode }));
+        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode, featured: true }));
     }
 
     if (shouldShowMenuCommand('toggle-text-review', 1)) {
@@ -847,6 +877,7 @@ interface IOverflowMenuItemOptions {
     checked?: boolean;
     disabled?: boolean;
     slot?: string | undefined;
+    featured?: boolean;
 }
 
 function buildMenuItem(
@@ -860,6 +891,7 @@ function buildMenuItem(
         onSelect,
         ...(icon !== undefined ? { icon } : {}),
         ...(options.checked !== undefined ? { checked: options.checked } : {}),
+        ...(options.featured ? { featured: true } : {}),
         ...(options.disabled !== undefined ? { disabled: options.disabled } : {}),
         ...(options.slot !== undefined ? { slot: options.slot } : {}),
         ...(options.checked ? { class: 'is-active' } : {}),
@@ -1002,7 +1034,23 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel) {
         inline-size: min(20rem, var(--app-floating-panel-viewport-width));
         max-block-size: var(--reka-dropdown-menu-content-available-height);
-        overflow-y: auto;
+        overflow: hidden;
+    }
+
+    /* Keep the menu surface separate from its scrolling viewport on Android. */
+    :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel > [data-slot='viewport']) {
+        min-block-size: 0;
+        overscroll-behavior: contain;
+        background: var(--app-toolbar-menu-popover-bg);
+    }
+
+    :global(html[data-shell-runtime='browser'] .overflow-menu .overflow-menu-label) {
+        overflow: visible;
+        hyphens: auto;
+        overflow-wrap: anywhere;
+        white-space: normal;
+        text-overflow: clip;
+        line-height: var(--app-line-height-text);
     }
 
     :global(html[data-shell-runtime='browser'] .compact-save-primary) {
@@ -1021,8 +1069,10 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 .compact-document-info {
     display: flex;
     flex-direction: column;
+    min-inline-size: 0;
     overflow-wrap: anywhere;
     padding: var(--app-space-md);
     text-transform: none;
+    white-space: normal;
 }
 </style>

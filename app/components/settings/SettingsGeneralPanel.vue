@@ -20,6 +20,7 @@
             <div class="settings-field-control-col">
                 <USwitch
                     id="settings-suppress-unencrypted-save-notice"
+                    class="settings-suppress-switch"
                     :model-value="settings.suppressUnencryptedSaveNotice === true"
                     :label="t('settings.suppressUnencryptedSaveNotice')"
                     size="sm"
@@ -60,7 +61,7 @@
 
         <SettingsFormField
             :label="t('settings.uiScale')"
-            :help="t('settings.uiScaleDescription')"
+            v-bind="showWindowsScaleHelp ? { help: t('settings.uiScaleDescription') } : {}"
         >
             <URadioGroup
                 class="settings-choice-group settings-scale-options"
@@ -69,7 +70,7 @@
                 :items="uiScaleOptions"
                 value-key="value"
                 variant="table"
-                orientation="horizontal"
+                :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                 indicator="hidden"
                 :ui="settingsRadioGroupUi"
                 @update:model-value="updateUiScale"
@@ -81,6 +82,8 @@
 <script setup lang="ts">
 import type { ISettingsData, TAppTheme, TUiScalePreference } from '@contracts/shared';
 import SettingsFormField from './SettingsFormField.vue';
+
+const { isCompactViewport } = useCompactViewport();
 
 interface ILocaleItem {
     value: string;
@@ -103,6 +106,7 @@ defineProps<{
     settings: ISettingsData;
     localeItems: ILocaleItem[];
     selectedFlagIcon: string;
+    showWindowsScaleHelp?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -217,9 +221,26 @@ function updateUiScale(value: TUiScalePreference) {
     line-height: var(--app-line-height-text);
 }
 
+.settings-section {
+    @include app.compact-browser {
+        /* Stacked rows already share one border through the vertical table variant. */
+        :deep(.settings-scale-options .settings-radio-item) {
+            min-inline-size: var(--app-compact-touch-target);
+            min-block-size: var(--app-compact-touch-target);
+            margin-block-start: 0;
+        }
+
+        .settings-suppress-switch :deep(label[data-slot='label']) {
+            display: flex;
+            min-block-size: var(--app-compact-touch-target);
+            align-items: center;
+        }
+    }
+}
+
 @media (pointer: coarse) {
     :deep(.settings-radio-item) {
-        min-block-size: var(--app-control-height-lg);
+        min-block-size: var(--app-compact-touch-target);
     }
 }
 </style>

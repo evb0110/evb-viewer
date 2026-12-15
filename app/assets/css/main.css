@@ -203,19 +203,18 @@
 }
 
 :root {
-    --app-compact-topbar-height: 2.75rem;
-    --app-compact-touch-target: 2.75rem;
+    --app-compact-topbar-height: var(--app-compact-touch-target);
+    --app-compact-touch-target: max(48px, 2.75rem);
     --app-compact-topbar-padding-inline: 0.25rem;
     --app-compact-topbar-icon-size: 1.25rem;
     --app-compact-badge-size: 1rem;
-    --app-compact-badge-offset: 0.375rem;
     --app-compact-save-dot-size: 0.5rem;
     --app-compact-drawer-max-width: 22rem;
     --app-compact-page-chip-height: 2.25rem;
     --app-compact-page-chip-padding-inline: 0.75rem;
-    --app-compact-modebar-height: 3.25rem;
+    --app-compact-modebar-height: max(52px, 3.25rem);
     --app-compact-modebar-gap: 0.25rem;
-    --app-compact-sheet-tool-size: 3rem;
+    --app-compact-sheet-tool-size: max(48px, 3rem);
     --app-compact-bottom-lane-gap: 0.5rem;
     --app-compact-bottom-lane-gutter: 0.75rem;
     --app-bottom-lane-inset: env(safe-area-inset-bottom, 0px);
@@ -1127,10 +1126,25 @@
 /* Toasts name files, and file names often have no break opportunity; a long
    path scrolls inside a toast of bounded height instead of growing it. */
 .app-toast [data-slot='description'] {
-    max-block-size: calc(var(--app-line-height-body) * 6em);
+    line-height: var(--app-line-height-body);
+    max-block-size: 6lh;
     overflow-wrap: anywhere;
     overflow-y: auto;
     scrollbar-color: var(--app-scrollbar-thumb) var(--app-scrollbar-track);
+}
+
+/* Toast actions are full sentences in some languages: wrap them instead of truncating. */
+.app-toast [data-slot='actions'] button {
+    max-inline-size: 100%;
+    block-size: auto;
+}
+
+.app-toast [data-slot='actions'] button [data-slot='label'] {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-align: start;
 }
 
 .app-toast-failure-description {
@@ -1154,6 +1168,7 @@ body:has(.app-shell-root:not(.is-zen-mode)) {
    moves the absolutely positioned toast cards cleanly; padding would not. */
 .app-toast-viewport {
     bottom: var(--app-toast-bottom-offset);
+    z-index: var(--app-z-toast);
     transition: bottom var(--app-transition-reorder);
 }
 
@@ -1516,30 +1531,38 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
     overflow: auto;
 }
 
-.app-scrollbar::-webkit-scrollbar {
-    width: var(--app-scrollbar-size);
-    height: var(--app-scrollbar-size);
+@media (pointer: fine) {
+    .app-scrollbar::-webkit-scrollbar {
+        width: var(--app-scrollbar-size);
+        height: var(--app-scrollbar-size);
+    }
+
+    .app-scrollbar::-webkit-scrollbar-track {
+        background: var(--app-scrollbar-track);
+        border-radius: 999px;
+    }
+
+    .app-scrollbar::-webkit-scrollbar-thumb {
+        background-color: var(--app-scrollbar-thumb);
+        border-radius: 999px;
+        border: 1px solid transparent;
+        background-clip: padding-box;
+        min-height: 24px;
+    }
+
+    .app-scrollbar::-webkit-scrollbar-thumb:hover {
+        background-color: var(--app-scrollbar-thumb-hover);
+    }
+
+    .app-scrollbar::-webkit-scrollbar-corner {
+        background: transparent;
+    }
 }
 
-.app-scrollbar::-webkit-scrollbar-track {
-    background: var(--app-scrollbar-track);
-    border-radius: 999px;
-}
-
-.app-scrollbar::-webkit-scrollbar-thumb {
-    background-color: var(--app-scrollbar-thumb);
-    border-radius: 999px;
-    border: 1px solid transparent;
-    background-clip: padding-box;
-    min-height: 24px;
-}
-
-.app-scrollbar::-webkit-scrollbar-thumb:hover {
-    background-color: var(--app-scrollbar-thumb-hover);
-}
-
-.app-scrollbar::-webkit-scrollbar-corner {
-    background: transparent;
+@media (pointer: coarse) {
+    .app-scroll-region--balanced {
+        scrollbar-gutter: auto;
+    }
 }
 
 html {
@@ -1589,10 +1612,21 @@ html {
     html[data-shell-runtime='browser'] {
         --app-toolbar-control-size: var(--app-compact-touch-target);
         --app-control-height-md: var(--app-compact-touch-target);
+        --app-tabbar-height: calc(var(--app-compact-touch-target) + 2 * var(--app-tab-new-block-inset));
+        --app-tab-new-width: var(--app-compact-touch-target);
         --app-tab-close-size: var(--app-compact-touch-target);
         --app-action-size-sm: var(--app-compact-touch-target);
         --app-statusbar-height: var(--app-compact-touch-target);
         --app-statusbar-action-size: var(--app-compact-touch-target);
+        --app-install-hint-block-end: calc(var(--app-statusbar-height) + var(--app-install-hint-gap));
+    }
+
+    html[data-shell-runtime='browser'] :is(.browser-install-dismiss, .browser-install-link) {
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] .browser-install-dismiss {
+        min-inline-size: var(--app-compact-touch-target);
     }
 }
 
@@ -1634,8 +1668,205 @@ textarea,
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] body {
+        --app-z-toast: var(--app-z-popover);
+        --app-toast-dismiss-all-height: var(--app-compact-touch-target);
+    }
+
     html[data-shell-runtime='browser'] body,
     html[data-shell-runtime='browser'] body:has(.app-shell-root:not(.is-zen-mode)) {
         --app-toast-bottom-offset: calc(var(--app-bottom-lane-inset) + var(--app-toast-statusbar-gap));
+    }
+
+    html[data-shell-runtime='browser'] .app-toast [data-slot='description'] {
+        max-block-size: 10lh;
+    }
+
+    html[data-shell-runtime='browser'] .app-toast button {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] .toolbar-menu-panel {
+        z-index: var(--app-z-menu);
+    }
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
+@media (pointer: coarse) and (max-height: 500px) and (orientation: landscape) {
+    html[data-shell-runtime='browser'] .app-toast [data-slot='description'] {
+        max-block-size: 4lh;
+    }
+}
+
+/* Compact and touch browser dialogs share accessible controls and wrapping. */
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        inline-size: 100%;
+        block-size: 100dvh;
+        max-inline-size: none;
+        max-block-size: none;
+        box-sizing: border-box;
+        margin: 0;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+        transform: none;
+        translate: none;
+        border: 0;
+        border-radius: 0;
+        background: var(--ui-bg);
+        box-shadow: none;
+        outline: none;
+        --tw-ring-shadow: 0 0 transparent;
+    }
+
+    html[data-shell-runtime='browser']
+        [role='dialog'].app-task-page[data-slot='content']
+        > :is([data-slot='header'], [data-slot='footer']) {
+        flex: 0 0 auto;
+        min-block-size: 0;
+        padding: var(--app-space-sm) var(--app-space-3xl);
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body'] {
+        flex: 1 1 auto;
+        min-block-size: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-gutter: auto;
+        font-size: 1rem;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body'].app-task-page-panel {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page [data-slot='close']:focus-visible {
+        outline: 2px solid var(--ui-primary);
+        outline-offset: -2px;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'] :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea) {
+        min-block-size: var(--app-compact-touch-target);
+        font-size: 1rem;
+    }
+
+    /* Keep background notifications behind an open modal. */
+    html[data-shell-runtime='browser'] body:has([role='dialog'][data-state='open']) {
+        --app-z-toast: auto;
+    }
+
+    @media (forced-colors: none) {
+        html[data-shell-runtime='browser'] {
+            --app-toolbar-focus-ring: var(--ui-primary);
+        }
+
+        html[data-shell-runtime='browser'] :is(.app-segmented, .app-choice--table) {
+            --app-field-border: var(--ui-text-dimmed);
+        }
+
+        html[data-shell-runtime='browser']
+            :is(input, textarea, button[role='combobox'], button[role='checkbox'], button[role='radio'])[data-slot='base'] {
+            --ui-border-accented: var(--ui-text-dimmed);
+        }
+
+        html[data-shell-runtime='browser'] [role='switch'][data-slot='base'][data-state='unchecked'] {
+            background-color: var(--ui-text-dimmed);
+        }
+
+        html[data-shell-runtime='browser']
+            :is(
+                input,
+                textarea,
+                button[role='combobox'],
+                button[role='checkbox'],
+                button[role='radio'],
+                button[role='switch']
+            )[data-slot='base']:not([aria-invalid='true'], :where(.app-choice--segment *)):focus-visible {
+            outline: 2px solid var(--ui-primary);
+            outline-offset: 2px;
+        }
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] {
+        min-inline-size: 0;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='wrapper'] {
+        min-inline-size: 0;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] [data-slot='title'] {
+        min-inline-size: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='close'] {
+        position: static;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        margin-inline-start: auto;
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    /* A task page's Back arrow leads the title, as Android's Up affordance does. */
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='close'].app-task-back {
+        order: -1;
+        margin-inline-start: 0;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        gap: var(--app-space-3xl);
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] > button {
+        height: auto;
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: 100%;
+        flex: 1 1 min-content;
+        justify-content: center;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] > button > .truncate {
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: break-word;
+        text-overflow: clip;
+        line-height: var(--app-line-height-text);
+    }
+
+    html[data-shell-runtime='browser'] [role='listbox'] [role='option'] {
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] [role='listbox'] [role='option'] [data-slot='itemLabel'] {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px) and (max-height: 500px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content']:not(:has(> .app-task-page-panel)) {
+        overflow-y: auto;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body']:not(.app-task-page-panel) {
+        flex: 0 0 auto;
+        overflow: visible;
     }
 }

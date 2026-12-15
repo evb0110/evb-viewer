@@ -70,7 +70,7 @@
 </template>
 
 <script setup lang="ts">
-import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { CSSProperties } from 'vue';
 import { useResizeObserver, useTimeoutFn } from '@vueuse/core';
 import { useOverlaySidebarDialog } from '@app/modules/workspace-shell/composables/useOverlaySidebarDialog';
@@ -389,7 +389,7 @@ watch(
 
 .workspace-main.is-overlay .sidebar-wrapper {
     @include app.compact-browser {
-        padding-block-start: var(--app-compact-topbar-inset);
+        padding-block-start: env(safe-area-inset-top, 0);
     }
 }
 </style>

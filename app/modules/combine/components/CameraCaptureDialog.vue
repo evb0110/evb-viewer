@@ -2,10 +2,25 @@
     <UModal
         :open="visible"
         :title="t('combinePdf.scanPages')"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :dismissible="!isCombining"
         :close="!isCombining"
         @update:open="if (!$event) emit('close');"
     >
+        <template
+            v-if="isCompactViewport && !isCombining"
+            #close
+        >
+            <UButton
+                data-slot="close"
+                class="app-task-back"
+                icon="i-ph-arrow-left"
+                :aria-label="t('common.back')"
+                variant="ghost"
+                color="neutral"
+            />
+        </template>
         <template #description>
             <span class="sr-only">{{ t('combinePdf.previewScan') }}</span>
         </template>
@@ -123,11 +138,13 @@
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
 import { useDocumentCamera } from '@app/modules/combine/useDocumentCamera';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { createBrowserSafeId } from '@app/utils/browserSafe';
 
 const props = defineProps<{ visible: boolean; openResult: (result: TOpenFileResult) => Promise<boolean> }>();
 const emit = defineEmits<{ close: []; 'running-change': [running: boolean] }>();
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 const input = useTemplateRef<HTMLInputElement>('input');
 const files = shallowRef<Array<{ id: string; file: File; name: string; url: string }>>([]);
 const invalid = ref(false);
@@ -143,6 +160,10 @@ const { combine, isCombining, phase, combineError, pendingCombinedResult, queueM
         translate: t,
     });
 watch(isCombining, (running) => emit('running-change', running), { flush: 'sync' });
+useBackDismissal(
+    () => props.visible && isCompactViewport.value && !isCombining.value,
+    () => emit('close'),
+);
 
 function chooseFile() {
     stop();
@@ -249,5 +270,13 @@ onScopeDispose(() => {
     width: calc(2 * var(--app-document-icon-width));
     height: calc(2 * var(--app-document-icon-height));
     object-fit: contain;
+}
+
+@media (width <= 640px), (pointer: coarse) {
+    .camera-actions :deep(button),
+    .camera-tray :deep(button) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
 }
 </style>

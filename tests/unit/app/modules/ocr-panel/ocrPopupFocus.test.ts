@@ -33,6 +33,7 @@ function resolveEnglishMessage(key: string, params?: Record<string, unknown>): s
     return value.replace(/\{(\w+)\}/gu, (_match, name: string) => String(params[name] ?? ''));
 }
 
+vi.mock('@app/composables/useCompactViewport', () => ({ useCompactViewport: () => ({ isCompactViewport: ref(false) }) }));
 vi.mock('@app/composables/useOcr', () => ({ useOcr: useOcrMock }));
 vi.mock('vue-i18n', async (importOriginal) => importOriginal());
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
@@ -225,9 +226,9 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
     app.component('UFormField', SlotPassthroughStub);
     app.component('USelect', SlotPassthroughStub);
     app.component('AppTooltip', SlotPassthroughStub);
+    app.component('UPopover', SlotPassthroughStub);
     app.component('UProgress', SlotPassthroughStub);
     app.component('AppSearchInput', SlotPassthroughStub);
-    app.component('OcrSettingHelpTooltip', SlotPassthroughStub);
     app.mount(host);
 
     const cleanup = () => {
@@ -286,7 +287,8 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
         expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
         focusSpy.mockRestore();
         expect(list.scrollTop).toBe(160);
-        expect(list.nextElementSibling?.getAttribute('role')).toBe('note');
+        // The note scrolls with the list as its last item, so the page keeps a single scroll region.
+        expect(list.lastElementChild?.getAttribute('role')).toBe('note');
     });
 
     it('restores focus to the affected language checkbox after toggling and after clicking Make primary', async () => {

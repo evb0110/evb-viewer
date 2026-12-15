@@ -6,6 +6,7 @@ import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     installPickerHandleFixture,
     lifecycle,
+    expectTouchButtonRows,
     waitForOpenFileReady,
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
@@ -635,6 +636,35 @@ it('keeps the PDF point between moving fingers through successive mobile pinches
     }
 });
 
+it('allows native pinch magnification on the compact Start interface', async () => {
+    const context = await lifecycle.browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
+    try {
+        const page = await context.newPage();
+        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
+        await page.getByRole('button', { name: 'Open File', exact: true }).first().waitFor();
+        const cdp = await context.newCDPSession(page);
+        async function pinch(startRadius: number, endRadius: number) {
+            for (let step = 0; step <= 20; step += 1) {
+                const radius = startRadius + ((endRadius - startRadius) * step) / 20;
+                await cdp.send('Input.dispatchTouchEvent', {
+                    type: step === 0 ? 'touchStart' : 'touchMove',
+                    touchPoints: [
+                        { x: 195 - radius, y: 350, id: 1 },
+                        { x: 195 + radius, y: 350, id: 2 },
+                    ],
+                });
+            }
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        }
+        await pinch(35, 175);
+        await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeGreaterThanOrEqual(2);
+        await pinch(175, 35);
+        await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeLessThan(1.1);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps mixed-width pages horizontally centered and bounded through mobile touch pinch gestures', async () => {
     const context = await lifecycle.browser.newContext({
         hasTouch: true,
@@ -928,14 +958,40 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             nestedMains: 0,
         });
 
+        const visibleMain = page.getByRole('main');
+        expect(await visibleMain.count()).toBe(1);
+        expect(await visibleMain.getByRole('heading', { name: 'Start', exact: true }).count()).toBe(1);
+
         // Switch Start section to Settings and confirm no nested <main> landmark is mounted.
-        await page.locator('.start-rail button', { hasText: 'Settings' }).click();
+        // On a phone Start offers Settings beside Combine; Back returns to Recent.
+        await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Settings', exact: true }).click();
         await page.locator('.settings-grid').waitFor({
             state: 'visible',
             timeout: 15_000,
         });
         expect(await page.evaluate(() => document.querySelectorAll('main main').length)).toBe(0);
-        await page.locator('.start-rail button', { hasText: 'Recent' }).click();
+        const settingsTargets = [
+            page.locator('#settings-author'),
+            page.locator('.settings-select-trigger').first(),
+            page.locator('.settings-radio-item').first(),
+            page.locator('.settings-swatch').first(),
+            page.locator('.settings-privacy-link'),
+            page.locator('.settings-section-title.is-toggle'),
+        ];
+        for (const target of settingsTargets) {
+            await target.scrollIntoViewIfNeeded();
+            expect(await target.isVisible()).toBe(true);
+            expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        }
+        expect((await page.locator('.settings-swatch').first().boundingBox())!.width).toBeGreaterThanOrEqual(48);
+        const selectedValue = page.locator('.settings-select-trigger').first().locator('[data-slot="value"], .truncate').first();
+        expect(await selectedValue.count()).toBe(1);
+        expect(
+            await selectedValue.evaluate(
+                (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
+            ),
+        ).toBe(true);
+        expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
 
         // Open a text PDF fixture on mobile.
         const chooserPromise = page.waitForEvent('filechooser');
@@ -1089,10 +1145,14 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
 });
 
 it.each([
+    { width: 320, height: 720 },
     { width: 390, height: 844 },
     { width: 844, height: 390 },
 ])('keeps reader commands reachable in the compact $width×$height shell', async (viewport) => {
     const context = await lifecycle.browser.newContext({ viewport, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
+    if (viewport.width === 320) {
+        await context.addCookies([{ name: 'evb_viewer_ui_scale', value: 'large', url: lifecycle.origin }]);
+    }
     try {
         const page = await context.newPage();
         const pdf = await PDFDocument.create();
@@ -1106,7 +1166,12 @@ it.each([
         const chip = page.getByRole('button', { name: 'Jump to page' });
 
         expect(await page.locator('html').getAttribute('data-shell-runtime')).toBe('browser');
-        expect(await toolbar.evaluate((element) => element.getBoundingClientRect().height)).toBe(44);
+        const toolbarHeight = await toolbar.evaluate((element) => element.getBoundingClientRect().height);
+        if (viewport.width === 320) {
+            expect(toolbarHeight).toBe(55);
+        } else {
+            expect(toolbarHeight).toBe(48);
+        }
         expect(await toolbar.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe('0s');
         expect(await page.locator('.editor-global-status-row').isVisible()).toBe(false);
         expect(await page.locator('.tab-bar').first().isVisible()).toBe(false);
@@ -1114,19 +1179,63 @@ it.each([
         await page.getByRole('menuitem', { name: 'Settings', exact: true }).waitFor();
         expect(await page.getByRole('menuitem', { name: 'Save', exact: true }).count()).toBe(0);
         await page.keyboard.press('Escape');
+        await page.getByRole('menu').waitFor({ state: 'hidden' });
+
+        const moreTools = page.getByRole('button', { name: 'More tools' });
+        await moreTools.focus();
+        await page.keyboard.press('Enter');
+        const overflowMenu = page.getByRole('menu');
+        await overflowMenu.waitFor();
+        await page.keyboard.press('End');
+        await expect
+            .poll(() =>
+                overflowMenu.evaluate((menu) => {
+                    const enabled = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]')).filter(
+                        (item) => item.getAttribute('aria-disabled') !== 'true',
+                    );
+                    const last = enabled.at(-1);
+                    const focused = document.activeElement;
+                    if (!last || focused !== last) {
+                        return false;
+                    }
+                    const rect = last.getBoundingClientRect();
+                    const bounds = menu.getBoundingClientRect();
+                    return rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
+                }),
+            )
+            .toBe(true);
+        await page.keyboard.press('Escape');
+        await overflowMenu.waitFor({ state: 'hidden' });
+        await expect.poll(() => moreTools.evaluate((element) => element === document.activeElement)).toBe(true);
 
         await page.getByRole('button', { name: 'Find...' }).click();
         const search = page.locator('#editor-global-search-host input');
+        expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        expect((await search.boundingBox())!.width).toBeGreaterThanOrEqual(48);
         expect(await search.evaluate((element) => element === document.activeElement)).toBe(true);
         await search.fill('Compact reader');
         await search.press('Enter');
         await expect.poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 }).toBe('1 / 4');
+        expect((await search.boundingBox())!.width).toBeGreaterThanOrEqual(160);
+        const next = page.getByRole('button', { name: 'Next match', exact: true });
+        const previous = page.getByRole('button', { name: 'Previous match', exact: true });
+        await next.focus();
+        expect(await next.evaluate((element) => element === document.activeElement)).toBe(true);
+        await next.tap();
+        await expect.poll(() => page.locator('#editor-global-search-host output').textContent()).toBe('2 / 4');
+        await previous.focus();
+        expect(await previous.evaluate((element) => element === document.activeElement)).toBe(true);
+        await previous.tap();
+        await expect.poll(() => page.locator('#editor-global-search-host output').textContent()).toBe('1 / 4');
         expect(await page.locator('.sidebar-wrapper[aria-modal="true"]').count()).toBe(0);
         await search.fill('does not exist in this document');
         await search.press('Enter');
         await expect
             .poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 })
             .toBe('No results found');
+        const noResults = page.locator('#editor-global-search-host output');
+        expect(await noResults.innerText()).toBe('No results found');
+        expect(await noResults.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
         await page.getByRole('button', { name: 'Close search', exact: true }).click();
 
         const before = await reader.boundingBox();
@@ -1134,14 +1243,27 @@ it.each([
         const jumpDialog = page.getByRole('dialog', { name: 'Jump to page' });
         const pageInput = jumpDialog.getByRole('textbox', { name: 'Jump to page' });
         expect(await pageInput.getAttribute('inputmode')).toBe('numeric');
+        await pageInput.fill('0');
+        await jumpDialog.getByRole('button', { name: 'Jump to page' }).click();
+        expect(await jumpDialog.getByRole('alert').textContent()).toBe('Enter a page number from 1 to 4.');
+        expect(await pageInput.evaluate((element) => element === document.activeElement)).toBe(true);
         await pageInput.fill('3');
         await jumpDialog.getByRole('button', { name: 'Jump to page' }).click();
         await expect.poll(() => chip.textContent()).toContain('3 / 4');
+        expect(await chip.getAttribute('aria-label')).toContain('3 / 4');
         expect(await reader.boundingBox()).toEqual(before);
 
         await page.getByRole('button', { name: 'More tools' }).click();
         await page.getByRole('menuitem', { name: 'Annotate' }).click();
         const tools = page.getByRole('dialog', { name: 'Annotate' });
+        await tools.waitFor();
+        for (const button of await tools.locator('.compact-tool-grid button').all()) {
+            const box = await button.boundingBox();
+            expect(box!.width).toBeGreaterThanOrEqual(48);
+            expect(box!.height).toBeGreaterThanOrEqual(48);
+            expect(box!.x).toBeGreaterThanOrEqual(0);
+            expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+        }
         await tools.getByRole('button', { name: 'Draw', exact: true }).click();
         await tools.waitFor({ state: 'hidden' });
         const annotationSurface = page.locator('.page_container[data-page="3"] [data-placement-tool="draw"]');
@@ -1188,6 +1310,14 @@ it.each([
             await expect.poll(() => reader.evaluate((element) => element.scrollTop)).toBeGreaterThan(50);
             await page.mouse.wheel(0, 125);
             await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor();
+            await expect
+                .poll(() =>
+                    page
+                        .getByRole('main')
+                        .getByRole('heading', { level: 1, name: /compact-reader/ })
+                        .count(),
+                )
+                .toBe(1);
             expect(await reader.boundingBox()).toEqual(viewportBox);
             await page.mouse.wheel(0, -700);
             await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor({ state: 'detached' });
@@ -1204,6 +1334,7 @@ it.each([
             await page.getByRole('menuitem', { name: 'Zoom In', exact: true }).click();
             const fitWidth = page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' });
             await fitWidth.waitFor();
+            expect(await fitWidth.getAttribute('aria-label')).toContain((await fitWidth.innerText()).trim());
             expect(await fitWidth.textContent()).toMatch(/\d+%/u);
             await fitWidth.click();
             await fitWidth.waitFor({ state: 'hidden' });
@@ -1240,6 +1371,103 @@ it.each([
     }
 });
 
+it('keeps compact reader commands and OCR settings usable on a narrow touch screen', async () => {
+    const context = await lifecycle.browser.newContext({
+        viewport: { width: 360, height: 786 },
+        hasTouch: true,
+        isMobile: true,
+        locale: 'en-US',
+        reducedMotion: 'reduce',
+    });
+    try {
+        const page = await context.newPage();
+        const pdf = await PDFDocument.create();
+        pdf.addPage([612, 792]);
+        pdf.addPage([612, 792]);
+        await openPdfFromChooser(page, { name: 'mobile-ocr.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        await page.getByRole('button', { name: 'More tools', exact: true }).tap();
+        for (const name of ['Scan cleanup', 'OCR']) {
+            const item = page.getByRole('menuitem', { name, exact: true });
+            await item.waitFor();
+            const geometry = await item.evaluate((element) => {
+                const box = element.getBoundingClientRect();
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                return { top: box.top, bottom: box.bottom, height: window.innerHeight, hit: hit !== null && element.contains(hit) };
+            });
+            expect(geometry.top).toBeGreaterThanOrEqual(0);
+            expect(geometry.bottom).toBeLessThanOrEqual(geometry.height);
+            expect(geometry.hit).toBe(true);
+        }
+        const labels = page.locator('.overflow-menu-label');
+        const labelDetails = await labels.evaluateAll((elements) =>
+            elements.map((element) => ({
+                text: element.textContent?.trim(),
+                fits: element.scrollWidth <= element.clientWidth + 1,
+            })),
+        );
+        for (const text of ['Paste Image from Clipboard', 'Rotate Clockwise', 'Rotate Counterclockwise']) {
+            expect(labelDetails.some((label) => label.text === text)).toBe(true);
+        }
+        expect(labelDetails.every((label) => label.fits)).toBe(true);
+        await page.getByRole('menuitem', { name: 'OCR', exact: true }).tap();
+        const dialog = page.getByRole('dialog', { name: 'Run OCR' });
+        await dialog.waitFor();
+        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Pages', exact: true }).count()).toBe(1);
+        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Existing text', exact: true }).count()).toBe(1);
+        await page.setViewportSize({ width: 320, height: 786 });
+        await dialog.locator('.language-summary').tap();
+        const languageDialog = page.getByRole('dialog', { name: 'Recognition languages', exact: true });
+        await languageDialog.waitFor();
+        const languageBack = languageDialog.getByRole('button', { name: 'Back', exact: true });
+        expect((await languageBack.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        expect(
+            await languageDialog.getByRole('textbox', { name: 'Search by name or code' }).evaluate((el) => document.activeElement === el),
+        ).toBe(false);
+        await page.setViewportSize({ width: 320, height: 480 });
+        expect(await languageDialog.locator('.language-picker-list').evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto');
+        const german = languageDialog.locator('[data-language-code="deu"] .language-chip-toggle');
+        await german.tap();
+        expect(await german.getAttribute('aria-checked')).toBe('true');
+        expect(await german.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(48);
+        expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
+        await dialog.waitFor();
+        await page.setViewportSize({ width: 320, height: 786 });
+        await dialog.getByRole('button', { name: /Recognition options/ }).tap();
+        const dictionaries = dialog.locator('.ocr-segmented-label', { hasText: /^Use dictionaries$/u });
+        const fragments = await dictionaries.evaluate((element) => {
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+                const node = walker.currentNode;
+                const offset = node.textContent?.indexOf('dictionaries') ?? -1;
+                if (offset < 0) {
+                    continue;
+                }
+                const range = document.createRange();
+                range.setStart(node, offset);
+                range.setEnd(node, offset + 'dictionaries'.length);
+                return range.getClientRects().length;
+            }
+            return 0;
+        });
+        expect(fragments).toBe(1);
+        const footer = dialog.locator('.ocr-dialog-footer');
+        const primary = footer.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/ });
+        const footerGeometry = await primary.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: innerWidth, height: innerHeight };
+        });
+        expect(footerGeometry.left).toBeGreaterThanOrEqual(0);
+        expect(footerGeometry.right).toBeLessThanOrEqual(footerGeometry.width);
+        expect(footerGeometry.top).toBeGreaterThanOrEqual(0);
+        expect(footerGeometry.bottom).toBeLessThanOrEqual(footerGeometry.height);
+        expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewport sizes', async () => {
     const context = await lifecycle.browser.newContext({
         viewport: { width: 900, height: 1100 },
@@ -1256,10 +1484,23 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await start.waitFor();
         await page.screenshot({ path: '.devkit/folded-start.png' });
         expect(await start.count()).toBe(1);
-        expect((await start.locator('.start-rail').boundingBox())!.y).toBeGreaterThanOrEqual(44);
+        await expect.poll(() => page.getByRole('main').count()).toBe(1);
+        expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
+            48,
+        );
+        const scanPages = page.getByRole('button', { name: 'Scan pages', exact: true });
+        expect(await scanPages.isVisible()).toBe(true);
+        expect((await scanPages.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        const recentSearch = page.getByRole('searchbox', { name: 'Search recent files' });
+        expect((await recentSearch.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        expect((await start.getByRole('navigation', { name: 'Workspace' }).boundingBox())!.y).toBeGreaterThanOrEqual(48);
         await page.setViewportSize({ width: 900, height: 1100 });
+        expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
+            48,
+        );
         const pdf = await PDFDocument.create();
         pdf.addPage([612, 792]).drawText('Tablet pen and Back fixture', { x: 60, y: 720 });
+        pdf.addPage([612, 792]);
         await openPdfFromChooser(page, { name: 'pen.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
         await settleActiveOpen(page);
         const toolbar = page.locator('.editor-global-toolbar-shell');
@@ -1268,19 +1509,50 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         const back = () => page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })));
         const url = page.url();
         await tabs.waitFor();
-        expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+        expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(48);
         for (const width of [641, 768, 830, 1024, 1280, 900]) {
             await page.setViewportSize({ width, height: 1100 });
             await expect
                 .poll(() => toolbar.evaluate((el) => el.scrollWidth - el.clientWidth), { message: 'toolbar overflow at ' + width })
                 .toBe(0);
         }
+        await page.setViewportSize({ width: 768, height: 1024 });
+        await page.getByRole('button', { name: 'More tools' }).tap();
+        await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).tap();
+        const selections = page.locator('.pdf-thumbnail-selection-toggle');
+        await selections.nth(0).tap();
+        await selections.nth(1).tap();
+        const selectionBar = page.locator('.page-selection-bar');
+        const count = selectionBar.locator('.page-selection-bar-label');
+        await expect.poll(() => count.innerText()).toBe('2 pages selected');
+        expect(await count.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+        expect(await selectionBar.locator('button').count()).toBe(6);
+        for (const button of await selectionBar.locator('button').all()) {
+            const box = await button.boundingBox();
+            expect(box!.width).toBeGreaterThanOrEqual(48);
+            expect(box!.height).toBeGreaterThanOrEqual(48);
+        }
+        await selectionBar.getByRole('button', { name: 'Deselect All' }).tap();
+        await selectionBar.waitFor({ state: 'hidden' });
+        await selections.nth(0).tap();
+        await expect.poll(() => count.innerText()).toBe('1 page selected');
+        await selectionBar.getByRole('button', { name: 'Deselect All' }).tap();
+        await selectionBar.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'More tools' }).tap();
+        await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).tap();
         await page.screenshot({ path: '.devkit/tablet-reader.png' });
         await page.setViewportSize({ width: 390, height: 844 });
         await tabs.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'Jump to page' }).tap();
         const jump = page.getByRole('dialog', { name: 'Jump to page' });
         await jump.waitFor();
+        for (const control of await jump.locator('input, button').all()) {
+            const box = await control.boundingBox();
+            expect(box).not.toBeNull();
+            expect(box!.height).toBeGreaterThanOrEqual(48);
+            expect(box!.x).toBeGreaterThanOrEqual(0);
+            expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+        }
         expect(await back()).toBe(true);
         await jump.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'More tools' }).tap();
@@ -1355,3 +1627,135 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await context.close();
     }
 });
+
+it.each([
+    {
+        locale: 'en-US',
+        language: 'en',
+        openLabel: 'Open File',
+        moreTools: 'More tools',
+        dialogName: 'Run OCR',
+        close: 'Close',
+        help: 'About Recognition mode',
+        search: 'Search by name or code',
+        clear: 'Clear search',
+    },
+    {
+        locale: 'de-DE',
+        language: 'de',
+        openLabel: 'Datei öffnen',
+        moreTools: 'Weitere Werkzeuge',
+        dialogName: 'OCR ausführen',
+        close: 'Schließen',
+        help: 'Über Erkennungsmodus',
+        search: 'Nach Name oder Code suchen',
+        clear: 'Suche löschen',
+    },
+    {
+        locale: 'ru-RU',
+        language: 'ru',
+        openLabel: 'Открыть файл',
+        moreTools: 'Ещё',
+        dialogName: 'Запустить OCR',
+        close: 'Закрыть',
+        help: 'О параметре «Режим распознавания»',
+        search: 'Поиск по названию или коду',
+        clear: 'Очистить поиск',
+    },
+] as const)(
+    'keeps large mobile OCR controls readable in $locale',
+    async ({ locale, language, openLabel, moreTools, dialogName, close, help, search, clear }) => {
+        const context = await lifecycle.browser.newContext({
+            viewport: { width: 320, height: 720 },
+            hasTouch: true,
+            isMobile: true,
+            locale,
+            reducedMotion: 'reduce',
+        });
+        try {
+            await context.addCookies([
+                { name: 'evb_viewer_ui_scale', value: 'large', url: lifecycle.origin },
+                { name: 'i18n_redirected', value: language, url: lifecycle.origin },
+            ]);
+            const page = await context.newPage();
+            const pdf = await PDFDocument.create();
+            pdf.addPage([612, 792]);
+            await openPdfFromChooser(
+                page,
+                { name: 'mobile-ocr-large.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) },
+                lifecycle.origin,
+                openLabel,
+            );
+            await settleActiveOpen(page);
+            expect(await page.locator('html').getAttribute('lang')).toMatch(new RegExp(`^${language}`, 'u'));
+            expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('20px');
+            await page.getByRole('button', { name: moreTools, exact: true }).tap();
+            await page.getByRole('menuitem', { name: 'OCR', exact: true }).tap();
+            const dialog = page.getByRole('dialog', { name: dialogName });
+            const closeButton = dialog.getByRole('button', { name: close, exact: true });
+            expect((await closeButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            await expectTouchButtonRows(dialog.locator('.ocr-dialog-footer button'), 1);
+            await dialog.locator('.recognition-toggle').tap();
+            // On a phone the explanation expands in place from a disclosure.
+            const helpTrigger = dialog.locator('summary').and(dialog.getByLabel(help, { exact: true }));
+            expect((await helpTrigger.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            expect((await helpTrigger.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+            await helpTrigger.tap();
+            const helpOptions = helpTrigger.locator('xpath=ancestor::details[1]').locator('.ocr-setting-help-options');
+            await helpOptions.waitFor({ state: 'visible' });
+            await helpTrigger.tap();
+            await helpOptions.waitFor({ state: 'hidden' });
+            expect(await helpTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
+            await dialog.locator('.language-summary').tap();
+            const languagePage = page.locator('.ocr-dialog-content');
+            const searchInput = languagePage.getByRole('textbox', { name: search, exact: true });
+            expect((await searchInput.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            await searchInput.fill('German');
+            const clearButton = languagePage.getByRole('button', { name: clear, exact: true });
+            expect((await clearButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            expect((await clearButton.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+            await clearButton.tap();
+            expect(await searchInput.inputValue()).toBe('');
+            const german = languagePage.locator('[data-language-code="deu"] .language-chip-toggle');
+            await german.tap();
+            expect(await german.getAttribute('aria-checked')).toBe('true');
+            const geometry = await german.evaluate((toggle) => {
+                const word = toggle.querySelector('.chip-name')!;
+                const range = document.createRange();
+                range.selectNodeContents(word);
+                const toggleBox = toggle.getBoundingClientRect();
+                const promoteBox = toggle.parentElement!.querySelector('.chip-promote-button')!.getBoundingClientRect();
+                return { lines: range.getClientRects().length, toggleBottom: toggleBox.bottom, promoteTop: promoteBox.top };
+            });
+            expect(geometry.lines).toBe(1);
+            expect(geometry.promoteTop).toBeGreaterThanOrEqual(geometry.toggleBottom - 1);
+            expect(await languagePage.locator('.language-selection-count').isVisible()).toBe(true);
+            await page.keyboard.press('Escape');
+            await dialog.waitFor();
+            const combobox = dialog.getByRole('combobox').first();
+            expect((await combobox.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            const pageLabels = dialog.locator('.ocr-settings > .section').first().locator('.ocr-segmented-label');
+            expect(await pageLabels.count()).toBe(3);
+            const labelGeometry = await pageLabels.evaluateAll((labels) => {
+                const body = labels[0]!.closest('.ocr-dialog-body')!.getBoundingClientRect();
+                return labels.map((label) => {
+                    const rect = label.getBoundingClientRect();
+                    return {
+                        left: rect.left,
+                        right: rect.right,
+                        bodyLeft: body.left,
+                        bodyRight: body.right,
+                        fits: label.scrollWidth <= label.clientWidth + 1,
+                    };
+                });
+            });
+            for (const label of labelGeometry) {
+                expect(label.left).toBeGreaterThanOrEqual(label.bodyLeft);
+                expect(label.right).toBeLessThanOrEqual(label.bodyRight);
+                expect(label.fits).toBe(true);
+            }
+        } finally {
+            await context.close();
+        }
+    },
+);

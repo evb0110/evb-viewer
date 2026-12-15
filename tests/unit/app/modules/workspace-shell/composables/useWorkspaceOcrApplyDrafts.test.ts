@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
     applyResult: null as null | ((payload: unknown) => Promise<boolean>),
     acknowledgeResultFile: vi.fn(async () => ({ cleaned: true })),
     replaceWorkingCopyFromPath: vi.fn(async () => undefined),
+    toastAdd: vi.fn(),
 }));
 
 vi.mock('@app/composables/useTypedI18n', () => ({ useTypedI18n: () => ({ t: (key: string) => key }) }));
@@ -41,14 +42,16 @@ vi.mock('@app/utils/platformDocuments', () => ({
 }));
 vi.mock('@app/utils/getOcrCapability', () => ({ getOcrCapability: () => ({ acknowledgeResultFile: mocks.acknowledgeResultFile }) }));
 vi.mock('@app/utils/getSearchCapability', () => ({ getSearchCapability: () => ({ warmIndex: async () => undefined }) }));
+const dialogPresented = ref(false);
+
 // The presenter hands the document's apply to the run; this test applies a result as it would.
 vi.mock('@app/modules/ocr-panel/public/runtime', () => ({
     useOcrPopupPresenter: (options: { applyResult: (payload: unknown) => Promise<boolean> }) => {
         mocks.applyResult = options.applyResult;
-        return {};
+        return { isDialogPresented: dialogPresented };
     },
 }));
-vi.stubGlobal('useToast', () => ({ add: vi.fn(), remove: vi.fn() }));
+vi.stubGlobal('useToast', () => ({ add: mocks.toastAdd, remove: vi.fn() }));
 
 const { useWorkspaceDocumentLifecycleEffects } =
     await import('@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects');
@@ -59,6 +62,7 @@ function createBookmark(title: string): IPdfBookmarkEntry {
 
 afterEach(() => {
     vi.clearAllMocks();
+    dialogPresented.value = false;
 });
 
 describe('OCR apply and the edits made during the run', () => {
@@ -126,9 +130,33 @@ describe('OCR apply and the edits made during the run', () => {
             sourceDocumentRevisionToken: requireDocumentRevisionToken('revision-before-ocr'),
             requiresCleanupAck: true,
         };
-        const apply = () => mocks.applyResult!({ ...result, sourceWorkingCopyPath: SOURCE, sourcePageToRestore: 1 });
+        const apply = (hasWarnings = false) =>
+            mocks.applyResult!({ ...result, hasWarnings, sourceWorkingCopyPath: SOURCE, sourcePageToRestore: 1 });
         return { scope, metadata, leaseKinds, reloadWorkingCopyIntoHistory, result, apply };
     }
+
+    it.each([
+        { open: true, warnings: false },
+        { open: true, warnings: true },
+        { open: false, warnings: false },
+        { open: false, warnings: true },
+    ])('shows one OCR completion notice across dialog open=$open and warnings=$warnings', async ({ open, warnings }) => {
+        const { scope, apply } = setup();
+        dialogPresented.value = open;
+        try {
+            await expect(apply(warnings)).resolves.toBe(true);
+            if (open) {
+                expect(mocks.toastAdd).not.toHaveBeenCalled();
+            } else {
+                expect(mocks.toastAdd).toHaveBeenCalledOnce();
+                expect(mocks.toastAdd).toHaveBeenCalledWith(
+                    expect.objectContaining({ title: warnings ? 'ocr.partialComplete' : 'ocr.complete' }),
+                );
+            }
+        } finally {
+            scope.stop();
+        }
+    });
 
     it.each(['draft write', 'stale revision'])('releases the staged OCR result once after a failed %s', async (failure) => {
         const { scope, result, apply } = setup(async () => {

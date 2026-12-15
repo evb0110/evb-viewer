@@ -2,9 +2,14 @@
     <div
         ref="startScroll"
         class="empty-state"
+        :class="{ 'is-compact-task': isCompactViewport && activeSection !== 'recent' }"
     >
-        <div class="start-shell">
+        <div
+            class="start-shell"
+            :class="{ 'is-compact-task': isCompactViewport && activeSection !== 'recent' }"
+        >
             <aside
+                v-if="!isCompactViewport"
                 class="start-rail"
                 :aria-label="t('emptyState.start')"
             >
@@ -143,6 +148,27 @@
                         />
                     </section>
 
+                    <nav
+                        v-if="isCompactViewport"
+                        class="start-compact-actions"
+                        :aria-label="t('emptyState.workspace')"
+                    >
+                        <UButton
+                            v-if="canCombineFiles"
+                            variant="outline"
+                            color="neutral"
+                            icon="i-ph-stack-plus"
+                            :label="t('dialogs.combineFiles')"
+                            @click="selectSection('combine')"
+                        />
+                        <UButton
+                            variant="outline"
+                            color="neutral"
+                            icon="i-ph-gear"
+                            :label="t('toolbar.settings')"
+                            @click="selectSection('settings')"
+                        />
+                    </nav>
                     <StartRecentFiles
                         v-model:search="recentSearch"
                         :recent-files="recentFiles"
@@ -162,9 +188,10 @@
                 <CombinePdfPage
                     v-else-if="activeSection === 'combine'"
                     class="start-tool-page"
-                    :show-back="false"
+                    :show-back="isCompactViewport"
                     :show-eyebrow="false"
-                    :show-header="false"
+                    :show-header="isCompactViewport"
+                    :embedded="true"
                     :open-result="openCombineResult"
                     @close="activeSection = 'recent'"
                     @running-change="handleCombineRunningChange"
@@ -173,9 +200,10 @@
                     :is="settingsComponent"
                     v-else-if="isVisible && settingsLoadState === 'loaded' && settingsComponent"
                     class="start-tool-page"
-                    :show-back="false"
+                    :show-back="isCompactViewport"
                     :show-eyebrow="false"
-                    :show-header="false"
+                    :show-header="isCompactViewport"
+                    :embedded="true"
                     :presentation="settingsPresentation"
                     :start-scroll="startScroll"
                     @close="activeSection = 'recent'"
@@ -371,6 +399,7 @@ function loadSettingsPage() {
 
 <script setup lang="ts">
 import { useManagedLibrary } from '@app/composables/useManagedLibrary';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
 import { hasElectronAPI } from '@app/utils/platform';
@@ -416,6 +445,7 @@ const emit = defineEmits<{
     'retry-recent': [];
 }>();
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 const openLibrary = useManagedLibrary();
 const openPanelButtonId = useId();
 const startScroll = useTemplateRef<HTMLElement>('startScroll');
@@ -439,6 +469,11 @@ function handleCombineRunningChange(running: boolean) {
     isCombineRunning.value = running;
     emit('update:busy', running);
 }
+
+useBackDismissal(
+    () => isVisible && isCompactViewport.value && activeSection.value !== 'recent',
+    () => selectSection('recent'),
+);
 
 function selectSection(section: TStartSection) {
     if (isCombineRunning.value && section !== 'combine') {
@@ -499,6 +534,10 @@ function openFile() {
 }
 
 .empty-state {
+    @include app.compact-browser {
+        padding: 0;
+    }
+
     width: 100%;
     height: 100%;
 
@@ -602,7 +641,8 @@ function openFile() {
     align-items: center;
     justify-content: center;
     min-width: var(--app-start-rail-badge-size);
-    height: var(--app-start-rail-badge-size);
+    height: auto;
+    min-height: var(--app-start-rail-badge-size);
     margin-left: auto;
     padding: 0 var(--app-start-rail-badge-padding-x);
     border-radius: var(--app-radius-full);
@@ -744,6 +784,7 @@ function openFile() {
 @container (max-width: 640px) {
     .start-shell {
         padding: var(--app-space-3xl);
+        padding-inline: var(--app-space-9xl);
         padding-bottom: max(var(--app-space-6xl), env(safe-area-inset-bottom));
 
         @include app.compact-browser {
@@ -764,7 +805,8 @@ function openFile() {
     .rail-item {
         position: relative;
         flex-direction: column;
-        justify-content: center;
+        justify-content: flex-start;
+        align-items: center;
         gap: var(--app-space-sm);
         width: 100%;
         height: 100%;
@@ -778,6 +820,9 @@ function openFile() {
         text-align: center;
         text-overflow: clip;
         white-space: normal;
+        max-inline-size: 100%;
+        overflow-wrap: anywhere;
+        hyphens: auto;
     }
 
     .rail-count {
@@ -802,12 +847,86 @@ function openFile() {
         align-items: center;
     }
 
+    .open-panel-copy span {
+        overflow-wrap: anywhere;
+        hyphens: auto;
+    }
+
     .open-panel-cta {
         width: 100%;
         justify-content: center;
     }
 
     @include start-single-scroll;
+}
+
+@container (max-width: 28rem) {
+    .start-rail {
+        flex-direction: column;
+    }
+
+    .rail-section {
+        flex: 0 0 auto;
+    }
+
+    .rail-item {
+        flex-direction: row;
+        height: auto;
+        min-block-size: var(--app-compact-touch-target);
+        align-items: center;
+        gap: var(--app-space-3xl);
+        padding: var(--app-space-sm) var(--app-space-3xl);
+    }
+
+    .rail-item span:not(.rail-count) {
+        text-align: start;
+        font-size: var(--app-text-size-body-sm);
+    }
+
+    .rail-count {
+        position: static;
+        margin-inline-start: auto;
+    }
+}
+
+@media (pointer: coarse) and (width >= 641px) {
+    .start-rail {
+        align-items: stretch;
+    }
+
+    .rail-item {
+        min-block-size: var(--app-compact-touch-target);
+        height: 100%;
+    }
+
+    .rail-item span:not(.rail-count) {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        hyphens: auto;
+    }
+
+    .start-open-panel {
+        align-items: stretch;
+    }
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .start-open-panel :deep(button) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: 100%;
+        justify-content: center;
+    }
+
+    html[data-shell-runtime='browser'] .start-open-panel :deep(button .truncate) {
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: break-word;
+        text-overflow: clip;
+    }
 }
 
 .start-open-panel:has(.open-panel-library) {
@@ -831,5 +950,52 @@ function openFile() {
     }
 
     @include start-single-scroll;
+}
+
+.empty-state {
+    @include app.compact-browser {
+        /* Equal columns while both labels fit, one full-width row each when they do not. */
+        .start-compact-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--app-space-3xl);
+        }
+
+        .start-compact-actions :deep(button) {
+            flex: 1 1 0;
+            justify-content: center;
+            min-block-size: var(--app-compact-touch-target);
+            min-inline-size: min(100%, max-content);
+            white-space: normal;
+        }
+
+        .start-compact-actions :deep([data-slot='label']) {
+            overflow: visible;
+            text-overflow: clip;
+            white-space: normal;
+            overflow-wrap: break-word;
+        }
+
+        .open-panel-art,
+        .open-panel-copy {
+            display: none;
+        }
+
+        &.is-compact-task {
+            overflow: hidden;
+        }
+
+        .start-shell.is-compact-task {
+            height: 100%;
+            min-height: 0;
+            grid-template-rows: minmax(0, 1fr);
+        }
+
+        .start-shell.is-compact-task .start-main {
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+    }
 }
 </style>

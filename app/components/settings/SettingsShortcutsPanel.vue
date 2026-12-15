@@ -137,7 +137,7 @@ const shortcutsOpen = defineModel<boolean>('open', { required: true });
 
 @media (pointer: coarse) {
     .settings-section-title.is-toggle {
-        min-block-size: var(--app-control-height-md);
+        min-block-size: var(--app-compact-touch-target);
     }
 }
 </style>

@@ -121,34 +121,43 @@ export function useOverlaySidebarDialog(options: IUseOverlaySidebarDialogOptions
         },
     );
 
-    watch(options.isDialogActive, (open, wasOpen) => {
-        if (typeof document === 'undefined') {
-            return;
-        }
-        if (open) {
-            returnFocusElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-            void nextTick(() => {
-                const wrapper = options.sidebarWrapperRef.value;
-                if (!wrapper || wrapper.contains(document.activeElement)) {
-                    return;
-                }
-                (getFocusStops()[0] ?? wrapper).focus({ preventScroll: true });
-            });
-            return;
-        }
-        if (wasOpen) {
-            const target = returnFocusElement;
-            returnFocusElement = null;
-            if (
-                target?.isConnected &&
-                (!document.activeElement ||
-                    document.activeElement === document.body ||
-                    options.sidebarWrapperRef.value?.contains(document.activeElement))
-            ) {
-                target.focus({ preventScroll: true });
+    watch(
+        options.isDialogActive,
+        (open, wasOpen, onCleanup) => {
+            if (typeof document === 'undefined') {
+                return;
             }
-        }
-    });
+            let cancelled = false;
+            onCleanup(() => {
+                cancelled = true;
+            });
+            if (open) {
+                returnFocusElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                void nextTick(() => {
+                    const wrapper = options.sidebarWrapperRef.value;
+                    if (cancelled || !wrapper || wrapper.contains(document.activeElement)) {
+                        return;
+                    }
+                    (getFocusStops()[0] ?? wrapper).focus({ preventScroll: true });
+                });
+                return;
+            }
+            if (wasOpen) {
+                const target = returnFocusElement;
+                returnFocusElement = null;
+                void nextTick(() => {
+                    const active = document.activeElement;
+                    if (cancelled || (active !== document.body && !options.sidebarWrapperRef.value?.contains(active))) {
+                        return;
+                    }
+                    const fallback = document.querySelector<HTMLElement>('[data-compact-sidebar-trigger]');
+                    const destination = target?.isConnected && !target.closest('[inert], [aria-hidden="true"]') ? target : fallback;
+                    destination?.focus({ preventScroll: true });
+                });
+            }
+        },
+        { flush: 'sync' },
+    );
 
     return { handleOverlayKeydown };
 }

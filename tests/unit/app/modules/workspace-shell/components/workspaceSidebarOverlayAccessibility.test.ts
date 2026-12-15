@@ -147,5 +147,19 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
         expect(wrapper.hasAttribute('role')).toBe(false);
         expect(viewer.hasAttribute('inert')).toBe(false);
         expect(document.activeElement).toBe(opener);
+
+        // A menu item may disappear when it opens the sidebar. Return to the stable toolbar trigger.
+        const fallback = document.createElement('button');
+        fallback.dataset.compactSidebarTrigger = '';
+        document.body.append(fallback);
+        showSidebar.value = true;
+        await nextTick();
+        await nextTick();
+        opener.remove();
+        showSidebar.value = false;
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).toBe(fallback);
+        fallback.remove();
     });
 });

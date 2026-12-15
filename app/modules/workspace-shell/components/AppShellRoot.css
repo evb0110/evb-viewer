@@ -283,3 +283,10 @@
         transition: none;
     }
 }
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 520px) {
+    html[data-shell-runtime='browser'] .app-shell-root:has(#editor-global-search-host[data-open='true']) {
+        --app-compact-topbar-height: calc(2 * var(--app-compact-touch-target));
+    }
+}

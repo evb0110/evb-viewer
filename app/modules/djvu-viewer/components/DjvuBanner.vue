@@ -12,6 +12,7 @@
                 <div class="djvu-banner-actions">
                     <UButton
                         :label="t('djvu.convertToPdf')"
+                        class="djvu-banner-convert"
                         data-focus-restore="djvu-convert"
                         variant="soft"
                         color="primary"
@@ -55,6 +56,12 @@ function dismiss() {
     position: relative;
     height: 0;
     z-index: var(--app-z-document-status);
+
+    @include app.compact-browser {
+        height: auto;
+        flex: none;
+        margin-block-start: var(--app-compact-topbar-inset);
+    }
 }
 
 .djvu-banner {
@@ -62,7 +69,10 @@ function dismiss() {
     top: var(--app-space-lg);
 
     @include app.compact-browser {
-        inset-block-start: calc(var(--app-space-lg) + var(--app-compact-topbar-inset));
+        position: static;
+        inset-block-start: auto;
+        transform: none;
+        inline-size: 100%;
     }
 
     left: 50%;
@@ -121,8 +131,29 @@ html.app-low-graphics .djvu-banner-content {
     gap: var(--app-space-sm);
 }
 
+.djvu-banner-actions :deep(button) {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        white-space: normal;
+    }
+}
+
+.djvu-banner-convert {
+    @include app.compact-browser {
+        grid-column: 2 / -1;
+        grid-row: 2;
+        justify-content: center;
+    }
+}
+
 .djvu-banner-close {
     flex-shrink: 0;
+
+    @include app.compact-browser {
+        grid-column: 3;
+        grid-row: 1;
+    }
 }
 
 @container djvu-banner (max-width: 19rem) {
@@ -143,6 +174,47 @@ html.app-low-graphics .djvu-banner-content {
     .djvu-banner-actions {
         grid-column: 2;
         flex-wrap: wrap;
+    }
+}
+
+.djvu-banner-content {
+    @include app.compact-browser {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: var(--app-space-xs) var(--app-space-sm);
+        inline-size: 100%;
+        padding: var(--app-space-xs) var(--app-space-md);
+        border-radius: 0;
+        box-shadow: none;
+        white-space: normal;
+    }
+}
+
+.djvu-banner-text {
+    @include app.compact-browser {
+        overflow: visible;
+        overflow-wrap: anywhere;
+        white-space: normal;
+    }
+}
+
+.djvu-banner-actions {
+    @include app.compact-browser {
+        display: contents;
+    }
+}
+
+@container djvu-banner (min-width: 35rem) {
+    .djvu-banner-content {
+        @include app.compact-browser {
+            display: flex;
+        }
+    }
+
+    .djvu-banner-actions {
+        @include app.compact-browser {
+            display: flex;
+        }
     }
 }
 </style>

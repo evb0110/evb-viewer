@@ -17,7 +17,7 @@ export default {
     },
     android: {
         allowMixedContent: false,
-        zoomEnabled: false,
+        zoomEnabled: true,
         resolveServiceWorkerRequests: false,
     },
 } satisfies CapacitorConfig;

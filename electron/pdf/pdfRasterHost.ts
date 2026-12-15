@@ -1584,7 +1584,7 @@ interface IActivePageStream {
 
 /**
  * Opens one isolated hidden-renderer PDF rasterization job backed by a
- * dedicated disk-backed Electron session, bounded positional reads (<=1 MiB,
+ * dedicated nonpersistent Electron session, bounded positional reads (<=1 MiB,
  * 1 in-flight), ACK-gated single-write staged P5/P6 tile streaming over the
  * job MessagePort, JobBroker/scratch accounting, and K1 proven OS PID+creation-time exit.
  */
@@ -1704,7 +1704,6 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
 
     let rangeReader: IBoundedPdfRangeReader | null = null;
     let jobDir: string | null = null;
-    let sessionDir: string | null = null;
     let stagedDir: string | null = null;
     let jobSession: Session | null = null;
     let win: BrowserWindow | null = null;
@@ -1862,10 +1861,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
     } as const;
 
     const removeJobScratch = async (): Promise<boolean> => {
-        // Always delete staged raster outputs first so a locked Windows Chromium
-        // session file (e.g. session/DIPS or session/DIPS-wal held open in the
-        // main process by session.fromPath()) never prevents staged output
-        // removal or aborts cleanupStagedOutputs().
+        // Delete staged outputs first even if the job directory itself is locked.
         if (stagedDir !== null) {
             await rm(stagedDir, SCRATCH_RM_OPTIONS);
         }
@@ -2012,11 +2008,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                     jobSession = null;
                 }
 
-                if (keepStagedOutputs) {
-                    if (sessionDir !== null) {
-                        await rm(sessionDir, SCRATCH_RM_OPTIONS).catch(() => undefined);
-                    }
-                } else {
+                if (!keepStagedOutputs) {
                     if (pendingStreamCleanups.size > 0) {
                         const waitGraceMs = Math.min(500, options.graceExitMs ?? 500);
                         await Promise.race([Promise.allSettled([...pendingStreamCleanups]), processOps.delay(waitGraceMs)]);
@@ -2087,22 +2079,21 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
         });
         options.signal?.throwIfAborted();
 
-        // 3. Allocate exclusive 0700 job scratch root with dedicated disk-backed session & staged dir.
+        // 3. Allocate exclusive 0700 job scratch root and staged dir.
         const scratchBase = options.scratchRoot ?? getAppTempDir();
         await mkdir(scratchBase, { recursive: true });
         options.signal?.throwIfAborted();
         jobDir = await mkdtemp(join(scratchBase, 'pdf-raster-host-'));
         await chmod(jobDir, 0o700).catch(() => undefined);
-        sessionDir = join(jobDir, 'session');
         stagedDir = join(jobDir, 'staged');
-        await mkdir(sessionDir, { recursive: true, mode: 0o700 });
         await mkdir(stagedDir, { recursive: true, mode: 0o700 });
 
         await assertPdfRasterScratchSpaceAvailable(jobDir, SESSION_SCRATCH_OVERHEAD_BYTES, maxScratchBytes, minFreeDiskHeadroomBytes);
         options.signal?.throwIfAborted();
 
-        // 4. Create dedicated disk-backed Electron session (never in-memory, never defaultSession).
-        jobSession = session.fromPath(sessionDir, { cache: false });
+        // 4. A unique nonpersistent session isolates each renderer without a disk-backed
+        // session directory that Chromium can recreate with late cache writes after teardown.
+        jobSession = session.fromPartition(jobId, { cache: false });
         await configureIsolatedRasterSession(jobSession, rasterAssetsDir);
         options.signal?.throwIfAborted();
 

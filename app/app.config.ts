@@ -99,6 +99,7 @@ export default defineAppConfig({
                 footer: 'shrink-0 flex-wrap justify-end gap-2',
             },
             variants: {
+                fullscreen: { true: { content: 'app-task-page' } },
                 scrollable: {
                     false: {
                         // Keep fixed chrome aligned with a classically scrolling body.

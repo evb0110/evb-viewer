@@ -1,6 +1,8 @@
 <template>
     <UModal
         v-model:open="open"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :title="t('print.title')"
         :ui="dialogUi"
     >
@@ -85,6 +87,7 @@
 
         <template #footer>
             <UButton
+                v-if="!isCompactViewport"
                 color="neutral"
                 variant="outline"
                 :label="t('common.cancel')"
@@ -92,6 +95,11 @@
             />
             <UButton
                 color="primary"
+                :class="
+                    isCompactViewport
+                        ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
+                        : undefined
+                "
                 class="justify-center"
                 :disabled="!canSubmit"
                 @click="handleSubmit"
@@ -110,6 +118,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { whenever } from '@vueuse/core';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
 import type { TPdfViewMode } from '@contracts/shared';
@@ -119,6 +128,13 @@ import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import { pageSelectionCount } from '@pdf-core/pdfPageSelection';
 
 const open = defineModel<boolean>('open', { required: true });
+const { isCompactViewport } = useCompactViewport();
+useBackDismissal(
+    () => open.value && isCompactViewport.value,
+    () => {
+        open.value = false;
+    },
+);
 
 const {
     currentPage,
@@ -167,7 +183,10 @@ const dialogUi = {
 // `wrap-anywhere` rather than `break-words`: only `overflow-wrap: anywhere`
 // shrinks the text's min-content width, so a locale that names an option with
 // one unbreakable compound word wraps it instead of spilling past the button.
-const optionButtonClass = 'app-choice-toggle min-w-0 justify-start wrap-anywhere text-start';
+const optionButtonClass = computed(() => [
+    'app-choice-toggle min-w-0 justify-start wrap-anywhere text-start',
+    isCompactViewport.value ? 'min-h-[var(--app-compact-touch-target)]' : '',
+]);
 
 const viewMode = ref<TPdfViewMode>('single');
 const orientation = ref<TPrintOrientation>('auto');

@@ -1086,6 +1086,7 @@ export default {
         shape: 'Forma',
     },
     ocr: {
+        recognitionOptions: 'Opções de reconhecimento',
         button: 'OCR',
         dialogDescription: 'Configure o reconhecimento ótico de caracteres e reveja os resultados.',
         runTitle: 'Executar OCR',
@@ -1795,6 +1796,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Informações do documento',
         jumpToPage: 'Ir para a página',
+        invalidPage: 'Introduza um número de página entre 1 e {total}.',
         annotate: 'Anotar',
         annotationStyle: 'Estilo',
         modeDone: 'Concluído',

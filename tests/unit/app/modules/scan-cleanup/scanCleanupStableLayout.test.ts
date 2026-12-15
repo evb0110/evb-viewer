@@ -95,6 +95,7 @@ function mount(component: Component) {
     app.component('UButton', ButtonStub);
     app.component('UIcon', IconStub);
     app.component('UPopover', SlotStub);
+    app.component('UModal', SlotStub);
     app.component('USelect', SelectStub);
     app.mount(host);
     unmounts.add(() => {

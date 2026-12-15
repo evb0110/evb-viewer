@@ -30,15 +30,71 @@
             @show-other-document-run="showOtherDocumentRun"
         />
     </Teleport>
-    <section
+    <main
         ref="workspaceSurface"
         class="scan-cleanup-surface"
         :aria-label="t('scanCleanup.workspaceTitle')"
         :data-compact-footer-teleported="toolbarActive && isCompactViewport && canTeleportToolbar"
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
+        <h1
+            v-if="isCompactViewport"
+            class="sr-only"
+            >{{ t('scanCleanup.workspaceTitle') }}</h1
+        >
+        <!-- Mount this portal before settings portals so their menus and popovers paint above the phone sheet backdrop. -->
+        <UModal
+            v-model:open="controlsOpen"
+            :title="t('scanCleanup.workspaceTitle')"
+            :fullscreen="isCompactViewport"
+            :transition="!isCompactViewport"
+            @after:enter="focusCompactSizeFindings"
+            @after:leave="focusCompactCropPreview"
+            :ui="{ body: 'app-task-page-panel' }"
+        >
+            <template #close>
+                <UButton
+                    data-slot="close"
+                    class="app-task-back"
+                    icon="i-ph-arrow-left"
+                    :aria-label="t('common.back')"
+                    variant="ghost"
+                    color="neutral"
+                />
+            </template>
+            <template #body>
+                <div
+                    class="compact-scan-controls-switch"
+                    role="group"
+                    :aria-label="t('menu.view')"
+                >
+                    <UButton
+                        color="neutral"
+                        variant="ghost"
+                        class="app-choice-toggle"
+                        :aria-pressed="controlsView === 'settings'"
+                        :label="t('toolbar.settings')"
+                        @click="controlsView = 'settings'"
+                    />
+                    <UButton
+                        color="neutral"
+                        variant="ghost"
+                        class="app-choice-toggle"
+                        :aria-pressed="controlsView === 'pages'"
+                        :label="t('menu.pages')"
+                        @click="controlsView = 'pages'"
+                    />
+                </div>
+                <div
+                    ref="controlsTarget"
+                    class="compact-scan-controls-target"
+                />
+            </template>
+        </UModal>
         <div
             class="scan-cleanup-workspace app-scrollbar"
+            :inert="controlsOpen"
+            :aria-hidden="controlsOpen ? 'true' : undefined"
             :style="{
                 '--scan-cleanup-settings-width': `${String(settingsPresentedWidth)}px`,
                 '--scan-cleanup-page-list-width': `${String(pageListPresentedWidth)}px`,
@@ -70,6 +126,8 @@
                         :disabled="isRunning"
                     >
                         <ScanCleanupSettingsPanel
+                            :compact="isCompactViewport"
+                            :output-estimate="outputEstimate"
                             :alignment-items="alignmentItems"
                             :apply-scope-items="applyScopeItems"
                             :blank-page-count="blankPageCount"
@@ -131,15 +189,13 @@
                 </Teleport>
             </div>
 
-            <Teleport
-                :to="controlsTarget"
-                :disabled="!isCompactViewport || !controlsTarget"
-            >
-                <div
-                    v-show="!isCompactViewport || (controlsOpen && controlsView === 'pages')"
-                    class="scan-cleanup-page-list-host"
+            <div class="scan-cleanup-page-list-host">
+                <Teleport
+                    :to="controlsTarget"
+                    :disabled="!isCompactViewport || !controlsTarget"
                 >
                     <ScanCleanupThumbnailRail
+                        v-show="!isCompactViewport || (controlsOpen && controlsView === 'pages')"
                         ref="thumbnailRail"
                         :active="workspaceActive"
                         :source="pageSource"
@@ -170,20 +226,20 @@
                         @select-page="selectPage"
                         @update:excluded="updatePagesExcluded"
                     />
-                    <AppResizeSash
-                        class="scan-cleanup-page-list-sash"
-                        edge="end"
-                        data-scan-page-list-sash
-                        :active="isResizingPageList"
-                        :label="t('scanCleanup.pages.resize')"
-                        :value-min="SCAN_CLEANUP_PAGE_LIST_WIDTH.MIN_WIDTH"
-                        :value-max="pageListMaxWidth"
-                        :value-now="pageListPresentedWidth"
-                        @resize-start="startPageListResize"
-                        @resize-by="resizePageListBy"
-                    />
-                </div>
-            </Teleport>
+                </Teleport>
+                <AppResizeSash
+                    class="scan-cleanup-page-list-sash"
+                    edge="end"
+                    data-scan-page-list-sash
+                    :active="isResizingPageList"
+                    :label="t('scanCleanup.pages.resize')"
+                    :value-min="SCAN_CLEANUP_PAGE_LIST_WIDTH.MIN_WIDTH"
+                    :value-max="pageListMaxWidth"
+                    :value-now="pageListPresentedWidth"
+                    @resize-start="startPageListResize"
+                    @resize-by="resizePageListBy"
+                />
+            </div>
 
             <div class="scan-cleanup-preview-hero">
                 <ScanCleanupPreviewPane
@@ -246,7 +302,8 @@
                 :aria-label="t('scanCleanup.workspaceTitle')"
             >
                 <UButton
-                    variant="ghost"
+                    ref="controlsTrigger"
+                    variant="outline"
                     color="neutral"
                     :label="t('mobile.cleanupControls')"
                     icon="i-ph-sliders-horizontal"
@@ -257,7 +314,7 @@
                     v-if="isRunning"
                     variant="outline"
                     color="neutral"
-                    :label="t('common.cancel')"
+                    :label="cancelLabel"
                     :disabled="cancelRequested || finishing"
                     @click="cancel"
                 />
@@ -269,57 +326,15 @@
                     :title="runDisabledReason || undefined"
                     @click="run"
                 />
-                <UButton
-                    variant="ghost"
-                    color="neutral"
-                    :label="t('mobile.modeDone')"
-                    @click="done"
-                />
             </div>
         </Teleport>
-        <UModal
-            v-if="isCompactViewport"
-            v-model:open="controlsOpen"
-            :title="t('mobile.cleanupControls')"
-            @after:enter="focusCompactSizeFindings"
-            @after:leave="focusCompactCropPreview"
-            :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none', body: 'min-h-0 flex flex-col' }"
-        >
-            <template #body>
-                <div
-                    class="compact-scan-controls-switch"
-                    role="group"
-                    :aria-label="t('mobile.cleanupControls')"
-                >
-                    <UButton
-                        color="neutral"
-                        variant="ghost"
-                        class="app-choice-toggle"
-                        :aria-pressed="controlsView === 'settings'"
-                        :label="t('mobile.cleanupControls')"
-                        @click="controlsView = 'settings'"
-                    />
-                    <UButton
-                        color="neutral"
-                        variant="ghost"
-                        class="app-choice-toggle"
-                        :aria-pressed="controlsView === 'pages'"
-                        :label="t('menu.pages')"
-                        @click="controlsView = 'pages'"
-                    />
-                </div>
-                <div
-                    ref="controlsTarget"
-                    class="compact-scan-controls-target"
-                />
-            </template>
-        </UModal>
-    </section>
+    </main>
 </template>
 
 <script setup lang="ts">
 import { useEventListener, useResizeObserver, whenever } from '@vueuse/core';
 import { useFailureToast } from '@app/composables/useFailureToast';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 import type { TDocumentRef } from '@contracts/documentRef';
@@ -354,6 +369,7 @@ import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/p
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
 import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanCleanupThumbnailRail.vue';
 import ScanCleanupToolbar from '@app/modules/scan-cleanup/components/ScanCleanupToolbar.vue';
+import { resolveScanCleanupCancelStateKey } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
 import AppResizeSash from '@app/components/AppResizeSash.vue';
 import { useResizablePanelWidth } from '@app/composables/useResizablePanelWidth';
@@ -411,7 +427,14 @@ const workspaceSurface = useTemplateRef<HTMLElement>('workspaceSurface');
 const { isCompactViewport } = useCompactViewport();
 const controlsOpen = ref(false);
 const controlsView = ref<'settings' | 'pages'>('settings');
+useBackDismissal(
+    () => isCompactViewport.value && controlsOpen.value,
+    () => {
+        controlsOpen.value = false;
+    },
+);
 const controlsTarget = useTemplateRef<HTMLElement>('controlsTarget');
+const controlsTrigger = useTemplateRef<{ $el: HTMLElement }>('controlsTrigger');
 let compactSizeFindingsPage: number | undefined;
 let compactCropPreviewHalf: TScanCleanupOutputHalf | undefined;
 watch(isCompactViewport, (compact) => {
@@ -629,6 +652,7 @@ const {
     starting: runStarting,
     waitingForDetection,
 } = workspaceSession.run;
+const cancelLabel = computed(() => t(resolveScanCleanupCancelStateKey(finishing.value, cancelRequested.value) ?? 'common.cancel'));
 const hasBackgroundWork = computed(
     () =>
         detectionPending.value ||
@@ -1153,6 +1177,8 @@ function focusCompactCropPreview() {
     compactCropPreviewHalf = undefined;
     if (half !== undefined && !controlsOpen.value) {
         void previewPane.value?.focusContentBox(half);
+    } else if (isCompactViewport.value && !controlsOpen.value) {
+        controlsTrigger.value?.$el.focus();
     }
 }
 
@@ -1408,6 +1434,7 @@ whenever(isRunning, () => {
 }
 
 .scan-cleanup-settings-host,
+.scan-cleanup-page-list-host,
 .scan-cleanup-settings-sash,
 .scan-cleanup-page-list-sash {
     @include app.compact-browser {
@@ -1423,10 +1450,9 @@ whenever(isRunning, () => {
     display: none;
 
     @include app.compact-browser {
-        display: flex;
-        flex-shrink: 0;
-        align-items: center;
-        justify-content: center;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: stretch;
         gap: var(--app-compact-modebar-gap);
         min-block-size: var(--app-compact-modebar-height);
         border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
@@ -1435,13 +1461,46 @@ whenever(isRunning, () => {
 
 .compact-scan-mode-bar :deep(button),
 .compact-scan-controls-switch :deep(button) {
-    min-block-size: var(--app-compact-touch-target);
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: var(--app-context-menu-preferred-width);
+        height: auto;
+        flex: 1 1 auto;
+        justify-content: center;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
+    }
+}
+
+.compact-scan-mode-bar :deep(button) {
+    @include app.compact-browser {
+        inline-size: 100%;
+        max-inline-size: none;
+    }
+}
+
+.compact-scan-mode-bar :deep(button [data-slot='label']),
+.compact-scan-controls-switch :deep(button [data-slot='label']) {
+    @include app.compact-browser {
+        overflow: visible;
+        white-space: normal;
+        text-overflow: clip;
+    }
 }
 
 .compact-scan-controls-switch {
     display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
     gap: var(--app-compact-modebar-gap);
     margin-block-end: var(--app-space-md);
+}
+
+.compact-scan-controls-switch :deep(button) {
+    @include app.compact-browser {
+        transition: none;
+    }
 }
 
 .compact-scan-controls-target {
@@ -1451,9 +1510,9 @@ whenever(isRunning, () => {
     overflow: hidden;
 }
 
-.compact-scan-controls-target :is(.scan-cleanup-options-rail, .scan-cleanup-page-list-host) {
-    max-block-size: min(60dvh, 38rem);
+.compact-scan-controls-target :is(.scan-cleanup-options-rail, .scan-thumbnail-rail) {
+    min-block-size: 0;
     inline-size: 100%;
-    overflow: auto;
+    overflow: hidden;
 }
 </style>

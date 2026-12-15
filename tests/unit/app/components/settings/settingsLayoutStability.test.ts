@@ -65,13 +65,14 @@ const Input = defineComponent({
 // Nuxt UI's FormField contract: the error container renders whenever `error` is not
 // `false` and there is an error string or an `error` slot.
 const FormField = defineComponent({
-    props: { label: String, error: { type: [String, Boolean], default: undefined } },
+    props: { label: String, help: String, error: { type: [String, Boolean], default: undefined } },
     setup:
         (props, { slots }) =>
         () =>
             h('div', { class: 'form-field' }, [
                 h('label', props.label),
                 slots.default?.(),
+                props.help ? h('p', { 'data-slot': 'help' }, props.help) : null,
                 props.error !== false && ((typeof props.error === 'string' && props.error) || slots.error)
                     ? h('div', { 'data-slot': 'error' }, slots.error?.({ error: props.error }) ?? props.error)
                     : null,
@@ -473,17 +474,21 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
 });
 
 describe('Refined flat Settings layout invariants', () => {
-    it('unifies Theme and UI scale as contiguous table radio groups with all choices interactive', () => {
+    it.each([false, true])('unifies Theme and UI scale with Windows help %s', (showWindowsScaleHelp) => {
         const themes: string[] = [];
         const scales: string[] = [];
         const host = mount(SettingsGeneralPanel, {
             settings: DEFAULT_SETTINGS,
             localeItems: [{ value: 'en', label: 'English', icon: 'i-circle-flags-gb' }],
             selectedFlagIcon: 'i-circle-flags-gb',
+            showWindowsScaleHelp,
             'onUpdate:theme': (value: string) => themes.push(value),
             'onUpdate:uiScale': (value: string) => scales.push(value),
         });
 
+        expect([...host.querySelectorAll('[data-slot="help"]')].some((node) => node.textContent === 'settings.uiScaleDescription')).toBe(
+            showWindowsScaleHelp,
+        );
         const groups = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')];
         expect(groups).toHaveLength(2);
         expect(groups.every((group) => group.dataset.variant === 'table')).toBe(true);
