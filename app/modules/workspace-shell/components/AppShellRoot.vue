@@ -49,12 +49,6 @@
             :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar }"
             :inert="hideImmersiveToolbar"
         >
-            <h1
-                v-if="isCompactViewport && shellToolbarHasPdf && shellToolbarSnapshot.documentTitle.trim()"
-                class="sr-only"
-            >
-                {{ shellToolbarSnapshot.documentTitle }}
-            </h1>
             <div
                 v-show="showShellMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--start"

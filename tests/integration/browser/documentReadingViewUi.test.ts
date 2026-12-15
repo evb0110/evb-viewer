@@ -1309,6 +1309,14 @@ it.each([
             await expect.poll(() => reader.evaluate((element) => element.scrollTop)).toBeGreaterThan(50);
             await page.mouse.wheel(0, 125);
             await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor();
+            await expect
+                .poll(() =>
+                    page
+                        .getByRole('main')
+                        .getByRole('heading', { level: 1, name: /compact-reader/ })
+                        .count(),
+                )
+                .toBe(1);
             expect(await reader.boundingBox()).toEqual(viewportBox);
             await page.mouse.wheel(0, -700);
             await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor({ state: 'detached' });

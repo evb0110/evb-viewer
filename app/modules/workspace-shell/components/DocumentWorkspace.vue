@@ -29,6 +29,12 @@
                         :document-opening="presentation.isOpeningDocumentForDisplay.value"
                     />
                 </template>
+                <h1
+                    v-if="context.isCompactViewport.value && workspaceToolbarSnapshot.documentTitle.trim()"
+                    class="sr-only"
+                >
+                    {{ workspaceToolbarSnapshot.documentTitle }}
+                </h1>
                 <div
                     ref="readingArea"
                     class="reading-area"

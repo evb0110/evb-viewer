@@ -30,13 +30,18 @@
             @show-other-document-run="showOtherDocumentRun"
         />
     </Teleport>
-    <section
+    <main
         ref="workspaceSurface"
         class="scan-cleanup-surface"
         :aria-label="t('scanCleanup.workspaceTitle')"
         :data-compact-footer-teleported="toolbarActive && isCompactViewport && canTeleportToolbar"
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
+        <h1
+            v-if="isCompactViewport"
+            class="sr-only"
+            >{{ t('scanCleanup.workspaceTitle') }}</h1
+        >
         <!-- Mount this portal before settings portals so their menus and popovers paint above the phone sheet backdrop. -->
         <UModal
             v-model:open="controlsOpen"
@@ -314,7 +319,7 @@
                 />
             </div>
         </Teleport>
-    </section>
+    </main>
 </template>
 
 <script setup lang="ts">

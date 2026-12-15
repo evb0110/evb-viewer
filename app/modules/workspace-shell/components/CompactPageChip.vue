@@ -205,7 +205,7 @@ function step(direction: -1 | 1) {
 .compact-page-form {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--app-space-sm);
+    gap: var(--app-space-3xl);
 }
 
 .compact-page-form > :first-child,

@@ -523,6 +523,8 @@ describe('browser Scan Cleanup workspace', () => {
                 await page.getByRole('menuitem', { name: 'Scan cleanup' }).tap();
                 const surface = page.locator('.scan-cleanup-surface');
                 await surface.waitFor();
+                await expect.poll(() => page.getByRole('main', { name: 'Scan cleanup', exact: true }).count()).toBe(1);
+                await expect.poll(() => surface.getByRole('heading', { name: 'Scan cleanup', level: 1, exact: true }).count()).toBe(1);
                 const zoom = surface.getByRole('button', { name: 'Zoom in', exact: true });
                 const comparison = surface.locator('.preview-comparison-control button').first();
                 for (const button of [zoom, comparison]) {
