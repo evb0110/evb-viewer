@@ -811,6 +811,12 @@ function handleKeydown(event: KeyboardEvent) {
     min-width: 0;
 
     @include app.truncate-single-line;
+
+    @include app.compact-browser {
+        overflow: visible;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 }
 
 .scan-thumbnail-needs-review-count {

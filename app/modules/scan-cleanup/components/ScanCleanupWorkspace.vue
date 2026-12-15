@@ -107,6 +107,7 @@
                         :disabled="isRunning"
                     >
                         <ScanCleanupSettingsPanel
+                            :compact="isCompactViewport"
                             :alignment-items="alignmentItems"
                             :apply-scope-items="applyScopeItems"
                             :blank-page-count="blankPageCount"
@@ -168,15 +169,13 @@
                 </Teleport>
             </div>
 
-            <Teleport
-                :to="controlsTarget"
-                :disabled="!isCompactViewport || !controlsTarget"
-            >
-                <div
-                    v-show="!isCompactViewport || (controlsOpen && controlsView === 'pages')"
-                    class="scan-cleanup-page-list-host"
+            <div class="scan-cleanup-page-list-host">
+                <Teleport
+                    :to="controlsTarget"
+                    :disabled="!isCompactViewport || !controlsTarget"
                 >
                     <ScanCleanupThumbnailRail
+                        v-show="!isCompactViewport || (controlsOpen && controlsView === 'pages')"
                         ref="thumbnailRail"
                         :active="workspaceActive"
                         :source="pageSource"
@@ -207,20 +206,20 @@
                         @select-page="selectPage"
                         @update:excluded="updatePagesExcluded"
                     />
-                    <AppResizeSash
-                        class="scan-cleanup-page-list-sash"
-                        edge="end"
-                        data-scan-page-list-sash
-                        :active="isResizingPageList"
-                        :label="t('scanCleanup.pages.resize')"
-                        :value-min="SCAN_CLEANUP_PAGE_LIST_WIDTH.MIN_WIDTH"
-                        :value-max="pageListMaxWidth"
-                        :value-now="pageListPresentedWidth"
-                        @resize-start="startPageListResize"
-                        @resize-by="resizePageListBy"
-                    />
-                </div>
-            </Teleport>
+                </Teleport>
+                <AppResizeSash
+                    class="scan-cleanup-page-list-sash"
+                    edge="end"
+                    data-scan-page-list-sash
+                    :active="isResizingPageList"
+                    :label="t('scanCleanup.pages.resize')"
+                    :value-min="SCAN_CLEANUP_PAGE_LIST_WIDTH.MIN_WIDTH"
+                    :value-max="pageListMaxWidth"
+                    :value-now="pageListPresentedWidth"
+                    @resize-start="startPageListResize"
+                    @resize-by="resizePageListBy"
+                />
+            </div>
 
             <div class="scan-cleanup-preview-hero">
                 <ScanCleanupPreviewPane
@@ -1409,6 +1408,7 @@ whenever(isRunning, () => {
 }
 
 .scan-cleanup-settings-host,
+.scan-cleanup-page-list-host,
 .scan-cleanup-settings-sash,
 .scan-cleanup-page-list-sash {
     @include app.compact-browser {
@@ -1479,7 +1479,7 @@ whenever(isRunning, () => {
     overflow: hidden;
 }
 
-.compact-scan-controls-target :is(.scan-cleanup-options-rail, .scan-cleanup-page-list-host) {
+.compact-scan-controls-target :is(.scan-cleanup-options-rail, .scan-thumbnail-rail) {
     max-block-size: min(60dvh, 38rem);
     inline-size: 100%;
     overflow: auto;

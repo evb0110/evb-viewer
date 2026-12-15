@@ -5,7 +5,7 @@
     >
         <!-- The header reserves the same balanced gutters as the scrolling
         settings below it, so the tabs line up with every control. -->
-        <header class="scan-cleanup-settings-header app-scroll-region--balanced">
+        <div class="scan-cleanup-settings-header app-scroll-region--balanced">
             <AppSegmentedControl
                 class="scan-cleanup-settings-tabs"
                 variant="tabs"
@@ -14,7 +14,7 @@
                 :group-label="t('scanCleanup.settings.title')"
                 @update:model-value="selectTab"
             />
-        </header>
+        </div>
 
         <div class="scan-cleanup-settings-scroll app-scrollbar app-scroll-region--balanced">
             <div class="scan-cleanup-settings-body">
@@ -68,7 +68,17 @@
                             />
                             <div class="scan-cleanup-footnote-text">
                                 <span>{{ t('scanCleanup.imageOnly') }}</span>
-                                <UPopover>
+                                <details
+                                    v-if="compact"
+                                    class="scan-cleanup-inline-details"
+                                >
+                                    <summary class="scan-cleanup-details-trigger">{{ t('scanCleanup.details') }}</summary>
+                                    <div class="scan-cleanup-details-copy">
+                                        <p>{{ t('scanCleanup.rasterNotice') }}</p>
+                                        <p>{{ t('scanCleanup.lossNotice') }}</p>
+                                    </div>
+                                </details>
+                                <UPopover v-else>
                                     <UButton
                                         type="button"
                                         class="scan-cleanup-details-trigger"
@@ -801,6 +811,7 @@ const {
     blankPageCount,
     canRunSelection,
     changedSettings,
+    compact = false,
     contentBoxes,
     detectedSkewDegrees,
     disabled = false,
@@ -851,6 +862,7 @@ const {
     canRunSelection: boolean;
     /** Labels of the settings that differ from the defaults. */
     changedSettings: readonly string[];
+    compact?: boolean;
     contentBoxes: IScanCleanupMixedValue<Partial<Record<TScanCleanupOutputHalf, IScanCleanupNormalizedRect>>>;
     /** The angle detection found for the page on screen, on the Pages tab with one page. */
     detectedSkewDegrees: number | undefined;
@@ -1454,8 +1466,26 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     line-height: inherit;
 
     @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
+        align-content: center;
     }
+}
+
+.scan-cleanup-inline-details .scan-cleanup-details-trigger {
+    color: var(--ui-primary);
+    cursor: pointer;
+}
+
+.scan-cleanup-inline-details[open] {
+    flex-basis: 100%;
+}
+
+.scan-cleanup-details-copy {
+    display: grid;
+    gap: var(--app-space-sm);
+    line-height: var(--app-line-height-text);
+    overflow-wrap: anywhere;
 }
 
 .scan-cleanup-settings-body {

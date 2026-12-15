@@ -538,37 +538,32 @@ describe('browser Scan Cleanup workspace', () => {
                 const details = controls.locator('.scan-cleanup-details-trigger');
                 await expect.poll(async () => (await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await details.tap();
-                const popover = page.locator('.scan-cleanup-details-popover');
-                await popover.waitFor({ state: 'visible' });
-                await expect
-                    .poll(() =>
-                        popover.evaluate((element) => {
-                            const box = element.getBoundingClientRect();
-                            return box.left >= -1 && box.top >= -1 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
-                        }),
-                    )
-                    .toBe(true);
-                expect(await popover.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-                await popover.evaluate((element) => {
-                    element.scrollTop = element.scrollHeight;
-                });
-                await expect
-                    .poll(() =>
-                        popover.evaluate((element) => {
-                            const box = element.getBoundingClientRect();
-                            const last = element.querySelector('p:last-child')!.getBoundingClientRect();
-                            return last.bottom <= box.bottom + 1 && last.bottom <= innerHeight + 1;
-                        }),
-                    )
-                    .toBe(true);
+                const disclosure = controls.locator('.scan-cleanup-inline-details');
+                const copy = disclosure.locator('.scan-cleanup-details-copy');
+                await expect.poll(() => disclosure.getAttribute('open')).not.toBeNull();
+                expect(await copy.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+                const lastParagraph = copy.locator('p').last();
+                await lastParagraph.scrollIntoViewIfNeeded();
                 expect(
-                    await popover.evaluate((element) => {
+                    await lastParagraph.evaluate((element) => {
                         const box = element.getBoundingClientRect();
                         const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-                        return hit !== null && element.contains(hit);
+                        return hit !== null && (hit === element || element.contains(hit));
                     }),
                 ).toBe(true);
-                await details.tap();
+                await controls.getByRole('button', { name: 'Pages', exact: true }).tap();
+                const pageToggle = controls.getByRole('switch').first();
+                expect(await pageToggle.getAttribute('aria-label')).toBe('Include in output');
+                await pageToggle.tap();
+                await expect.poll(() => pageToggle.getAttribute('aria-checked')).toBe('false');
+                expect(await pageToggle.getAttribute('aria-label')).toBe('Excluded from output');
+                await pageToggle.tap();
+                await expect.poll(() => pageToggle.getAttribute('aria-checked')).toBe('true');
+                expect(await pageToggle.getAttribute('aria-label')).toBe('Include in output');
+                await controls.getByRole('button', { name: 'Controls', exact: true }).tap();
+                if ((await disclosure.getAttribute('open')) !== null) {
+                    await details.tap();
+                }
                 const output = controls.getByRole('combobox', { name: 'Output', exact: true });
                 await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await output.tap();

@@ -82,6 +82,7 @@
                     class="scan-cleanup-activity-details"
                     :class="{ 'is-compact app-floating-scroll-region app-scrollbar': compact }"
                     :aria-label="t('scanCleanup.activity.title')"
+                    :tabindex="compact ? 0 : undefined"
                 >
                     <header class="scan-cleanup-activity-details-header">
                         <strong>{{ t('scanCleanup.activity.title') }}</strong>
@@ -448,6 +449,10 @@ const steps = computed(() =>
     padding: var(--app-space-5xl) var(--app-space-7xl);
     font-size: var(--app-text-size-body-sm);
     gap: var(--app-space-5xl);
+}
+
+.scan-cleanup-activity-details:focus-visible {
+    @include app.focus-ring-inset;
 }
 
 .scan-cleanup-activity-details-header {
