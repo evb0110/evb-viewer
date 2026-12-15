@@ -33,6 +33,11 @@ async function install() {
 }
 
 export const androidUpdatesCapability: IUpdatesCapability = {
+    // Android channels are separate installations, not a runtime preference.
+    getChannel: async () => ({ supported: false, channel: 'stable', buildChannel: 'stable' }),
+    setChannel: async () => {
+        throw new Error('Changing the update channel is not supported on Android.');
+    },
     getState: () => evbShell.getUpdateState(),
     check: () => evbShell.checkUpdate(),
     download: () => evbShell.downloadUpdate(),

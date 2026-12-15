@@ -2211,6 +2211,13 @@ export default {
         performanceRestartNotice: 'Start de app opnieuw om deze wijziging toe te passen.',
     },
     updates: {
+        channel: 'Updatekanaal',
+        stable: 'Stabiel',
+        nightly: 'Nightly',
+        channelHelp: 'Nightly-versies bevatten de nieuwste wijzigingen, maar zijn soms minder betrouwbaar.',
+        waitForStable: 'Je blijft versie {version} gebruiken totdat er een nieuwere stabiele versie is.',
+        nightlyUnavailable: 'Nightly is nu niet beschikbaar. Stabiel blijft geselecteerd.',
+        channelSaveFailed: 'Het updatekanaal kon niet worden opgeslagen.',
         checkingTitle: 'Zoeken naar updates',
         checkingDescription: 'Controleren op de nieuwste versie...',
         availableTitle: 'Update beschikbaar',

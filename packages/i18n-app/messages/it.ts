@@ -2209,6 +2209,13 @@ export default {
         performanceRestartNotice: 'Riavvia l’app per applicare questa modifica.',
     },
     updates: {
+        channel: 'Canale di aggiornamento',
+        stable: 'Stabile',
+        nightly: 'Nightly',
+        channelHelp: 'Le versioni Nightly includono le ultime novità, ma possono essere meno affidabili.',
+        waitForStable: 'La versione {version} resterà installata finché non sarà disponibile una versione stabile più recente.',
+        nightlyUnavailable: 'Nightly non è disponibile al momento. Il canale stabile rimane selezionato.',
+        channelSaveFailed: 'Impossibile salvare il canale di aggiornamento.',
         checkingTitle: 'Controllo aggiornamenti',
         checkingDescription: 'Verifica della versione più recente...',
         availableTitle: 'Aggiornamento disponibile',

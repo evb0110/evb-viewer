@@ -43,6 +43,58 @@ describe('useAppUpdates', () => {
         platformApi = createElectronPlatformApiFixture();
     });
 
+    it('keeps the running build separate from the selected channel and refreshes the choice in other windows', async () => {
+        const version = '1.0.1-nightly.20261215.2';
+        const current = { supported: true, channel: 'nightly', buildChannel: 'nightly' } as const;
+        const selected = { ...current, channel: 'stable' } as const;
+        let publish!: (status: IAppUpdateStatus) => void;
+        const getChannel = vi.fn().mockResolvedValueOnce(current).mockResolvedValue(selected);
+        const setChannel = vi.fn().mockResolvedValue(selected);
+        platformApi = createElectronPlatformApiFixture({
+            updates: {
+                getChannel,
+                setChannel,
+                onStatus: (callback: (status: IAppUpdateStatus) => void) => {
+                    publish = callback;
+                    return () => {};
+                },
+            },
+        });
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
+        const updates = useAppUpdates();
+        await updates.ensureInitialized();
+        expect(updates.channelState.value).toEqual(current);
+        publish({ origin: 'manual', phase: 'checking', version: null, percent: null, message: null, requestedHere: false });
+        await vi.waitFor(() => expect(updates.channelState.value).toEqual(selected));
+        publish({ origin: 'manual', phase: 'no-update', version, percent: null, message: null, requestedHere: true });
+        expect(updates.dialog.value.message).toContain(`stay on ${version}`);
+        setChannel.mockResolvedValueOnce(current);
+        await updates.setUpdateChannel('nightly');
+        expect(setChannel).toHaveBeenCalledExactlyOnceWith('nightly');
+        expect(updates.channelState.value).toEqual(current);
+    });
+
+    it('keeps Stable checked until a valid Nightly opt-in and surfaces an unavailable channel', async () => {
+        const stable = { supported: true, channel: 'stable', buildChannel: 'stable' } as const;
+        const response = Promise.withResolvers<typeof stable>();
+        platformApi = createElectronPlatformApiFixture({
+            updates: {
+                getChannel: async () => stable,
+                setChannel: async () => response.promise,
+            },
+        });
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
+        const updates = useAppUpdates();
+        await updates.ensureInitialized();
+        const attempt = updates.setUpdateChannel('nightly');
+        expect(updates.isCheckInProgress.value).toBe(true);
+        expect(updates.channelState.value).toEqual(stable);
+        response.resolve(stable);
+        await expect(attempt).resolves.toBe('nightly-unavailable');
+        expect(updates.isCheckInProgress.value).toBe(false);
+        expect(updates.channelState.value).toEqual(stable);
+    });
+
     it('routes manual check requests through the shared updates capability', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
         const idleStatus: IAppUpdateStatus = {

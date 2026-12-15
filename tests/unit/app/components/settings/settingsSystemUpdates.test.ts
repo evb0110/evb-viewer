@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import { createApp, defineComponent, h, nextTick } from 'vue';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import type { IAppUpdateChannelState, IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
 import { provideAppUpdates } from '@app/composables/useAppUpdates';
 import { setBrowserPlatformApi } from '@app/utils/platform';
@@ -57,6 +57,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
         setBrowserPlatformApi(null);
         vi.unstubAllGlobals();
     });
+    app.component('UBadge', { render: () => null });
     app.component(
         'UButton',
         defineComponent({
@@ -143,4 +144,61 @@ it('checks beyond a staged web update and leaves the system install retry under 
     button('settings.checkForUpdates');
     await push({ phase: 'unsupported', reason: 'signed-build-required' });
     expect(host.querySelector('button')).toBeNull();
+});
+
+it('only shows the channel picker on supported desktop builds and explains why Stable cannot downgrade', async () => {
+    const state = ref<IAppUpdateChannelState>({ supported: false, channel: 'nightly', buildChannel: 'nightly' });
+    const status = ref<IAppUpdateStatus>({ origin: 'manual', phase: 'idle', version: null, percent: null, message: null });
+    const change = vi.fn();
+    const host = document.createElement('div');
+    const version = '1.0.1-nightly.20261215.2';
+    const app = createApp({
+        render: () =>
+            h(SettingsUpdatesPanel, {
+                channelState: state.value,
+                appVersion: version,
+                status: status.value,
+                isCheckInProgress: status.value.phase === 'checking',
+                onChannel: change,
+            }),
+    });
+    onTestFinished(() => app.unmount());
+    app.component(
+        'UBadge',
+        defineComponent({
+            setup:
+                (_, { slots }) =>
+                () =>
+                    h('small', slots.default?.()),
+        }),
+    );
+    app.component(
+        'UFormField',
+        defineComponent({
+            setup:
+                (_, { slots }) =>
+                () =>
+                    h('div', slots.default?.()),
+        }),
+    );
+    app.component('UButton', { render: () => h('button') });
+    app.component('UProgress', { render: () => h('progress') });
+    app.mount(host);
+    expect(host.querySelector('[role="radiogroup"]')).toBeNull();
+    state.value.supported = true;
+    await nextTick();
+    const stable = host.querySelector<HTMLButtonElement>('[aria-label="updates.stable"]');
+    expect(host.querySelector('small')?.textContent).toBe('updates.nightly');
+    expect(stable?.getAttribute('aria-checked')).toBe('false');
+    stable?.click();
+    expect(change).toHaveBeenCalledExactlyOnceWith('stable');
+    state.value.channel = 'stable';
+    status.value.phase = 'no-update';
+    await nextTick();
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(`updates.waitForStable:{"version":"${version}"}`);
+    for (const phase of ['checking', 'downloading', 'installing'] as const) {
+        status.value.phase = phase;
+        await nextTick();
+        expect(stable?.disabled).toBe(true);
+    }
 });

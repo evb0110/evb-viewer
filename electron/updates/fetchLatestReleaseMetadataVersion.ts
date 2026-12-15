@@ -1,6 +1,7 @@
 import { session } from 'electron';
 import { decodeLatestReleaseTag } from '@electron/updates/decodeLatestReleaseTag';
-import { normalizeVersion } from '@electron/updates/versionCompare';
+import { isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
+import type { TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
 import { isAbortError } from '@electron/utils/abort';
 import type { ILogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
@@ -156,14 +157,15 @@ async function fetchRolloutMetadata(url: string, init: RequestInit, logger: IRel
 export async function fetchLatestReleaseMetadataVersion(
     metadataUrl: string,
     logger: IReleaseMetadataLogger,
-    options: { timeoutMs?: number } = {},
+    options: { channel?: TAppUpdateChannel; signal?: AbortSignal; timeoutMs?: number } = {},
 ) {
     try {
+        const timeout = AbortSignal.timeout(options.timeoutMs ?? METADATA_REQUEST_TIMEOUT_MS);
         const response = await fetchRolloutMetadata(
             metadataUrl,
             {
                 headers: { accept: 'application/json' },
-                signal: AbortSignal.timeout(options.timeoutMs ?? METADATA_REQUEST_TIMEOUT_MS),
+                signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
             },
             logger,
         );
@@ -172,11 +174,12 @@ export async function fetchLatestReleaseMetadataVersion(
         }
 
         const payload: unknown = JSON.parse(await readBoundedResponseBody(response));
-        const latestTag = normalizeVersion(decodeLatestReleaseTag(payload));
-        if (!latestTag) {
-            throw new Error('Metadata endpoint did not return release.tag');
+        const tag = decodeLatestReleaseTag(payload);
+        const channel = options.channel ?? 'stable';
+        if (!tag || !isReleaseTagForChannel(tag.startsWith('v') ? tag : `v${tag}`, channel)) {
+            throw new Error(`Metadata endpoint did not return a valid ${channel} release.tag`);
         }
-        return latestTag;
+        return tag.startsWith('v') ? tag.slice(1) : tag;
     } catch (error) {
         if (isAbortError(error)) {
             throw error;

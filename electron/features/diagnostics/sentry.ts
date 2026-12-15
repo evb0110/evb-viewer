@@ -1,6 +1,7 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app } from 'electron';
+import { isNightlyVersion } from '@contracts/releaseChannels.mjs';
 import { resolveApplicationVersion } from '@electron/appVersion';
 import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
 import { beforeSendSentryEvent } from '@contracts/diagnostics/scrubSentryEvent';
@@ -43,10 +44,11 @@ async function loadSdk() {
     if (!isReportingEnabled()) {
         return;
     }
+    const version = resolveApplicationVersion(app);
     Sentry.init({
         dsn: SENTRY_DSN,
-        release: `evb-viewer-desktop@${resolveApplicationVersion(app)}`,
-        environment: app.isPackaged ? 'production' : 'development',
+        release: `evb-viewer-desktop@${version}`,
+        environment: !app.isPackaged ? 'development' : isNightlyVersion(version) ? 'nightly' : 'production',
         enabled: true,
         ipcMode: Sentry.IPCMode.Classic,
         sendDefaultPii: false,

@@ -1,5 +1,5 @@
 import type { TTranslationKey } from '@i18n-app';
-import type { IAppUpdateStatus, IUpdatesCapability, TAppUpdateReason } from '@contracts/updatesPlatformFeature';
+import type { IAppUpdateChannelState, IAppUpdateStatus, IUpdatesCapability, TAppUpdateReason } from '@contracts/updatesPlatformFeature';
 import { getPlatformAPI, usesSystemUpdateInstaller } from '@app/utils/platform';
 
 export function getUpdatesCapability(): IUpdatesCapability | undefined {
@@ -16,6 +16,10 @@ export function isUpdatesCapabilitySupported(status: IAppUpdateStatus) {
 }
 
 type TTranslate = ReturnType<typeof useTypedI18n>['t'];
+
+export function isReturningToStable(state: IAppUpdateChannelState | null | undefined) {
+    return state?.channel === 'stable' && state.buildChannel === 'nightly';
+}
 
 export function usesPackageInstaller(status: IAppUpdateStatus) {
     return usesSystemUpdateInstaller() && status.androidPayload !== 'web';

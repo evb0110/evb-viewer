@@ -182,6 +182,9 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
 };
 
 function createAsyncDefault(path: string) {
+    if (path === 'updates.getChannel' || path === 'updates.setChannel') {
+        return vi.fn(async () => ({ supported: false, channel: 'stable', buildChannel: 'stable' }));
+    }
     if (path === 'updates.getState') {
         return vi.fn(async () => ({
             phase: 'idle',

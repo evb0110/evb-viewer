@@ -18,6 +18,7 @@ describe('settings platform feature schemas', () => {
         expect(() => codecs[channels.save]!.decodeArgs([{ theme: 'sepia' }])).toThrow('invalid settings field: theme');
         expect(() => codecs[channels.save]!.decodeArgs([{ unknown: true }])).toThrow('invalid settings field: unknown');
         expect(() => codecs[channels.save]!.decodeArgs([{ agentMcpEnabled: true }])).toThrow('invalid settings field: agentMcpEnabled');
+        expect(() => codecs[channels.save]!.decodeArgs([{ updateChannel: 'nightly' }])).toThrow('invalid settings field: updateChannel');
         expect(() => codecs[channels.save]!.decodeArgs([{ skippedUpdateVersion: '1.2.3' }])).toThrow(
             'invalid settings field: skippedUpdateVersion',
         );

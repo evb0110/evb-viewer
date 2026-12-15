@@ -2230,6 +2230,13 @@ export default {
         performanceRestartNotice: 'Redémarrez l’application pour appliquer cette modification.',
     },
     updates: {
+        channel: 'Canal de mise à jour',
+        stable: 'Stable',
+        nightly: 'Nightly',
+        channelHelp: 'Les versions Nightly intègrent les dernières nouveautés, mais peuvent être moins fiables.',
+        waitForStable: 'Vous conserverez la version {version} jusqu’à la sortie d’une version stable plus récente.',
+        nightlyUnavailable: 'Nightly est indisponible pour le moment. Le canal stable reste sélectionné.',
+        channelSaveFailed: 'Impossible d’enregistrer le canal de mise à jour.',
         checkingTitle: 'Recherche de mises à jour',
         checkingDescription: 'Vérification de la dernière version...',
         availableTitle: 'Mise à jour disponible',

@@ -6,10 +6,13 @@ import { clamp } from 'es-toolkit/math';
 import type { ProgressInfo, UpdateDownloadedEvent, UpdateInfo } from 'electron-updater';
 import {
     UPDATES_PLATFORM_FEATURE,
+    type IAppUpdateChannelState,
+    type TAppUpdateChannel,
     type IAppUpdateStatus,
     type TAppUpdateCheckOrigin,
     type TAppUpdateReason,
 } from '@contracts/updatesPlatformFeature';
+import { isNightlyVersion } from '@contracts/releaseChannels.mjs';
 import { config } from '@electron/config';
 import { runtimeConfig } from '@electron/runtimeConfig';
 import { loadSettings, updateSettings } from '@electron/settings';
@@ -89,6 +92,11 @@ const GITHUB_RELEASE_DOWNLOAD_BASE_URL = `https://github.com/${GITHUB_RELEASE_OW
 let resolvedReleaseFeedBaseUrl = GITHUB_RELEASE_DOWNLOAD_BASE_URL;
 let configuredUpdaterFeedUrl: string | null = null;
 
+interface IVerifiedNightlySelection {
+    version: string;
+    feedBaseUrl: string;
+}
+
 interface IUpdaterCheckDecision {
     shouldCheck: boolean;
     targetVersion: string | null;
@@ -119,6 +127,9 @@ let pendingStartupReport: IAppUpdateStatus | null = null;
 let initialized = false;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let currentCheckPromise: Promise<void> | null = null;
+let channelGeneration = 0;
+let switchingChannel = false;
+let activeCheck: AbortController | null = null;
 let currentDownloadPromise: Promise<void> | null = null;
 let currentDownloadCancel: (() => void) | null = null;
 let currentCheckOrigin: TAppUpdateCheckOrigin = 'auto';
@@ -236,9 +247,85 @@ function resolveAutomationUpdateFeedBaseUrl(): string | null {
     }
 }
 
-function resolveMetadataUrl() {
+function resolveMetadataUrl(channel: TAppUpdateChannel) {
     const automationFeedBaseUrl = resolveAutomationUpdateFeedBaseUrl();
-    return automationFeedBaseUrl ? `${automationFeedBaseUrl}/latest` : config.updates.metadataUrl;
+    const url = automationFeedBaseUrl ? `${automationFeedBaseUrl}/latest` : config.updates.metadataUrl;
+    return channel === 'nightly' ? `${url}?channel=nightly` : url;
+}
+
+function inferBuildUpdateChannel(): TAppUpdateChannel {
+    return isNightlyVersion(getCurrentVersion()) ? 'nightly' : 'stable';
+}
+
+export async function getUpdateChannel(): Promise<IAppUpdateChannelState> {
+    const buildChannel = inferBuildUpdateChannel();
+    const supported = isUpdaterRuntimeSupported();
+    const channel = supported ? ((await loadSettings()).updateChannel ?? buildChannel) : buildChannel;
+    return { supported, channel, buildChannel };
+}
+
+export async function setUpdateChannel(requester: IUpdateRequester, channel: TAppUpdateChannel): Promise<IAppUpdateChannelState> {
+    if (!isUpdaterRuntimeSupported() || isShuttingDown) {
+        throw new Error('Update channel selection is not supported.');
+    }
+    if (switchingChannel || currentDownloadPromise || installInFlight || status.phase === 'installing') {
+        throw new Error('Cannot change the update channel during an active update.');
+    }
+    // Only one native updater owns the feed. Abort network probes and drain an
+    // already-running native check before repointing it; never overlap providers.
+    switchingChannel = true;
+    channelGeneration += 1;
+    activeCheck?.abort();
+    let verifiedNightly: IVerifiedNightlySelection | undefined;
+    try {
+        await currentCheckPromise;
+        if (status.phase === 'checking') {
+            setIdleStatus('auto');
+        }
+        if (channel === 'nightly') {
+            // A Stable release can ship this control before the first Nightly.
+            // Keep the user's existing feed, skip and staged update until the
+            // rollout service selects a Nightly with a feed for this platform.
+            activeCheck = new AbortController();
+            try {
+                const deadlineMs = performance.now() + METADATA_REQUEST_TIMEOUT_MS;
+                const version = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
+                    channel,
+                    signal: activeCheck.signal,
+                });
+                const feedBaseUrl = await findUpdaterMetadataBaseUrl(version, channel, deadlineMs, activeCheck.signal);
+                if (!feedBaseUrl) {
+                    return await getUpdateChannel();
+                }
+                verifiedNightly = { version, feedBaseUrl };
+            } catch (error) {
+                logger.warn('Nightly selection unavailable', { error: getErrorMessage(error) });
+                return await getUpdateChannel();
+            } finally {
+                activeCheck = null;
+            }
+        }
+        if (isShuttingDown) {
+            throw new Error('Cannot change update channel during shutdown.');
+        }
+        await updateSettings((settings) => {
+            settings.updateChannel = channel;
+            delete settings.skippedUpdateVersion;
+            return undefined;
+        });
+        pendingVersion = null;
+        downloadedVersion = null;
+        lastCheckCompletedAt = null;
+        configuredUpdaterFeedUrl = null;
+        operationRequesters = null;
+        setIdleStatus('auto');
+    } finally {
+        switchingChannel = false;
+    }
+    // Use the exact selection above, not another rollout response; status
+    // events carry the resulting feed check without blocking the preference IPC.
+    runDetached(() => requestManualCheck(requester, verifiedNightly), { label: 'check new update channel', logger });
+    return { supported: true, channel, buildChannel: inferBuildUpdateChannel() };
 }
 
 // Store builds use Store updates. Standalone Windows installers have separate
@@ -382,16 +469,24 @@ function remainingDeadlineMs(deadlineMs: number | undefined, fallbackMs: number)
     return Math.ceil(remaining);
 }
 
-async function hasUpdaterMetadataForVersion(version: string, deadlineMs?: number) {
+async function hasUpdaterMetadataForVersion(version: string, channel: TAppUpdateChannel, deadlineMs?: number, signal?: AbortSignal) {
+    const baseUrl = await findUpdaterMetadataBaseUrl(version, channel, deadlineMs, signal);
+    if (!baseUrl) {
+        return false;
+    }
+    resolvedReleaseFeedBaseUrl = baseUrl;
+    return true;
+}
+
+async function findUpdaterMetadataBaseUrl(version: string, channel: TAppUpdateChannel, deadlineMs?: number, signal?: AbortSignal) {
     const assetName = getUpdaterMetadataAssetName();
     if (!assetName) {
-        return false;
+        return null;
     }
 
     const automationFeedBaseUrl = resolveAutomationUpdateFeedBaseUrl();
-    const candidateBaseUrls = automationFeedBaseUrl
-        ? [automationFeedBaseUrl]
-        : [GITHUB_RELEASE_DOWNLOAD_BASE_URL, config.updates.mirrorReleaseBaseUrl];
+    const mirror = channel === 'nightly' ? config.updates.nightlyMirrorReleaseBaseUrl : config.updates.mirrorReleaseBaseUrl;
+    const candidateBaseUrls = automationFeedBaseUrl ? [automationFeedBaseUrl] : [GITHUB_RELEASE_DOWNLOAD_BASE_URL, mirror];
     const errors: Array<{
         baseUrl: string;
         error: unknown;
@@ -399,19 +494,21 @@ async function hasUpdaterMetadataForVersion(version: string, deadlineMs?: number
     for (const baseUrl of candidateBaseUrls) {
         try {
             const url = `${getUpdaterReleaseFeedUrl(version, baseUrl)}/${assetName}`;
+            const timeout = AbortSignal.timeout(remainingDeadlineMs(deadlineMs, METADATA_REQUEST_TIMEOUT_MS));
             const response = await fetch(url, {
                 method: 'HEAD',
-                signal: AbortSignal.timeout(remainingDeadlineMs(deadlineMs, METADATA_REQUEST_TIMEOUT_MS)),
+                signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
             });
+            signal?.throwIfAborted();
             if (response.status === 404) {
                 continue;
             }
             if (!response.ok) {
                 throw new Error(`Updater metadata probe responded with ${response.status}`);
             }
-            resolvedReleaseFeedBaseUrl = baseUrl;
-            return true;
+            return baseUrl;
         } catch (error) {
+            signal?.throwIfAborted();
             errors.push({
                 baseUrl,
                 error,
@@ -426,7 +523,7 @@ async function hasUpdaterMetadataForVersion(version: string, deadlineMs?: number
             { cause: errors[0]?.error },
         );
     }
-    return false;
+    return null;
 }
 
 function validateDownloadedUpdateForInstall(version: string) {
@@ -461,7 +558,7 @@ function discardDownloadedCandidateIfNotNewer(context: string) {
     return true;
 }
 
-async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
+async function maybeClearSupersededDownloadedVersion(timeoutMs?: number, signal?: AbortSignal) {
     const candidateVersion = downloadedVersion;
     if (!candidateVersion) {
         return false;
@@ -469,11 +566,14 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
     const deadlineMs = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
 
     try {
-        const latestVersion = await fetchLatestReleaseMetadataVersion(
-            resolveMetadataUrl(),
-            logger,
-            deadlineMs === undefined ? undefined : { timeoutMs: remainingDeadlineMs(deadlineMs, timeoutMs!) },
-        );
+        const { channel } = await getUpdateChannel();
+        signal?.throwIfAborted();
+        const latestVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
+            channel,
+            ...(signal ? { signal } : {}),
+            ...(deadlineMs === undefined ? {} : { timeoutMs: remainingDeadlineMs(deadlineMs, timeoutMs!) }),
+        });
+        signal?.throwIfAborted();
         if (downloadedVersion !== candidateVersion) {
             return false;
         }
@@ -491,7 +591,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
         }
 
         if (comparison === 0) {
-            if (!(await hasUpdaterMetadataForVersion(candidateVersion, deadlineMs))) {
+            if (!(await hasUpdaterMetadataForVersion(candidateVersion, channel, deadlineMs, signal))) {
                 if (downloadedVersion !== candidateVersion) {
                     return false;
                 }
@@ -506,7 +606,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
             return false;
         }
 
-        if (!(await hasUpdaterMetadataForVersion(latestVersion, deadlineMs))) {
+        if (!(await hasUpdaterMetadataForVersion(latestVersion, channel, deadlineMs, signal))) {
             logger.info('Keeping cached downloaded update because the newer release has no updater feed', {
                 downloadedVersion: candidateVersion,
                 latestVersion,
@@ -527,6 +627,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
         lastCheckCompletedAt = null;
         return true;
     } catch (error) {
+        signal?.throwIfAborted();
         logger.warn('Unable to verify whether downloaded update is current', {
             downloadedVersion: downloadedVersion ?? '<unknown>',
             error: getErrorMessage(error),
@@ -754,9 +855,30 @@ function setAutoUpdaterListeners(autoUpdater: IAppAutoUpdater) {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
 
+    // The version pinned by Landing is authoritative even if the selected
+    // tag's generic feed advertises a different (possibly other-channel) build.
+    function rejectUnexpectedFeedVersion() {
+        pendingVersion = null;
+        downloadedVersion = null;
+        lastCheckCompletedAt = null;
+        updateStatus({
+            phase: 'error',
+            origin: currentCheckOrigin,
+            version: null,
+            percent: null,
+            reason: 'feed-unavailable',
+            message: 'Updater feed does not match the selected release.',
+        });
+    }
     const onUpdateAvailable = (info: UpdateInfo) => {
-        const version = normalizeVersion(info.version) || pendingVersion;
-        pendingVersion = version;
+        if (switchingChannel || !pendingVersion || (!currentCheckPromise && !currentDownloadPromise)) {
+            return;
+        }
+        const version = normalizeVersion(info.version);
+        if (version !== pendingVersion) {
+            rejectUnexpectedFeedVersion();
+            return;
+        }
         if (currentDownloadPromise) {
             return;
         }
@@ -794,6 +916,9 @@ function setAutoUpdaterListeners(autoUpdater: IAppAutoUpdater) {
     });
 
     const onUpdateNotAvailable = (info: UpdateInfo) => {
+        if (switchingChannel || (!currentCheckPromise && !currentDownloadPromise)) {
+            return;
+        }
         pendingVersion = null;
         lastCheckCompletedAt = null;
         if (currentCheckOrigin !== 'manual') {
@@ -844,7 +969,17 @@ function setAutoUpdaterListeners(autoUpdater: IAppAutoUpdater) {
     });
 
     const onUpdateDownloaded = (event: UpdateDownloadedEvent) => {
-        downloadedVersion = normalizeVersion(event.version) || pendingVersion;
+        if (switchingChannel || !pendingVersion || (!currentCheckPromise && !currentDownloadPromise)) {
+            return;
+        }
+        const version = normalizeVersion(event.version);
+        // Preserve the ordinary stale-event path, which also records why the
+        // candidate was discarded. A newer mismatched file is never installable.
+        if (!version || (version !== pendingVersion && compareVersions(version, getCurrentVersion() ?? '') > 0)) {
+            rejectUnexpectedFeedVersion();
+            return;
+        }
+        downloadedVersion = version;
     };
     autoUpdater.on('update-downloaded', onUpdateDownloaded);
     autoUpdaterListenerUnsubscribe.push(() => {
@@ -857,7 +992,7 @@ async function finishDownloadedUpdate(requesters: Set<number> | null, completion
         return;
     }
     const version = downloadedVersion;
-    if (!version) {
+    if (!version || switchingChannel) {
         return;
     }
     try {
@@ -876,7 +1011,7 @@ async function finishDownloadedUpdate(requesters: Set<number> | null, completion
         }
 
         const skippedVersion = await readSkippedVersion();
-        if (isShuttingDown) {
+        if (isShuttingDown || switchingChannel) {
             return;
         }
         if (currentCheckOrigin === 'auto' && skippedVersion && skippedVersion === version) {
@@ -924,14 +1059,27 @@ async function finishDownloadedUpdate(requesters: Set<number> | null, completion
     }
 }
 
-async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
+async function resolveUpdaterCheckDecision(
+    signal?: AbortSignal,
+    verifiedNightly?: IVerifiedNightlySelection,
+): Promise<IUpdaterCheckDecision> {
     const currentVersion = normalizeVersion(resolveApplicationVersion(app));
     let latestVersion: string;
     resolvedReleaseFeedBaseUrl = GITHUB_RELEASE_DOWNLOAD_BASE_URL;
 
+    const { channel } = await getUpdateChannel();
+    signal?.throwIfAborted();
+    const verified = channel === 'nightly' ? verifiedNightly : undefined;
     try {
-        latestVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(), logger);
+        latestVersion =
+            verified?.version ??
+            (await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
+                channel,
+                ...(signal ? { signal } : {}),
+            }));
+        signal?.throwIfAborted();
     } catch (error) {
+        signal?.throwIfAborted();
         const message = isAbortError(error) ? 'Timed out while checking for updates.' : `Update check failed: ${getErrorMessage(error)}`;
         logger.warn('Unable to query update metadata', { error: message });
         return {
@@ -951,6 +1099,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
     }
 
     const suppressedVersion = await getSuppressedUpdateVersion(currentVersion);
+    signal?.throwIfAborted();
     if (suppressedVersion === latestVersion) {
         logger.info('Suppressing update after repeated startup failures; install a newer candidate or update manually', { latestVersion });
         pendingVersion = null;
@@ -961,7 +1110,9 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
     }
 
     try {
-        if (!(await hasUpdaterMetadataForVersion(latestVersion))) {
+        if (verified) {
+            resolvedReleaseFeedBaseUrl = verified.feedBaseUrl;
+        } else if (!(await hasUpdaterMetadataForVersion(latestVersion, channel, undefined, signal))) {
             logger.info('Skipping in-app updater check because the release has no updater feed', {
                 latestVersion,
                 assetName: getUpdaterMetadataAssetName() ?? '<unsupported platform>',
@@ -975,6 +1126,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
             };
         }
     } catch (error) {
+        signal?.throwIfAborted();
         const message = isAbortError(error)
             ? 'Timed out while checking updater metadata.'
             : `Update feed verification failed: ${getErrorMessage(error)}`;
@@ -1002,6 +1154,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
         };
     }
 
+    signal?.throwIfAborted();
     pendingVersion = latestVersion;
     return {
         shouldCheck: true,
@@ -1019,9 +1172,10 @@ function setCheckingStatus() {
     });
 }
 
-async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
+async function checkForUpdates(origin: TAppUpdateCheckOrigin, verifiedNightly?: IVerifiedNightlySelection): Promise<void> {
     // A slow download owns the status; an automatic poll would publish over it.
-    if (isShuttingDown || (origin === 'auto' && currentDownloadPromise)) {
+    const generation = channelGeneration;
+    if (isShuttingDown || switchingChannel || (origin === 'auto' && currentDownloadPromise)) {
         return;
     }
     if (currentCheckPromise) {
@@ -1029,13 +1183,15 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
             setCheckingStatus();
             if (currentCheckOrigin === 'auto') {
                 await currentCheckPromise;
-                return checkForUpdates('manual');
+                return generation === channelGeneration ? checkForUpdates('manual') : undefined;
             }
         }
         return currentCheckPromise;
     }
     currentCheckOrigin = origin;
     const requesters = operationRequesters;
+    activeCheck = new AbortController();
+    const { signal } = activeCheck;
     currentCheckPromise = (async () => {
         if (!isUpdaterRuntimeSupported()) {
             if (origin === 'manual') {
@@ -1053,7 +1209,9 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         if (origin === 'manual') {
             setCheckingStatus();
         }
-        if (!(await ensureUpdaterSupported())) {
+        const supported = await ensureUpdaterSupported();
+        signal.throwIfAborted();
+        if (!supported) {
             if (origin === 'manual') {
                 updateStatus({
                     phase: 'unsupported',
@@ -1076,9 +1234,11 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         }
 
         discardDownloadedCandidateIfNotNewer('update check');
-        const supersededDownloadedVersion = await maybeClearSupersededDownloadedVersion();
+        const supersededDownloadedVersion = await maybeClearSupersededDownloadedVersion(undefined, signal);
+        signal.throwIfAborted();
         if (downloadedVersion && !supersededDownloadedVersion) {
             const skippedVersion = await readSkippedVersion();
+            signal.throwIfAborted();
             if (!(origin === 'auto' && skippedVersion === downloadedVersion)) {
                 updateStatus({
                     phase: 'downloaded',
@@ -1091,7 +1251,8 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
             return;
         }
 
-        const decision = await resolveUpdaterCheckDecision();
+        const decision = await resolveUpdaterCheckDecision(signal, verifiedNightly);
+        signal.throwIfAborted();
         if (!decision.shouldCheck) {
             if (decision.errorMessage && origin === 'manual') {
                 updateStatus({
@@ -1133,8 +1294,10 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         if (isShuttingDown) {
             return;
         }
+        signal.throwIfAborted();
         configureUpdaterFeed(autoUpdater, decision.targetVersion);
         await autoUpdater.checkForUpdates();
+        signal.throwIfAborted();
         if (isShuttingDown) {
             return;
         }
@@ -1142,6 +1305,9 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         await finishDownloadedUpdate(requesters);
     })()
         .catch((error) => {
+            if (generation !== channelGeneration || isShuttingDown) {
+                return;
+            }
             logUpdateCheckFailure(error, origin);
             updateStatus(
                 {
@@ -1157,6 +1323,7 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         })
         .finally(() => {
             currentCheckPromise = null;
+            activeCheck = null;
         });
     return currentCheckPromise;
 }
@@ -1229,7 +1396,11 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
 }
 
 export async function triggerManualUpdateCheck(requester: IUpdateRequester) {
-    if (isShuttingDown) {
+    return requestManualCheck(requester);
+}
+
+async function requestManualCheck(requester: IUpdateRequester, verifiedNightly?: IVerifiedNightlySelection) {
+    if (isShuttingDown || switchingChannel) {
         return { started: false };
     }
     if (currentDownloadPromise) {
@@ -1244,7 +1415,7 @@ export async function triggerManualUpdateCheck(requester: IUpdateRequester) {
     operationRequesters = requesters;
     requesters.add(requester.senderId);
     try {
-        await checkForUpdates('manual');
+        await checkForUpdates('manual', verifiedNightly);
     } finally {
         if (operationRequesters === requesters && !currentCheckPromise) {
             requesters.clear();
@@ -1271,7 +1442,7 @@ export function getUpdateStatus(requester?: IUpdateRequester) {
 }
 
 export function downloadAvailableUpdate(requester: IUpdateRequester) {
-    if (isShuttingDown || !pendingVersion || downloadedVersion) {
+    if (isShuttingDown || switchingChannel || !pendingVersion || downloadedVersion) {
         return { started: false };
     }
 
@@ -1431,7 +1602,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
 }
 
 export async function installDownloadedUpdate(requester: IUpdateRequester) {
-    if (isShuttingDown || !downloadedVersion || installInFlight) {
+    if (isShuttingDown || switchingChannel || !downloadedVersion || installInFlight || status.phase === 'installing') {
         return { started: false };
     }
 
@@ -1610,11 +1781,14 @@ export function deferDownloadedUpdate() {
 
 export async function skipUpdateVersion(version: string) {
     const normalized = normalizeVersion(version);
-    if (!normalized) {
+    if (!normalized || switchingChannel || (normalized !== pendingVersion && normalized !== downloadedVersion)) {
         return;
     }
-
+    const generation = channelGeneration;
     await writeSkippedVersion(normalized);
+    if (generation !== channelGeneration) {
+        return;
+    }
     downloadedVersion = null;
     pendingVersion = null;
     lastCheckCompletedAt = null;
@@ -1629,6 +1803,7 @@ export async function skipUpdateVersion(version: string) {
 
 export async function shutdownUpdates() {
     isShuttingDown = true;
+    activeCheck?.abort();
     if (pollTimer) {
         clearTimeout(pollTimer);
         pollTimer = null;

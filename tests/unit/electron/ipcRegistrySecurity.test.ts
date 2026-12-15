@@ -163,6 +163,8 @@ vi.mock('@electron/window/registry', () => ({
 vi.mock('@electron/updates', () => ({
     deferDownloadedUpdate: vi.fn(),
     downloadAvailableUpdate: vi.fn(),
+    getUpdateChannel: vi.fn(async () => ({ supported: true, channel: 'stable', buildChannel: 'stable' })),
+    setUpdateChannel: vi.fn(async () => ({ supported: true, channel: 'nightly', buildChannel: 'stable' })),
     getUpdateStatus: vi.fn(() => ({ phase: 'idle' })),
     installDownloadedUpdate: vi.fn(),
     skipUpdateVersion: vi.fn(),
@@ -268,6 +270,28 @@ describe('IPC registry sender trust', () => {
                 senderDescription: 'http://127.0.0.1:41001/admin',
                 trustedUrl: 'http://127.0.0.1:41001/electron',
             });
+        },
+        ipcRegistrySecurityImportTimeoutMs,
+    );
+
+    it(
+        'requires a trusted top-level window and a valid update channel before changing feeds',
+        async () => {
+            const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
+            registerIpcHandlers();
+            const setChannel = mocks.handlers.get('updates:setChannel');
+            const getChannel = mocks.handlers.get('updates:getChannel');
+            const trusted = createEvent('http://127.0.0.1:41001/electron/settings');
+            await expect(getChannel?.(createSubframeEvent())).rejects.toThrow('IPC sender is not trusted');
+            await expect(setChannel?.(createSubframeEvent(), 'nightly')).rejects.toThrow('IPC sender is not trusted');
+            await expect(setChannel?.(trusted, 'preview')).rejects.toThrow('Invalid IPC arguments for updates:setChannel');
+            await expect(getChannel?.(trusted)).resolves.toMatchObject({ channel: 'stable' });
+            await expect(setChannel?.(trusted, 'nightly')).resolves.toMatchObject({ channel: 'nightly' });
+            const updates = await import('@electron/updates');
+            expect(updates.setUpdateChannel).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ sender: trusted.sender }),
+                'nightly',
+            );
         },
         ipcRegistrySecurityImportTimeoutMs,
     );

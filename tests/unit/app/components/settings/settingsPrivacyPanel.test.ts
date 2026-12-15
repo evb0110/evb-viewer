@@ -91,7 +91,7 @@ function mount(
                         clientDiagnosticsPreference: preference,
                         usageCountEnabled: options.usageCountEnabled ?? DEFAULT_SETTINGS.usageCountEnabled,
                     },
-                    showUsageCount: options.showUsageCount,
+                    showUsageCount: options.showUsageCount ?? false,
                     'onUpdate:clientDiagnosticsPreference': (value: string) => emitted.push(value),
                     'onUpdate:usageCountEnabled': (value: boolean) => usageEmitted.push(value),
                 }),
@@ -185,6 +185,8 @@ vi.mock('@app/composables/useRuntimeErrorReports', () => ({
 const isUpdateSupportedRef = ref(false);
 vi.mock('@app/composables/useAppUpdates', () => ({
     useAppUpdates: () => ({
+        channelState: ref(null),
+        setUpdateChannel: vi.fn(),
         checkForUpdates: vi.fn(),
         downloadUpdate: vi.fn(),
         ensureInitialized: async () => undefined,
@@ -352,7 +354,7 @@ function mountSettingsRoot(retained = false) {
     for (const name of ['DevOnly', 'ClientOnly']) {
         app.component(name, passthrough);
     }
-    for (const name of ['UIcon', 'UButton', 'NuxtLink', 'UAlert']) {
+    for (const name of ['UIcon', 'UButton', 'NuxtLink', 'UAlert', 'UBadge']) {
         app.component(name, { render: () => h('span') });
     }
     app.component('UFormField', FormFieldStub);

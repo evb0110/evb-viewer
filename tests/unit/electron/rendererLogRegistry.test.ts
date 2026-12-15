@@ -72,6 +72,8 @@ vi.mock('@electron/window/registry', () => ({
 vi.mock('@electron/updates', () => ({
     deferDownloadedUpdate: vi.fn(),
     downloadAvailableUpdate: vi.fn(),
+    getUpdateChannel: vi.fn(async () => ({ supported: true, channel: 'stable', buildChannel: 'stable' })),
+    setUpdateChannel: vi.fn(async () => ({ supported: true, channel: 'nightly', buildChannel: 'stable' })),
     getUpdateStatus: vi.fn(() => ({ phase: 'idle' })),
     installDownloadedUpdate: vi.fn(),
     skipUpdateVersion: vi.fn(),

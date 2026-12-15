@@ -6,6 +6,7 @@ import type { TDocumentBackend, TDocumentRef } from '@contracts/documentRef';
 import type { IPdfBox as IPdfGeometryBox } from '@contracts/geometry';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
 import { isRecord } from '@contracts/runtimeGuards';
+import type { TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
 import type { TEpochMs } from '@contracts/timestamps';
 
 export type TRequestId = TBrand<string, 'RequestId'>;
@@ -237,6 +238,7 @@ export interface ISettingsData {
     usageCountLastSentMonth?: string;
     suppressDefaultViewerPrompt?: boolean;
     suppressUnencryptedSaveNotice?: boolean;
+    updateChannel?: TAppUpdateChannel;
     skippedUpdateVersion?: string;
 }
 

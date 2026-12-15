@@ -88,6 +88,9 @@
         >
             <SettingsUpdatesPanel
                 :is-check-in-progress="isCheckInProgress"
+                :channel-state="channelState"
+                :app-version="appVersion"
+                @channel="handleUpdateChannel"
                 :status="updatesStatus"
                 @check="handleCheckForUpdates"
                 @download="handleDownloadUpdate"
@@ -118,7 +121,15 @@
             <div class="settings-section settings-about">
                 <div class="settings-about-copy">
                     <h2 class="settings-section-title app-inspector-title">{{ t('settings.aboutTitle') }}</h2>
-                    <p class="settings-about-version">{{ t('about.version', { version: appVersion }) }}</p>
+                    <p class="settings-about-version">
+                        {{ t('about.version', { version: appVersion }) }}
+                        <UBadge
+                            v-if="channelState?.buildChannel === 'nightly'"
+                            size="xs"
+                            variant="subtle"
+                            >{{ t('updates.nightly') }}</UBadge
+                        >
+                    </p>
                     <p class="settings-field-hint app-inspector-note">{{ t('settings.aboutDescription') }}</p>
                 </div>
                 <NuxtLink
@@ -137,6 +148,7 @@
 </template>
 
 <script setup lang="ts">
+import type { TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
 import type { ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
 import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
@@ -273,6 +285,8 @@ const { presentFailureToast } = useFailureToast();
 const { settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure, save, updateSetting } = useSettings();
 const { discardPendingDiagnostics, resendPendingDiagnosticOnce } = useRuntimeErrorReports();
 const {
+    channelState,
+    setUpdateChannel,
     checkForUpdates,
     deferUpdate,
     downloadUpdate,
@@ -521,6 +535,18 @@ async function applyLocale(locale: string | { value: string }) {
     if (isAppLocale(code)) {
         await setLocale(code);
         updateSetting('locale', code);
+    }
+}
+
+async function handleUpdateChannel(channel: TAppUpdateChannel) {
+    const failure = await setUpdateChannel(channel);
+    if (lifecycle.isDisposed()) {
+        return;
+    }
+    if (failure === 'nightly-unavailable') {
+        toast.add({ color: 'warning', title: t('updates.nightlyUnavailable') });
+    } else if (failure) {
+        presentFailureToast({ ...failure, title: t('updates.channelSaveFailed') });
     }
 }
 
