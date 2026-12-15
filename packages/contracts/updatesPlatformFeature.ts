@@ -10,6 +10,8 @@ const appUpdatePhaseSchema = v.picklist(
 );
 export const appUpdateStatusSchema = v.object(
     {
+        // A staged workspace restarts locally. Only a full APK goes through Android's installer.
+        androidPayload: v.optional(v.picklist(['web', 'apk'])),
         reason: v.optional(
             v.picklist(
                 [

@@ -15,7 +15,7 @@
             />
             <template v-else-if="status.phase === 'downloaded'">
                 <UButton
-                    :label="t(systemInstaller ? 'updates.systemInstallAction' : 'updates.installAction')"
+                    :label="t(usesPackageInstaller(status) ? 'updates.systemInstallAction' : 'updates.installAction')"
                     color="primary"
                     @click="emit('install')"
                 />
@@ -56,7 +56,7 @@
 
 <script setup lang="ts">
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
-import { updateReadyDescription, updateFailureDescription } from '@app/utils/platformUpdates';
+import { updateReadyDescription, updateFailureDescription, usesPackageInstaller } from '@app/utils/platformUpdates';
 import { clamp } from 'es-toolkit/math';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
@@ -91,7 +91,7 @@ const isDownloadable = computed(
 // for a full app update. Keep that action reachable without discarding it.
 const canCheck = computed(
     () =>
-        status.phase !== 'downloading' &&
+        (status.phase !== 'downloading' || (systemInstaller && status.origin === 'auto')) &&
         status.phase !== 'installing' &&
         (systemInstaller || (status.phase !== 'downloaded' && !isDownloadable.value)),
 );
@@ -105,7 +105,7 @@ const statusText = computed(() => {
                 ? t('updates.preparingStatus')
                 : t('updates.downloadingDescription', { version: versionLabel.value, percent: downloadPercent.value });
         case 'installing':
-            return t(systemInstaller ? 'updates.systemInstalling' : 'updates.restartingStatus');
+            return t(usesPackageInstaller(status) ? 'updates.systemInstalling' : 'updates.restartingStatus');
         case 'downloaded':
             return updateReadyDescription(status, t);
         case 'no-update':

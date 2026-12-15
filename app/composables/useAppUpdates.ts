@@ -197,7 +197,12 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         // bar and never cover the document with a modal. A manual check result
         // opens the dialog here unless the caller says otherwise; automatic
         // offers and ready-to-install updates stay non-blocking.
-        if (nextStatus.phase === 'checking' || nextStatus.phase === 'downloading' || nextStatus.phase === 'installing') {
+        if (
+            nextStatus.phase === 'checking' ||
+            nextStatus.phase === 'downloading' ||
+            nextStatus.phase === 'installing' ||
+            nextStatus.reason === 'restart-held'
+        ) {
             closeDialog();
         } else if (nextStatus.phase === 'error' && !opensDialog) {
             closeDialog();

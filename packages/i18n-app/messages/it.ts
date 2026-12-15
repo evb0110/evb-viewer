@@ -2224,6 +2224,8 @@ export default {
             'La versione {version} è pronta. Salva il tuo lavoro. Per un aggiornamento completo dell’app, Android ti chiederà di confermare l’installazione.',
         systemInstallPermission:
             'Nelle impostazioni di Android, consenti a EVB Viewer di installare app da questa fonte. Torna qui e tocca di nuovo «Installa aggiornamento».',
+        systemInstallHeld:
+            'Salva o chiudi i documenti e tocca di nuovo il pulsante di installazione. Il solo riavvio non installa il pacchetto Android.',
         systemInstallRetry: 'Installazione non completata. Tocca «Installa aggiornamento» per riprovare.',
         systemInstalling: 'Installazione dell’aggiornamento…',
         installAction: 'Installa e riavvia',

@@ -17,9 +17,16 @@ export function isUpdatesCapabilitySupported(status: IAppUpdateStatus) {
 
 type TTranslate = ReturnType<typeof useTypedI18n>['t'];
 
+export function usesPackageInstaller(status: IAppUpdateStatus) {
+    return usesSystemUpdateInstaller() && status.androidPayload !== 'web';
+}
+
 export function updateReadyDescription(status: IAppUpdateStatus, t: TTranslate) {
     const version = status.version ?? t('updates.unknownVersion');
-    if (!usesSystemUpdateInstaller()) {
+    if (status.reason === 'restart-held') {
+        return t(usesPackageInstaller(status) ? 'updates.systemInstallHeld' : 'updates.restartHeldDescription');
+    }
+    if (!usesPackageInstaller(status)) {
         return t('updates.readyDescription', { version });
     }
     switch (status.reason) {
@@ -27,8 +34,6 @@ export function updateReadyDescription(status: IAppUpdateStatus, t: TTranslate) 
             return t('updates.systemInstallPermission');
         case 'install-failed':
             return t('updates.systemInstallRetry');
-        case 'restart-held':
-            return t('updates.restartHeldDescription');
         default:
             return t('updates.systemReadyDescription', { version });
     }

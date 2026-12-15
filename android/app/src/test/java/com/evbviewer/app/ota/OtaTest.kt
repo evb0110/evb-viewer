@@ -99,6 +99,59 @@ class OtaTest {
         assertEquals("apk", store().state().lastGood)
     }
 
+    @Test fun slowMetadataDoesNotGetAFreshBudgetOnFallback() {
+        var now = 0L
+        val deadline = MetadataDeadline { now }
+        now += 14_900_000_000L
+        assertEquals(100, deadline.remainingMs())
+        now += 100_000_000L
+        assertThrows(java.net.SocketTimeoutException::class.java) { deadline.remainingMs() }
+    }
+
+    @Test fun verifiedPackageWinsAfterRestartEvenIfWebAlreadyUpdated() {
+        boot()
+        val channel = SignedChannel()
+        val update = check(channel)
+        val version = bundle.runtime.version
+        fun restored(automatic: Boolean = true, skipped: String? = null) =
+            update.run(automatic, skipped, cachedApk = { it == bundle.apk })
+        assertEquals("downloaded", restored().phase)
+        assertTrue(restored().apk)
+        assertTrue(restored(false).apk)
+        assertEquals("no-update", restored(skipped = version).phase)
+        assertEquals(0, channel.requests)
+        assertNull(store().state().pending)
+        // A user can request the APK after a background delta was staged.
+        assertEquals("downloaded", update.run(true, null).phase)
+        assertTrue(restored().apk)
+        assertNull(store().state().pending)
+        update.run(true, null)
+        boot()
+        store().persist(store().state().healthy(bundle.runtime))
+        assertEquals("downloaded", restored().phase)
+        channel.withdrawn = true
+        assertEquals("no-update", restored().phase)
+    }
+
+    @Test fun backgroundTransferPublishesPreparationAndProgressAndYieldsToManualCheck() {
+        boot()
+        val channel = SignedChannel()
+        val events = mutableListOf<Pair<Long, Long>>()
+        var allow = true
+        val update = check(channel) { allow }
+        val result = update.run(true, null, onTransfer = { offer, received, total ->
+            assertEquals(bundle.runtime, offer.bundle?.runtime)
+            assertFalse(offer.apk)
+            events.add(received to total)
+            if (received > 0) allow = false
+        })
+        val size = bundle.assets.single().gzSize
+        assertEquals(listOf(0L to 0L, size to size), events)
+        assertEquals("available", result.phase)
+        assertNull(store().state().pending)
+        assertTrue(update.run(false, null).apk)
+    }
+
     @Test fun explicitCheckOffersNativeUpgradeEvenAfterTheSameSignedOta() {
         boot()
         val channel = SignedChannel()
