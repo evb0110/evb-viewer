@@ -141,4 +141,20 @@ describe('release status', () => {
         expect(status.complete).toBe(false);
         expect(status.mirror).toContain(`${assets[1]} returned HTTP 404`);
     });
+    it('verifies the mirror with the repository Android pins when the shell lacks them', async () => {
+        const base = deps(assets);
+        let mirrorEnv: Record<string, string | undefined> = {};
+        const status = await summarizeReleaseStatus('v1.2.3', {
+            ...base,
+            env: { EVB_ANDROID_SIGNING_CERT_SHA256: 'local-cert' },
+            runCommand: (_command: string, args: string[]) => (args[0] === 'variable' ? `repo-${args[2]}\n` : base.runCommand()),
+            verifyMirrorObjectsFn: async (options: { tag: string; env?: Record<string, string | undefined> }) => {
+                mirrorEnv = options.env ?? {};
+                return servedMirror(options);
+            },
+        });
+        expect(status.complete).toBe(true);
+        expect(mirrorEnv.EVB_ANDROID_TRUSTED_OTA_KEYS).toBe('repo-EVB_ANDROID_TRUSTED_OTA_KEYS');
+        expect(mirrorEnv.EVB_ANDROID_SIGNING_CERT_SHA256, 'an explicit value wins').toBe('local-cert');
+    });
 });

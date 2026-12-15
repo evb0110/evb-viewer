@@ -155,7 +155,10 @@ export function resolvePackagedOrDevWasmPath(options: IResolvePackagedOrDevWasmP
         ];
         return candidates.find((candidate) => existsSync(candidate)) ?? null;
     }
+    // A repository root resolves its own stage before any ancestor's: a checkout nested
+    // inside another (a worktree under .devkit/) must not load the outer checkout's WASM.
     const candidates = [
+        join(options.currentDir, 'public', 'wasm', options.fileName),
         join(options.currentDir, '..', 'public', 'wasm', options.fileName),
         join(options.currentDir, '..', '..', 'public', 'wasm', options.fileName),
         join(options.currentDir, '..', '..', '..', 'public', 'wasm', options.fileName),
