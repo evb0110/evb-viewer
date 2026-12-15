@@ -257,11 +257,11 @@ fn picture_noise_floor(evidence: PreparedModeEvidence<'_>) -> f64 {
 // 6 pt map labels on a 360 dpi plate calibrate at 12 px with crisp 4.8 px
 // strokes and binarize cleanly (their source stores them as bilevel).
 const MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX: f64 = 4.0;
-// Calibration uses each component's widest inscribed disk. In body text
-// a three-pixel stem already measures 4 px next to a one-pixel crossbar.
-// Use the measured print floor there. Sparse titles retain the lower
-// floor so the stencil can still recover faint pencil marks.
-const MIN_DENSE_TEXT_STROKE_WIDTH_PX: f64 = 4.8;
+// In body text a half-pixel edge decision must cost at most a tenth
+// of a stem. The calibrated diameter includes one pixel between the
+// outermost ink centres and the first paper centres. Do not count that
+// grid allowance as ink. Sparse titles keep the pencil-recovery policy.
+const MIN_DENSE_TEXT_INK_WIDTH_PX: f64 = 0.5 / 0.10;
 const MIN_BILEVEL_SOURCE_X_HEIGHT_PX: f64 = 10.0;
 const MIN_SOFT_EDGE_TO_INK_RATIO: f64 = 0.05;
 const UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR: f64 = 180.0;
@@ -278,12 +278,12 @@ pub(crate) fn should_veto_bilevel_fidelity(
         return false;
     }
     if calibration_valid {
-        let min_stroke = if text_line_count >= DENSE_TEXT_MIN_LINES {
-            MIN_DENSE_TEXT_STROKE_WIDTH_PX
+        let thin = if text_line_count >= DENSE_TEXT_MIN_LINES {
+            source_stroke_width_px - 1.0 < MIN_DENSE_TEXT_INK_WIDTH_PX
         } else {
-            MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
+            source_stroke_width_px < MIN_BILEVEL_SOURCE_STROKE_WIDTH_PX
         };
-        source_stroke_width_px < min_stroke || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
+        thin || source_x_height_px < MIN_BILEVEL_SOURCE_X_HEIGHT_PX
     } else {
         source_dpi < UNCALIBRATED_BILEVEL_SOURCE_DPI_FLOOR
     }
@@ -484,6 +484,23 @@ pub(crate) fn is_bimodal_stencil_page(diagnostics: &OutputModeDiagnostics) -> bo
         && diagnostics.outside_tonal_largest_component_width_fraction <= 0.50
         && diagnostics.outside_tonal_largest_component_height_fraction <= 0.10;
     diagnostics.outside_tonal_fraction <= 0.06 || isolated_line_art_tone
+}
+
+/// A downsampled stencil can look soft, and averaging a hairline into a
+/// neighbouring stroke can make a soft scan look crisp. For a text-only
+/// stencil candidate use the actual samples if we have them, omitting the
+/// scanner frame. A thumbnail alone cannot supply this measurement.
+pub(crate) fn native_stencil_edge_ratio(
+    source: &GrayImage,
+    recommendation: &OutputModeRecommendation,
+) -> Option<f64> {
+    if recommendation.mode != OutputMode::Bw
+        || !is_bimodal_stencil_page(&recommendation.diagnostics)
+    {
+        return None;
+    }
+    let tone = luminance_evidence_region(source, blank_interior_bounds(source));
+    (tone.ink_fraction > 0.0).then(|| tone.relative_midtone_fraction / tone.ink_fraction)
 }
 
 /// Measures antialiased edge samples only around detected text.

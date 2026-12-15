@@ -182,12 +182,15 @@ fn blur_gray(source: &GrayImage, kernel: &[u32]) -> GrayImage {
 #[test]
 fn auto_preserves_soft_hairlines_even_when_the_letters_are_tall() {
     for stem in [2, 3] {
-        assert_soft_crossbar_preserved(stem);
+        for dpi in [150.0, 180.0, 200.0, 300.0, 400.0] {
+            assert_soft_crossbar_preserved(stem, dpi);
+        }
     }
 }
 
-fn assert_soft_crossbar_preserved(stem: usize) {
-    // A 150 dpi letter. The thin crossbars are only partly covered by ink.
+fn assert_soft_crossbar_preserved(stem: usize, dpi: f64) {
+    // Identical ink with different PDF page sizes. The thin crossbars are
+    // only partly covered even when analysis sees a reduced thumbnail.
     let mut page = GrayImage::new(640, 800, 255);
     for line in 0..24 {
         for glyph in 0..32 {
@@ -207,7 +210,7 @@ fn assert_soft_crossbar_preserved(stem: usize) {
     }
     let source = blur_gray(&page, &[1, 4, 1]);
     let options = CleanupOptions {
-        dpi: 150.0,
+        dpi,
         output_mode: OutputMode::Auto,
         ..CleanupOptions::default()
     };
@@ -224,7 +227,7 @@ fn assert_soft_crossbar_preserved(stem: usize) {
         .get(crossbar.x.floor() as usize, crossbar.y.floor() as usize);
     assert!(
         (32..224).contains(&tone),
-        "lost soft crossbar ({tone}): {:?}",
+        "lost soft crossbar ({tone}) at {dpi} dpi, {stem} px stem: {:?}",
         cleaned.output_mode_recommendation
     );
 }

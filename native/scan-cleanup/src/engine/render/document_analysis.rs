@@ -664,6 +664,7 @@ fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidence
 
 struct LeafEvidenceInput<'a, 'p> {
     rotated: &'a GrayImage,
+    native_source: Option<&'a GrayImage>,
     layout_plane: &'a GrayImage,
     analysis_rgb: Option<&'a RgbImage>,
     trusted_mrc_tone_mask: Option<&'a BinaryImage>,
@@ -754,6 +755,7 @@ fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'
 fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let LeafEvidenceInput {
         rotated,
+        native_source,
         layout_plane,
         analysis_rgb,
         trusted_mrc_tone_mask,
@@ -963,12 +965,17 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
             &protected_text_blocks,
             independent_picture_evidence,
         );
+        let edge_ratio = native_source
+            .and_then(|source| {
+                crate::mode_select::native_stencil_edge_ratio(source, &recommendation)
+            })
+            .or(text_soft_edge_ratio);
         let recommendation = protect_bilevel_text_fidelity(
             recommendation,
             calibration,
             options.source_dpi(),
             text_line_count,
-            text_soft_edge_ratio,
+            edge_ratio,
         );
         (recommendation, faint_strokes, chroma_mask)
     });
@@ -2202,6 +2209,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             let mut leaf_timings = PageStageTimings::default();
             let leaf = prepare_leaf_evidence(LeafEvidenceInput {
                 rotated: &planes.rotated,
+                native_source: None,
                 layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
                 analysis_rgb: planes.rgb.as_deref(),
                 trusted_mrc_tone_mask: planes.trusted.as_deref(),
@@ -2229,6 +2237,13 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             .map(|planes| {
                 prepare_leaf_evidence(LeafEvidenceInput {
                     rotated: &planes.rotated,
+                    // Only a full page can borrow the original as this
+                    // leaf's tone evidence. Never count a discarded offcut
+                    // or the facing leaf's ink.
+                    native_source: (domains.as_slice() == [page]
+                        && options.dpi > effective_dpi
+                        && (options.dpi - options.source_dpi()).abs() < 0.5)
+                        .then_some(source),
                     layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
                     analysis_rgb: planes.rgb.as_deref(),
                     trusted_mrc_tone_mask: planes.trusted.as_deref(),
