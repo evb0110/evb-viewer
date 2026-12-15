@@ -10,7 +10,38 @@
         >
             <div :data-text-edit-menu="menuPortalId" />
         </Teleport>
+        <button
+            v-if="isCompactViewport"
+            type="button"
+            data-text-edit-menu
+            :class="['app-menu-trigger', { 'is-open': menuOpen }]"
+            :aria-label="
+                compactTabCount >= 2 && isCompactViewport ? t('mobile.openTabCount', { count: compactTabCount }) : t('toolbar.appMenu')
+            "
+            aria-haspopup="menu"
+            :aria-expanded="menuOpen"
+            @pointerdown.capture="captureTextEditSource()"
+            @mousedown.prevent
+            @click="menuOpen = true"
+        >
+            <UIcon
+                name="i-ph-list"
+                class="app-menu-trigger-icon"
+            />
+            <span
+                v-if="isCompactViewport && compactTabCount >= 2"
+                class="compact-tab-count"
+                aria-hidden="true"
+                >{{ compactTabCount }}</span
+            >
+            <span class="app-menu-trigger-label">{{ t('toolbar.appMenu') }}</span>
+            <UIcon
+                name="i-ph-caret-down"
+                class="app-menu-trigger-chevron"
+            />
+        </button>
         <UDropdownMenu
+            v-else
             v-model:open="menuOpen"
             :modal="false"
             :items="appMenuItems"
@@ -91,10 +122,22 @@
                 </span>
             </template>
         </UDropdownMenu>
+        <CompactTaskMenu
+            v-if="isCompactViewport"
+            v-model:open="menuOpen"
+            :title="t('toolbar.appMenu')"
+            :items="appMenuItems"
+            :close-tab-label="t('menu.closeTab')"
+            :can-go-back="activeSubmenuTrail.length > 0"
+            @back="goBackCompactMenu"
+            @close-tab="emit('close-tab', $event.paneId, $event.tabId)"
+        />
     </nav>
 </template>
 
 <script setup lang="ts">
+import CompactTaskMenu from '@app/components/toolbar/CompactTaskMenu.vue';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { useEventListener } from '@vueuse/core';
 import { useManagedLibrary } from '@app/composables/useManagedLibrary';
 import { useShortcutLabels } from '@app/constants/shortcuts';
@@ -468,6 +511,10 @@ const menuOpen = computed({
 });
 const { isCompactViewport } = useCompactViewport();
 const activeSubmenuTrail = shallowRef<string[]>([]);
+function goBackCompactMenu() {
+    activeSubmenuTrail.value = activeSubmenuTrail.value.slice(0, -1);
+}
+useBackDismissal(() => menuOpen.value && isCompactViewport.value && activeSubmenuTrail.value.length > 0, goBackCompactMenu);
 
 watch([menuOpen, isCompactViewport], ([isOpen, isCompact]) => {
     if (!isOpen || !isCompact) {

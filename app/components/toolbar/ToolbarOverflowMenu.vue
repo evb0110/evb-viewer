@@ -5,7 +5,20 @@
             :text="t('toolbar.moreTools')"
             :delay-duration="1200"
         >
+            <UButton
+                v-if="isCompactViewport"
+                :icon="triggerIcon"
+                variant="ghost"
+                color="neutral"
+                class="toolbar-icon-button"
+                :aria-label="t('toolbar.moreTools')"
+                aria-haspopup="menu"
+                :aria-expanded="hasOverflowMenuCommands ? isOpen : false"
+                :disabled="!hasOverflowMenuCommands"
+                @click="isOpen = true"
+            />
             <UDropdownMenu
+                v-else
                 v-model:open="isOpen"
                 :modal="!isCompactViewport"
                 :items="overflowMenuItems"
@@ -64,10 +77,19 @@
                 </template>
             </UDropdownMenu>
         </AppTooltip>
+        <CompactTaskMenu
+            v-if="isCompactViewport"
+            v-model:open="isOpen"
+            :title="t('toolbar.moreTools')"
+            :items="overflowMenuItems"
+            :document-title="documentInfo?.documentTitle"
+            :document-details="compactDocumentDetails"
+        />
     </span>
 </template>
 
 <script setup lang="ts">
+import CompactTaskMenu from '@app/components/toolbar/CompactTaskMenu.vue';
 import { useBrowserMenuItems } from '@app/composables/useBrowserMenuItems';
 import { COMPACT_MENU_PARTITION } from '@app/utils/compactMenuPartition';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
@@ -132,6 +154,7 @@ interface IToolbarOverflowMenuCommandItem {
     slot?: string;
     disabled?: boolean;
     checked?: boolean;
+    featured?: boolean;
     class?: string;
     onSelect: () => void;
 }
@@ -425,8 +448,8 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     }
     const primary = [
         save,
-        ...sharePdfItems(info.sharePdfState),
         createMenuEventItem('onMenuSaveAs', t('toolbar.saveAs'), 'i-ph-download-simple', { disabled: mutationDisabled || !canSaveAs }),
+        ...sharePdfItems(info.sharePdfState),
         ...(canConvertToPdf
             ? [createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', { disabled: mutationDisabled })]
             : []),
@@ -515,9 +538,12 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
         pages: t('menu.pages'),
         view: t('menu.view'),
     };
+    const featured = groups.tools.filter((item) => item.featured);
+    const remainingTools = groups.tools.filter((item) => !featured.includes(item));
     return [
         [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }, ...primary],
-        ...COMPACT_MENU_PARTITION.document.map((kind) => createMenuSection(labels[kind], groups[kind])),
+        featured,
+        ...COMPACT_MENU_PARTITION.document.map((kind) => createMenuSection(labels[kind], kind === 'tools' ? remainingTools : groups[kind])),
     ];
 }
 
@@ -673,12 +699,13 @@ function buildToolItems() {
                 checked: scanCleanupRunning,
                 disabled: scanCleanupDisabled,
                 slot: 'scan-cleanup',
+                featured: true,
             }),
         );
     }
 
     if (shouldShowMenuCommand('ocr', 1)) {
-        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode }));
+        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode, featured: true }));
     }
 
     if (shouldShowMenuCommand('toggle-text-review', 1)) {
@@ -850,6 +877,7 @@ interface IOverflowMenuItemOptions {
     checked?: boolean;
     disabled?: boolean;
     slot?: string | undefined;
+    featured?: boolean;
 }
 
 function buildMenuItem(
@@ -863,6 +891,7 @@ function buildMenuItem(
         onSelect,
         ...(icon !== undefined ? { icon } : {}),
         ...(options.checked !== undefined ? { checked: options.checked } : {}),
+        ...(options.featured ? { featured: true } : {}),
         ...(options.disabled !== undefined ? { disabled: options.disabled } : {}),
         ...(options.slot !== undefined ? { slot: options.slot } : {}),
         ...(options.checked ? { class: 'is-active' } : {}),
