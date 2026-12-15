@@ -24,33 +24,40 @@ for (const route of process.argv.slice(2)) {
     };
     const steps = [];
     const step = (id, ...shots) => steps.push({ id, shots });
-    step('more-tools', still('reader', 1.5), target('reader', 3, phone ? 312 : 250, 62), still('menu', 1));
-    const motion = [];
+    step('more-tools', still('reader', 1.5), target('reader', 3, phone ? 104 : 250, phone ? 48 : 62), still('menu', 1));
     if (phone) {
-        const passes = Object.keys(source).filter((k) => k.startsWith('menu-')).length;
-        assert(passes === 2 || passes === 3, 'Check the menu swipe timing');
-        // Keep the real drag over 4.25 s: 3×17×2 or 2×17×3 frames at 24 fps.
-        for (let j = 0; j < passes; j++) {
-            for (let i = 0; i <= 16; i++) {
-                const { file, touch: pointer } = source['swipe-' + j + '-' + i];
-                const from = i ? source['swipe-' + j + '-' + (i - 1)].touch : pointer;
-                motion.push({ file, seconds: 6 / passes / 24, from, pointer, drag: true, click: false });
-            }
-            motion.push(still('menu-' + j, 1.5 / passes));
-        }
+        assert(!Object.keys(source).some((key) => key.startsWith('swipe-')), 'Recheck Scan cleanup position in More tools');
+        step('scan-cleanup', framed('tool', 3, [0, source.tool.focus[1] - 56, width, 168]));
+    } else {
+        step('scan-cleanup', target('tool', 3, 280, 116));
     }
-    step('scan-cleanup', ...motion, target('tool', 3, phone ? 320 : 280, 116));
     // Keep the comparison stationary as the selected side changes.
-    const detail = phone ? [10, source.preview.focus[1] - 30, 340, 71] : [335, 95, 315, 63];
+    const detail = phone ? [0, source.preview.focus[1] - 4, width, 60] : [335, 95, 315, 63];
     step('original', still('preview', 1.5), framed('preview', 2.75, detail), still('original', 1.25));
     step('cleaned', framed('original', 2.75, detail), still('edges', 1.5));
-    step('page-count', target('edges', 3.75, phone ? 326 : 310, 68, { click: false }));
-    step('clean-up', target('run', 3.25, phone ? 340 : 265, 85), still('processing', 1.75));
-    step('save-copy', still('done', 1), framed('done', 3.5, phone ? [10, 507, 340, 124] : [648, 630, 321, 124]), still('saved', 1.25));
+    if (phone) {
+        step(
+            'page-count',
+            target('edges', 2.75, width, 64),
+            still('count', 1.2),
+            { ...framed('count', 3.5, [0, source.count.focus[1] - 57, width, 81]), click: false },
+            target('back', 2.6, 248, 53),
+            still('run', 1),
+        );
+    } else {
+        step('page-count', target('edges', 3.75, 310, 68, { click: false }));
+    }
+    step('clean-up', target('run', 3.25, phone ? width : 265, phone ? 64 : 85), still('processing', 1.75));
+    step(
+        'save-copy',
+        still('done', 1),
+        framed('done', 3.5, phone ? [8, source.done.focus[1] - 95, 344, 162] : [648, 630, 321, 124]),
+        still('saved', 1.25),
+    );
     step(
         'check-copy',
-        { file: 'result/first.png', seconds: 3.5, detail: phone ? [46, 0, 314, 82] : [0, 733, 280, 29] },
-        { file: 'result/last.png', seconds: 3.5 },
+        { file: 'result/first.png', seconds: 3.5, detail: phone ? [111, 566, 138, 74] : [0, 733, 280, 29] },
+        { file: 'result/last.png', seconds: 3.5, detail: phone ? [111, 566, 138, 74] : undefined },
     );
     await writeFile(dir + '/story.json', JSON.stringify({ slug: 'clean-scans', view, lang, width, height, steps }, null, 2));
     console.log(

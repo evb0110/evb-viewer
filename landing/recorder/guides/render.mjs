@@ -11,6 +11,8 @@ import { format, resolveConfig } from 'prettier';
 import * as v from 'valibot';
 
 import { detailScale, gestureAt, tutorialFps as fps } from '../../shared/tutorialGesture.ts';
+import { isPortraitTutorialLayout, tutorialFilmStem, tutorialLayouts } from '../../shared/tutorials.ts';
+
 const coordinate = v.pipe(v.number(), v.finite(), v.minValue(0));
 const size = v.pipe(v.number(), v.finite(), v.minValue(1), v.maxValue(8192));
 const id = v.pipe(v.string(), v.regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/));
@@ -32,7 +34,7 @@ const step = v.strictObject({
 });
 const storySchema = v.strictObject({
     slug: id,
-    view: v.picklist(['computer', 'phone', 'mac']),
+    view: v.picklist(tutorialLayouts),
     lang: v.picklist(['en', 'ru']),
     width: v.pipe(size, v.integer()),
     height: v.pipe(size, v.integer()),
@@ -65,7 +67,7 @@ function detailWindow(scene, story, tip) {
         return [0, 0, 0, 0];
     }
     const [x, y, w, h] = scene.detail;
-    if (story.view === 'phone' || (!scene.focus && !scene.pointer)) {
+    if (isPortraitTutorialLayout(story.view) || (!scene.focus && !scene.pointer)) {
         return scene.detail;
     }
     const [tx, ty] = tip;
@@ -80,7 +82,7 @@ function timeline(story, dir) {
     const details = [];
     const steps = [];
     const lines = [];
-    const mobile = story.view === 'phone';
+    const mobile = isPortraitTutorialLayout(story.view);
     const scale = mobile ? 2 : 1;
     let stripWidth = 0;
     let stripHeight = 0;
@@ -183,7 +185,14 @@ async function encode(story, take, work) {
     const output = join(work, 'lesson.mp4');
     const studio = spawn(
         compile(work),
-        [String(width), String(height), String(scale), story.view === 'phone' ? '1' : '0', recipe, join(work, 'details.webp')],
+        [
+            String(width),
+            String(height),
+            String(scale),
+            isPortraitTutorialLayout(story.view) ? '1' : '0',
+            recipe,
+            join(work, 'details.webp'),
+        ],
         {
             stdio: ['ignore', 'pipe', 'inherit'],
         },
@@ -247,7 +256,7 @@ async function render(input) {
     const take = timeline(story, dirname(input));
     const outDir = join('landing/public/films', story.slug);
     const info = join('landing/app/tutorial-media', story.slug + '.json');
-    const base = join(outDir, 'v3-' + story.view + (story.lang === 'ru' ? '-ru' : ''));
+    const base = join(outDir, tutorialFilmStem(story.view, story.lang === 'ru'));
     const scratch = resolve('.devkit/guide-render');
     mkdirSync(scratch, { recursive: true });
     const work = mkdtempSync(join(scratch, 'record-'));

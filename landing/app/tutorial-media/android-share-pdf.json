@@ -1,0 +1,116 @@
+{
+  "android": {
+    "width": 720,
+    "height": 1280,
+    "duration": 17.66667,
+    "steps": [
+      {
+        "id": "more-tools",
+        "start": 0
+      },
+      {
+        "id": "search",
+        "start": 4.58333
+      },
+      {
+        "id": "share",
+        "start": 10.45833
+      }
+    ],
+    "details": [
+      {
+        "start": 1.5,
+        "end": 4.58333,
+        "top": 0,
+        "x": 584,
+        "y": 0,
+        "w": 856,
+        "h": 304,
+        "gesture": {
+          "from": [351, 72],
+          "to": [332, 24],
+          "click": true,
+          "drag": false
+        }
+      },
+      {
+        "start": 5.91667,
+        "end": 8.5,
+        "top": 304,
+        "x": 0,
+        "y": 172,
+        "w": 1440,
+        "h": 328,
+        "gesture": {
+          "from": [212, 129],
+          "to": [180, 81],
+          "click": true,
+          "drag": false
+        }
+      },
+      {
+        "start": 10.45833,
+        "end": 14.25,
+        "top": 632,
+        "x": 0,
+        "y": 192,
+        "w": 1440,
+        "h": 560,
+        "gesture": {
+          "from": [212, 189],
+          "to": [180, 141],
+          "click": false,
+          "drag": false
+        }
+      }
+    ],
+    "ru": true,
+    "ruDetails": [
+      {
+        "start": 1.5,
+        "end": 4.58333,
+        "top": 0,
+        "x": 584,
+        "y": 0,
+        "w": 856,
+        "h": 304,
+        "gesture": {
+          "from": [351, 72],
+          "to": [332, 24],
+          "click": true,
+          "drag": false
+        }
+      },
+      {
+        "start": 5.91667,
+        "end": 8.5,
+        "top": 304,
+        "x": 0,
+        "y": 172,
+        "w": 1440,
+        "h": 328,
+        "gesture": {
+          "from": [212, 129],
+          "to": [180, 81],
+          "click": true,
+          "drag": false
+        }
+      },
+      {
+        "start": 10.45833,
+        "end": 14.25,
+        "top": 632,
+        "x": 0,
+        "y": 192,
+        "w": 1440,
+        "h": 560,
+        "gesture": {
+          "from": [212, 189],
+          "to": [180, 141],
+          "click": false,
+          "drag": false
+        }
+      }
+    ]
+  }
+}

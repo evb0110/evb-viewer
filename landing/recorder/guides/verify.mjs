@@ -5,7 +5,7 @@ import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { tutorialGroups, tutorialLayouts } from '../../shared/tutorials.ts';
+import { tutorialFilmStem, tutorialGroups, tutorialLayouts, tutorialPrimaryLayout } from '../../shared/tutorials.ts';
 
 const landing = resolve(import.meta.dirname, '../..');
 const media = join(landing, 'app/tutorial-media');
@@ -72,15 +72,14 @@ for (const slug of slugs) {
     const dir = join(landing, 'public/films', slug);
     const films = JSON.parse(readFileSync(join(media, slug + '.json'), 'utf8'));
     const expected = [];
-    const desktop = slug === 'copy-region' ? 'mac' : 'computer';
-    assert.ok(films[desktop], slug + ': missing primary layout');
+    assert.ok(films[tutorialPrimaryLayout(slug)], slug + ': missing primary layout');
     for (const [layout, view] of Object.entries(films)) {
         assert.ok(tutorialLayouts.includes(layout), slug + ': unknown layout ' + layout);
         assert.equal(Boolean(view.ru), Boolean(view.ruDetails), slug + ': separate Russian detail data required');
-        for (const suffix of view.ru ? ['', '-ru'] : ['']) {
-            const stem = 'v3-' + layout + suffix;
+        for (const russian of view.ru ? [false, true] : [false]) {
+            const stem = tutorialFilmStem(layout, russian);
             checkFilm(join(dir, stem), view);
-            checkDetails(join(dir, stem), suffix ? view.ruDetails : view.details);
+            checkDetails(join(dir, stem), russian ? view.ruDetails : view.details);
             expected.push(stem + '.mp4', stem + '.webp', stem + '.details.webp');
         }
     }

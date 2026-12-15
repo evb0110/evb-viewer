@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { button, fixture, hash, label, openScan, session, swipe, verifyEnds } from './session.mjs';
+import { button, fixture, hash, label, openScan, session, verifyEnds } from './session.mjs';
 
 async function take(browser, mode, locale) {
     const t = (en, ru) => (locale === 'ru' ? ru : en);
@@ -38,23 +38,14 @@ async function take(browser, mode, locale) {
         await snap('reader', more);
         await action(more);
         await p.waitForTimeout(480);
-        const command = label(p, tool);
+        const command = mode === 'phone' ? p.getByRole('menuitem', { name: tool, exact: true }) : label(p, tool);
         await snap('menu');
-        if (mode === 'phone') {
-            for (let pass = 0; pass < 3; pass++) {
-                if ((await command.boundingBox()).y < viewport.height - 90) {
-                    break;
-                }
-                await swipe(p, (index, touch) => snap('swipe-' + pass + '-' + index, null, { touch }));
-                await snap('menu-' + pass);
-            }
-        }
         const row = await command.boundingBox();
         assert(row.y > 50 && row.y + row.height < viewport.height - 20, 'cleanup not in menu viewport');
         await snap('tool', command);
         await action(command);
         const count = label(p, t('4 source pages → 4 output pages', '4 исходных страниц → 4 страниц результата'));
-        await count.waitFor({ timeout: 60000 });
+        await count.waitFor({ state: mode === 'phone' ? 'attached' : 'visible', timeout: 60000 });
         await p.waitForTimeout(2100);
         const original = label(p, t('Original', 'Оригинал'));
         const cleaned = label(p, t('Cleaned', 'Результат'));
@@ -64,7 +55,21 @@ async function take(browser, mode, locale) {
         await snap('original', cleaned);
         await action(cleaned);
         await p.waitForTimeout(800);
-        await snap('edges', count);
+        if (mode === 'phone') {
+            const controls = button(p, t('Controls', 'Управление'));
+            await snap('edges', controls);
+            await action(controls);
+            await count.waitFor();
+            await p.waitForTimeout(460);
+            await snap('count', count);
+            const back = button(p, t('Back', 'Назад'));
+            await snap('back', back);
+            await action(back);
+            await controls.waitFor();
+            await p.waitForTimeout(550);
+        } else {
+            await snap('edges', count);
+        }
         const clean = button(p, t('Clean up', 'Очистить'));
         await snap('run', clean);
         await action(clean);
@@ -106,7 +111,7 @@ async function take(browser, mode, locale) {
     );
 }
 
-const browser = await chromium.launch({ channel: 'chrome' });
+const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome', executablePath: process.env.CHROME_EXECUTABLE });
 try {
     for (const id of process.argv.slice(2)) {
         const [mode, locale] = id.split('-');

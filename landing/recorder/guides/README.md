@@ -4,7 +4,7 @@ Keep one layout, one action at a time, and a visible result. The complete worksp
 
 ## Current recordings
 
-Verified 2026-12-14. Computer and Phone refer to the browser interface in the web release reporting 0.1.592. Phone captures use a touch browser viewport, not the Android app. Copy region uses the installed macOS application (0.1.593), not the browser. Follow the group recipe for fixtures, actual gestures and output checks:
+Mobile refresh, 2026-12-15: capture the browser and Android production builds from the same viewer source (commit `c0fc60b`). The catalog has 27 guides, 38 films and nine sets of written instructions. **Phone browser** is the compact web viewer, not the Android app. Only **Android app** uses the Android-target UI. These portrait films use the v4 prefix. The existing v3 computer films (web 0.1.592) and Copy region (installed macOS app 0.1.593) are unchanged. Follow the group recipe for fixtures, gestures and output checks:
 
 | Task                                              | Recorder                                  | Variants                                                                                              |
 | ------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -14,9 +14,39 @@ Verified 2026-12-14. Computer and Phone refer to the browser interface in the we
 | Reading tools                                     | [Reading](../reading/README.md)           | Computer; separate Phone for equal widths and facing pages                                            |
 | Page operations, annotations, image export, print | [Documents](../documents-howto/README.md) | Computer                                                                                              |
 | Convert, repair, copy region                      | [Conversions](../conversions/README.md)   | Computer, except Mac app for copy region                                                              |
+| Update the app, share a PDF                       | [Android](#android-app)                   | Android app only, both with English and Russian UI                                                    |
 | Optimize                                          | [Optimize](../optimize-pdf/README.md)     | Computer                                                                                              |
 
-A new task starts with an outcome and a written walk-through. Use generated or redistributable files in an isolated profile. Record from the released app. If the menu, layout breakpoint, gesture, label or file destination changes, repeat the task and the result check before updating this table. Never borrow a phone shot for a computer instruction. Put English UI labels next to translated guidance when only English footage exists.
+A new task starts with an outcome and a written walk-through. Use generated or redistributable files in an isolated profile. Record from the released app or the exact production candidate. Publish only once the corresponding controls are available. If the menu, layout breakpoint, gesture, label or file destination changes, repeat the task and the result check before updating this table. Never borrow a phone shot for a computer instruction. Put English UI labels next to translated guidance when only English footage exists.
+
+## Mobile sample PDFs
+
+The illustrations are local inputs to actual PDFs, not overlays or pictures of buttons. Before recording phone extraction, phone reading layouts or Android, use an installed `cpp-renderer` skill with C++17 and uv. Review [the scene](cutter.cpp) before compiling it.
+
+```sh
+S="${CPP_RENDERER:-$HOME/.agents/skills/cpp-renderer}"
+mkdir -p .devkit/harbor
+for pair in "0 -.067" "1 .055" "2 -.12"; do
+  set -- $pair
+  uv run --script "$S/scripts/render.py" landing/recorder/guides/cutter.cpp \
+    --size 768x672 --grid 6 --jobs 4 --set color="$1" --set heel="$2" -o ".devkit/harbor/cutter-$1"
+done
+```
+
+Check each proof on light and dark backgrounds. The JPEG-free PDF fixtures embed the transparent PNGs. Keep the skill itself, intermediate artwork, receipts and PDFs out of the deployed files. The scan lessons retain the public-domain scan instead.
+
+## Android app
+
+Use a separate production Android web bundle built with `node scripts/build-android-web.mjs`. Set `ANDROID_PUBLIC` if its public asset directory is not in the default location. Run in an isolated profile with no accounts or personal files.
+
+```sh
+node landing/recorder/extract-pages/atlas.mjs phone
+node landing/recorder/guides/android.mjs
+node landing/recorder/guides/render.mjs .devkit/tutorials/android-{updates,share-pdf}/android/{en,ru}/story.json
+node landing/recorder/guides/verify.mjs android-updates android-share-pdf
+```
+
+The recorder runs the actual Android-target UI in touch Chromium at 360 × 640 CSS pixels, 4× density. Its isolated Capacitor transport supplies only the synthetic file and idle supported updater state. No external requests, update offers, chooser targets or installation outcomes are supplied. The internal checkout version hint is hidden without moving the controls. Both films stop on the real action button. The conditional next steps in the text are not recordings of a system chooser or an Android installation. Check native behavior separately before publication.
 
 ## Render
 
@@ -27,7 +57,7 @@ Run from the repository root with the workspace installed. The offline tool requ
 
 Pass the English story first, then Russian **in the same command or sequentially**. Do not write the same slug from parallel processes. The renderer compiles and caches the small C++ compositor locally. Time is rounded cumulatively to the 24 fps clock. It draws only the keyline and pointer/touch action, keeps every shot at the same scale and emits a silent fast-start H.264 film, a WebP poster, a lossless WebP strip of the detail regions and JSON geometry. Commit the capture script, written copy, public media and manifest, never the executable, profile, raw shots or private paths.
 
-- A story has `slug`, `view` (computer, phone or mac), `lang` (en or ru), CSS viewport `width` and `height`, and ordered `steps`. Keep semantic `id` values stable; readers share them. Give the same ID to another layout only if the action really is the same. Within a layout, both languages must have the same size, IDs and timing, but may use different detail regions.
+- A story has `slug`, `view` (computer, phone, android or mac), `lang` (en or ru), CSS viewport `width` and `height`, and ordered `steps`. Keep semantic `id` values stable; readers share them. Give the same ID to another layout only if the action really is the same. Within a layout, both languages must have the same size, IDs and timing, but may use different detail regions.
 - Each step contains `shots` with a PNG `file` (relative to the story) and `seconds`. `focus` and `detail` are optional `[left, top, width, height]` in CSS pixels. Use `focus` for the target and `detail` for a legible region with context, usually 230–300 pixels wide. Keep the command, tooltip and neighboring landmark intact. `pointer` and `from` set the tip coordinates. Set `click: false` for a hover or result. Use `drag` with real intermediate states for continuous gestures.
 - The generated manifest in `landing/app/tutorial-media` uses encoded dimensions for the movie, **native 4×** pixel coordinates and strip offsets for details, CSS pixels for gestures and seconds for timing. Edit the story, not these numbers. Keep the translated steps in `landing/app/tutorials` in matching order, with separate phone steps where applicable. Update the matching files in `landing/public/films` together. Change the versioned filename prefix if replacing incompatible timings in a later release.
 

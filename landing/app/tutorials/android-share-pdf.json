@@ -1,0 +1,191 @@
+{
+  "en": {
+    "title": "Share a PDF from Android",
+    "description": "Send a copy of the PDF with your current edits, without overwriting the original.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Open “More tools” (⋮)",
+        "text": "Open your PDF in the EVB Viewer Android app. Review the PDF and any edits you’ve made, then tap the three dots at the top right."
+      },
+      {
+        "id": "search",
+        "title": "Search for “Share PDF”",
+        "text": "Tap the “Search tools” field and type “Share PDF”."
+      },
+      {
+        "id": "share",
+        "title": "Tap “Share PDF”",
+        "text": "Choose an app or recipient from Android’s share sheet. EVB Viewer hands off a copy with your edits and leaves the original file unchanged."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как поделиться PDF на Android",
+    "description": "Отправьте копию PDF со своими правками. Исходный файл при этом не изменится.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Откройте «Ещё» (⋮)",
+        "text": "Откройте PDF в приложении EVB Viewer для Android. Проверьте правки, которые хотите отправить, и нажмите на три точки вверху справа."
+      },
+      {
+        "id": "search",
+        "title": "Найдите «Поделиться PDF»",
+        "text": "Нажмите на поле «Поиск команд» и введите «Поделиться PDF»."
+      },
+      {
+        "id": "share",
+        "title": "Нажмите «Поделиться PDF»",
+        "text": "В меню Android выберите приложение или получателя. EVB Viewer передаст копию с правками, не изменяя исходный файл."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Partager un PDF sur Android",
+    "description": "Envoyez une copie du PDF avec vos modifications sans écraser le fichier d’origine.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Ouvrez « Plus d’outils » (⋮)",
+        "text": "Ouvrez le PDF dans EVB Viewer pour Android. Vérifiez les modifications que vous souhaitez envoyer, puis touchez les trois points en haut à droite."
+      },
+      {
+        "id": "search",
+        "title": "Recherchez « Partager le PDF »",
+        "text": "Touchez le champ « Chercher un outil » et saisissez « Partager le PDF »."
+      },
+      {
+        "id": "share",
+        "title": "Touchez « Partager le PDF »",
+        "text": "Choisissez une application ou un destinataire dans le menu de partage d’Android. EVB Viewer transmet une copie avec vos modifications et laisse le fichier d’origine intact."
+      }
+    ]
+  },
+  "de": {
+    "title": "Ein PDF unter Android teilen",
+    "description": "Teilen Sie eine Kopie der PDF-Datei mit Ihren Änderungen. Das Original bleibt unverändert.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "„Weitere Werkzeuge“ (⋮) öffnen",
+        "text": "Öffnen Sie das PDF in EVB Viewer für Android. Prüfen Sie die Änderungen, die Sie weitergeben möchten, und tippen Sie dann oben rechts auf die drei Punkte."
+      },
+      {
+        "id": "search",
+        "title": "Nach „PDF teilen“ suchen",
+        "text": "Tippen Sie auf das Feld „Werkzeuge suchen“ und geben Sie „PDF teilen“ ein."
+      },
+      {
+        "id": "share",
+        "title": "Auf „PDF teilen“ tippen",
+        "text": "Wählen Sie im Android-Teilen-Menü eine App oder einen Kontakt. EVB Viewer übergibt eine Kopie mit Ihren Änderungen. Das Original bleibt unverändert."
+      }
+    ]
+  },
+  "es": {
+    "title": "Compartir un PDF desde Android",
+    "description": "Envía una copia del PDF con tus cambios sin sobrescribir el archivo original.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Abre «Más herramientas» (⋮)",
+        "text": "Abre el PDF en EVB Viewer para Android. Revisa los cambios que quieres enviar y toca los tres puntos de la esquina superior derecha."
+      },
+      {
+        "id": "search",
+        "title": "Busca «Compartir PDF»",
+        "text": "Toca el campo «Buscar herramientas» y escribe «Compartir PDF»."
+      },
+      {
+        "id": "share",
+        "title": "Toca «Compartir PDF»",
+        "text": "Elige una aplicación o un destinatario en el menú para compartir de Android. EVB Viewer prepara una copia con tus cambios y deja intacto el archivo original."
+      }
+    ]
+  },
+  "it": {
+    "title": "Condividere un PDF da Android",
+    "description": "Invia una copia del PDF con le tue modifiche senza sovrascrivere il file originale.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Apri «Altri strumenti» (⋮)",
+        "text": "Apri il PDF in EVB Viewer per Android. Controlla le modifiche che vuoi inviare, poi tocca i tre puntini in alto a destra."
+      },
+      {
+        "id": "search",
+        "title": "Cerca «Condividi PDF»",
+        "text": "Tocca il campo «Cerca strumenti» e digita «Condividi PDF»."
+      },
+      {
+        "id": "share",
+        "title": "Tocca «Condividi PDF»",
+        "text": "Scegli un’app o un destinatario nel menu di condivisione di Android. EVB Viewer passa una copia con le tue modifiche e lascia intatto l’originale."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Partilhar um PDF no Android",
+    "description": "Envie uma cópia do PDF com as suas alterações, sem substituir o ficheiro original.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Abra «Mais ferramentas» (⋮)",
+        "text": "Abra o PDF no EVB Viewer para Android. Reveja as alterações que pretende enviar e toque nos três pontos no canto superior direito."
+      },
+      {
+        "id": "search",
+        "title": "Procure «Partilhar PDF»",
+        "text": "Toque no campo «Procurar ferramentas» e escreva «Partilhar PDF»."
+      },
+      {
+        "id": "share",
+        "title": "Toque em «Partilhar PDF»",
+        "text": "Escolha uma aplicação ou um destinatário no menu de partilha do Android. O EVB Viewer disponibiliza uma cópia com as suas alterações e mantém o ficheiro original intacto."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Compartilhar um PDF no Android",
+    "description": "Envie uma cópia do PDF com suas edições, sem sobrescrever o arquivo original.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Abra “Mais ferramentas” (⋮)",
+        "text": "Abra o PDF no EVB Viewer para Android. Revise as alterações que você quer enviar e toque nos três pontos no canto superior direito."
+      },
+      {
+        "id": "search",
+        "title": "Busque por “Compartilhar PDF”",
+        "text": "Toque no campo “Buscar ferramentas” e digite “Compartilhar PDF”."
+      },
+      {
+        "id": "share",
+        "title": "Toque em “Compartilhar PDF”",
+        "text": "Escolha um app ou destinatário no menu de compartilhamento do Android. O EVB Viewer passa uma cópia com suas alterações e mantém o arquivo original intacto."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een pdf delen op Android",
+    "description": "Verstuur een kopie van de pdf met je wijzigingen. Het origineel blijft ongewijzigd.",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Open ‘Meer gereedschap’ (⋮)",
+        "text": "Open je pdf in EVB Viewer voor Android. Controleer welke wijzigingen je wilt meesturen en tik rechtsboven op de drie puntjes."
+      },
+      {
+        "id": "search",
+        "title": "Zoek naar ‘PDF delen’",
+        "text": "Tik op het veld ‘Zoek hulpmiddelen’ en typ ‘PDF delen’."
+      },
+      {
+        "id": "share",
+        "title": "Tik op ‘PDF delen’",
+        "text": "Kies een app of ontvanger in het deelmenu van Android. EVB Viewer geeft een kopie met je wijzigingen door en laat het oorspronkelijke bestand ongemoeid."
+      }
+    ]
+  }
+}
