@@ -9,17 +9,15 @@ import {
     addScanCleanupDocumentCanvasObservedPage,
     addScanCleanupDocumentCanvasPage,
     createScanCleanupDocumentCanvasAccumulator,
-    resolveScanCleanupCanvasFitScale,
     resolveScanCleanupDocumentCanvas,
     resolveScanCleanupDocumentCanvasFromAccumulator,
+    resolveScanCleanupDocumentCanvasRenderDpi,
     resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
-    resolveMatchedCanvasResamplePagesFromStore,
     resolveScanCleanupMatchedCanvasPlacement,
     resolveScanCleanupOutputPageRect,
     resolveScanCleanupProvisionalDocumentCanvas,
     resolveScanCleanupMatchedSizeReviewFromAccumulator,
     resolveScanCleanupPreviewCanvasPlan,
-    SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import type { IScanCleanupDetectionResult, IScanCleanupPagePlanEvidence } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { IPdfPageSizeStore, IPdfPageSize } from '@electron/pdf/pdfPageSizes';
@@ -148,6 +146,14 @@ describe('scan cleanup document canvas', () => {
         });
     });
 
+    it('keeps source samples within both rounded canvas dimensions', () => {
+        const canvas = { widthPoints: 612, heightPoints: 792.1, widthPx: 2550, heightPx: 3300 };
+        expect(resolveScanCleanupDocumentCanvasRenderDpi(150, canvas)).toBe(150);
+        expect(resolveScanCleanupDocumentCanvasRenderDpi(300, canvas)).toBe(300);
+        expect(resolveScanCleanupDocumentCanvasRenderDpi(300, { ...canvas, heightPx: 3299 })).toBe(299);
+        expect(resolveScanCleanupDocumentCanvasRenderDpi(300, { ...canvas, widthPx: 2549 })).toBe(299);
+    });
+
     it('places every matched page on the largest rectangle a uniform document carries', () => {
         // The ordinary scan: one paper size throughout, and the canvas is that
         // page — not a width from one page and a height from another.
@@ -225,12 +231,10 @@ describe('scan cleanup document canvas', () => {
             book.map((pageSize) => [String(pageSize.pageNumber), 'single-uncut-page'] as const),
         );
 
-        it('normalizes onto the leaves, fitting the cover down instead of blowing every leaf up', () => {
+        it("selects the leaves' paper size even when the cover is larger", () => {
             const canvas = resolveScanCleanupDocumentCanvas(book, 72, options, singles);
 
             expect(canvas).toEqual(leafCanvas);
-            expect(resolveScanCleanupCanvasFitScale(canvas!, book[10]!)).toBe(1);
-            expect(resolveScanCleanupCanvasFitScale(canvas!, book[0]!)).toBeCloseTo(2_060 / 2_912, 6);
         });
 
         it("keeps a scanner's per-leaf crop jitter one paper, sized to its largest leaf", () => {
@@ -798,7 +802,6 @@ describe('scan cleanup document canvas', () => {
                 documentPageCount: leaves.length,
                 pageSizeStore,
                 rasterSource: { detected: true, getPageRaster: async () => ({ dpi: 300, width: 2_550, height: 3_300 }) },
-                rasterDetectionAvailable: true,
                 signal,
                 warn: () => undefined,
                 warnEvent: () => undefined,
@@ -830,141 +833,48 @@ describe('scan cleanup document canvas', () => {
         });
     });
 
-    describe('lossless pages that cannot keep their pixels', () => {
-        const losslessOptions = {
-            ...options,
-            crop: false,
-            preserveOriginalQuality: true,
-        };
-        const mixedScale = [
-            page({ pageNumber: 1 }),
-            page({
-                pageNumber: 2,
-                widthPoints: 306,
-                heightPoints: 396,
-            }),
-        ];
+    describe('matching paper while retaining original images', () => {
+        const losslessOptions = { ...options, crop: false, preserveOriginalQuality: true };
+        const full = page({ pageNumber: 1 });
+        const half = page({ pageNumber: 2, widthPoints: 306, heightPoints: 396 });
 
-        it('plans resampling from the detected layout the canvas was built on', async () => {
-            // A spread whose detected leaves make the canvas: nothing needs scaling.
-            const spread = page({
-                pageNumber: 1,
-                widthPoints: 1_224,
-                heightPoints: 792,
-            });
-            const layoutByPage = { '1': 'two-page-spread' as const };
-            const canvas = resolveScanCleanupDocumentCanvas([spread], SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI, losslessOptions, layoutByPage);
-            if (canvas === null) {
-                throw new Error('expected a matched canvas');
-            }
-            const store: IPdfPageSizeStore = {
-                pageCount: 1,
-                getPage: async () => spread,
-                readRange: async () => [spread],
-                forEachChunk: async (onChunk) =>
-                    onChunk({
-                        pageCount: 1,
-                        chunkIndex: 0,
-                        firstPageNumber: 1,
-                        offset: 0,
-                        byteLength: 0,
-                        pages: [spread],
-                    }),
-                close: async () => undefined,
-            };
-            const plan = (readLayouts?: () => Promise<typeof layoutByPage>) =>
-                resolveMatchedCanvasResamplePagesFromStore({
-                    pageSizeStore: store,
-                    documentPageCount: 1,
-                    canvas,
-                    options: losslessOptions,
-                    rasterSource: {
-                        detected: true,
-                        getPageRaster: async () => ({
-                            dpi: 300,
-                            width: 5_100,
-                            height: 3_300,
-                        }),
-                    },
-                    rasterDetectionAvailable: true,
-                    ...(readLayouts ? { readLayouts } : {}),
-                });
-
-            await expect(plan(async () => layoutByPage)).resolves.toEqual([]);
-            // Without the layout the whole sheet is measured against a leaf.
-            await expect(plan()).resolves.toEqual([1]);
-        });
-
-        it('validates order and total page count while planning from a store', async () => {
-            const canvas = resolveScanCleanupDocumentCanvas(mixedScale, SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI, losslessOptions);
-            if (canvas === null) {
-                throw new Error('expected a matched canvas');
-            }
-            const createPageSizeStore = (pages: readonly IPdfPageSize[]): IPdfPageSizeStore => ({
+        function plan(pages: readonly IPdfPageSize[], layoutByPage: TScanCleanupLayoutByPage = {}) {
+            // Supply the records verbatim so the planner sees bad order and truncated or extra chunks.
+            const pageSizeStore: IPdfPageSizeStore = {
                 pageCount: 2,
-                getPage: async (pageNumber) => pages[pageNumber - 1] ?? pages[0]!,
+                getPage: async (pageNumber) => pages[pageNumber - 1]!,
                 readRange: async () => [...pages],
                 forEachChunk: async (onChunk) =>
-                    onChunk({
-                        pageCount: 2,
-                        chunkIndex: 0,
-                        firstPageNumber: 1,
-                        offset: 0,
-                        byteLength: 0,
-                        pages: [...pages],
-                    }),
+                    onChunk({ pageCount: 2, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [...pages] }),
                 close: async () => undefined,
-            });
-            const rasterSource = {
-                detected: true,
-                getPageRaster: async () => ({
-                    dpi: 300,
-                    width: 2_550,
-                    height: 3_300,
-                }),
             };
+            return planScanCleanupRunQuality({
+                request: { sourcePdfPath: '/book.pdf', outputPdfPath: '/clean.pdf', options: losslessOptions, layoutByPage },
+                documentPageCount: 2,
+                pageSizeStore,
+                rasterSource: { detected: true, getPageRaster: async () => ({ dpi: 300, width: 2_550, height: 3_300 }) },
+                signal: new AbortController().signal,
+                warn: () => undefined,
+                warnEvent: () => undefined,
+            });
+        }
 
-            await expect(
-                resolveMatchedCanvasResamplePagesFromStore({
-                    pageSizeStore: createPageSizeStore([mixedScale[0]!, mixedScale[1]!]),
-                    documentPageCount: 2,
-                    canvas,
-                    options: losslessOptions,
-                    rasterSource,
-                    rasterDetectionAvailable: true,
-                }),
-            ).resolves.toEqual([2]);
+        it('uses the detected spread’s leaf size without switching quality when the next sheet is smaller', async () => {
+            const result = await plan([spread, half], { '1': 'two-page-spread', '2': 'single-uncut-page' });
+            expect(result.options).toMatchObject({ preserveOriginalQuality: true, matchPageSize: true });
+            expect(result.documentCanvas).toMatchObject({ widthPoints: 612, heightPoints: 792 });
+        });
 
-            await expect(
-                resolveMatchedCanvasResamplePagesFromStore({
-                    pageSizeStore: createPageSizeStore([mixedScale[1]!, mixedScale[0]!]),
-                    documentPageCount: 2,
-                    canvas,
-                    options: losslessOptions,
-                    rasterSource,
-                    rasterDetectionAvailable: true,
-                }),
-            ).rejects.toThrow('Scan cleanup page-size store returned page 2 where page 1 was expected');
-            await expect(
-                resolveMatchedCanvasResamplePagesFromStore({
-                    pageSizeStore: createPageSizeStore([mixedScale[0]!]),
-                    documentPageCount: 2,
-                    canvas,
-                    options: losslessOptions,
-                    rasterSource,
-                    rasterDetectionAvailable: true,
-                }),
-            ).rejects.toThrow('Scan cleanup page-size store returned 1 pages for 2 document pages');
-            await expect(
-                resolveMatchedCanvasResamplePagesFromStore({
-                    pageSizeStore: createPageSizeStore([mixedScale[0]!, mixedScale[1]!, page({ pageNumber: 3 })]),
-                    documentPageCount: 2,
-                    canvas,
-                    options: losslessOptions,
-                    rasterSource,
-                    rasterDetectionAvailable: true,
-                }),
-            ).rejects.toThrow('Scan cleanup page-size store returned 3 pages for 2 document pages');
+        it('validates order and total page count in the document geometry pass', async () => {
+            await expect(plan([full, half])).resolves.toMatchObject({
+                options: { preserveOriginalQuality: true, matchPageSize: true },
+                documentCanvas: { widthPoints: 612, heightPoints: 792 },
+            });
+            await expect(plan([half, full])).rejects.toThrow('Scan cleanup page-size store returned page 2 where page 1 was expected');
+            await expect(plan([full])).rejects.toThrow('Scan cleanup page-size store returned 1 pages for 2 document pages');
+            await expect(plan([full, half, page({ pageNumber: 3 })])).rejects.toThrow(
+                'Scan cleanup page-size store returned 3 pages for 2 document pages',
+            );
         });
     });
 

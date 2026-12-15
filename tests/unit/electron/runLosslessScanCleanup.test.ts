@@ -304,10 +304,7 @@ describe('runLosslessScanCleanup', () => {
             root,
             stagedPdfPath,
             new AbortController().signal,
-            createScanCleanupProgressReporter(
-                () => undefined,
-                () => true,
-            ),
+            createScanCleanupProgressReporter(() => undefined, true),
             () => undefined,
             policy,
             dependencies,
@@ -399,10 +396,7 @@ describe('runLosslessScanCleanup', () => {
                 root,
                 stagedPdfPath,
                 new AbortController().signal,
-                createScanCleanupProgressReporter(
-                    () => undefined,
-                    () => true,
-                ),
+                createScanCleanupProgressReporter(() => undefined, true),
                 () => undefined,
                 policy,
                 dependencies,

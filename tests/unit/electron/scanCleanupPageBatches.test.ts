@@ -72,7 +72,6 @@ function runBatches(
                         Array.from({ length: DOCUMENT_PAGES }, (_, index) => pageGeometry(index + 1)),
                     ),
                     rasterSource: createEmptyPageRasterSource(),
-                    rasterDetectionAvailable: false,
                 }),
             executeConversion: (context) =>
                 context.forEachBatch((batch) => {

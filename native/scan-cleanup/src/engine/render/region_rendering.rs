@@ -437,24 +437,20 @@ pub(crate) fn render_page(
     render_policy.check_canceled()?;
     let requested_output_mode = options.output_mode;
     let requested_normalize_illumination = options.normalize_illumination;
-    let all_leaves_color = if prepared.leaf_resolved_output_modes.is_empty() {
-        prepared.resolved_output_mode == ResolvedOutputMode::Color
-    } else {
-        prepared
-            .leaf_resolved_output_modes
-            .iter()
-            .all(|mode| *mode == ResolvedOutputMode::Color)
-    };
-    let auto_resolved_color = requested_output_mode == OutputMode::Auto && all_leaves_color;
     let resolved_output_mode = prepared.resolved_output_mode;
+    let all_source_color = all_leaves_keep_source_color(
+        requested_output_mode,
+        resolved_output_mode,
+        &prepared.leaf_resolved_output_modes,
+    );
     let mut resolved_options;
     let options =
-        if resolved_output_mode.as_output_mode() == options.output_mode && !auto_resolved_color {
+        if resolved_output_mode.as_output_mode() == options.output_mode && !all_source_color {
             options
         } else {
             resolved_options = options.clone();
             resolved_options.output_mode = resolved_output_mode.as_output_mode();
-            if auto_resolved_color {
+            if all_source_color {
                 resolved_options.normalize_illumination = false;
             }
             &resolved_options
@@ -734,17 +730,17 @@ pub(crate) fn render_page(
                 .copied()
                 .unwrap_or(resolved_output_mode)
         };
-        let half_auto_color = requested_output_mode == OutputMode::Auto
+        let half_source_color = requested_output_mode != OutputMode::Color
             && half_resolved_output_mode == ResolvedOutputMode::Color;
         let mut half_options_owned;
         let half_options = if half_resolved_output_mode.as_output_mode() == options.output_mode
-            && half_auto_color == auto_resolved_color
+            && half_source_color == all_source_color
         {
             options
         } else {
             half_options_owned = options.clone();
             half_options_owned.output_mode = half_resolved_output_mode.as_output_mode();
-            half_options_owned.normalize_illumination = if half_auto_color {
+            half_options_owned.normalize_illumination = if half_source_color {
                 false
             } else {
                 requested_normalize_illumination
@@ -765,7 +761,7 @@ pub(crate) fn render_page(
             canonical_leaf_source,
             canonical_routing_dpi,
             calibration,
-            color_source: if half_auto_color {
+            color_source: if half_source_color {
                 raw_rotated_color.as_ref().or(rotated_color.as_ref())
             } else {
                 rotated_color.as_ref()
@@ -1297,7 +1293,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     binarization_mode,
                     binarization_diagnostics,
                     despeckle_fallback,
-                    mixed_layers,
                     emitted_output_mode: branch_output_mode,
                     ink_consistency_diagnostics: branch_ink_diagnostics,
                     conservation_warnings: branch_warnings,
@@ -1329,7 +1324,6 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     suppress_bilevel_collapse,
                     effectively_blank,
                     pale_tonal_structure,
-                    create_mixed_layers,
                     timings,
                 });
                 ink_consistency_diagnostics = branch_ink_diagnostics;
@@ -1341,7 +1335,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     binarization_mode,
                     binarization_diagnostics,
                     despeckle_fallback,
-                    mixed_layers,
+                    None,
                 )
             }
             ResolvedOutputMode::Mixed => {
@@ -1415,19 +1409,20 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                         options.dpi,
                     );
                 }
-                let ContinuousOutputOutput {
-                    image,
-                    color_image,
-                    mixed_layers,
-                } = process_continuous_output(ContinuousOutputInput {
-                    output_mode: resolved_output_mode.as_output_mode(),
-                    rendered_gray,
-                    rendered_color,
-                    rendered_width: output_width,
-                    rendered_height: output_height,
-                    create_mixed_layers,
-                });
-                (image, color_image, None, None, false, mixed_layers)
+                // A continuous-tone page is the image itself. An empty
+                // foreground would route the entire page through the low-DPI
+                // background encoder intended for separable mixed content.
+                let color = (resolved_output_mode == ResolvedOutputMode::Color)
+                    .then_some(rendered_color)
+                    .flatten();
+                (
+                    CleanupRaster::Gray(rendered_gray),
+                    color,
+                    None,
+                    None,
+                    false,
+                    None,
+                )
             }
         }
     };
@@ -2042,6 +2037,7 @@ fn detect_region_content(
                     } else {
                         SourceContentSupport::Rectilinear {
                             image: routing_source,
+                            sample_scale: options.dpi / options.source_dpi(),
                             to_source: local_deskew_inverse
                                 .then(Affine::translation(region.x, region.y)),
                             acquisition_excluded: source_acquisition_mask
@@ -2484,6 +2480,7 @@ fn prepare_render_planes(
         let forward = inverse
             .inverse()
             .ok_or("Cleanup transform is not invertible")?;
+        let cubic = CubicSampler::continuous(render_plan, options.output_mode, inverse);
         let (gray, source_gray) = if skips_gray_twin_for_ocr_polarity {
             (
                 GrayImage::new(0, 0, 255),
@@ -2498,6 +2495,8 @@ fn prepare_render_planes(
                     render_source_gray(routing_source, render_plan, rendered_width, rendered_height)
                 }),
             )
+        } else if let Some(sampler) = &cubic {
+            (sampler.gray(tonal_render_source), None)
         } else if uses_source_gray && !render_plan.is_enlarged() {
             let cached_paper =
                 *routing_paper_reference.get_or_init(|| paper_reference(routing_source));
@@ -2523,14 +2522,13 @@ fn prepare_render_planes(
                 }),
             )
         };
-        (
-            gray,
-            source_gray,
-            source_gray::render_rgb(color_source, render_plan, rendered_width, rendered_height),
-            Some(forward),
-            Some(inverse),
-            None,
-        )
+        let color = match cubic {
+            Some(sampler) => color_source.map(|source| sampler.rgb(source)),
+            None => {
+                source_gray::render_rgb(color_source, render_plan, rendered_width, rendered_height)
+            }
+        };
+        (gray, source_gray, color, Some(forward), Some(inverse), None)
     };
     timings.rasterization_ms += rasterization_started.elapsed().as_secs_f64() * 1_000.0;
     // Coarse tonal evidence is valid for deriving the global tone curve, but
@@ -3383,7 +3381,6 @@ struct BilevelProcessingInput<'a> {
     suppress_bilevel_collapse: bool,
     effectively_blank: bool,
     pale_tonal_structure: bool,
-    create_mixed_layers: bool,
     timings: &'a mut PageStageTimings,
 }
 
@@ -3392,7 +3389,6 @@ struct BilevelProcessingOutput {
     binarization_mode: Option<crate::BinarizationMode>,
     binarization_diagnostics: Option<BinarizationDiagnostics>,
     despeckle_fallback: bool,
-    mixed_layers: Option<MixedLayers>,
     emitted_output_mode: OutputMode,
     ink_consistency_diagnostics: Option<InkConsistencyDiagnostics>,
     conservation_warnings: Vec<String>,
@@ -3405,12 +3401,6 @@ struct CollapsedGrayscaleInput<'a> {
     half: PageHalf,
     split: &'a SplitResult,
     unowned_fold_edge_blank_leaf: bool,
-    create_mixed_layers: bool,
-}
-
-struct CollapsedGrayscaleOutput {
-    image: GrayImage,
-    mixed_layers: Option<MixedLayers>,
 }
 
 fn invert_gray_in_place(image: &mut GrayImage) {
@@ -3421,7 +3411,7 @@ fn invert_gray_in_place(image: &mut GrayImage) {
     }
 }
 
-fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> CollapsedGrayscaleOutput {
+fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> GrayImage {
     let CollapsedGrayscaleInput {
         fallback,
         removed_edge_bands,
@@ -3429,7 +3419,6 @@ fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> CollapsedGr
         half,
         split,
         unowned_fold_edge_blank_leaf,
-        create_mixed_layers,
     } = input;
     let mut image = whiten_collapsed_blank_fold_margin(
         fallback,
@@ -3450,17 +3439,7 @@ fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> CollapsedGr
             }
         }
     }
-    let mixed_layers = create_mixed_layers.then(|| MixedLayers {
-        foreground_mask: BinaryImage::new(image.width(), image.height()),
-        foreground_alpha: None,
-        background: image.clone(),
-        color_background: None,
-        source_mrc: false,
-    });
-    CollapsedGrayscaleOutput {
-        image,
-        mixed_layers,
-    }
+    image
 }
 
 struct TrustedBilevelInput<'a> {
@@ -3485,7 +3464,6 @@ struct TrustedBilevelInput<'a> {
     unowned_fold_edge_blank_leaf: bool,
     effectively_blank: bool,
     pale_tonal_structure: bool,
-    create_mixed_layers: bool,
     normalized_width: usize,
     normalized_height: usize,
 }
@@ -3513,13 +3491,12 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
         unowned_fold_edge_blank_leaf,
         effectively_blank,
         pale_tonal_structure,
-        create_mixed_layers,
         normalized_width,
         normalized_height,
     } = input;
     let mut conservation_warnings = Vec::new();
     let mut ink_consistency_diagnostics = None;
-    let (image, emitted_output_mode, mixed_layers) = if !effectively_blank
+    let (image, emitted_output_mode) = if !effectively_blank
         && pale_tonal_structure
         && pale_bilevel_collapse(trusted_foreground, pale_tonal_structure)
     {
@@ -3545,22 +3522,17 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             source_page_index + 1,
             page_half_label(half)
         ));
-        let CollapsedGrayscaleOutput {
-            image: grayscale_fallback,
-            mixed_layers: layers,
-        } = collapsed_grayscale_output(CollapsedGrayscaleInput {
+        let grayscale_fallback = collapsed_grayscale_output(CollapsedGrayscaleInput {
             fallback: rendered_source_gray,
             removed_edge_bands: fold_removed_edge_bands.as_ref(),
             acquisition_removed: fold_output.acquisition_removed.as_ref(),
             half,
             split,
             unowned_fold_edge_blank_leaf,
-            create_mixed_layers,
         });
         (
             CleanupRaster::Gray(grayscale_fallback),
             OutputMode::Grayscale,
-            layers,
         )
     } else {
         let trusted_foreground = options.page_ink_consistency.map_or_else(
@@ -3599,7 +3571,6 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
         (
             CleanupRaster::Bilevel(trusted_foreground),
             options.output_mode,
-            None,
         )
     };
     BilevelProcessingOutput {
@@ -3607,7 +3578,6 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
         binarization_mode: Some(mode),
         binarization_diagnostics: Some(routing_diagnostics),
         despeckle_fallback: false,
-        mixed_layers,
         emitted_output_mode,
         ink_consistency_diagnostics,
         conservation_warnings,
@@ -3640,7 +3610,6 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         suppress_bilevel_collapse,
         effectively_blank,
         pale_tonal_structure,
-        create_mixed_layers,
         timings,
         ..
     } = input;
@@ -3661,7 +3630,6 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
                 binarization_mode: None,
                 binarization_diagnostics: None,
                 despeckle_fallback: false,
-                mixed_layers: None,
                 emitted_output_mode: OutputMode::Bw,
                 ink_consistency_diagnostics: None,
                 conservation_warnings: Vec::new(),
@@ -3671,7 +3639,6 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
                 binarization_mode: None,
                 binarization_diagnostics: None,
                 despeckle_fallback: false,
-                mixed_layers: None,
                 emitted_output_mode: OutputMode::Grayscale,
                 ink_consistency_diagnostics: None,
                 conservation_warnings: Vec::new(),
@@ -3812,7 +3779,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     });
     let binary = fold_output.kept;
     let fold_removed_edge_bands = fold_output.removed;
-    let (image, mixed_layers) = if should_fallback_bilevel_collapse(
+    let image = if should_fallback_bilevel_collapse(
         &binary,
         suppress_bilevel_collapse,
         pale_tonal_structure,
@@ -3831,28 +3798,21 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         } else {
             rendered_gray
         };
-        let CollapsedGrayscaleOutput {
-            image: grayscale_fallback,
-            mixed_layers: layers,
-        } = collapsed_grayscale_output(CollapsedGrayscaleInput {
+        let grayscale_fallback = collapsed_grayscale_output(CollapsedGrayscaleInput {
             fallback: grayscale_fallback,
             removed_edge_bands: fold_removed_edge_bands.as_ref(),
             acquisition_removed: fold_output.acquisition_removed.as_ref(),
             half,
             split,
             unowned_fold_edge_blank_leaf,
-            create_mixed_layers,
         });
-        (CleanupRaster::Gray(grayscale_fallback), layers)
+        CleanupRaster::Gray(grayscale_fallback)
     } else {
-        (
-            finalize_bilevel_or_clear_specks(
-                binary,
-                effectively_blank,
-                suppress_bilevel_collapse,
-                options,
-            ),
-            None,
+        finalize_bilevel_or_clear_specks(
+            binary,
+            effectively_blank,
+            suppress_bilevel_collapse,
+            options,
         )
     };
     BilevelProcessingOutput {
@@ -3860,7 +3820,6 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         binarization_mode,
         binarization_diagnostics,
         despeckle_fallback,
-        mixed_layers,
         emitted_output_mode,
         ink_consistency_diagnostics: None,
         conservation_warnings,
@@ -3893,7 +3852,6 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             unowned_fold_edge_blank_leaf,
             effectively_blank,
             pale_tonal_structure,
-            create_mixed_layers,
             ..
         } = input;
         let routing_diagnostics = spread_plan.map_or_else(
@@ -3923,7 +3881,6 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             unowned_fold_edge_blank_leaf,
             effectively_blank,
             pale_tonal_structure,
-            create_mixed_layers,
             normalized_width,
             normalized_height,
         })
@@ -4004,7 +3961,6 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         unowned_fold_edge_blank_leaf,
         suppress_bilevel_collapse,
         pale_tonal_structure,
-        create_mixed_layers,
         timings,
         rendered_source_ownership,
         ..
@@ -4107,7 +4063,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         None => fold_output.kept,
     };
     let fold_removed_edge_bands = fold_output.removed;
-    let (image, mixed_layers, emitted_output_mode) = if should_fallback_bilevel_collapse(
+    let (image, emitted_output_mode) = if should_fallback_bilevel_collapse(
         &binary,
         suppress_bilevel_collapse,
         pale_tonal_structure,
@@ -4122,25 +4078,17 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         } else {
             rendered_gray
         };
-        let CollapsedGrayscaleOutput {
-            image,
-            mixed_layers,
-        } = collapsed_grayscale_output(CollapsedGrayscaleInput {
+        let image = collapsed_grayscale_output(CollapsedGrayscaleInput {
             fallback,
             removed_edge_bands: fold_removed_edge_bands.as_ref(),
             acquisition_removed: fold_output.acquisition_removed.as_ref(),
             half,
             split,
             unowned_fold_edge_blank_leaf,
-            create_mixed_layers,
         });
-        (
-            CleanupRaster::Gray(image),
-            mixed_layers,
-            OutputMode::Grayscale,
-        )
+        (CleanupRaster::Gray(image), OutputMode::Grayscale)
     } else {
-        (CleanupRaster::Bilevel(binary), None, OutputMode::Mixed)
+        (CleanupRaster::Bilevel(binary), OutputMode::Mixed)
     };
     MixedProcessingOutput {
         image,
@@ -4148,7 +4096,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         binarization_mode: Some(mode),
         binarization_diagnostics: Some(diagnostics),
         despeckle_fallback,
-        mixed_layers,
+        mixed_layers: None,
         emitted_output_mode,
         conservation_warnings,
     }
@@ -4428,55 +4376,6 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
         mixed_layers,
         emitted_output_mode,
         conservation_warnings,
-    }
-}
-struct ContinuousOutputInput {
-    output_mode: OutputMode,
-    rendered_gray: GrayImage,
-    rendered_color: Option<RgbImage>,
-    rendered_width: usize,
-    rendered_height: usize,
-    create_mixed_layers: bool,
-}
-
-struct ContinuousOutputOutput {
-    image: CleanupRaster,
-    color_image: Option<RgbImage>,
-    mixed_layers: Option<MixedLayers>,
-}
-
-fn process_continuous_output(input: ContinuousOutputInput) -> ContinuousOutputOutput {
-    let ContinuousOutputInput {
-        output_mode,
-        rendered_gray,
-        rendered_color,
-        rendered_width,
-        rendered_height,
-        create_mixed_layers,
-    } = input;
-    let color_layers = if output_mode == OutputMode::Color && create_mixed_layers {
-        rendered_color.as_ref().map(|color| MixedLayers {
-            // A fresh Color page has no separate ink owner.
-            // Publishing an empty stencil beside the fresh color raster lets
-            // the assembler use its compact layered JPEG handoff without
-            // implying source-layer identity.
-            foreground_mask: BinaryImage::new(rendered_width, rendered_height),
-            foreground_alpha: None,
-            background: rendered_gray.clone(),
-            color_background: Some(color.clone()),
-            source_mrc: false,
-        })
-    } else {
-        None
-    };
-    ContinuousOutputOutput {
-        image: CleanupRaster::Gray(rendered_gray),
-        color_image: if output_mode == OutputMode::Color {
-            rendered_color
-        } else {
-            None
-        },
-        mixed_layers: color_layers,
     }
 }
 

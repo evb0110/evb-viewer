@@ -79,7 +79,27 @@ afterEach(async () => {
 });
 
 describe('scan-cleanup detection cache', () => {
-    it.each([false, true])('assembles a non-parity affine CLI output (annotated: %s)', async (annotated) => {
+    it('captures the exact packed foreground of a placed black-and-white page', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'evb-cli-placed-'));
+        temporaryDirectories.push(directory);
+        const mask = join(directory, 'page.pbm');
+        const manifestPath = join(directory, 'manifest.json');
+        const packed = Buffer.from('P4\n8 2\nAB');
+        await writeFile(mask, packed);
+        const pages = [
+            ['image-jpeg', 612, 792, 85, 'page.png', 12, 20, 552, 700].join('\t'),
+            ['image', 612, 792, mask, 12, 20, 552, 700].join('\t'),
+            ['layered-jpeg', 612, 792, 85, 'plate.ppm', mask, 12, 20, 552, 700].join('\t'),
+        ];
+        await writeFile(manifestPath, JSON.stringify({ pages }));
+        const captured = await cliAdapters.snapshotCliDiagnosticMasks(manifestPath, [2, 3], directory);
+        expect(captured.map((item) => item.outputOrdinal)).toEqual([2, 3]);
+        for (const item of captured) {
+            expect(await readFile(join(directory, item.relativePath))).toEqual(packed);
+        }
+    });
+
+    it.each([false, true])('assembles a default affine CLI output (annotated: %s)', async (annotated) => {
         const directory = await mkdtemp(join(tmpdir(), 'evb-cli-affine-'));
         temporaryDirectories.push(directory);
         const source = join(directory, 'source.pdf');

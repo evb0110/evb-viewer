@@ -39,7 +39,6 @@ import {
     type IScanCleanupWorkerPaths,
 } from '@evb/scan-cleanup/core/runScanCleanupConversion';
 import {
-    parseScanCleanupCompactManifest,
     resolveScanCleanupPageScope,
     type IScanCleanupOutputMapping,
     type IScanCleanupOutputPageForSummary,
@@ -47,7 +46,6 @@ import {
 } from '@evb/scan-cleanup/core/index';
 import {
     SCAN_CLEANUP_HOST_RASTER_SENTINEL,
-    type IScanCleanupProcessResult,
     type IScanCleanupDetectionResultStore,
     type IScanCleanupPageRasterSource,
     type IRunScanCleanupPipelineDependencies,
@@ -72,20 +70,15 @@ import {
     runCliQpdf,
     runScanCleanupEngineManifest,
     snapshotCliDiagnosticMasks,
-    writeCliWasmPdfPage,
-    type ICliPdfCombineWasmPage,
     type ICliRawMaskEvidence,
 } from '@scripts/scanCleanupCliAdapters';
 import { createCliRetention } from '@scripts/createCliRetention';
-import { flattenLayeredManifestPage } from '@scripts/flattenLayeredManifestPage';
 import {
     createScanCleanupDetectionCacheKey,
     DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH,
     runScanCleanupDetectionWithCache,
     type IScanCleanupDetectionRunResult,
 } from '@scripts/scanCleanupDetectionCache';
-
-const IMAGE_COMBINE_FALLBACK = '__scan_cleanup_cli_image_combine_fallback__';
 
 const cliDetectionFileSystem: NonNullable<IScanCleanupDetectionDependencies['fileSystem']> = {
     copyFile,
@@ -104,7 +97,6 @@ interface IScanCleanupCliArguments {
     sourcePdfPath: string;
     outputPdfPath: string;
     pages?: number[];
-    parity: boolean;
     diagnosticEvidenceDirectory?: string;
     diagnosticMaskPages?: number[];
     detectionCachePath?: string;
@@ -157,15 +149,6 @@ const scanCleanupProvenanceStampSummarySchema = v.looseObject({
     }),
 });
 
-function requireFlagValue(args: readonly string[], flag: string): string {
-    const index = args.indexOf(flag);
-    const value = index >= 0 ? args[index + 1] : undefined;
-    if (value === undefined) {
-        throw new Error(`Missing required ${flag} argument for ${IMAGE_COMBINE_FALLBACK}`);
-    }
-    return value;
-}
-
 function buildSourcePageToOutputPages(report: Pick<IScanCleanupRepresentationReport, 'pages' | 'outputMappings'>) {
     const outputPageByOrdinal = new Map(report.pages.map((page) => [page.outputOrdinal, page.outputPageNumber] as const));
     const outputPagesBySource = new Map<number, number[]>();
@@ -207,7 +190,7 @@ function printUsage() {
             '  --despeckle-level off|cautious|normal|aggressive',
             '  --auto-dewarp [--auto-dewarp-depth <number>]',
             '  --skip-blank-pages',
-            '  --parity',
+            '  --parity (accepted for compatibility, desktop assembly is now the default)',
             `  --detection-cache [<directory-or-json-path>] (default: ${DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH})`,
             '  --refresh-detection',
             '  --diagnostic-evidence-dir <directory>',
@@ -285,7 +268,6 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
     let sourcePdfPath: string | undefined;
     let outputPdfPath: string | undefined;
     let pages: number[] | undefined;
-    let parity = false;
     let diagnosticEvidenceDirectory: string | undefined;
     let diagnosticMaskPages: number[] | undefined;
     let detectionCachePath: string | undefined;
@@ -403,7 +385,7 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
                 options.skipBlankPages = true;
                 break;
             case '--parity':
-                parity = true;
+                // Older diagnostics explicitly requested the desktop writer.
                 break;
             case '--detection-cache': {
                 const value = argv[index + 1];
@@ -448,7 +430,6 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
         sourcePdfPath,
         outputPdfPath,
         ...(pages === undefined ? {} : { pages }),
-        parity,
         ...(detectionCachePath === undefined ? {} : { detectionCachePath }),
         refreshDetection,
         ...(diagnosticEvidenceDirectory === undefined ? {} : { diagnosticEvidenceDirectory }),
@@ -481,181 +462,6 @@ function nativeOptions(options: IScanCleanupRunCommandOptions | undefined, fallb
         ...(options ?? {}),
         log: options?.log ?? fallbackLog,
     };
-}
-
-function resolveWasmManifestPage(parts: string[]): ICliPdfCombineWasmPage | null {
-    const kind = parts[0];
-    const widthPoints = Number.parseFloat(parts[1] ?? '');
-    const heightPoints = Number.parseFloat(parts[2] ?? '');
-    if (!Number.isFinite(widthPoints) || widthPoints <= 0 || !Number.isFinite(heightPoints) || heightPoints <= 0) {
-        return null;
-    }
-    if (kind === 'image-bilevel' && parts[3] !== undefined) {
-        return {
-            heightPoints,
-            input: {
-                kind: 'mask',
-                imagePath: parts[3],
-            },
-            widthPoints,
-        };
-    }
-    if (kind === 'image' && parts[3] !== undefined) {
-        return {
-            heightPoints,
-            input: {
-                kind: 'image',
-                imagePath: parts[3],
-            },
-            widthPoints,
-        };
-    }
-    if (kind === 'image-jpeg' && parts[4] !== undefined) {
-        const jpegQuality = Number.parseInt(parts[3] ?? '', 10);
-        return Number.isSafeInteger(jpegQuality) && jpegQuality > 0
-            ? {
-                  heightPoints,
-                  input: {
-                      kind: 'image',
-                      imagePath: parts[4],
-                  },
-                  jpegQuality,
-                  widthPoints,
-              }
-            : null;
-    }
-    if (kind === 'layered-jpeg' && parts[5] !== undefined) {
-        const jpegQuality = Number.parseInt(parts[3] ?? '', 10);
-        return Number.isSafeInteger(jpegQuality) && jpegQuality > 0 && parts[4] !== undefined
-            ? {
-                  heightPoints,
-                  input: {
-                      backgroundPath: parts[4],
-                      kind: 'layered',
-                      maskPath: parts[5],
-                  },
-                  jpegQuality,
-                  widthPoints,
-              }
-            : null;
-    }
-    if (kind === 'layered-color-jpeg' && parts[8] !== undefined) {
-        const jpegQuality = Number.parseInt(parts[3] ?? '', 10);
-        const color = [Number.parseInt(parts[6] ?? '', 10), Number.parseInt(parts[7] ?? '', 10), Number.parseInt(parts[8], 10)];
-        return Number.isSafeInteger(jpegQuality) &&
-            jpegQuality > 0 &&
-            parts[4] !== undefined &&
-            parts[5] !== undefined &&
-            color.every((channel) => Number.isSafeInteger(channel) && channel >= 0 && channel <= 255)
-            ? {
-                  heightPoints,
-                  input: {
-                      backgroundPath: parts[4],
-                      foregroundColor: color as [number, number, number],
-                      kind: 'layered-color',
-                      maskPath: parts[5],
-                  },
-                  jpegQuality,
-                  widthPoints,
-              }
-            : null;
-    }
-    return null;
-}
-
-async function combineCliPagePdfs(
-    pagePdfPaths: readonly string[],
-    outputPath: string,
-    qpdfBinary: string,
-    options: IScanCleanupRunCommandOptions,
-) {
-    const qpdfArgs = ['--empty', '--pages', ...pagePdfPaths.flatMap((pagePath) => [pagePath, '1']), '--', outputPath];
-    await runCliNativeToolCommand(qpdfBinary, qpdfArgs, options);
-}
-
-async function runImageCombineFallback(
-    outputPath: string,
-    manifestPath: string,
-    qpdfBinary: string,
-    img2pdfBinary: string,
-    magickBinary: string,
-    options: IScanCleanupRunCommandOptions,
-) {
-    const temporaryDirectory = await mkdtemp(join(tmpdir(), 'scan-cleanup-combine-'));
-    try {
-        const lines = parseScanCleanupCompactManifest(await readFile(manifestPath, 'utf8'));
-        const pagePdfPaths: string[] = [];
-        for (const [index, line] of lines.entries()) {
-            const parts = line.split('\t');
-            const kind = parts[0];
-            if (kind === undefined || parts[1] === undefined || parts[2] === undefined) {
-                throw new Error(`Invalid scan-cleanup combine manifest line ${String(index + 1)}`);
-            }
-            const pagePdfPath = join(temporaryDirectory, `page-${String(index + 1)}.pdf`);
-            const wasmPage = resolveWasmManifestPage(parts);
-            let writtenWithWasm = false;
-            if (wasmPage !== null) {
-                try {
-                    writtenWithWasm = await writeCliWasmPdfPage(wasmPage, pagePdfPath, temporaryDirectory, magickBinary, index, options);
-                } catch (error) {
-                    options.log?.('debug', `CLI PDF image combine WASM skipped page ${String(index + 1)}: ${String(error)}`);
-                }
-            }
-            if (!writtenWithWasm) {
-                let inputPath: string;
-                if (
-                    kind === 'layered-jpeg' ||
-                    kind === 'soft-layered-jpeg' ||
-                    kind === 'affine-masked-layered-jpeg' ||
-                    kind === 'layered-color-jpeg'
-                ) {
-                    inputPath = await flattenLayeredManifestPage(parts, temporaryDirectory, magickBinary, options);
-                } else {
-                    const manifestInputPath = parts.at(-1);
-                    if (manifestInputPath === undefined) {
-                        throw new Error(`Image-combine manifest page ${String(index + 1)} has no input path`);
-                    }
-                    inputPath = manifestInputPath;
-                }
-                await runCliNativeToolCommand(
-                    img2pdfBinary,
-                    [
-                        '--nodate',
-                        '--pillow-limit-break',
-                        '--pagesize',
-                        `${parts[1]}ptx${parts[2]}pt`,
-                        '--fit',
-                        'fill',
-                        '--output',
-                        pagePdfPath,
-                        inputPath,
-                    ],
-                    options,
-                );
-            }
-            pagePdfPaths.push(pagePdfPath);
-            options.onStdout?.(
-                JSON.stringify({
-                    type: 'progress',
-                    processed: index + 1,
-                    total: lines.length,
-                    percent: ((index + 1) / Math.max(1, lines.length)) * 100,
-                    elapsedMs: 0,
-                }) + '\n',
-            );
-        }
-        await combineCliPagePdfs(pagePdfPaths, outputPath, qpdfBinary, options);
-        return {
-            exitCode: 0,
-            stdout: '',
-            stderr: '',
-        } satisfies IScanCleanupProcessResult;
-    } finally {
-        await rm(temporaryDirectory, {
-            force: true,
-            recursive: true,
-        });
-    }
 }
 
 function getProgressKey(progress: TScanCleanupProgress) {
@@ -754,14 +560,10 @@ export async function main() {
         : SCAN_CLEANUP_HOST_RASTER_SENTINEL;
     const scanCleanupEngine = resolveCliScanCleanupEngine();
     const scanCleanupBinary = scanCleanupEngine.binaryPath;
-    // Page geometry and annotation overlays share the Wasm page-ops owner.
-    // Outside parity mode the CLI retains per-page assembly and its fallback.
     const nativePageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
-    const imageCombineBinary = argumentsValue.parity
-        ? resolve('public', 'wasm', PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME)
-        : IMAGE_COMBINE_FALLBACK;
-    const img2pdfBinary = process.env.EVB_SCAN_CLEANUP_IMG2PDF_PATH ?? 'img2pdf';
-    const magickBinary = process.env.EVB_SCAN_CLEANUP_MAGICK_PATH ?? 'magick';
+    // Consume the same compact manifest as the app. The former per-page
+    // encoder discarded the image rectangle while the OCR kept its placement.
+    const imageCombineBinary = resolve('public', 'wasm', PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME);
     let retainTemporaryRoot = false;
     const temporaryRoot = await mkdtemp(join(tmpdir(), 'scan-cleanup-cli-'));
     const detectionEvidenceDirectory = join(temporaryRoot, 'detection-evidence');
@@ -777,19 +579,8 @@ export async function main() {
     }
     const log = cliLog satisfies TScanCleanupLog;
     let rawMaskEvidence: ICliRawMaskEvidence[] = [];
-    const runCommand: TScanCleanupRunCommand = async (command, args, options) => {
-        if (command === IMAGE_COMBINE_FALLBACK) {
-            return runImageCombineFallback(
-                requireFlagValue(args, '--output'),
-                requireFlagValue(args, '--compact-manifest'),
-                qpdfBinary,
-                img2pdfBinary,
-                magickBinary,
-                nativeOptions(options, log),
-            );
-        }
-        return runCliNativeToolCommand(command, args, nativeOptions(options, log));
-    };
+    const runCommand: TScanCleanupRunCommand = (command, args, options) =>
+        runCliNativeToolCommand(command, args, nativeOptions(options, log));
     const renderers = useExternalPdftoppmOracle
         ? createCliRenderers(runCommand)
         : createCliRustRenderers(process.cwd(), {
@@ -1092,7 +883,7 @@ export async function main() {
             sourceBytes: sourceStats.size,
             outputBytes: outputStats.size,
             outputToSourceRatio: outputStats.size / sourceStats.size,
-            parity: argumentsValue.parity,
+            parity: true,
             assemblerBackend: stamp.buildIds.assemblerBackend,
             transportMode: stamp.buildIds.transportMode,
             timings: {

@@ -93,32 +93,40 @@ pub fn parse_compact_manifest_line_with<S>(
         )),
         "layered" if parts.len() == 5 => Ok(PageSpec::Layered {
             page_size,
+            placement: None,
             background: image_spec(source(3)?, ImageCompression::Auto),
             foreground_mask: source(4)?,
             foreground_color: None,
         }),
-        "layered-jpeg" if parts.len() == 6 => Ok(PageSpec::Layered {
-            page_size,
-            background: image_spec(
+        "layered-jpeg" | "soft-layered-jpeg" if matches!(parts.len(), 6 | 10) => {
+            let background = image_spec(
                 source(4)?,
                 ImageCompression::JpegWithFlateFallback {
                     quality: parse_jpeg_quality(parts.get(3).copied(), line_number)?,
                 },
-            ),
-            foreground_mask: source(5)?,
-            foreground_color: None,
-        }),
-        "soft-layered-jpeg" if parts.len() == 6 => Ok(PageSpec::SoftLayered {
-            page_size,
-            background: image_spec(
-                source(4)?,
-                ImageCompression::JpegWithFlateFallback {
-                    quality: parse_jpeg_quality(parts.get(3).copied(), line_number)?,
-                },
-            ),
-            foreground_alpha: source(5)?,
-            foreground_color: None,
-        }),
+            );
+            let foreground = source(5)?;
+            let placement = (parts.len() == 10)
+                .then(|| parse_image_placement(&parts, 6, &page_size, line_number))
+                .transpose()?;
+            if kind == "layered-jpeg" {
+                Ok(PageSpec::Layered {
+                    page_size,
+                    placement,
+                    background,
+                    foreground_mask: foreground,
+                    foreground_color: None,
+                })
+            } else {
+                Ok(PageSpec::SoftLayered {
+                    page_size,
+                    placement,
+                    background,
+                    foreground_alpha: foreground,
+                    foreground_color: None,
+                })
+            }
+        }
         "affine-masked-layered-jpeg" if parts.len() == 13 || parts.len() == 14 => {
             let parse_matrix = |index: usize| -> Result<f64> {
                 let value = parts[index].parse::<f64>()?;
@@ -162,6 +170,7 @@ pub fn parse_compact_manifest_line_with<S>(
         }
         "layered-color-jpeg" if parts.len() == 9 => Ok(PageSpec::Layered {
             page_size,
+            placement: None,
             background: image_spec(
                 source(4)?,
                 ImageCompression::JpegWithFlateFallback {

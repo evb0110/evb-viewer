@@ -27,9 +27,6 @@ use crate::engine::document_analysis::{
 use crate::engine::lossless_placement::{
     plan_lossless_page, record_source_preservation_json, PdfPageGeometry,
 };
-use crate::engine::output_geometry::{
-    place_metadata_on_document_canvas, plan_document_canvas_placements,
-};
 use crate::engine::page_statistics::{
     derive_page_ink_contexts_with_prior, ink_sample_eligible, ink_sample_of,
 };
@@ -1431,21 +1428,8 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
     let FinishedPage {
         outputs,
         mut metadata,
-        options,
-        ..
     } = finish_page(rendered, final_render, request.document_canvas, planes)?;
-    let needs_canvas_placement = options.match_page_size && !options.ocr_mode;
     let mut frame_outputs = Vec::with_capacity(outputs.len());
-    let mut geometries = if needs_canvas_placement {
-        Vec::with_capacity(outputs.len())
-    } else {
-        Vec::new()
-    };
-    let mut matched_in_memory = if needs_canvas_placement {
-        Vec::with_capacity(outputs.len())
-    } else {
-        Vec::new()
-    };
     let total_outputs = u32::try_from(outputs.len()).unwrap_or(u32::MAX);
     let detect_fused_orientation = request.detect_orientation && outputs.len() == 1;
     let analyze_fused_layout = request.analyze_layout && outputs.len() == 1;
@@ -1477,14 +1461,6 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
             metadata_json: serde_json::to_vec(&output.result.metadata)?,
             planes: sink.planes,
         });
-        if needs_canvas_placement {
-            geometries.push(output.geometry(
-                &options,
-                request.source_page_index,
-                request.document_canvas,
-            ));
-            matched_in_memory.push(output.matched_in_memory());
-        }
         // Release each finished output's raster buffers before processing the
         // next output or framing the final response.
         drop(output);
@@ -1505,25 +1481,6 @@ fn run_render_page(frame: &RequestFrame<'_>) -> Result<Vec<u8>, Box<dyn Error>> 
             request.render_mode == RenderMode::Preview,
         );
     }
-    if needs_canvas_placement {
-        let matched = geometries
-            .iter()
-            .zip(&matched_in_memory)
-            .map(|(geometry, &matched)| (geometry, matched))
-            .collect::<Vec<_>>();
-        for (index, placement, canvas) in
-            plan_document_canvas_placements(&matched, request.document_canvas)?
-        {
-            frame_outputs[index].metadata_json = place_metadata_on_document_canvas(
-                &frame_outputs[index].metadata_json,
-                &geometries[index],
-                placement,
-                &canvas,
-            )?;
-        }
-    }
-    drop(geometries);
-    drop(matched_in_memory);
     if let Some(pdf_page) = &request.pdf_page {
         for output in &mut frame_outputs {
             if let Some(metadata) =

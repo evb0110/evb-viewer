@@ -313,8 +313,6 @@ export default {
         },
         pageSize: {
             match: 'Uniformiser la taille des pages',
-            matchLosslessNote:
-                'Les pages dont la résolution diffère du document sont recalculées, afin que toutes les pages partagent une même grille.',
             ink: 'Suivre le contenu',
             topLeft: 'En haut à gauche',
             topCenter: 'En haut au centre',

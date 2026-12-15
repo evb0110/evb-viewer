@@ -311,20 +311,19 @@ pub struct DocumentCanvas {
 }
 
 impl DocumentCanvas {
-    /// Pixels per inch of the canvas grid, which is the one output resolution
-    /// every page of the document is resampled to.
+    /// Pixels per inch of the grid used to measure placement on this paper.
     pub fn dpi(&self) -> f64 {
         self.width_px as f64 / self.width_points * 72.0
     }
 
-    /// Keeps the document's physical page box while giving a continuous-tone
-    /// page the pixel grid it was actually rendered on. Matched page size is a
-    /// PDF geometry promise, not permission to inflate every low-resolution
-    /// gray/color scan to the finest page's raster dimensions.
+    /// Sample the sheet at most as finely as the admitted document grid.
+    /// A small scan may have a much higher DPI than fits on a whole sheet.
+    /// Its intrinsic samples stay independent of these placement coordinates.
     pub fn at_dpi(self, dpi: f64) -> Self {
         Self {
-            width_px: ((self.width_points / 72.0 * dpi).round() as usize).max(1),
-            height_px: ((self.height_points / 72.0 * dpi).round() as usize).max(1),
+            width_px: ((self.width_points / 72.0 * dpi).round() as usize).clamp(1, self.width_px),
+            height_px: ((self.height_points / 72.0 * dpi).round() as usize)
+                .clamp(1, self.height_px),
             ..self
         }
     }
@@ -336,6 +335,9 @@ impl DocumentCanvas {
 pub struct PageOutput {
     pub output_path: PathBuf,
     pub metadata_path: PathBuf,
+    #[cfg_attr(test, ts(optional = nullable))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_pdf_placement: bool,
     #[cfg_attr(test, ts(optional = nullable))]
     #[serde(default)]
     pub bilevel_output_path: Option<PathBuf>,

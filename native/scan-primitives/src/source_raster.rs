@@ -83,8 +83,7 @@ pub struct PageGrid {
 }
 
 impl PageGrid {
-    /// The source window for an upright, unscaled scan covering this grid.
-    /// PDF.js snaps the two image edges independently to device pixels.
+    /// The source window OCR can copy without diverging from PDF.js.
     pub fn native_window(
         &self,
         placement: Affine,
@@ -98,6 +97,18 @@ impl PageGrid {
         {
             return None;
         }
+        self.aligned_window(placement, width, height)
+    }
+
+    /// Source samples covering this grid without rotation or scaling. Snap
+    /// both image edges independently. Cleanup has already budgeted and
+    /// decoded the plane, so it does not need a PDF.js intermediate canvas.
+    pub fn aligned_window(
+        &self,
+        placement: Affine,
+        width: u32,
+        height: u32,
+    ) -> Option<(usize, usize)> {
         let [a, b, c, d, e, f] = compose(self.device, placement);
         if b != 0.0 || c != 0.0 || a <= 0.0 || d >= 0.0 {
             return None;
@@ -1527,6 +1538,48 @@ mod tests {
         assert_eq!(window(8192, 4097), None);
         assert_eq!(window(32769, 100), None);
         assert_eq!(window(13, 22), None);
+    }
+
+    #[test]
+    fn cleanup_can_copy_a_600_dpi_letter_scan_beyond_the_ocr_canvas_limit() {
+        let page = PageBox {
+            rect: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+        };
+        let grid = page_grid(page, Resolution::Dpi(600.0), None).unwrap();
+        let placement = [612.0, 0.0, 0.0, 792.0, 0.0, 0.0];
+        assert_eq!(grid.native_window(placement, 5100, 6600), None);
+        assert_eq!(grid.aligned_window(placement, 5100, 6600), Some((0, 0)));
+    }
+
+    #[test]
+    fn aligned_samples_follow_the_visible_grid_and_both_image_edges() {
+        let page = PageBox {
+            rect: [10.25, 20.5, 14.25, 22.5],
+            rotation: 0,
+        };
+        let grid = page_grid(page, Resolution::Dpi(72.0), None).unwrap();
+        let window = |x, width| grid.aligned_window([width, 0.0, 0.0, 2.0, x, 20.5], 4, 2);
+        assert_eq!(window(10.25, 4.0), Some((0, 0)));
+        assert_eq!(window(10.75, 4.0), None);
+        assert_eq!(window(10.25, 3.5), None);
+        let rotated = page_grid(
+            PageBox {
+                rotation: 90,
+                ..page
+            },
+            Resolution::Dpi(72.0),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            rotated.aligned_window([4.0, 0.0, 0.0, 2.0, 10.25, 20.5], 4, 2),
+            None
+        );
+        assert_eq!(
+            rotated.aligned_window([0.0, 2.0, -4.0, 0.0, 14.25, 20.5], 2, 4),
+            Some((0, 0))
+        );
     }
 
     #[test]
