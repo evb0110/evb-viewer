@@ -3,9 +3,10 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { listWorkflowRuns } from './github-workflow-run.mjs';
+import { isAtOrAfterCreatedAfter, listWorkflowRuns, waitForWorkflowRunStart } from './github-workflow-run.mjs';
 import {
     findLatestMatchingRun,
+    listMainPushRuns,
     listSuccessfulMainPushRuns,
     readGatesOkConclusion,
     waitForExactShaCiGates,
@@ -160,6 +161,191 @@ export function selectReleaseCandidate({
         };
     }
     throw new Error(`No newer commit on origin/main has a green exact-SHA ci.yml gates_ok verdict${lastTag ? ` after ${lastTag}` : ''}.`);
+}
+
+/**
+ * Selects the newest first-parent commit on origin/main after the latest stable
+ * tag whose ci.yml push run is either completed with green gates_ok or already
+ * in_progress. Queued/pending/waiting runs are never selected because coalescing
+ * on main can still cancel them before they start.
+ * @param {ICandidateOptions} [options]
+ */
+export function selectOverlappableCandidate({
+    runCommand = run,
+    listRuns = listMainPushRuns,
+    findRun = findLatestMatchingRun,
+    gates = readGatesOkConclusion,
+} = {}) {
+    const main = runCommand('git', ['rev-parse', 'origin/main']);
+    const { lastTag, lastTagSha } = readLatestStableTag(runCommand);
+    if (lastTagSha && main === lastTagSha) {
+        throw new Error(`origin/main (${main}) is already tagged as ${lastTag}; nothing newer to release.`);
+    }
+    const revRange = lastTagSha ? `${lastTagSha}..${main}` : main;
+    const firstParentCommits = runCommand('git', ['rev-list', '--first-parent', '--max-count=30', revRange])
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+    /** @type {Map<string, import('./wait-for-exact-sha-ci.mjs').IWorkflowRun>} */
+    const latestRunBySha = new Map();
+    for (const runInfo of listRuns(runCommand)) {
+        const sha = runInfo.head_sha;
+        if (!sha) {
+            continue;
+        }
+        const existing = latestRunBySha.get(sha);
+        if (!existing || (runInfo.run_number ?? 0) > (existing.run_number ?? 0)) {
+            latestRunBySha.set(sha, runInfo);
+        }
+    }
+    const tipRun = findRun(main, runCommand);
+    if (tipRun?.head_sha === main) {
+        const existing = latestRunBySha.get(main);
+        if (!existing || (tipRun.run_number ?? 0) >= (existing.run_number ?? 0)) {
+            latestRunBySha.set(main, tipRun);
+        }
+    }
+
+    for (const sha of firstParentCommits) {
+        const runInfo = latestRunBySha.get(sha);
+        if (!runInfo) {
+            continue;
+        }
+        if (runInfo.status === 'in_progress') {
+            return {
+                sha,
+                run: runInfo,
+                lastTag,
+                ciStatus: /** @type {'in_progress'} */ ('in_progress'),
+            };
+        }
+        if (runInfo.status === 'completed' && runInfo.conclusion === 'success' && gates(runInfo.id, runCommand) === 'success') {
+            return {
+                sha,
+                run: runInfo,
+                lastTag,
+                ciStatus: /** @type {'success'} */ ('success'),
+            };
+        }
+    }
+
+    throw new Error(
+        `No newer first-parent commit on origin/main has a green or in_progress ci.yml push run${lastTag ? ` after ${lastTag}` : ''}.`,
+    );
+}
+
+/**
+ * Dispatches release.yml on protected main and returns the created workflow run ID
+ * and URL. Prefers the REST API's `return_run_details=true` response and falls back
+ * to locating the newest matching `workflow_dispatch` run created after dispatch.
+ * @param {{repo: string, candidateSha: string, version: string, channel?: 'stable' | 'nightly'}} params
+ * @param {{
+ *   runCommand?: typeof run,
+ *   listWorkflowRunsFn?: typeof listWorkflowRuns,
+ *   waitForWorkflowRunStartFn?: typeof waitForWorkflowRunStart,
+ *   nowFn?: () => number,
+ * }} [options]
+ * @returns {Promise<{workflowRunId: number, runUrl: string}>}
+ */
+export async function dispatchReleaseWorkflow(
+    { repo, candidateSha, version, channel = 'stable' },
+    { runCommand = run, listWorkflowRunsFn = listWorkflowRuns, waitForWorkflowRunStartFn = waitForWorkflowRunStart, nowFn = Date.now } = {},
+) {
+    const dispatchedAt = new Date(nowFn()).toISOString();
+    let apiOutput = '';
+    try {
+        apiOutput = runCommand('gh', [
+            'api',
+            '-X',
+            'POST',
+            `repos/${repo}/actions/workflows/release.yml/dispatches`,
+            '-f',
+            'ref=main',
+            '-f',
+            `inputs[candidate_sha]=${candidateSha}`,
+            '-f',
+            `inputs[version]=${version}`,
+            '-f',
+            `inputs[channel]=${channel}`,
+            '-F',
+            'return_run_details=true',
+        ]);
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/422|return_run_details|Unprocessable/iu.test(message)) {
+            throw error;
+        }
+        runCommand('gh', [
+            'workflow',
+            'run',
+            'release.yml',
+            '--repo',
+            repo,
+            '--ref',
+            'main',
+            '-f',
+            `candidate_sha=${candidateSha}`,
+            '-f',
+            `version=${version}`,
+            '-f',
+            `channel=${channel}`,
+        ]);
+    }
+
+    if (apiOutput) {
+        try {
+            const parsed = JSON.parse(apiOutput);
+            const runId = Number(parsed?.workflow_run_id);
+            if (Number.isInteger(runId) && runId > 0) {
+                const runUrl =
+                    typeof parsed?.html_url === 'string' && parsed.html_url
+                        ? parsed.html_url
+                        : `https://github.com/${repo}/actions/runs/${runId}`;
+                return {
+                    workflowRunId: runId,
+                    runUrl,
+                };
+            }
+        } catch {
+            // Non-JSON or empty response; fall back to listing recent runs.
+        }
+    }
+
+    const expectedTitle = `${channel === 'nightly' ? 'Nightly' : 'Release'} v${version}`;
+    const findDispatchedRun = () =>
+        listWorkflowRunsFn('release.yml', { runCommand, limit: 20 }).find(
+            (runInfo) =>
+                runInfo.event === 'workflow_dispatch' &&
+                runInfo.displayTitle === expectedTitle &&
+                isAtOrAfterCreatedAfter(runInfo, dispatchedAt) &&
+                typeof runInfo.databaseId === 'number' &&
+                runInfo.databaseId > 0,
+        ) ?? null;
+
+    const immediate = findDispatchedRun();
+    if (immediate && typeof immediate.databaseId === 'number') {
+        return {
+            workflowRunId: immediate.databaseId,
+            runUrl: immediate.url || `https://github.com/${repo}/actions/runs/${immediate.databaseId}`,
+        };
+    }
+
+    const started = await waitForWorkflowRunStartFn({
+        createdAfter: dispatchedAt,
+        displayTitles: [expectedTitle],
+        findWorkflowRunFn: () => findDispatchedRun(),
+        label: expectedTitle,
+        nowFn,
+        workflow: 'release.yml',
+    });
+    if (typeof started.databaseId !== 'number' || started.databaseId <= 0) {
+        throw new Error(`Dispatched ${expectedTitle} (${started.url}), but its workflow run ID was missing.`);
+    }
+    return {
+        workflowRunId: started.databaseId,
+        runUrl: started.url || `https://github.com/${repo}/actions/runs/${started.databaseId}`,
+    };
 }
 
 /** @param {'patch'|'minor'|'major'} level @param {ICandidateOptions} [options] */

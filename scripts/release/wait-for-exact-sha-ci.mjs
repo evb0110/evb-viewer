@@ -81,14 +81,10 @@ export function findLatestMatchingRun(targetSha, runCommand = defaultCommandRunn
 }
 
 /**
- * Successful ci.yml push runs on main, newest first. The release cutter
- * walks this list to find the newest verified commit. The conclusion is
- * checked here rather than with the API's `status=success` filter: on
- * 2026-09-29 that filter returned nothing newer than 2026-09-11 while the
- * unfiltered list held the day's green runs.
+ * Recent ci.yml push runs on main, newest first.
  */
 /** @param {TCommandRunner} [runCommand] @param {number} [limit] @returns {IWorkflowRun[]} */
-export function listSuccessfulMainPushRuns(runCommand = defaultCommandRunner, limit = 30) {
+export function listMainPushRuns(runCommand = defaultCommandRunner, limit = 30) {
     const payload = runCommand('gh', [
         'api',
         '-H',
@@ -97,11 +93,21 @@ export function listSuccessfulMainPushRuns(runCommand = defaultCommandRunner, li
     ]);
     const workflowRuns = JSON.parse(payload)?.workflow_runs;
     if (!Array.isArray(workflowRuns)) {
-        throw new Error('Unexpected GitHub API response while listing successful main push runs');
+        throw new Error('Unexpected GitHub API response while listing main push runs');
     }
-    return workflowRuns
-        .filter((runInfo) => isMainPushRun(runInfo) && runInfo.conclusion === 'success')
-        .sort((left, right) => (right.run_number ?? 0) - (left.run_number ?? 0));
+    return workflowRuns.filter((runInfo) => isMainPushRun(runInfo)).sort((left, right) => (right.run_number ?? 0) - (left.run_number ?? 0));
+}
+
+/**
+ * Successful ci.yml push runs on main, newest first. The release cutter
+ * walks this list to find the newest verified commit. The conclusion is
+ * checked here rather than with the API's `status=success` filter: on
+ * 2026-09-29 that filter returned nothing newer than 2026-09-11 while the
+ * unfiltered list held the day's green runs.
+ */
+/** @param {TCommandRunner} [runCommand] @param {number} [limit] @returns {IWorkflowRun[]} */
+export function listSuccessfulMainPushRuns(runCommand = defaultCommandRunner, limit = 30) {
+    return listMainPushRuns(runCommand, limit).filter((runInfo) => runInfo.conclusion === 'success');
 }
 
 /** @param {number} runId @param {TCommandRunner} [runCommand] @returns {string | undefined} */
