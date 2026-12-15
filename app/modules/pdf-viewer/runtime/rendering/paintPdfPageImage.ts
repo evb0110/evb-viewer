@@ -1,4 +1,23 @@
 import type { TPdfPageImageCommand } from '@contracts/pdfPageDisplayList';
+import { getStencilBitmapRgb } from '@app/modules/pdf-viewer/runtime/rendering/decodePdfPageImageBitmap';
+
+function isOpaqueBlackFillStyle(fillStyle: string | CanvasGradient | CanvasPattern): boolean {
+    if (typeof fillStyle !== 'string') {
+        return false;
+    }
+    const normalized = fillStyle.trim().toLowerCase();
+    return normalized === '#000000' || normalized === '#000' || normalized === 'rgb(0, 0, 0)' || normalized === 'rgba(0, 0, 0, 1)';
+}
+
+function isOpaqueWhiteFillStyle(fillStyle: string | CanvasGradient | CanvasPattern): boolean {
+    if (typeof fillStyle !== 'string') {
+        return false;
+    }
+    const normalized = fillStyle.trim().toLowerCase();
+    return (
+        normalized === '#ffffff' || normalized === '#fff' || normalized === 'rgb(255, 255, 255)' || normalized === 'rgba(255, 255, 255, 1)'
+    );
+}
 
 type TImage = ImageBitmap | OffscreenCanvas;
 type TCanvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -89,7 +108,17 @@ export function paintPdfPageImage(ctx: TCanvas2DContext, item: TPdfPageImageComm
         let source = reduced;
         // Tint a stencil mask after reduction: a 300 dpi page mask then
         // costs a canvas near the device size instead of a full-size copy.
-        if (item.mask) {
+        // Worker-decoded stencil bitmaps already carry matching white or black
+        // RGB channels, so opaque white/black stencils draw directly without
+        // allocating a scratch tint canvas.
+        const stencilRgb = item.mask ? getStencilBitmapRgb(bitmap) : undefined;
+        const needsStencilTint =
+            item.mask === true &&
+            !(
+                (stencilRgb === 'white' && isOpaqueWhiteFillStyle(ctx.fillStyle)) ||
+                (stencilRgb === 'black' && isOpaqueBlackFillStyle(ctx.fillStyle))
+            );
+        if (needsStencilTint) {
             const stencil = scratch(reduced.width, reduced.height);
             tinted = stencil.canvas;
             stencil.drawImage(reduced, 0, 0);

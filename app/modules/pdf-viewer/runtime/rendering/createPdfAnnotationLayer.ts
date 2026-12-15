@@ -59,6 +59,11 @@ function hasInheritedTotalScale(container: HTMLElement): boolean {
     if (!parent) {
         return false;
     }
+    // Check inline custom property first to avoid forcing a synchronous
+    // Blink style recalc across freshly mounted text-layer spans.
+    if (parent.style.getPropertyValue('--total-scale-factor').trim().length > 0) {
+        return true;
+    }
     const view = container.ownerDocument?.defaultView;
     if (!view || typeof view.getComputedStyle !== 'function') {
         return false;

@@ -56,6 +56,8 @@ interface IUsePdfSinglePageNavigationControllerOptions extends IUsePdfSinglePage
     /** Retained for source compatibility; projected page changes are not commands. */
     chassisAuthority?: IDocumentViewerRuntime | null | undefined;
     viewerContainer: Ref<HTMLElement | null>;
+    isResizing?: Readonly<Ref<boolean>> | undefined;
+    getObservedViewportMetrics?: (() => { width: number; height: number; paddingBlockStart: number } | null) | undefined;
     bindCurrentPageProjection?: ((projection: Readonly<Ref<number>>) => void) | undefined;
     getDocumentRevision: () => number;
     getGeometryRevision: () => number;
@@ -230,13 +232,18 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             return null;
         }
         const geometryRevision = options.getGeometryRevision();
+        const observed =
+            options.isResizing?.value && container.style.overflow !== 'hidden' ? (options.getObservedViewportMetrics?.() ?? null) : null;
+        const viewportSize = observed ? { width: observed.width, height: observed.height } : readViewportSize(container);
+        const paddingBlockStart =
+            observed?.paddingBlockStart ??
+            (Number.parseFloat(container.ownerDocument.defaultView?.getComputedStyle(container).paddingTop ?? '') || 0);
         geometry = createPdfViewportGeometryFromLayout(
             metrics,
             {
-                ...readViewportSize(container),
+                ...viewportSize,
                 paddingInline: options.scaledMargin.value,
-                paddingBlockStart:
-                    Number.parseFloat(container.ownerDocument.defaultView?.getComputedStyle(container).paddingTop ?? '') || 0,
+                paddingBlockStart,
             },
             geometryRevision,
             options.getPhysicalScrollOrigin(),
@@ -931,8 +938,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 anchor,
                 left: container.scrollLeft,
                 top: container.scrollTop,
-                width: container.clientWidth,
-                height: container.clientHeight,
+                width: snapshot.viewportWidth,
+                height: snapshot.viewportHeight,
             };
             // A pointer anchor keeps its point under the pointer; the
             // committed reading point is the viewport centre (R3).

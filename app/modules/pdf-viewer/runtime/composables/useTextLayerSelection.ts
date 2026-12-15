@@ -1,4 +1,7 @@
-import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import {
+    clearPdfSelectionForLayerTeardown,
+    hasActiveDomSelection,
+} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import {
     buildSelectionBandRects,
     buildSelectionBandsSvgPath,
@@ -105,16 +108,7 @@ function safeComparePoint(range: Range, node: Node, offset: number): number | nu
 }
 
 function isSelectionActive(selection: Selection | null): selection is Selection {
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed === true) {
-        return false;
-    }
-    for (let index = 0; index < selection.rangeCount; index += 1) {
-        const range = safeGetRangeAt(selection, index);
-        if (range && !range.collapsed) {
-            return true;
-        }
-    }
-    return false;
+    return hasActiveDomSelection(selection);
 }
 
 function selectionIntersectsTrackedTextLayer(selection: Selection): boolean {

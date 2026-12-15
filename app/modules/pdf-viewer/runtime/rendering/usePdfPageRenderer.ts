@@ -26,7 +26,10 @@ import {
 import { isPdfPageBusy, type IPdfLayerHydration } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
-import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import {
+    clearPdfSelectionForLayerTeardown,
+    hasActiveDomSelection,
+} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import { syncTextLayerSelectionHost } from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
 import { syncPdfTextLayerTransformFromPageContainer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { createPdfRenderSupervisor } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
@@ -402,7 +405,26 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         publishRaster?: TPdfRasterPublication,
     ) {
         const { pageNumber, container, renderResult, renderOptions } = commit;
-        if (renderOptions.contentIntent === 'canvas-only-buffer' || renderOptions.contentIntent === 'canvas-only-refine') {
+        const currentMatchPage = toValue(currentSearchMatch) ? toValue(currentSearchMatch)!.pageIndex + 1 : null;
+        // Publish freshly painted canvases immediately instead of holding the
+        // raster commit slot across full text-layer extraction and DOM span
+        // creation. Connected promotion then hydrates layers asynchronously
+        // (and defers/aborts automatically while scroll motion is active).
+        // Atomic staging stays active for prioritized text-first targets,
+        // active search matches, annotation commits, separate annotation
+        // canvases, and already-ready pages whose text layer can be reused.
+        const deferFreshLayerHydration =
+            Boolean(publishRaster) &&
+            renderOptions.prioritizeTextLayer !== true &&
+            !renderOptions.annotationCommit &&
+            currentMatchPage !== pageNumber &&
+            (renderResult.annotationOutput?.ownCanvases.length ?? 0) === 0 &&
+            resources.get(pageNumber).layers !== 'ready';
+        if (
+            renderOptions.contentIntent === 'canvas-only-buffer' ||
+            renderOptions.contentIntent === 'canvas-only-refine' ||
+            deferFreshLayerHydration
+        ) {
             if (!publishRaster?.(renderOptions.contentIntent === 'canvas-only-refine' ? 'retain' : 'canvas-only')) {
                 return;
             }
@@ -486,8 +508,10 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                     outgoingAnnotations.replaceWith(incomingAnnotations);
                 }
                 if (textHost && outgoingText && incomingText && incomingText !== outgoingText) {
+                    const activeSelection = document.getSelection();
                     const selecting =
-                        outgoingText.classList.contains('selecting') || outgoingText.contains(document.getSelection()?.anchorNode ?? null);
+                        outgoingText.classList.contains('selecting') ||
+                        (hasActiveDomSelection(activeSelection) && outgoingText.contains(activeSelection.anchorNode));
                     if (selecting && textLayerRenderer.retainSelectedTextLayer(outgoingText, incomingText)) {
                         incomingText = outgoingText;
                     } else {
