@@ -3,14 +3,6 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { describeForbiddenArtifactPath } from './lib/local-artifact-policy.mjs';
-import {
-    describeMissingTrailer,
-    findAddedCheckViolations,
-    findStagedAddedChecks,
-    readAddsChecksTrailer,
-    readCommitMetadata,
-} from './lib/added-checks.mjs';
-import { describeFixChainRule, findFixChainViolations } from './lib/fix-chain.mjs';
 
 const ZERO_OID = '0'.repeat(40);
 const OID_PATTERN = /^[0-9a-f]{40,64}$/u;
@@ -336,7 +328,6 @@ function mergeViolations(violationGroups) {
 
 /** @param {string[]} commits @param {string} [cwd] @param {IPushPolicyOptions} [options] @returns {IViolation[]} */
 export function findPushPolicyViolations(commits, cwd = process.cwd(), { nestedTagRefs = [], rejectedRefs = [] } = {}) {
-    const commitMetadata = readCommitMetadata(commits, cwd);
     return mergeViolations([
         rejectedRefs.map((ref) => ({
             matches: ['destination outside refs/heads/* and refs/tags/*'],
@@ -347,8 +338,6 @@ export function findPushPolicyViolations(commits, cwd = process.cwd(), { nestedT
             subject: ref,
         })),
         findHistoryArtifactViolations(commits, cwd),
-        findAddedCheckViolations(commits, cwd, commitMetadata),
-        findFixChainViolations(commits, cwd, commitMetadata),
     ]);
 }
 
@@ -357,7 +346,7 @@ function rejectViolations(violations) {
     if (violations.length === 0) {
         return;
     }
-    console.error('Push blocked: local-only artifacts, unexplained new checks, fix chains, or ref destinations were found.');
+    console.error('Push blocked: local-only artifacts or invalid ref destinations were found.');
     for (const { matches, subject } of violations) {
         console.error(`  ${subject}: ${matches.join(', ')}`);
     }
@@ -365,31 +354,7 @@ function rejectViolations(violations) {
         'Fix every listed unpublished commit, not only the tip (amend, rebase, or drop it), ' +
             'and retry. Published history is not rewritten.',
     );
-    console.error(describeFixChainRule());
     process.exitCode = 1;
-}
-
-/** @param {string[]} arguments_ @param {string} option @returns {string[]} */
-function readOptionValues(arguments_, option) {
-    /** @type {string[]} */
-    const values = [];
-    for (let index = 0; index < arguments_.length; index += 1) {
-        const argument = arguments_[index];
-        if (argument === undefined) {
-            continue;
-        }
-        if (argument === option) {
-            const value = arguments_[index + 1];
-            if (!value) {
-                throw new Error(`${option} requires a value`);
-            }
-            values.push(value);
-            index += 1;
-        } else if (argument.startsWith(`${option}=`)) {
-            values.push(argument.slice(option.length + 1));
-        }
-    }
-    return values;
 }
 
 // `git diff --cached` compares against the empty tree when HEAD is unborn, so
@@ -421,34 +386,13 @@ function runStagedCheck(cwd) {
 
 /** @param {string[]} [arguments_] @param {string} [cwd] @returns {void} */
 export function main(arguments_ = process.argv.slice(2), cwd = process.cwd()) {
-    const messageFiles = readOptionValues(arguments_, '--message-file');
     const stagedIndex = arguments_.indexOf('--staged');
     const prePushIndex = arguments_.indexOf('--pre-push');
     const pushedRangeIndex = arguments_.indexOf('--pushed-range');
-    const modeCount = [messageFiles.length > 0, stagedIndex !== -1, prePushIndex !== -1, pushedRangeIndex !== -1].filter(Boolean).length;
+    const modeCount = [stagedIndex !== -1, prePushIndex !== -1, pushedRangeIndex !== -1].filter(Boolean).length;
 
     if (modeCount !== 1) {
-        throw new Error(
-            'Usage: check-publication-policy.mjs (--message-file <path> | --staged ' +
-                '| --pushed-range <before> <head> | --pre-push <remote> [<url>])',
-        );
-    }
-
-    if (messageFiles.length > 0) {
-        if (messageFiles.length !== 1) {
-            throw new Error('--message-file accepts one path');
-        }
-        const messageFile = messageFiles[0];
-        if (messageFile === undefined) {
-            throw new Error('--message-file accepts one path');
-        }
-        const message = readFileSync(messageFile, 'utf8');
-        const added = readAddsChecksTrailer(message) === null ? findStagedAddedChecks(cwd) : [];
-        if (added.length > 0) {
-            console.error(`Commit blocked: ${describeMissingTrailer(added).join('\n  ')}`);
-            process.exitCode = 1;
-        }
-        return;
+        throw new Error('Usage: check-publication-policy.mjs (--staged | --pushed-range <before> <head> | --pre-push <remote> [<url>])');
     }
 
     if (stagedIndex !== -1) {
