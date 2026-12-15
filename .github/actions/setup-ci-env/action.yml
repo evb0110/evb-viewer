@@ -49,6 +49,54 @@ inputs:
 runs:
   using: composite
   steps:
+    # Start apt package installation before Node/pnpm setup so dpkg unpacking
+    # overlaps with cache restores, pnpm install, and Nuxt prepare. The wait
+    # step below joins it before saving the apt cache or running tests.
+    - name: Identify Ubuntu package cache key
+      if: inputs.ubuntu-package-group != ''
+      id: apt_cache_key
+      shell: bash
+      env:
+        APT_GROUP: ${{ inputs.ubuntu-package-group }}
+      run: |
+        image_version=$(printf '%s' "${ImageVersion:-ubuntu-26.04}" | tr -dc 'A-Za-z0-9._-')
+        os_codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | tr -dc 'A-Za-z0-9._-' || true)
+        ubuntu_release="${os_codename:-ubuntu-26.04}"
+        manifest=$(scripts/ci/apt-install.sh --print-group-manifest "$APT_GROUP")
+        group_digest=$(printf '%s\n' "$manifest" | sha256sum | cut -c 1-16)
+        printf 'image_version=%s\nubuntu_release=%s\ngroup_digest=%s\n' \
+          "${image_version:-ubuntu-26.04}" "$ubuntu_release" "$group_digest" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Ubuntu package archives
+      if: inputs.ubuntu-package-group != ''
+      id: apt-debs
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/apt-debs
+        key: apt-debs-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt_cache_key.outputs.ubuntu_release }}-${{ steps.apt_cache_key.outputs.image_version }}-${{ inputs.ubuntu-package-group }}-${{ steps.apt_cache_key.outputs.group_digest }}-${{ hashFiles('scripts/ci/apt-install.sh') }}
+
+    - name: Install Ubuntu package group
+      if: inputs.ubuntu-package-group != '' && (inputs.warm-ubuntu-package-cache != 'true' || steps.apt-debs.outputs.cache-hit != 'true')
+      id: apt-install
+      shell: bash
+      env:
+        APT_GROUP: ${{ inputs.ubuntu-package-group }}
+        RUN_IN_BACKGROUND: ${{ inputs.install-dependencies == 'true' && inputs.warm-ubuntu-package-cache != 'true' && 'true' || 'false' }}
+      run: |
+        set -euo pipefail
+        if [ "$RUN_IN_BACKGROUND" = 'true' ]; then
+          rm -f "$RUNNER_TEMP/evb-apt.log" "$RUNNER_TEMP/evb-apt.status"
+          (
+            set +e
+            timeout 900 scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --package-group "$APT_GROUP"
+            echo "$?" > "$RUNNER_TEMP/evb-apt.status"
+          ) > "$RUNNER_TEMP/evb-apt.log" 2>&1 < /dev/null &
+          echo "background=true" >> "$GITHUB_OUTPUT"
+        else
+          timeout 900 scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --package-group "$APT_GROUP"
+          echo "background=false" >> "$GITHUB_OUTPUT"
+        fi
+
     # Cache only Node on Windows. The pnpm launcher imports sibling files,
     # and the installed package tree can contain non-portable NTFS junctions.
     - name: Restore the pinned Node and pnpm toolchain
@@ -237,6 +285,7 @@ runs:
       env:
         ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ inputs.electron != 'true' && '1' || '' }}
         SKIP_INSTALL_SCRIPTS: ${{ inputs.skip-install-scripts }}
+        PNPM_STORE_CACHE_HIT: ${{ steps.pnpm-store-cache.outputs.cache-hit }}
       run: |
         if [ "$ELECTRON_SKIP_BINARY_DOWNLOAD" != '1' ]; then
           export electron_config_cache="$HOME/.cache/electron"
@@ -245,6 +294,9 @@ runs:
           fi
         fi
         install_args=(--frozen-lockfile)
+        if [ "$PNPM_STORE_CACHE_HIT" = 'true' ]; then
+          install_args+=(--prefer-offline)
+        fi
         if [ "$SKIP_INSTALL_SCRIPTS" = 'true' ]; then
           install_args+=(--ignore-scripts)
         fi
@@ -263,11 +315,35 @@ runs:
     - name: Prepare Nuxt types and workspace config
       if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && (inputs.prepare-nuxt == 'true' || inputs.prepare-landing-nuxt == 'true')
       shell: bash
+      env:
+        PREPARE_NUXT: ${{ inputs.prepare-nuxt }}
+        PREPARE_LANDING_NUXT: ${{ inputs.prepare-landing-nuxt }}
       run: |
-        if [ '${{ inputs.prepare-nuxt }}' = 'true' ]; then
+        set -euo pipefail
+        if [ "$PREPARE_NUXT" = 'true' ] && [ "$PREPARE_LANDING_NUXT" = 'true' ]; then
+          rm -f "$RUNNER_TEMP/nuxi-prepare.log" "$RUNNER_TEMP/nuxi-prepare.rc" \
+            "$RUNNER_TEMP/landing-prepare.log" "$RUNNER_TEMP/landing-prepare.rc"
+          (
+            set +e
+            pnpm exec nuxi prepare > "$RUNNER_TEMP/nuxi-prepare.log" 2>&1
+            echo "$?" > "$RUNNER_TEMP/nuxi-prepare.rc"
+          ) &
+          (
+            set +e
+            pnpm --dir landing exec nuxt prepare > "$RUNNER_TEMP/landing-prepare.log" 2>&1
+            echo "$?" > "$RUNNER_TEMP/landing-prepare.rc"
+          ) &
+          wait
+          rc_root="$(cat "$RUNNER_TEMP/nuxi-prepare.rc" 2>/dev/null || echo 1)"
+          rc_landing="$(cat "$RUNNER_TEMP/landing-prepare.rc" 2>/dev/null || echo 1)"
+          cat "$RUNNER_TEMP/nuxi-prepare.log" || true
+          cat "$RUNNER_TEMP/landing-prepare.log" || true
+          if [ "$rc_root" != '0' ] || [ "$rc_landing" != '0' ]; then
+            exit 1
+          fi
+        elif [ "$PREPARE_NUXT" = 'true' ]; then
           pnpm exec nuxi prepare
-        fi
-        if [ '${{ inputs.prepare-landing-nuxt }}' = 'true' ]; then
+        elif [ "$PREPARE_LANDING_NUXT" = 'true' ]; then
           pnpm --dir landing exec nuxt prepare
         fi
 
@@ -344,43 +420,6 @@ runs:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: ${{ steps.pnpm-store-cache.outputs.cache-primary-key }}
 
-    - name: Identify Ubuntu package cache key
-      if: inputs.ubuntu-package-group != ''
-      id: apt_cache_key
-      shell: bash
-      env:
-        APT_GROUP: ${{ inputs.ubuntu-package-group }}
-      run: |
-        image_version=$(printf '%s' "${ImageVersion:-ubuntu-26.04}" | tr -dc 'A-Za-z0-9._-')
-        os_codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | tr -dc 'A-Za-z0-9._-' || true)
-        ubuntu_release="${os_codename:-ubuntu-26.04}"
-        manifest=$(scripts/ci/apt-install.sh --print-group-manifest "$APT_GROUP")
-        group_digest=$(printf '%s\n' "$manifest" | sha256sum | cut -c 1-16)
-        printf 'image_version=%s\nubuntu_release=%s\ngroup_digest=%s\n' \
-          "${image_version:-ubuntu-26.04}" "$ubuntu_release" "$group_digest" >> "$GITHUB_OUTPUT"
-
-    - name: Restore Ubuntu package archives
-      if: inputs.ubuntu-package-group != ''
-      id: apt-debs
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .cache/apt-debs
-        key: apt-debs-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt_cache_key.outputs.ubuntu_release }}-${{ steps.apt_cache_key.outputs.image_version }}-${{ inputs.ubuntu-package-group }}-${{ steps.apt_cache_key.outputs.group_digest }}-${{ hashFiles('scripts/ci/apt-install.sh') }}
-
-    - name: Install Ubuntu package group
-      if: inputs.ubuntu-package-group != '' && (inputs.warm-ubuntu-package-cache != 'true' || steps.apt-debs.outputs.cache-hit != 'true')
-      shell: bash
-      env:
-        APT_GROUP: ${{ inputs.ubuntu-package-group }}
-      run: timeout 900 scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --package-group "$APT_GROUP"
-
-    - name: Save Ubuntu package archives on main
-      if: inputs.ubuntu-package-group != '' && github.ref == 'refs/heads/main' && steps.apt-debs.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .cache/apt-debs
-        key: ${{ steps.apt-debs.outputs.cache-primary-key }}
-
     - name: Restore Playwright Chromium
       if: inputs.chromium == 'true'
       id: chromium-cache
@@ -400,6 +439,33 @@ runs:
       with:
         path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
         key: ${{ steps.chromium-cache.outputs.cache-primary-key }}
+
+    - name: Finish installing Ubuntu package group
+      if: steps.apt-install.outputs.background == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        for _ in $(seq 915); do
+          test -s "$RUNNER_TEMP/evb-apt.status" && break
+          sleep 1
+        done
+        if [ -f "$RUNNER_TEMP/evb-apt.log" ]; then
+          cat "$RUNNER_TEMP/evb-apt.log"
+        fi
+        if [ ! -s "$RUNNER_TEMP/evb-apt.status" ]; then
+          echo "::error::Background apt-install.sh did not finish within 915s"
+          exit 1
+        fi
+        status="$(cat "$RUNNER_TEMP/evb-apt.status")"
+        rm -f "$RUNNER_TEMP/evb-apt.log" "$RUNNER_TEMP/evb-apt.status"
+        exit "$status"
+
+    - name: Save Ubuntu package archives on main
+      if: inputs.ubuntu-package-group != '' && github.ref == 'refs/heads/main' && steps.apt-debs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/apt-debs
+        key: ${{ steps.apt-debs.outputs.cache-primary-key }}
 
     - name: Restore pinned prebuilt WASM downloads
       if: inputs.wasm == 'true'

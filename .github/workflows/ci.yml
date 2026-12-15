@@ -67,6 +67,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            scripts
 
       - name: Reject local-only artifacts and unexplained checks
         env:
@@ -128,6 +130,17 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout: |
+            /*
+            !/app/
+            !/docs/
+            !/electron/
+            !/landing/public/films/
+            !/public/
+            !/resources/
+            !/tests/fixtures/
+            !/vendor/
+          sparse-checkout-cone-mode: false
 
       - name: Identify browser WASM cache keys
         id: wasm_keys
@@ -240,6 +253,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Restore or build browser WASM
         uses: ./.github/actions/setup-ci-env
@@ -276,6 +294,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         id: setup
@@ -406,7 +429,7 @@ jobs:
           exit "$failed"
 
       - name: Save rolling lint caches
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.lint_caches.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' && steps.lint_caches.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -427,6 +450,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         id: setup
@@ -453,7 +481,7 @@ jobs:
         run: pnpm run typecheck
 
       - name: Save rolling typecheck cache
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.typecheck_cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' && steps.typecheck_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .devkit/cache/typecheck
@@ -471,6 +499,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -515,8 +548,23 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
+      - name: Restore Vitest module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-modules-unit-app-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            vitest-modules-unit-app-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
+
       - name: Unit app, core, and policy tests
         run: pnpm exec vitest run --project unit-core --project unit-app --project unit-policy
+
+      - name: Save Vitest module cache on main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-modules-unit-app-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
 
   unit:
     name: Unit Electron & Scripts
@@ -530,6 +578,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -608,11 +661,27 @@ jobs:
       # Run integration-wasm, unit-electron, and unit-scripts in one Vitest
       # invocation so all three projects share one worker pool and globalSetup.
       # This job owns the scan-cleanup WASM parity and bounded-window tests.
+      - name: Restore Vitest module cache
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
+
       - name: Unit electron and script tests
         env:
           EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec vitest run --project integration-wasm --project unit-electron --project unit-scripts
+
+      - name: Save Vitest module cache on main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
 
   rust:
     name: Rust (${{ matrix.shard }})
@@ -630,6 +699,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup PDF oracle tools
         if: ${{ matrix.needs_pdf_tools }}
@@ -822,6 +896,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Restore Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -850,6 +929,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -963,6 +1047,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -1005,6 +1094,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -1082,6 +1176,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -1164,6 +1263,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -1251,6 +1355,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -1365,6 +1474,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -1412,6 +1526,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
@@ -1510,6 +1629,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
@@ -1584,6 +1708,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            scripts
+            tests/e2e/electron
+            tests/integration/browser
+            tests/unit/app
+            native
 
       - name: Re-verify reused baseline
         if: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' }}

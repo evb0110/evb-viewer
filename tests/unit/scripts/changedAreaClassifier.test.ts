@@ -1232,7 +1232,7 @@ describe('changed-area classifier', () => {
             };
         }
 
-        it('wires 6 duration-balanced cross-lane Electron E2E shards into the Electron gate', () => {
+        it('wires 8 duration-balanced cross-lane Electron E2E shards into the Electron gate', () => {
             const electron = jobs.electron_e2e!;
             expect(jobs.changed_areas?.outputs?.lanes).toBe('${{ steps.classify.outputs.lanes }}');
             expect(electron.strategy).toEqual({
@@ -1256,11 +1256,12 @@ describe('changed-area classifier', () => {
                 aptGroup: string;
                 needsTessdata: boolean;
             }[];
-            expect(laneMatrix).toHaveLength(6);
+            expect(laneMatrix).toHaveLength(8);
             expect([...new Set(laneMatrix.flatMap((entry) => entry.lanes))].sort()).toEqual(ALL_LANES);
             expect(new Set(laneMatrix.map(({ id }) => id)).size).toBe(laneMatrix.length);
             expect(laneMatrix.filter(({ aptGroup }) => aptGroup === 'pdf-imagemagick')).toHaveLength(1);
             expect(laneMatrix.filter(({ aptGroup }) => aptGroup === 'pdf-xdotool')).toHaveLength(1);
+            expect(laneMatrix.filter(({ aptGroup }) => aptGroup === 'pdf-ffmpeg')).toHaveLength(1);
             expect(laneMatrix.filter(({ needsTessdata }) => needsTessdata).length).toBeLessThanOrEqual(2);
         });
 
