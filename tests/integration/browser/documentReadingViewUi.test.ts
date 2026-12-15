@@ -1144,10 +1144,14 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
 });
 
 it.each([
+    { width: 320, height: 720 },
     { width: 390, height: 844 },
     { width: 844, height: 390 },
 ])('keeps reader commands reachable in the compact $width×$height shell', async (viewport) => {
     const context = await lifecycle.browser.newContext({ viewport, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
+    if (viewport.width === 320) {
+        await context.addCookies([{ name: 'evb_viewer_ui_scale', value: 'large', url: lifecycle.origin }]);
+    }
     try {
         const page = await context.newPage();
         const pdf = await PDFDocument.create();
@@ -1161,7 +1165,12 @@ it.each([
         const chip = page.getByRole('button', { name: 'Jump to page' });
 
         expect(await page.locator('html').getAttribute('data-shell-runtime')).toBe('browser');
-        expect(await toolbar.evaluate((element) => element.getBoundingClientRect().height)).toBe(48);
+        const toolbarHeight = await toolbar.evaluate((element) => element.getBoundingClientRect().height);
+        if (viewport.width === 320) {
+            expect(toolbarHeight).toBe(55);
+        } else {
+            expect(toolbarHeight).toBe(48);
+        }
         expect(await toolbar.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe('0s');
         expect(await page.locator('.editor-global-status-row').isVisible()).toBe(false);
         expect(await page.locator('.tab-bar').first().isVisible()).toBe(false);
@@ -1206,12 +1215,26 @@ it.each([
         await search.fill('Compact reader');
         await search.press('Enter');
         await expect.poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 }).toBe('1 / 4');
+        expect((await search.boundingBox())!.width).toBeGreaterThanOrEqual(160);
+        const next = page.getByRole('button', { name: 'Next match', exact: true });
+        const previous = page.getByRole('button', { name: 'Previous match', exact: true });
+        await next.focus();
+        expect(await next.evaluate((element) => element === document.activeElement)).toBe(true);
+        await next.tap();
+        await expect.poll(() => page.locator('#editor-global-search-host output').textContent()).toBe('2 / 4');
+        await previous.focus();
+        expect(await previous.evaluate((element) => element === document.activeElement)).toBe(true);
+        await previous.tap();
+        await expect.poll(() => page.locator('#editor-global-search-host output').textContent()).toBe('1 / 4');
         expect(await page.locator('.sidebar-wrapper[aria-modal="true"]').count()).toBe(0);
         await search.fill('does not exist in this document');
         await search.press('Enter');
         await expect
             .poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 })
             .toBe('No results found');
+        const noResults = page.locator('#editor-global-search-host output');
+        expect(await noResults.innerText()).toBe('No results found');
+        expect(await noResults.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
         await page.getByRole('button', { name: 'Close search', exact: true }).click();
 
         const before = await reader.boundingBox();
