@@ -12,6 +12,8 @@ repositories {
 }
 
 def engineQa = project.findProperty('evbEngineQa') == 'true'
+def channel = project.findProperty('evbChannel') ?: System.getenv('EVB_ANDROID_CHANNEL') ?: 'stable'
+if (!(channel in ['stable', 'nightly'])) throw new GradleException('Expected evbChannel=stable or nightly')
 def repo = rootDir.parentFile
 def generated = layout.buildDirectory.dir('generated/evb').get().asFile
 def setting = { String name -> JsonOutput.toJson(System.getenv("EVB_ANDROID_" + name) ?: '') }
@@ -31,6 +33,7 @@ android {
 
     defaultConfig {
         applicationId 'com.evbviewer.app'
+        buildConfigField 'String', 'BUILD_CHANNEL', JsonOutput.toJson(channel)
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         minSdk 29
         targetSdk 36

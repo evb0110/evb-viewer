@@ -13,7 +13,10 @@ import { errorMessage, sleep } from './shared.mjs';
 import { defaultCommandRunner } from './wait-for-exact-sha-ci.mjs';
 
 export const SHARED_BUILD_JOB_NAME = 'Build shared WASM, renderer, and Electron JS';
-export const SHARED_BUILD_ARTIFACT_NAME = 'release-shared-build.tar';
+/** @param {number} attempt */
+export function sharedBuildName(attempt) {
+    return 'release-shared-build-' + attempt + '.tar';
+}
 export const SHARED_BUILD_POLL_INTERVAL_MS = 5_000;
 export const SHARED_BUILD_TIMEOUT_MS = 20 * 60_000;
 
@@ -148,20 +151,22 @@ export function listRunJobs(repository, runId, runCommand = defaultCommandRunner
 /**
  * @param {string} repository
  * @param {string} runId
- * @param {TCommandRunner} [runCommand]
+ * @param {TCommandRunner} runCommand
+ * @param {number} attempt
  * @returns {IWorkflowArtifact[]}
  */
-export function listSharedBuildArtifacts(repository, runId, runCommand = defaultCommandRunner) {
+export function listSharedBuildArtifacts(repository, runId, runCommand, attempt) {
+    const name = sharedBuildName(attempt);
     const payload = runCommand('gh', [
         'api',
         '--paginate',
         '--slurp',
         '-H',
         'Accept: application/vnd.github+json',
-        `repos/${repository}/actions/runs/${runId}/artifacts?name=${encodeURIComponent(SHARED_BUILD_ARTIFACT_NAME)}&per_page=100`,
+        `repos/${repository}/actions/runs/${runId}/artifacts?name=${encodeURIComponent(name)}&per_page=100`,
     ]);
 
-    return parsePaginatedCollection(payload, 'artifacts', `listing ${SHARED_BUILD_ARTIFACT_NAME} artifacts for run ${runId}`);
+    return parsePaginatedCollection(payload, 'artifacts', `listing ${name} artifacts for run ${runId}`);
 }
 
 /** @param {IWorkflowJob} left @param {IWorkflowJob} right @returns {number} */
@@ -263,19 +268,19 @@ export function resolvePhysicalProducerAttempt(candidates, selectedJob) {
 }
 
 /**
- * Selects the newest unexpired `release-shared-build.tar` artifact created at
+ * Selects the unexpired attempt-specific raw archive created at
  * or after the physical producer started, and extracts its lowercase SHA-256.
  *
  * @param {IWorkflowArtifact[]} artifacts
  * @param {number} producerStartedAtMs
+ * @param {number} attempt
  * @returns {{artifactId: string, sha256: string}}
  */
-export function selectSharedBuildArtifact(artifacts, producerStartedAtMs) {
-    const namedArtifacts = artifacts.filter(
-        (artifact) => artifact && typeof artifact === 'object' && artifact.name === SHARED_BUILD_ARTIFACT_NAME,
-    );
+export function selectSharedBuildArtifact(artifacts, producerStartedAtMs, attempt) {
+    const name = sharedBuildName(attempt);
+    const namedArtifacts = artifacts.filter((artifact) => artifact && typeof artifact === 'object' && artifact.name === name);
     if (namedArtifacts.length === 0) {
-        throw new Error(`Shared build artifact "${SHARED_BUILD_ARTIFACT_NAME}" was not found for this run.`);
+        throw new Error(`Shared build artifact "${name}" was not found for this run.`);
     }
 
     const eligible = namedArtifacts
@@ -291,18 +296,15 @@ export function selectSharedBuildArtifact(artifacts, producerStartedAtMs) {
                 return false;
             }
             return Number.isFinite(createdAtMs) && createdAtMs >= producerStartedAtMs;
-        })
-        .sort((left, right) => {
-            if (left.createdAtMs !== right.createdAtMs) {
-                return left.createdAtMs - right.createdAtMs;
-            }
-            return left.artifact.id - right.artifact.id;
         });
 
-    const chosen = eligible.at(-1)?.artifact;
+    if (eligible.length > 1) {
+        throw new Error('Ambiguous shared build artifact for attempt ' + attempt);
+    }
+    const chosen = eligible[0]?.artifact;
     if (!chosen) {
         throw new Error(
-            `No unexpired "${SHARED_BUILD_ARTIFACT_NAME}" artifact created at or after producer start ` +
+            `No unexpired "${name}" artifact created at or after producer start ` +
                 `(${new Date(producerStartedAtMs).toISOString()}) was found.`,
         );
     }
@@ -310,8 +312,7 @@ export function selectSharedBuildArtifact(artifacts, producerStartedAtMs) {
     const digestMatch = typeof chosen.digest === 'string' ? ARTIFACT_DIGEST_PATTERN.exec(chosen.digest) : null;
     if (!digestMatch?.[1]) {
         throw new Error(
-            `Shared build artifact ${chosen.id} ("${SHARED_BUILD_ARTIFACT_NAME}") has missing or malformed digest ` +
-                `"${String(chosen.digest ?? '')}".`,
+            `Shared build artifact ${chosen.id} ("${name}") has missing or malformed digest ` + `"${String(chosen.digest ?? '')}".`,
         );
     }
 
@@ -388,7 +389,7 @@ export async function waitForSharedBuild({
                 /** @type {IWorkflowArtifact[] | null} */
                 let artifacts = null;
                 try {
-                    artifacts = listSharedBuildArtifacts(normalizedRepo, normalizedRunId, runCommand);
+                    artifacts = listSharedBuildArtifacts(normalizedRepo, normalizedRunId, runCommand, Number(latest.run_attempt));
                     transientFailures = 0;
                 } catch (error) {
                     if (!isTransientGitHubCliError(error)) {
@@ -403,7 +404,7 @@ export async function waitForSharedBuild({
 
                 if (artifacts !== null) {
                     try {
-                        const { artifactId, sha256 } = selectSharedBuildArtifact(artifacts, startedAtMs);
+                        const { artifactId, sha256 } = selectSharedBuildArtifact(artifacts, startedAtMs, Number(latest.run_attempt));
                         return {
                             artifactId,
                             attempt: String(latest.run_attempt),
@@ -431,7 +432,7 @@ export async function waitForSharedBuild({
             /** @type {IWorkflowArtifact[]} */
             let artifacts;
             try {
-                artifacts = listSharedBuildArtifacts(normalizedRepo, normalizedRunId, runCommand);
+                artifacts = listSharedBuildArtifacts(normalizedRepo, normalizedRunId, runCommand, physicalAttempt);
                 transientFailures = 0;
             } catch (error) {
                 if (!isTransientGitHubCliError(error)) {
@@ -452,7 +453,7 @@ export async function waitForSharedBuild({
                 continue;
             }
 
-            const { artifactId, sha256 } = selectSharedBuildArtifact(artifacts, startedAtMs);
+            const { artifactId, sha256 } = selectSharedBuildArtifact(artifacts, startedAtMs, physicalAttempt);
             return {
                 artifactId,
                 attempt: String(physicalAttempt),

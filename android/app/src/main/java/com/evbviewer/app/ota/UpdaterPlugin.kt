@@ -15,16 +15,16 @@ import org.json.JSONObject
 
 abstract class UpdaterPlugin : DocumentsPlugin() {
     private val prefs by lazy { context.getSharedPreferences("updates", Context.MODE_PRIVATE) }
-    private val feed by lazy { ReleaseFeed(context, Ota.verifier) }
     private val updater by lazy { ApkUpdater(activity) }
     private enum class Operation(val failure: String) {
-        STARTUP("check-failed"), CHECK("check-failed"), INSTALL("install-failed"),
+        STARTUP("check-failed"), CHECK("check-failed"), INSTALL("install-failed"), SWITCH("check-failed"),
     }
     @Volatile private var operation: Operation? = null
     private val signed get() = !BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 &&
         BuildConfig.TRUSTED_OTA_KEYS.isNotBlank() &&
         BuildConfig.SIGNING_CERT_SHA256.matches(digestPattern)
     @Volatile private var candidate: UpdateOffer? = null
+    @Volatile private var candidateSelection: ChannelSelection? = null
     @Volatile private var manual = false
     @Volatile private var current = status("idle")
     private var initialized = false
@@ -32,8 +32,10 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         if (key == "result" && hasListeners("updateStatus")) takeReport()?.let { notifyListeners("updateStatus", it) }
     }
 
-    private val onDownload: (DownloadState) -> Unit = { transfer ->
+    private val onDownload: (DownloadState) -> Unit = download@{ transfer ->
+        if (!UpdateDownloads.matches(context, transfer.request)) return@download
         manual = true
+        candidateSelection = transfer.request.selection
         candidate = transfer.offer
         val reason = if (transfer.phase == "error") {
             if (transfer.offer == null) "check-failed" else "download-failed"
@@ -76,7 +78,9 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @Synchronized private fun takeReport(): JSObject? {
         val result = prefs.getString("result", null) ?: return null
         val version = prefs.getString("resultVersion", BuildConfig.VERSION_NAME)
-        prefs.edit().remove("result").remove("resultVersion").apply()
+        val epoch = prefs.getLong("resultSelectionEpoch", 0)
+        prefs.edit().remove("result").remove("resultVersion").remove("resultSelectionEpoch").apply()
+        if (runCatching { Ota.selection(context).epoch }.getOrNull() != epoch) return null
         if (result == "install-failed" && candidate?.apk == true && current.optString("phase") == "installing") {
             current = status("downloaded", result, requestedHere = false)
             return current
@@ -118,7 +122,8 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
 
     @Synchronized private fun launch(call: PluginCall?, request: Operation, action: () -> Unit) {
         val takeover = request == Operation.CHECK && operation == Operation.STARTUP
-        val started = signed && UpdateDownloads.current == null && (operation == null || takeover)
+        val started = signed && !UpdateDownloads.busy(context) && !updater.hasPendingInstall() &&
+            (operation == null || takeover)
         call?.resolve(JSObject().apply { put("started", started) })
         if (!started) {
             if (!signed) publish(status("unsupported", "signed-build-required"))
@@ -173,18 +178,93 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
     }
 
-    private fun checkLatest(call: PluginCall?) = launch(call, if (call == null) Operation.STARTUP else Operation.CHECK) {
+    private fun channelState(selection: ChannelSelection) = JSObject()
+        .put("supported", signed).put("channel", selection.track.wire).put("buildChannel", UpdateTrack.installed.wire)
+
+    @PluginMethod
+    fun getUpdateChannel(call: PluginCall) {
+        try {
+            call.resolve(channelState(Ota.selection(context)))
+        } catch (failure: Exception) {
+            call.reject("Could not read update channel", failure)
+        }
+    }
+
+    @PluginMethod
+    fun setUpdateChannel(call: PluginCall) = activity.runOnUiThread { selectTrack(call) }
+
+    @Synchronized private fun selectTrack(call: PluginCall) {
+        val track = try {
+            UpdateTrack.parse(requireNotNull(call.getString("channel")))
+        } catch (_: IllegalArgumentException) {
+            call.reject("Unknown update channel")
+            return
+        }
+        if (operation != null || UpdateDownloads.busy(context) || !activity.canPrompt() || updater.hasPendingInstall()) {
+            call.reject("An update is busy")
+            return
+        }
+        operation = Operation.SWITCH
+        Ota.worker.execute {
+            try {
+                val store = Ota.store(context)
+                val previous = store.state()
+                if (!signed || previous.selection.track == track) {
+                    call.resolve(channelState(previous.selection))
+                    return@execute
+                }
+                if (track == UpdateTrack.NIGHTLY &&
+                    !canOptIntoNightly(previous, Ota.webView, ReleaseFeed(context, Ota.verifier, track = track))) {
+                    // A missing, paused, invalid, or incompatible Nightly feed
+                    // must not flush Stable's saved candidate or stage.
+                    call.resolve(channelState(previous.selection))
+                    return@execute
+                }
+                // Keep one operation through durable selection and the single
+                // following check. No renderer action can take over that gap.
+                val selection = store.switchTrack(previous.selection, track)
+                candidate = null
+                candidateSelection = null
+                manual = true
+                publish(status("idle"))
+                call.resolve(channelState(selection))
+                try {
+                    runCheck(store, selection, automatic = false)
+                } catch (failure: Exception) {
+                    publish(status("error", if (failure is SocketTimeoutException) "check-timed-out" else "check-failed"))
+                }
+            } catch (failure: Exception) {
+                call.reject("Could not switch update channel", failure)
+            } finally {
+                synchronized(this) { if (operation == Operation.SWITCH) operation = null }
+            }
+        }
+    }
+
+    private fun skipPref(track: UpdateTrack) = if (track == UpdateTrack.STABLE) "skip" else "skip-nightly"
+
+    private fun runCheck(store: SlotStore, selection: ChannelSelection, automatic: Boolean) {
         candidate = null
+        candidateSelection = null
         publish(status("checking"))
-        val check = UpdateCheck(Ota.store(context), feed, BuildConfig.VERSION_CODE,
+        val feed = ReleaseFeed(context, Ota.verifier, track = selection.track)
+        val check = UpdateCheck(store, feed, BuildConfig.VERSION_CODE,
             BridgeAbi.VERSION, Ota.webView, ::canTransferInBackground)
-        val offer = check.run(call == null, prefs.getString("skip", null), ApkCache(context)::isReady) { transfer, received, total ->
+        val offer = check.run(automatic, prefs.getString(skipPref(selection.track), null), ApkCache(context)::isReady) { transfer, received, total ->
+            candidateSelection = selection
             candidate = transfer
             if (total == 0L) publish(status("downloading")) else progress(received, total)
         }
+        require(store.state().selection == selection)
+        candidateSelection = selection
         candidate = offer.takeIf { it.bundle != null }
         publish(if (offer.unsupported != null) status("unsupported", "runtime-unsupported", offer.unsupported)
             else status(offer.phase))
+    }
+
+    private fun checkLatest(call: PluginCall?) = launch(call, if (call == null) Operation.STARTUP else Operation.CHECK) {
+        val store = Ota.store(context)
+        runCheck(store, store.state().selection, automatic = call == null)
     }
 
     @PluginMethod
@@ -197,35 +277,58 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         val offer = candidate
         val downloadable = current.optString("phase") == "available" || current.optString("reason") == "download-failed"
         // Schedule in the tap's visible window, before any network round trip.
-        val started = signed && operation == null && downloadable && offer != null &&
-            UpdateDownloads.enqueue(activity, offer)
+        val selection = candidateSelection
+        val started = signed && operation == null && downloadable && offer != null && selection != null &&
+            !updater.hasPendingInstall() && UpdateDownloads.enqueue(activity, offer, selection)
         call.resolve(JSObject().put("started", started))
     }
 
     @PluginMethod
-    fun installUpdate(call: PluginCall) = launch(call, Operation.INSTALL) {
-        val offer = requireNotNull(candidate)
-        val bundle = requireNotNull(offer.bundle)
-        require(current.getString("phase") == "downloaded")
-        publish(status("installing"))
-        if (feed.latest(allowMirror = !offer.apk) != bundle.runtime.version) {
-            Ota.store(context).cancelStaged(bundle.runtime.version)
-            candidate = null
-            publish(status("no-update"))
-            return@launch
+    @Synchronized fun installUpdate(call: PluginCall) {
+        val offer = candidate
+        val bundle = offer?.bundle
+        val selection = candidateSelection
+        val expected = call.getString("expectedVersion")
+        if (offer == null || bundle == null || selection == null ||
+            current.optString("phase") != "downloaded" || (expected != null && expected != bundle.runtime.version)) {
+            call.resolve(JSObject().put("started", false))
+            return
         }
-        if (offer.apk) {
-            if (!updater.permission()) {
-                publish(status("downloaded", DENIED, requestedHere = false))
+        launch(call, Operation.INSTALL) {
+            val store = Ota.store(context)
+            val state = store.state()
+            require(state.selection == selection && bundle.runtime.track == selection.track)
+            require(eligibleRelease(bundle.runtime.releaseVersion, BuildConfig.VERSION_CODE, state.floor, UpdateTrack.installed))
+            require(current.getString("phase") == "downloaded")
+            publish(status("installing"))
+            val feed = ReleaseFeed(context, Ota.verifier, track = selection.track)
+            val latest = feed.latest(allowMirror = false)
+            // A same-tag retry may not swap authenticated contents underneath the tap.
+            if (latest != bundle.runtime.version || !feed.manifest(latest).raw.contentEquals(bundle.raw)) {
+                store.cancelStaged(bundle.runtime.version)
+                candidate = null
+                candidateSelection = null
+                publish(status("no-update"))
                 return@launch
             }
-            updater.install(bundle.apk)
-        } else {
-            val state = Ota.store(context).state()
-            require(state.candidate == bundle.runtime.version && state.pending != null)
-            activity.runOnUiThread {
-                if (activity.canPrompt()) activity.recreate()
-                else publish(status("downloaded", requestedHere = false))
+            require(store.state().selection == selection)
+            if (offer.apk) {
+                if (!updater.permission()) {
+                    publish(status("downloaded", DENIED, requestedHere = false))
+                    return@launch
+                }
+                updater.install(bundle.apk) { store.state().selection == selection }
+            } else {
+                val staged = store.state()
+                require(bundle.runtime.track == UpdateTrack.installed &&
+                    store.runningTrack(staged, UpdateTrack.installed) == UpdateTrack.installed)
+                require(staged.candidate == bundle.runtime.version && staged.pending != null)
+                activity.runOnUiThread {
+                    if (store.state().selection == selection) {
+                        if (activity.canPrompt()) activity.recreate()
+                        else publish(status("downloaded", requestedHere = false))
+                    }
+                }
             }
         }
     }
@@ -245,15 +348,20 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @PluginMethod
     fun skipUpdateVersion(call: PluginCall) {
         val version = call.getString("version")
-        if (UpdateDownloads.current != null || version == null || version != candidate?.bundle?.runtime?.version) {
+        val selection = candidateSelection
+        if (operation != null || UpdateDownloads.busy(context) || selection == null ||
+            version == null || version != candidate?.bundle?.runtime?.version) {
             call.reject("Unknown version")
             return
         }
         Ota.worker.execute {
             try {
-                Ota.store(context).cancelStaged(version)
-                check(prefs.edit().putString("skip", version).commit())
+                val store = Ota.store(context)
+                require(store.state().selection == selection && candidate?.bundle?.runtime?.version == version)
+                store.cancelStaged(version)
+                check(prefs.edit().putString(skipPref(selection.track), version).commit())
                 candidate = null
+                candidateSelection = null
                 deferUpdate(call)
             } catch (failure: Exception) {
                 call.reject("Could not persist update decision", failure)

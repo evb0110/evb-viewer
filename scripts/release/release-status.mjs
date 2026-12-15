@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { listWorkflowRuns } from './github-workflow-run.mjs';
 import { run } from './shared.mjs';
+import { androidAssetNames } from './androidReleaseArtifacts.mjs';
+import { isReleaseTagForChannel } from './releaseTag.mjs';
 import { verifyMirrorObjects } from './verifyReleaseMirror.mjs';
 
 // The release workflow reads these public pins from repository variables; a local
@@ -33,34 +35,54 @@ export async function summarizeReleaseStatus(
     tag,
     { runCommand = run, listWorkflowRunsFn = listWorkflowRuns, env = process.env, verifyMirrorObjectsFn = verifyMirrorObjects } = {},
 ) {
-    if (!/^v\d+\.\d+\.\d+$/u.test(tag)) {
+    const channel = isReleaseTagForChannel(tag, 'nightly') ? 'nightly' : 'stable';
+    if (!isReleaseTagForChannel(tag, channel)) {
         throw new Error(`Expected a release tag such as v1.2.3, received "${tag}"`);
     }
     const version = tag.slice(1);
-    const release = JSON.parse(runCommand('gh', ['release', 'view', tag, '--json', 'isDraft,publishedAt,assets,tagName']));
+    const release = JSON.parse(runCommand('gh', ['release', 'view', tag, '--json', 'isDraft,isPrerelease,publishedAt,assets,tagName']));
     /** @type {{name?: unknown}[]} */
     const releaseAssets = release.assets ?? [];
     const assetNames = releaseAssets.map((asset) => asset.name);
     const assets = assetNames.filter((name) => typeof name === 'string').sort();
-    const missing = REQUIRED_ASSETS(version).filter((name) => !assets.includes(name));
+    const androidAssets = assets.filter((name) => /^EVB-Viewer-.+-android-/u.test(name));
+    const requireAndroid = channel === 'nightly' || androidAssets.length > 0;
+    const required = REQUIRED_ASSETS(version);
+    if (requireAndroid) {
+        required.push(...Object.values(androidAssetNames(tag)));
+    }
+    const missing = required.filter((name) => !assets.includes(name));
     const runs = listWorkflowRunsFn('release.yml', { runCommand });
     // `Release v1.2.3` only: a substring would also take `Release v1.2.30`.
-    const workflow = runs.find((item) => item.displayTitle === `Release ${tag}`) ?? null;
+    const title = `${channel === 'nightly' ? 'Nightly' : 'Release'} ${tag}`;
+    const workflow = runs.find((item) => item.displayTitle === title) ?? null;
     let mirror = 'not checked';
     try {
         const mirrorEnv = { ...env };
+        if (channel === 'nightly') {
+            const latest = JSON.parse(runCommand('gh', ['api', 'repos/{owner}/{repo}/releases/latest']));
+            if (!isReleaseTagForChannel(latest.tag_name, 'stable') || latest.draft !== false || latest.prerelease !== false) {
+                throw new Error('GitHub latest is not a published stable release');
+            }
+        }
         for (const name of MIRROR_REPOSITORY_VARIABLES) {
-            mirrorEnv[name] ||= runCommand('gh', ['variable', 'get', name]).trim();
+            mirrorEnv[name] = env[name] || runCommand('gh', ['variable', 'get', name]).trim();
         }
         await verifyMirrorObjectsFn({
             tag,
+            channel,
+            requireAndroid,
             env: mirrorEnv,
         });
         mirror = `matches ${tag}`;
     } catch (error) {
         mirror = `error: ${error instanceof Error ? error.message : String(error)}`;
     }
-    const isPublic = release.isDraft !== true;
+    const isPublic =
+        release.isDraft === false &&
+        release.tagName === tag &&
+        (channel === 'nightly' ? release.isPrerelease === true && Boolean(release.publishedAt) : release.isPrerelease !== true) &&
+        (!requireAndroid || androidAssets.length === Object.keys(androidAssetNames(tag)).length);
     const mirrorOk = mirror === `matches ${tag}`;
     const complete = isPublic && missing.length === 0 && mirrorOk;
     const state = complete ? 'complete' : release.isDraft ? 'in-progress' : missing.length ? 'blocked' : 'in-progress';
@@ -95,7 +117,7 @@ export function formatReleaseStatus(status) {
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
     // `pnpm run release:status -- <tag>` forwards the separator.
     const args = process.argv[2] === '--' ? process.argv.slice(3) : process.argv.slice(2);
-    const tag = args[0]?.trim();
+    const tag = args.length === 1 ? args[0]?.trim() : undefined;
     if (!tag) {
         throw new Error('Usage: release-status.mjs <release tag>');
     }

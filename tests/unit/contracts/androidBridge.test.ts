@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import { ANDROID_BRIDGE_METHODS } from '@contracts/androidBridge';
-import { androidReleaseNames, androidVersionCode } from '@contracts/androidRelease';
+import { ANDROID_NIGHTLY_SLOT_COUNT, androidNightlyVersionCode, androidReleaseNames, androidVersionCode } from '@contracts/androidRelease';
 
 const release = await import(new URL('../../../scripts/release/androidVersionCode.mjs', import.meta.url).href);
 
@@ -22,7 +22,47 @@ describe('Android release codes', () => {
         expect(() => androidVersionCode(version)).toThrow();
         expect(() => release.androidVersionCode(version)).toThrow();
     });
+    it.each([
+        ['0.1.603-nightly.20260101.1', 106_021],
+        ['v0.1.603-nightly.20261215.2', 106_022],
+        ['0.1.603-nightly.20280229.9', 106_029],
+        ['0.2.0-nightly.20280229.4', 199_994],
+        ['20.999.9999-nightly.20960229.9', 2_099_999_989],
+    ] as const)('encodes %s only on the nightly channel', (version, code) => {
+        expect(androidNightlyVersionCode(version)).toBe(code);
+        for (const encode of [androidVersionCode, release.androidVersionCode]) {
+            expect(encode(version, false, 'nightly')).toBe(code);
+            expect(() => encode(version)).toThrow();
+            expect(() => encode('0.1.603', false, 'nightly')).toThrow();
+            expect(encode('0.0.0', true, 'nightly')).toBe(1);
+            expect(encode(version, true, 'nightly')).toBe(1);
+        }
+    });
+    it.each(['20251231.1', '20260229.2', '20260431.3', '20261215.0', '20261215.01', '20261215.10', '20261215.99', '20261215.100'])(
+        'rejects invalid nightly suffix %s',
+        (suffix) => {
+            const version = `0.1.603-nightly.${suffix}`;
+            expect(() => androidNightlyVersionCode(version)).toThrow();
+            expect(() => androidReleaseNames(version)).toThrow();
+        },
+    );
+    it('reserves exactly nine tag-derived codes between two unchanged Stable codes across dates', () => {
+        const earlier = androidVersionCode('v0.1.611');
+        const later = androidVersionCode('v0.1.612');
+        expect(ANDROID_NIGHTLY_SLOT_COUNT).toBe(9);
+        expect(release.ANDROID_NIGHTLY_SLOT_COUNT).toBe(9);
+        const codes = Array.from({ length: ANDROID_NIGHTLY_SLOT_COUNT }, (_, index) =>
+            androidNightlyVersionCode(`v0.1.612-nightly.${index % 2 ? '20290101' : '20281231'}.${index + 1}`),
+        );
+        expect([earlier, ...codes, later]).toEqual(Array.from({ length: 11 }, (_, index) => 106_110 + index));
+        expect(androidNightlyVersionCode('v0.1.613-nightly.20290101.1')).toBeGreaterThan(later);
+        expect(() => androidNightlyVersionCode('v0.0.1-nightly.20290101.1')).toThrow('drill code');
+        expect(() => androidNightlyVersionCode('v0.1.10000-nightly.20290101.1')).toThrow('release version');
+        expect(() => androidNightlyVersionCode('v21.0.0-nightly.20290101.1')).toThrow('release version');
+    });
     it('uses the bare version in the asset names', () => {
+        expect(androidReleaseNames('v0.1.603-nightly.20261215.2').apk).toBe('EVB-Viewer-0.1.603-nightly.20261215.2-android-arm64.apk');
+        expect(() => androidReleaseNames('vv0.1.612')).toThrow();
         expect(androidReleaseNames('v0.1.612').apk).toBe('EVB-Viewer-0.1.612-android-arm64.apk');
     });
 });
@@ -39,6 +79,22 @@ describe('EvbShell ABI', () => {
             expect(v.safeParse(output, { ok: true, file: { ...file, ...changes } }).success).toBe(false);
         }
     });
+    it('rejects arbitrary channel input and unsolicited native response fields', () => {
+        const { input, output } = ANDROID_BRIDGE_METHODS.setUpdateChannel;
+        expect(v.safeParse(input, { channel: 'preview' }).success).toBe(false);
+        expect(v.safeParse(input, { channel: 'nightly', url: 'http://localhost' }).success).toBe(false);
+        expect(v.safeParse(output, { supported: true, channel: 'stable', buildChannel: 'unknown' }).success).toBe(false);
+        expect(v.safeParse(output, { supported: true, channel: 'stable', buildChannel: 'nightly', token: 'unexpected' }).success).toBe(
+            false,
+        );
+    });
+    it('supports the pre-channel install call and bounds an explicit expected version', () => {
+        const { input } = ANDROID_BRIDGE_METHODS.installUpdate;
+        expect(v.parse(input, {})).toEqual({});
+        for (const expectedVersion of ['', '0'.repeat(129), null, 42]) {
+            expect(v.safeParse(input, { expectedVersion }).success).toBe(false);
+        }
+    });
     const started = { started: true };
     const samples = {
         pickDocuments: [{ multiple: true, accept: 'application/pdf', purpose: 'open' }, { files }],
@@ -48,10 +104,12 @@ describe('EvbShell ABI', () => {
         finishDocument: [{ id: 'doc', abort: false }, { ok: true }],
         openExternal: [{ url: 'https://example.org/' }, {}],
         markBundleHealthy: [{}, {}],
+        getUpdateChannel: [{}, { supported: true, channel: 'stable', buildChannel: 'nightly' }],
+        setUpdateChannel: [{ channel: 'nightly' }, { supported: true, channel: 'stable', buildChannel: 'stable' }],
         getUpdateState: [{}, { phase: 'idle', origin: 'auto', version: null, percent: null, message: null }],
         checkUpdate: [{}, started],
         downloadUpdate: [{}, started],
-        installUpdate: [{}, started],
+        installUpdate: [{ expectedVersion: '0.1.614-nightly.20261215.1' }, started],
         skipUpdateVersion: [{ version: '0.1.612' }, {}],
         deferUpdate: [{}, {}],
     } satisfies Record<keyof typeof ANDROID_BRIDGE_METHODS, [unknown, unknown]>;

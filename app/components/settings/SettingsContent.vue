@@ -88,6 +88,7 @@
         >
             <SettingsUpdatesPanel
                 :is-check-in-progress="isCheckInProgress"
+                :is-changing-channel="isChangingChannel"
                 :channel-state="channelState"
                 :app-version="appVersion"
                 @channel="handleUpdateChannel"
@@ -286,6 +287,7 @@ const { settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure,
 const { discardPendingDiagnostics, resendPendingDiagnosticOnce } = useRuntimeErrorReports();
 const {
     channelState,
+    isChangingChannel,
     setUpdateChannel,
     checkForUpdates,
     deferUpdate,

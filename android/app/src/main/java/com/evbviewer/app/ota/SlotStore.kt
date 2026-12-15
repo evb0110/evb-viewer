@@ -76,6 +76,19 @@ internal class SlotStore(
         root.mkdirs()
         stateFile.atomicWrite(state.json().toString().toByteArray())
     }
+    // Update the preference and clear an unused boot pointer in one durable
+    // publication. Keeping the active slot, floors and schema writes is vital
+    // while the newly chosen track has no eligible upgrade.
+    fun switchTrack(expected: ChannelSelection, track: UpdateTrack): ChannelSelection = synchronized(Ota) {
+        val saved = state()
+        require(saved.selection == expected)
+        if (saved.selection.track == track) return@synchronized saved.selection
+        require(saved.pending != saved.active && saved.bootAttempts == 0)
+        val next = ChannelSelection(track, Math.addExact(expected.epoch, 1))
+        persist(saved.copy(pending = null, candidate = null, selection = next))
+        next
+    }
+
     // A skipped/withdrawn *staged* bundle has never executed. Unpublish the
     // pointer before acknowledging the decision. Never cancel probation this
     // way: an already-booted slot must use the storage-aware rollback path.
@@ -92,9 +105,18 @@ internal class SlotStore(
     fun clear() {
         for (name in listOf("A", "B")) slot(name).deleteRecursively()
     }
-    fun read(name: String): Bundle {
+    private fun manifest(name: String): Bundle {
         val dir = slot(name)
-        val bundle = verifier.verify(File(dir, "manifest").readBytes(), File(dir, "signature").readBytes())
+        return verifier.verify(File(dir, "manifest").readBytes(), File(dir, "signature").readBytes())
+    }
+
+    // Only the authenticated runtime metadata is needed for the update gate.
+    // Actual boot always verifies every retained asset via read().
+    fun runningTrack(state: BootState, embedded: UpdateTrack) =
+        if (state.active == "apk") embedded else manifest(state.active).runtime.track
+
+    fun read(name: String): Bundle {
+        val bundle = manifest(name)
         for (asset in bundle.assets) require(File(publicDir(name), asset.path).matchesDigest(asset.size, asset.hash))
         return bundle
     }
@@ -147,6 +169,8 @@ internal class SlotStore(
     ): StageResult {
         val before = state()
         require(before.pending == null && bundle.runtime.version !in before.quarantined)
+        require(bundle.runtime.track == before.selection.track)
+        if (before.active != "apk") require(manifest(before.active).runtime.track == bundle.runtime.track)
         require(bundle.runtime.code > before.floor && before.writes.all { it in bundle.runtime.reads })
         val name = if (before.active == "A") "B" else "A"
         val missing = bundle.assets.distinctBy { it.hash }.filterNot(::available)
@@ -221,11 +245,13 @@ internal data class BootState(
     val writes: Set<Int> = emptySet(),
     val floor: Int = 0,
     val embedded: Int = 0,
+    val selection: ChannelSelection = ChannelSelection(),
 ) {
     fun json(): JSONObject = JSONObject().put("active", active).put("lastGood", lastGood)
         .put("pending", pending ?: JSONObject.NULL).put("candidate", candidate ?: JSONObject.NULL)
         .put("bootAttempts", bootAttempts).put("quarantined", JSONArray(quarantined.toList()))
         .put("writes", JSONArray(writes.toList())).put("floor", floor).put("embedded", embedded)
+        .put("updateChannel", selection.track.wire).put("updateChannelEpoch", selection.epoch)
 
     fun rollback() = copy(active = lastGood, pending = null, candidate = null, bootAttempts = 0,
         quarantined = quarantined + requireNotNull(candidate))
@@ -249,7 +275,10 @@ internal data class BootState(
                 json.getInt("bootAttempts"),
                 (0 until quarantined.length()).map { quarantined.getString(it) }.toSet(),
                 (0 until writes.length()).map { writes.getInt(it) }.toSet(),
-                json.getInt("floor"), json.getInt("embedded"))
+                json.getInt("floor"), json.getInt("embedded"),
+                if (json.has("updateChannel") || json.has("updateChannelEpoch")) ChannelSelection(
+                    UpdateTrack.parse(json.getString("updateChannel")), json.getLong("updateChannelEpoch"),
+                ) else ChannelSelection())
         }
     }
 }

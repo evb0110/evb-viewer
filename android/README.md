@@ -96,6 +96,47 @@ Don't run workspace Nuxt preparation or typechecking concurrently with the build
 
 The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The background engine service currently rejects processing until a complete runtime is qualified; the existing workspace engines still run in the foreground.
 
+## Android update channels
+
+Stable and Nightly share `com.evbviewer.app`, app/launcher identity, installed
+app data and the existing Android signer and signed OTA trust. Stable is the
+default. On a channel-aware release, Settings → Updates can opt into Nightly
+only after authenticating a compatible current Nightly manifest. Return to
+Stable at any time no update is active; if its latest build is not strictly
+newer than the installed APK and running OTA floor, EVB keeps the current build
+and waits. Switching channels never uninstalls, clears data, restarts the
+viewer, or bypasses the Android install confirmation.
+
+Native channel selection is recorded atomically with the OTA state. Changing
+the selection invalidates unused staged assets and outstanding offers without
+changing the active renderer, trusted slot, storage compatibility or replay
+floor. Rescheduled native transfers carry the selection epoch. Cross-channel
+installs always use a full authenticated APK; same-channel, compatible
+builds may continue to use the existing OTA policy.
+If a manual same-signer APK sideload is newer than the installed APK but
+older than an already healthy OTA workspace, the verified compatible reader
+stays active. An unused slot of the other channel cannot boot. Further updates
+use a newer signed full APK while the running workspace is on a different
+channel than the installed shell.
+
+
+`-PevbChannel` labels the installed artifact's version family, not the chosen
+feed, package, signing custody or launcher name. Run both release unit variants
+in one checkout:
+
+```sh
+./android/gradlew -p android :app:testReleaseUnitTest
+./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
+```
+
+Stable version codes retain the existing encoding. Nightly `N` takes reserved
+slot 1–9 preceding its base Stable code (e.g. Stable 0.1.606 code 106060,
+Nightly 0.1.607-nightly.20261215.1 code 106061, then Stable 0.1.607 code 106070).
+Do not reuse a reserved slot or advance a base without its real Stable cut.
+Signed release manifest, Android package metadata and native validation must
+match. Legacy readers keep their Stable updater; installing the first
+channel-aware Stable update unlocks Settings without a reinstall.
+
 ## Release
 
 - Keep `EVB_ANDROID_RELEASE_ENABLED` unset until the pre-release device gates pass. An Actions release with `dry_run=true` and `android=true` uses disposable keys, a code-1 APK, and an isolated mirror prefix. Its version label is not accepted by the public updater; this is a packaging drill, not an installed upgrade test.

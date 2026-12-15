@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { hashFile } from './release-hash.mjs';
-import { DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
+import { isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
 
 const execFileAsync = promisify(execFile);
 export const UPLOAD_CONCURRENCY = 8;
@@ -242,10 +242,11 @@ async function uploadReleaseAssetWithRetry({ assetPath, repo, retryDelayMs, runA
 }
 
 /**
- * @param {{assetPaths?: string[], concurrency?: number, drill?: boolean, repo?: string, runAsync?: TAsyncGitHubCliRunner, tag?: string | undefined, uploadRetryDelayMs?: number | undefined}} options
+ * @param {{assetPaths?: string[], channel?: string | undefined, concurrency?: number, drill?: boolean, repo?: string, runAsync?: TAsyncGitHubCliRunner, tag?: string | undefined, uploadRetryDelayMs?: number | undefined}} options
  */
 export async function ensureGithubReleaseAssets({
     assetPaths,
+    channel = process.env.EVB_RELEASE_CHANNEL ?? 'stable',
     concurrency = UPLOAD_CONCURRENCY,
     drill = false,
     repo = process.env.GH_REPO,
@@ -256,8 +257,12 @@ export async function ensureGithubReleaseAssets({
     if (!repo) {
         throw new Error('GH_REPO is required when checking immutable release assets.');
     }
-    const tagPattern = drill ? DRILL_TAG_PATTERN : RELEASE_TAG_PATTERN;
-    if (!tag || !tagPattern.test(tag) || !Array.isArray(assetPaths) || assetPaths.length === 0) {
+    if (
+        !tag ||
+        !isReleaseTagForChannel(tag, parseReleaseChannel(channel), drill) ||
+        !Array.isArray(assetPaths) ||
+        assetPaths.length === 0
+    ) {
         throw new Error('Usage: ensure-github-release-assets.mjs <tag> <asset> [asset...]');
     }
 

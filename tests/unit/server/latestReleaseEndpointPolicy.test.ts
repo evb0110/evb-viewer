@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,6 +29,93 @@ const release = {
         },
     ],
 };
+
+const nightlyPointer = 'https://mirror.example.test/nightly/channels/nightly.json';
+const activeTag = 'v2.0.1-nightly.20261215.2';
+const newerTag = 'v2.0.1-nightly.20261215.3';
+
+const producerArchive = 'release-shared-build.tar';
+
+function nightlyAssetNames(tag: string) {
+    const prefix = 'EVB-Viewer-' + tag.slice(1);
+    return [
+        prefix + '-arm64.dmg',
+        prefix + '-arm64.dmg.blockmap',
+        prefix + '-arm64.zip',
+        prefix + '-x64-setup.exe',
+        prefix + '-arm64-setup.exe',
+        prefix + '-x64-setup.exe.blockmap',
+        prefix + '-arm64-setup.exe.blockmap',
+        prefix + '-amd64.deb',
+        prefix + '-arm64.deb',
+        prefix + '-win-x64-provenance.json',
+        prefix + '-win-arm64-provenance.json',
+        'latest-mac.yml',
+        'latest-win-x64.yml',
+        'latest-win-arm64.yml',
+        prefix + '-android-arm64.apk',
+        prefix + '-android-web-manifest.json',
+        prefix + '-android-web-manifest.json.sig',
+        prefix + '-android-web.zip',
+        prefix + '-android-arm64-provenance.json',
+        producerArchive,
+    ];
+}
+
+function checksumFixture(tag: string) {
+    return (
+        nightlyAssetNames(tag)
+            .map(
+                (name) =>
+                    createHash('sha256')
+                        .update(tag + name)
+                        .digest('hex') +
+                    '  ' +
+                    name,
+            )
+            .join('\n') + '\n'
+    );
+}
+
+function nightlyRelease(tag: string) {
+    return {
+        ...release,
+        tag_name: tag,
+        draft: false,
+        prerelease: true,
+        assets: [...nightlyAssetNames(tag), 'SHA256SUMS'].map((name, i) => {
+            const bytes = name === 'SHA256SUMS' ? checksumFixture(tag) : tag + name;
+            return {
+                ...release.assets[0]!,
+                id: 10 + i,
+                size: Buffer.byteLength(bytes),
+                name,
+                browser_download_url: 'https://github.com/evb0110/evb-viewer/releases/download/' + tag + '/' + name,
+                digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+            };
+        }),
+    };
+}
+
+function pointerFor(tag: string) {
+    return {
+        schemaVersion: 1,
+        release: { tag },
+        assets: nightlyRelease(tag)
+            .assets.filter(({ name }) => name !== producerArchive)
+            .map(({ name, size, digest }) => ({ name, size, sha256: digest.slice(7) })),
+    };
+}
+
+function mirrorFixture(url: string, tag: string) {
+    if (url === nightlyPointer) {
+        return Response.json(pointerFor(tag));
+    }
+    if (url.endsWith('/' + tag + '/SHA256SUMS')) {
+        return new Response(checksumFixture(tag));
+    }
+    return new Response(null, { status: 200 });
+}
 
 async function channelHandler(config: Record<string, string> = {}) {
     vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
@@ -67,68 +155,218 @@ describe('latest release endpoint policy', () => {
         },
     );
 
-    it('selects by channel without mixing cached catalogs, cohort cookies or mirrors', async () => {
-        const newest = 'v2.0.1-nightly.20261215.11';
-        const withdrawn = 'v2.0.1-nightly.20261215.12';
-        const nightly = (tag_name: string) => ({
-            ...release,
-            tag_name,
-            prerelease: true,
-            assets: release.assets.map((asset) => ({
-                ...asset,
-                name: asset.name.replace('2.0.0', tag_name.slice(1)),
-                browser_download_url: asset.browser_download_url.replaceAll('2.0.0', tag_name.slice(1)),
-            })),
-        });
+    it('serves only the live activated tag without changing Stable caches or cohort cookies', async () => {
+        let active = activeTag;
+        let channel: string | undefined = 'nightly';
         const setCookie = vi.fn();
-        const probe = vi.fn(async () => ({ ok: true }));
-        let channel: string | undefined;
+        const probe = vi.fn(async (url: string) => mirrorFixture(url, active));
+        const github = vi.fn(async (url: string) => {
+            if (url.endsWith('/releases')) {
+                // The newer public prerelease is visible on GitHub but may not
+                // displace the exact tag in the live activation pointer.
+                return [nightlyRelease(newerTag), release, nightlyRelease(activeTag)];
+            }
+            if (url.endsWith('/releases/tags/' + active)) {
+                return nightlyRelease(active);
+            }
+            throw new Error('Unexpected GitHub path: ' + url);
+        });
         vi.stubGlobal('getQuery', () => ({ channel }));
         vi.stubGlobal('setCookie', setCookie);
         vi.stubGlobal('getCookie', vi.fn());
         vi.stubGlobal('fetch', probe);
-        vi.stubGlobal(
-            '$fetch',
-            vi.fn(async () => [
-                nightly('v2.0.1-nightly.20261215.2'),
-                release,
-                nightly(withdrawn),
-                nightly(newest),
-                nightly('v2.0.2-nightly.20260229.1'),
-                { ...nightly('v2.0.3-nightly.20261215.1'), draft: true },
-                { ...nightly('v2.0.3-nightly.20261215.2'), published_at: null },
-            ]),
-        );
+        vi.stubGlobal('$fetch', github);
         const handler = await channelHandler({
             releaseCanaryPercent: '100',
-            releaseCanaryTag: newest,
+            releaseCanaryTag: newerTag,
             releaseStableTags: release.tag_name,
-            releaseWithdrawnTags: withdrawn,
         });
-        channel = 'nightly';
         const response = await handler(eventStub);
-        expect(response.release.tag).toBe(newest);
-        expect(response.assets[0].mirrorDownloadUrl).toContain('https://mirror.example.test/nightly/releases/' + newest + '/');
+        expect(response.release.tag).toBe(activeTag);
+        expect(response.assets[0]?.mirrorDownloadUrl).toContain('https://mirror.example.test/nightly/releases/' + activeTag + '/');
+        const installers: Array<{ platform: string; name: string; sha256?: string }> = response.assets;
+        expect(installers.find((asset) => asset.platform === 'android')?.sha256).toBe(
+            pointerFor(activeTag).assets.find(({ name }) => name.endsWith('.apk'))?.sha256,
+        );
+        const names = installers.map(({ name }) => name);
+        expect(names).toEqual(
+            expect.arrayContaining([
+                'EVB-Viewer-' + activeTag.slice(1) + '-arm64.dmg',
+                'EVB-Viewer-' + activeTag.slice(1) + '-x64-setup.exe',
+            ]),
+        );
+        expect(names).not.toContain(producerArchive);
         expect(setCookie).not.toHaveBeenCalled();
+        expect(github.mock.calls.map(([url]) => url)).toEqual([
+            'https://api.github.com/repos/evb0110/evb-viewer/releases/tags/' + activeTag,
+        ]);
+        expect(probe).toHaveBeenCalledWith(nightlyPointer, expect.objectContaining({ cache: 'no-store', redirect: 'error' }));
         channel = 'stable';
         const stable = await handler(eventStub);
         expect(stable.release.tag).toBe(release.tag_name);
-        expect(stable.assets[0].mirrorDownloadUrl).toContain('https://mirror.example.test/releases/v2.0.0/');
+        expect(stable.assets[0]?.mirrorDownloadUrl).toContain('https://mirror.example.test/releases/v2.0.0/');
         expect(setCookie).toHaveBeenCalledTimes(2);
         channel = undefined;
         expect((await handler(eventStub)).release.tag).toBe(release.tag_name);
         channel = 'nightly';
-        expect((await handler(eventStub)).release.tag).toBe(newest);
+        active = newerTag;
+        expect((await handler(eventStub)).release.tag).toBe(newerTag);
     });
 
-    it('reports unavailable instead of sending a stable release to a nightly client', async () => {
+    it('does not surface a published prerelease when no Nightly has activated', async () => {
         vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+        const github = vi.fn(async () => [nightlyRelease(newerTag)]);
+        vi.stubGlobal('$fetch', github);
         vi.stubGlobal(
-            '$fetch',
-            vi.fn(async () => [release]),
+            'fetch',
+            vi.fn(async () => new Response(null, { status: 404 })),
         );
         const handler = await channelHandler();
         await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        expect(github).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { name: 'stable response', mutate: () => pointerFor(release.tag_name) },
+        { name: 'slot greater than nine', mutate: () => pointerFor('v2.0.1-nightly.20261215.10') },
+        { name: 'impossible date', mutate: () => pointerFor('v2.0.1-nightly.20260230.2') },
+        { name: 'out-of-range Android version', mutate: () => pointerFor('v25.0.1-nightly.20261215.2') },
+        { name: 'unhashed asset', mutate: () => ({ ...pointerFor(activeTag), assets: [{ name: 'SHA256SUMS', size: 16 }] }) },
+        {
+            name: 'duplicate asset',
+            mutate: () => ({ ...pointerFor(activeTag), assets: [...pointerFor(activeTag).assets, pointerFor(activeTag).assets[0]] }),
+        },
+        {
+            name: 'missing installer',
+            mutate: () => ({ ...pointerFor(activeTag), assets: pointerFor(activeTag).assets.filter(({ name }) => !name.endsWith('.apk')) }),
+        },
+        {
+            name: 'GitHub-only archive in mirror namespace',
+            mutate: () => ({
+                ...pointerFor(activeTag),
+                assets: [...pointerFor(activeTag).assets, { name: producerArchive, size: 10, sha256: 'b'.repeat(64) }],
+            }),
+        },
+    ])('rejects a malformed activation pointer ($name)', async ({ mutate }) => {
+        vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+        const github = vi.fn();
+        vi.stubGlobal('$fetch', github);
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => Response.json(mutate())),
+        );
+        const handler = await channelHandler();
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        expect(github).not.toHaveBeenCalled();
+    });
+
+    it.each(['withdrawn', 'untrusted-endpoint', 'oversize'] as const)(
+        'refuses an %s activation without fetching a release',
+        async (reason) => {
+            vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+            const github = vi.fn();
+            vi.stubGlobal('$fetch', github);
+            const mirror = vi.fn(async () =>
+                reason === 'oversize' ? new Response('a'.repeat(70_000)) : Response.json(pointerFor(activeTag)),
+            );
+            vi.stubGlobal('fetch', mirror);
+            const config: Record<string, string> =
+                reason === 'withdrawn'
+                    ? { releaseWithdrawnTags: activeTag }
+                    : reason === 'untrusted-endpoint'
+                      ? { releaseNightlyMirrorBaseUrl: 'https://evb-viewer.com/api/releases/latest?channel=nightly' }
+                      : {};
+            const handler = await channelHandler(config);
+            await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+            expect(github).not.toHaveBeenCalled();
+            if (reason === 'untrusted-endpoint') {
+                expect(mirror).not.toHaveBeenCalled();
+            }
+        },
+    );
+
+    it.each([
+        { name: 'draft', override: { draft: true } },
+        { name: 'non-prerelease', override: { prerelease: false } },
+        { name: 'not yet published', override: { published_at: null } },
+        { name: 'wrong GitHub tag', override: { tag_name: newerTag } },
+        {
+            name: 'different SHA',
+            override: {
+                assets: nightlyRelease(activeTag).assets.map((asset, i) => (i ? asset : { ...asset, digest: 'sha256:' + 'e'.repeat(64) })),
+            },
+        },
+        {
+            name: 'missing GitHub digest',
+            override: { assets: nightlyRelease(activeTag).assets.map((asset, i) => (i ? asset : { ...asset, digest: null })) },
+        },
+        { name: 'invalid GitHub asset', override: { assets: [null, ...nightlyRelease(activeTag).assets.slice(1)] } },
+
+        {
+            name: 'missing producer archive',
+            override: { assets: nightlyRelease(activeTag).assets.filter(({ name }) => name !== producerArchive) },
+        },
+        {
+            name: 'other GitHub-only extra',
+            override: {
+                assets: nightlyRelease(activeTag).assets.map((asset) =>
+                    asset.name === producerArchive ? { ...asset, name: 'extra.tar' } : asset,
+                ),
+            },
+        },
+        {
+            name: 'duplicate producer archive',
+            override: { assets: nightlyRelease(activeTag).assets.map((asset, i) => (i ? asset : { ...asset, name: producerArchive })) },
+        },
+        {
+            name: 'producer archive invalid size',
+            override: {
+                assets: nightlyRelease(activeTag).assets.map((asset) => (asset.name === producerArchive ? { ...asset, size: 0 } : asset)),
+            },
+        },
+        {
+            name: 'producer archive invalid hash',
+            override: {
+                assets: nightlyRelease(activeTag).assets.map((asset) =>
+                    asset.name === producerArchive ? { ...asset, digest: 'bad' } : asset,
+                ),
+            },
+        },
+        {
+            name: 'producer archive digest unrelated to SHA256SUMS',
+            override: {
+                assets: nightlyRelease(activeTag).assets.map((asset) =>
+                    asset.name === producerArchive ? { ...asset, digest: 'sha256:' + 'f'.repeat(64) } : asset,
+                ),
+            },
+        },
+    ])('rejects a public-receipt mismatch ($name) rather than falling back', async ({ override }) => {
+        vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => mirrorFixture(url, activeTag)),
+        );
+        const github = vi.fn(async () => ({ ...nightlyRelease(activeTag), ...override }));
+        vi.stubGlobal('$fetch', github);
+        const handler = await channelHandler();
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        expect(github).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not trust an unreadable or modified SHA256SUMS from the mirror', async () => {
+        vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+        vi.stubGlobal(
+            '$fetch',
+            vi.fn(async () => nightlyRelease(activeTag)),
+        );
+        const handler = await channelHandler();
+        for (const checksum of [new Response('modified'), new Response(null, { status: 404 })]) {
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (url: string) => (url === nightlyPointer ? Response.json(pointerFor(activeTag)) : checksum)),
+            );
+            await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        }
     });
 
     it('preserves the default stable endpoint if the first catalog page is filled by prereleases', async () => {

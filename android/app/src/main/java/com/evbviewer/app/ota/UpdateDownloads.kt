@@ -20,9 +20,14 @@ import com.evbviewer.app.MainActivity
 internal const val UPDATE_JOB = 7402
 private const val HANDOFF_GRACE_MS = 5_000L
 
-internal fun PersistableBundle.request() = DownloadRequest(
-    requireNotNull(getString("id")), requireNotNull(getString("version")), requireNotNull(getString("digest")), getBoolean("apk"), getBoolean("recovery"),
-)
+internal fun PersistableBundle.request(): DownloadRequest? = runCatching {
+    val track = getString("track")
+    DownloadRequest(
+        requireNotNull(getString("id")), requireNotNull(getString("version")), requireNotNull(getString("digest")),
+        getBoolean("apk"), getBoolean("recovery"),
+        track?.let { ChannelSelection(UpdateTrack.parse(it), getLong("trackEpoch", -1)) } ?: ChannelSelection(),
+    )
+}.getOrNull()
 
 internal data class DownloadState(
     val request: DownloadRequest,
@@ -48,14 +53,22 @@ internal object UpdateDownloads {
     @Volatile var current: DownloadState? = null
         private set
 
+    fun matches(context: Context, request: DownloadRequest) =
+        runCatching { Ota.selection(context) == request.selection }.getOrDefault(false)
+
+    private fun pending(context: Context): DownloadRequest? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        return context.getSystemService(JobScheduler::class.java)
+            ?.getPendingJob(UPDATE_JOB)?.extras?.request()?.takeIf { matches(context, it) }
+    }
+
+    // A renderer may be recreated before Android starts a queued job.
+    fun busy(context: Context) = current != null || pending(context) != null
+
     fun attach(context: Context, observer: (DownloadState) -> Unit) {
         listener = observer
         // A recreated process may have a job waiting for network, before onStartJob.
-        if (current == null && Build.VERSION.SDK_INT >= 34) {
-            val request = context.getSystemService(JobScheduler::class.java)
-                ?.getPendingJob(UPDATE_JOB)?.extras?.request()
-            if (request != null && request.id != retired) current = DownloadState(request)
-        }
+        if (current == null) pending(context)?.takeIf { it.id != retired }?.let { current = DownloadState(it) }
         current?.let(observer)
     }
 
@@ -72,19 +85,22 @@ internal object UpdateDownloads {
         listener?.invoke(state)
     }
 
-    fun enqueue(activity: Activity, offer: UpdateOffer) =
-        enqueue(activity, DownloadRequest.from(offer), offer)
+    fun enqueue(activity: Activity, offer: UpdateOffer, selection: ChannelSelection) =
+        enqueue(activity, DownloadRequest.from(offer, selection = selection), offer)
 
-    fun enqueueRecovery(activity: Activity) = enqueue(activity, DownloadRequest.recoveryProbe(), null)
+    fun enqueueRecovery(activity: Activity) =
+        enqueue(activity, DownloadRequest.recoveryProbe(Ota.selection(activity)), null)
 
     private fun enqueue(activity: Activity, request: DownloadRequest, offer: UpdateOffer?): Boolean {
-        if (current != null || !activity.canPrompt()) return false
+        if (busy(activity) || !matches(activity, request) || !activity.canPrompt()) return false
         val args = PersistableBundle().apply {
             putString("id", request.id)
             putString("version", request.version)
             putString("digest", request.digest)
             putBoolean("apk", request.apk)
             putBoolean("recovery", request.recovery)
+            putString("track", request.selection.track.wire)
+            putLong("trackEpoch", request.selection.epoch)
         }
         val state = DownloadState(request, offer)
         publish(state)
@@ -135,7 +151,8 @@ internal object UpdateDownloads {
         context: Context, request: DownloadRequest, network: Network?,
         notify: (Int) -> Unit, finish: () -> Unit,
     ): CancellationSignal? {
-        if (retired == request.id || execution != null || current?.let { it.request != request } == true) return null
+        if (!matches(context, request) || retired == request.id || execution != null ||
+            current?.let { it.request != request } == true) return null
         val initial = current ?: DownloadState(request).also(::publish)
         val signal = CancellationSignal()
         execution = signal
@@ -161,7 +178,7 @@ internal object UpdateDownloads {
                 signal.throwIfCanceled()
                 check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1)
                 val store = Ota.store(app)
-                val feed = ReleaseFeed(app, Ota.verifier, network, signal, ::progress)
+                val feed = ReleaseFeed(app, Ota.verifier, network, signal, ::progress, request.selection.track)
                 val webView = WebViewCompat.getCurrentWebViewPackage(app)?.versionName
                     ?.substringBefore('.')?.toIntOrNull() ?: 0
                 val prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -184,7 +201,7 @@ internal object UpdateDownloads {
                         true
                     } else {
                         store.stage(bundle, feed, mayPublish = {
-                            feed.latest(allowMirror = false) == request.version && !signal.isCanceled
+                            matches(app, request) && feed.latest(allowMirror = false) == request.version && !signal.isCanceled
                         }, publication = gate, progress = ::progress) == StageResult.STAGED
                     }
                     if (ready) state.copy(phase = "downloaded") else state.copy(phase = "no-update", offer = null)
