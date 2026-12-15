@@ -41,7 +41,7 @@ import {
     cleanedPreviewBytes,
     assertBrowserScope,
     select,
-    drag,
+    dragPlacementToCenter,
     conversionModes,
     prepareConversionSource,
     inspectConversionPdf,
@@ -503,10 +503,8 @@ describe('browser Scan Cleanup workspace', () => {
             expect(left!.tallestColumnShare).toBeLessThan(0.42);
 
             const leftControl = page.locator('.placement-control[aria-label*="left half"]');
-            // Drag past the 25% horizontal snap threshold so Follow-ink at the
-            // left margin advances to top-center even when tight plate cropping
-            // keeps the matched canvas width at the body-text width.
-            await drag(page, leftControl, 64, 0);
+            await dragPlacementToCenter(page, leftControl);
+            await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
             await expect
                 .poll(async () => {
                     const placedX = (await preview()).find(({ half }) => half === 'left')?.bodyX;
@@ -545,7 +543,7 @@ describe('browser Scan Cleanup workspace', () => {
                 ({ sourcePage }) => sourcePage === FACING_FIXTURE_INDEX,
             )?.options;
             expect(indexOptions).toMatchObject({ layoutMode: 'auto', pageAlignment: 'ink', readingOrder: 'rtl', skipBlankPages: true });
-            expect(indexOptions?.placementOverrides.left).toBeDefined();
+            expect(indexOptions?.placementOverrides.left).toBe('top-center');
             expect(indexOptions?.placementOverrides.right).toBeUndefined();
             expect(stamp.outputMappings.filter(({ sourcePage }) => sourcePage === FACING_FIXTURE_INDEX).map(({ half }) => half)).toEqual([
                 'right',

@@ -562,13 +562,30 @@ export async function select(page: Page, name: string, option: string) {
         .click();
 }
 
-export async function drag(page: Page, locator: Locator, dx: number, dy: number) {
-    // A preview editor shown over a refreshing frame takes no input until the frame is current.
-    await expect.poll(() => locator.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
-    const box = await locator.boundingBox();
-    expect(box).not.toBeNull();
-    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+// The snap distance is a fraction of the free space on the fitted paper.
+export async function dragPlacementToCenter(page: Page, control: Locator) {
+    // A tab can show its previous frame while the current one is still loading.
+    await expect.poll(() => control.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
+    await control.hover();
     await page.mouse.down();
-    await page.mouse.move(box!.x + box!.width / 2 + dx, box!.y + box!.height / 2 + dy, { steps: 8 });
-    await page.mouse.up();
+    try {
+        const target = await control.evaluate((element) => {
+            const paper = element.closest('.uniform-canvas')!.getBoundingClientRect();
+            const content = element.getBoundingClientRect();
+            return { x: paper.left + paper.width / 2, y: content.top + content.height / 2 };
+        });
+        await page.mouse.move(target.x, target.y, { steps: 8 });
+        // Check the actual snap target while the pointer still owns the drag.
+        await expect
+            .poll(() =>
+                control.evaluate((element) => {
+                    const anchor = element.parentElement?.querySelector('.placement-snap-anchor.is-nearest');
+                    const box = anchor?.getBoundingClientRect();
+                    return box && element.classList.contains('is-active') ? box.left + box.width / 2 : null;
+                }),
+            )
+            .toBeCloseTo(target.x, 0);
+    } finally {
+        await page.mouse.up();
+    }
 }
