@@ -1,4 +1,10 @@
-import type { IAppUpdateStatus, TAppUpdatePhase, TAppUpdateReason } from '@contracts/updatesPlatformFeature';
+import type {
+    IAppUpdateChannelState,
+    IAppUpdateStatus,
+    TAppUpdateChannel,
+    TAppUpdatePhase,
+    TAppUpdateReason,
+} from '@contracts/updatesPlatformFeature';
 import {
     computed,
     getCurrentInstance,
@@ -20,7 +26,12 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
-import { getUpdatesCapability, isUpdatesCapabilitySupported, updateFailureDescription } from '@app/utils/platformUpdates';
+import {
+    getUpdatesCapability,
+    isUpdatesCapabilitySupported,
+    isReturningToStable,
+    updateFailureDescription,
+} from '@app/utils/platformUpdates';
 
 type TUpdateFailureCapture = IPresentedFailureCapture & { technicalDetails?: string };
 
@@ -37,7 +48,7 @@ export interface IUpdateDialogState {
     readonly reason?: TAppUpdateReason | undefined;
 }
 
-type TUpdateFailureAction = 'load' | 'check' | 'download' | 'install' | 'defer' | 'skip' | 'status';
+type TUpdateFailureAction = 'channel' | 'load' | 'check' | 'download' | 'install' | 'defer' | 'skip' | 'status';
 
 interface IAppWithUnmountHook {
     onUnmount?: (cleanup: () => void) => void;
@@ -46,6 +57,8 @@ interface IAppWithUnmountHook {
 
 export interface IAppUpdatesOwner {
     readonly status: Ref<IAppUpdateStatus>;
+    readonly channelState: Readonly<Ref<IAppUpdateChannelState | null>>;
+    setUpdateChannel: (channel: TAppUpdateChannel) => Promise<TUpdateFailureCapture | 'nightly-unavailable' | null>;
     readonly dialogOpen: Readonly<Ref<boolean>>;
     readonly activeUpdateFailure: Readonly<Ref<TUpdateFailureCapture | null>>;
     readonly dialogVersion: ComputedRef<string | null>;
@@ -157,6 +170,9 @@ function captureUpdateFailure(error: unknown, action: TUpdateFailureAction, mess
 export function createAppUpdatesOwner(): IAppUpdatesOwner {
     const status = shallowRef<IAppUpdateStatus>({ ...DEFAULT_STATUS });
     const dialogOpen = ref(false);
+    const channelState = shallowRef<IAppUpdateChannelState | null>(null);
+    const savingChannel = ref(false);
+    let channelRevision = 0;
     let initialized = false;
     let statusUnsubscribe: (() => void) | null = null;
     let initializationPromise: Promise<boolean> | null = null;
@@ -236,6 +252,44 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         }
     }
 
+    async function refreshChannel() {
+        const revision = ++channelRevision;
+        try {
+            const state = await getUpdatesCapability()?.getChannel();
+            if (revision === channelRevision && state) {
+                channelState.value = state;
+            }
+        } catch (error) {
+            // A failed preference read must not take away the normal updater.
+            BrowserLogger.warn('updates', 'Failed to load the update channel', error);
+        }
+    }
+
+    async function setUpdateChannel(channel: TAppUpdateChannel): ReturnType<IAppUpdatesOwner['setUpdateChannel']> {
+        if (!channelState.value?.supported || savingChannel.value || channelState.value.channel === channel) {
+            return null;
+        }
+        const generation = ownerGeneration;
+        const revision = ++channelRevision;
+        savingChannel.value = true;
+        try {
+            const state = await getUpdatesCapability()?.setChannel(channel);
+            if (revision === channelRevision && state) {
+                channelState.value = state;
+                if (channel === 'nightly' && state.channel !== channel) {
+                    return 'nightly-unavailable';
+                }
+            }
+            return null;
+        } catch (error) {
+            return ownerGeneration === generation ? captureUpdateFailure(error, 'channel', 'Failed to change update channel') : null;
+        } finally {
+            if (ownerGeneration === generation) {
+                savingChannel.value = false;
+            }
+        }
+    }
+
     async function ensureInitialized() {
         if (initialized) {
             return true;
@@ -273,6 +327,10 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
                 return;
             }
             initialized = true;
+            // A switch in another window always starts a new manual check.
+            if (nextStatus.phase === 'checking' && !savingChannel.value) {
+                void refreshChannel();
+            }
             applyStatus(nextStatus, null, nextStatus.origin === 'manual' && nextStatus.requestedHere === true);
             // A declined system prompt leaves a retryable download, not a startup report.
             if (
@@ -289,7 +347,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
 
         const pendingInitialization = (async () => {
             try {
-                await hydrateStatus();
+                await Promise.all([hydrateStatus(), refreshChannel()]);
                 if (!isCurrentGeneration()) {
                     return false;
                 }
@@ -444,6 +502,9 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
 
     function dispose() {
         ownerGeneration += 1;
+        channelRevision += 1;
+        channelState.value = null;
+        savingChannel.value = false;
         if (statusUnsubscribe) {
             statusUnsubscribe();
             statusUnsubscribe = null;
@@ -456,7 +517,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     const isCheckInProgress = computed(() => {
-        return status.value.phase === 'checking';
+        return savingChannel.value || status.value.phase === 'checking';
     });
 
     const isUpdateSupported = computed(() => isUpdatesCapabilitySupported(status.value));
@@ -465,6 +526,8 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
 
     return {
         status,
+        channelState: shallowReadonly(channelState),
+        setUpdateChannel,
         dialogOpen: readonly(dialogOpen),
         activeUpdateFailure: shallowReadonly(activeUpdateFailure),
         dialogVersion,
@@ -529,12 +592,19 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
             percent: current.percent,
             reason: current.reason,
             failure: owner.activeUpdateFailure.value,
-            message: current.phase === 'error' || current.phase === 'unsupported' ? updateFailureDescription(current, t) : current.message,
+            message:
+                current.phase === 'no-update' && isReturningToStable(owner.channelState.value)
+                    ? t('updates.waitForStable', { version: current.version ?? t('updates.unknownVersion') })
+                    : current.phase === 'error' || current.phase === 'unsupported'
+                      ? updateFailureDescription(current, t)
+                      : current.message,
         });
     });
 
     return {
         status: owner.status,
+        channelState: owner.channelState,
+        setUpdateChannel: owner.setUpdateChannel,
         dialog: presentedDialog,
         dialogOpen: owner.dialogOpen,
         dialogVersion: owner.dialogVersion,

@@ -7,7 +7,16 @@
             <header class="about-header">
                 <p class="about-eyebrow">{{ t('about.eyebrow') }}</p>
                 <h1 id="about-title">{{ t('about.title') }}</h1>
-                <p class="about-version">{{ t('about.version', { version: appVersion }) }}</p>
+                <p class="about-version">
+                    <span>{{ t('about.version', { version: appVersion }) }}</span>
+                    <UBadge
+                        class="ms-1"
+                        v-if="isNightlyVersion(appVersion)"
+                        size="xs"
+                        variant="subtle"
+                        >{{ t('updates.nightly') }}</UBadge
+                    >
+                </p>
             </header>
 
             <div class="about-content">
@@ -87,6 +96,7 @@
 </template>
 
 <script setup lang="ts">
+import { isNightlyVersion } from '@contracts/releaseChannels.mjs';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';

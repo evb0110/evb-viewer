@@ -2179,6 +2179,13 @@ export default {
         performanceRestartNotice: 'Restart to apply this change.',
     },
     updates: {
+        channel: 'Update channel',
+        stable: 'Stable',
+        nightly: 'Nightly',
+        channelHelp: 'Nightly builds include the latest changes but may be less reliable.',
+        waitForStable: 'You’ll stay on {version} until a newer stable version is available.',
+        nightlyUnavailable: 'Nightly is unavailable right now. You’re still on Stable.',
+        channelSaveFailed: 'Could not save the update channel.',
         checkingTitle: 'Checking for updates',
         checkingDescription: 'Checking for the latest version...',
         availableTitle: 'Update available',

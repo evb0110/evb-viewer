@@ -154,6 +154,7 @@ function mount(component: Component, props: Record<string, unknown>) {
     app.component('UModal', Modal);
     app.component('USelectMenu', SelectMenu);
     app.component('URadioGroup', RadioGroup);
+    app.component('UBadge', Passthrough);
     app.component('UCheckbox', Passthrough);
     app.component('USwitch', Passthrough);
     app.component('UIcon', defineComponent({ setup: () => () => h('span') }));

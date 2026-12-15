@@ -1,6 +1,30 @@
 <template>
     <fieldset class="settings-section">
         <legend class="settings-section-title app-inspector-title">{{ t('settings.updates') }}</legend>
+        <SettingsFormField
+            v-if="channelState?.supported"
+            :label="t('updates.channel')"
+            :help="t('updates.channelHelp')"
+        >
+            <AppSegmentedControl
+                :group-label="t('updates.channel')"
+                :model-value="channelState.channel"
+                :items="channelOptions"
+                :disabled="isCheckInProgress || status.phase === 'downloading' || status.phase === 'installing'"
+                @update:model-value="selectChannel"
+            />
+        </SettingsFormField>
+        <p
+            v-if="channelState?.buildChannel === 'nightly'"
+            class="settings-field-hint"
+        >
+            {{ t('about.version', { version: appVersion }) }}
+            <UBadge
+                size="xs"
+                variant="subtle"
+                >{{ t('updates.nightly') }}</UBadge
+            >
+        </p>
         <!-- Two stable rows in every phase: a status line, then the actions or progress. -->
         <p
             class="settings-updates-status"
@@ -64,17 +88,27 @@
 
 <script setup lang="ts">
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
-import { updateReadyDescription, updateFailureDescription, usesPackageInstaller } from '@app/utils/platformUpdates';
+import { isReturningToStable, updateReadyDescription, updateFailureDescription, usesPackageInstaller } from '@app/utils/platformUpdates';
 import { clamp } from 'es-toolkit/math';
-import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import type { IAppUpdateChannelState, IAppUpdateStatus, TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
+import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
+import SettingsFormField from '@app/components/settings/SettingsFormField.vue';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 
-const { isCheckInProgress, status } = defineProps<{
+const {
+    isCheckInProgress,
+    status,
+    channelState,
+    appVersion = '',
+} = defineProps<{
+    channelState?: IAppUpdateChannelState | null;
+    appVersion?: string;
     isCheckInProgress: boolean;
     status: IAppUpdateStatus;
 }>();
 
 const emit = defineEmits<{
+    channel: [value: TAppUpdateChannel];
     check: [];
     download: [];
     defer: [];
@@ -84,6 +118,17 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 const systemInstaller = usesSystemUpdateInstaller();
+
+const channelOptions = computed(() => [
+    { label: t('updates.stable'), value: 'stable' },
+    { label: t('updates.nightly'), value: 'nightly' },
+]);
+
+function selectChannel(value: string) {
+    if ((value === 'stable' || value === 'nightly') && value !== channelState?.channel) {
+        emit('channel', value);
+    }
+}
 
 const versionLabel = computed(() => status.version ?? t('updates.unknownVersion'));
 // No percentage yet while the download is being prepared: the bar is indeterminate.
@@ -107,6 +152,9 @@ const canCheck = computed(
 const statusText = computed(() => {
     if (systemInstaller && (status.phase === 'error' || status.phase === 'unsupported')) {
         return updateFailureDescription(status, t);
+    }
+    if (isReturningToStable(channelState) && (status.phase === 'idle' || status.phase === 'no-update')) {
+        return t('updates.waitForStable', { version: appVersion });
     }
     switch (status.phase) {
         case 'downloading':

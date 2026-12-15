@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, migrateSettings, sanitizeSettings } from '@contracts/settings';
 
 describe('settings-sanitizer', () => {
+    it('retains only valid updater-managed choices without changing the settings schema', () => {
+        expect(migrateSettings({ version: 2, updateChannel: 'nightly' })).toMatchObject({ version: 2, updateChannel: 'nightly' });
+        expect(migrateSettings({ version: 2, updateChannel: 'stable' }).updateChannel).toBe('stable');
+        expect(migrateSettings({ version: 2, updateChannel: 'preview' })).not.toHaveProperty('updateChannel');
+        expect(sanitizeSettings({})).not.toHaveProperty('updateChannel');
+    });
+
     it('requires a finite settings version', () => {
         expect(sanitizeSettings({ version: Number.POSITIVE_INFINITY }).version).toBe(DEFAULT_SETTINGS.version);
         expect(sanitizeSettings({ version: Number.NaN }).version).toBe(DEFAULT_SETTINGS.version);

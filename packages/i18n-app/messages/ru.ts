@@ -2265,6 +2265,13 @@ export default {
         performanceRestartNotice: 'Перезапустите приложение, чтобы применить изменение.',
     },
     updates: {
+        channel: 'Канал обновлений',
+        stable: 'Стабильный',
+        nightly: 'Nightly',
+        channelHelp: 'В сборках Nightly раньше появляются новые функции, но чаще встречаются ошибки.',
+        waitForStable: 'Версия {version} останется у вас, пока не выйдет более новая стабильная версия.',
+        nightlyUnavailable: 'Сейчас канал Nightly недоступен. Вы остаётесь на стабильном канале.',
+        channelSaveFailed: 'Не удалось сохранить канал обновлений.',
         checkingTitle: 'Проверка обновлений',
         checkingDescription: 'Проверяем наличие новой версии...',
         availableTitle: 'Доступно обновление',

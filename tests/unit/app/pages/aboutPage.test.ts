@@ -70,6 +70,15 @@ function mountPage() {
     const app = createApp(AboutPage);
     app.component('NuxtLink', NuxtLinkStub);
     app.component('UIcon', IconStub);
+    app.component(
+        'UBadge',
+        defineComponent({
+            setup:
+                (_, { slots }) =>
+                () =>
+                    h('small', slots.default?.()),
+        }),
+    );
     app.mount(host);
     const unmount = () => {
         app.unmount();
@@ -121,6 +130,11 @@ describe('About and Acknowledgements page', () => {
 
         expect(desktopClick.defaultPrevented).toBe(true);
         expect(mocks.openExternal).toHaveBeenCalledWith('https://sentry.io/for/open-source/');
+    });
+
+    it('labels the installed nightly build, independent of the user’s update preference', () => {
+        vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: '1.2.3-nightly.20261215.3' } }));
+        expect(mountPage().querySelector('.about-version small')?.textContent).toBe('updates.nightly');
     });
 
     it('displays Electron startupAppVersion over a mismatched runtimeConfig version', () => {

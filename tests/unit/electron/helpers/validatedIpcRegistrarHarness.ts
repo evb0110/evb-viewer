@@ -516,6 +516,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'shell:openExternal': ['https://example.test/'],
     'system:rendererHeavyWork:acquire': [{ cycleId: 'cycle-fixture-1', workload: 'scan-cleanup-preview' }],
     'system:rendererHeavyWork:release': [{ cycleId: 'cycle-fixture-1', leaseId: 'rhw-7-1', retainDjvuDecoder: false }],
+    'updates:setChannel': ['nightly'],
     'updates:skipVersion': ['1.2.3'],
 };
 

@@ -4,6 +4,7 @@ import { trim } from 'es-toolkit/string';
 import type { ISettingsData } from '@contracts/shared';
 import { parseClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { RELEASE_CHANNELS } from '@contracts/releaseChannels.mjs';
 import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 
 const DEFAULT_ANNOTATION_COLOR = '#ffd400';
@@ -26,7 +27,12 @@ const USAGE_WEEK_KEY_PATTERN = /^\d{4}-W\d{2}$/u;
 const USAGE_MONTH_KEY_PATTERN = /^\d{4}-\d{2}$/u;
 
 type TSettingsSaveManagedKey =
-    'agentMcpEnabled' | 'skippedUpdateVersion' | 'usageCountLastSentDay' | 'usageCountLastSentWeek' | 'usageCountLastSentMonth';
+    | 'agentMcpEnabled'
+    | 'updateChannel'
+    | 'skippedUpdateVersion'
+    | 'usageCountLastSentDay'
+    | 'usageCountLastSentWeek'
+    | 'usageCountLastSentMonth';
 export type TSettingsSaveKey = Exclude<keyof ISettingsData, TSettingsSaveManagedKey>;
 export type TSettingsSavePatch = Partial<Pick<ISettingsData, TSettingsSaveKey>>;
 
@@ -218,6 +224,9 @@ export function sanitizeSettings(raw: unknown): ISettingsData {
     if (isBoolean(value?.suppressUnencryptedSaveNotice)) {
         settings.suppressUnencryptedSaveNotice = value.suppressUnencryptedSaveNotice;
     }
+    if (isOneOf(RELEASE_CHANNELS, value?.updateChannel)) {
+        settings.updateChannel = value.updateChannel;
+    }
     const skippedUpdateVersion = normalizeBoundedString(value?.skippedUpdateVersion, MAX_SKIPPED_UPDATE_VERSION_LENGTH);
     if (skippedUpdateVersion) {
         settings.skippedUpdateVersion = skippedUpdateVersion;
@@ -239,6 +248,7 @@ const SETTINGS_MIGRATIONS: Readonly<Record<number, TSettingsMigration>> = {
 const SETTINGS_STORAGE_KNOWN_KEYS: ReadonlySet<string> = new Set([
     ...SETTINGS_SAVE_KEYS,
     'agentMcpEnabled',
+    'updateChannel',
     'skippedUpdateVersion',
     'usageCountLastSentDay',
     'usageCountLastSentWeek',

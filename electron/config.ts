@@ -3,7 +3,11 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { app } from 'electron';
 import { runtimeConfig } from '@electron/runtimeConfig';
-import { DEFAULT_UPDATES_MIRROR_METADATA_URL, DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL } from '@contracts/updateMirrorDefaults.mjs';
+import {
+    DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
+    DEFAULT_UPDATES_MIRROR_METADATA_URL,
+    DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
+} from '@contracts/updateMirrorDefaults.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 type TElectronAppPackagingState = Pick<typeof app, 'isPackaged'>;
@@ -137,6 +141,7 @@ export const config = {
     updates: {
         metadataUrl: DEFAULT_UPDATES_METADATA_URL,
         mirrorMetadataUrl: DEFAULT_UPDATES_MIRROR_METADATA_URL,
+        nightlyMirrorReleaseBaseUrl: DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
         mirrorReleaseBaseUrl: DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
         pollIntervalMs: DEFAULT_UPDATES_POLL_INTERVAL_MS,
         initialDelayMs: DEFAULT_UPDATES_INITIAL_DELAY_MS,

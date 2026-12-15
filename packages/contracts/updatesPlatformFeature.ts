@@ -1,5 +1,6 @@
 import type { TMenuEventCallback, TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
 import { definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap } from '@contracts/platformFeature';
+import { RELEASE_CHANNELS } from '@contracts/releaseChannels.mjs';
 import * as v from 'valibot';
 
 const APP_UPDATE_VERSION_MAX_LENGTH = 128;
@@ -86,6 +87,16 @@ export function decodeAppUpdateStatus(value: unknown): IAppUpdateStatus | null {
     return result.success ? result.output : null;
 }
 
+// Desktop-only channel selection is deliberately outside the versioned Android status ABI.
+export const updateChannelSchema = v.picklist(RELEASE_CHANNELS);
+export type TAppUpdateChannel = v.InferOutput<typeof updateChannelSchema>;
+export const updateChannelStateSchema = v.object({
+    supported: v.boolean(),
+    channel: updateChannelSchema,
+    buildChannel: updateChannelSchema,
+});
+export type IAppUpdateChannelState = v.InferOutput<typeof updateChannelStateSchema>;
+
 const noArgs = v.strictTuple([]);
 const startedResult = v.object({ started: v.boolean('expected a started result') }, 'expected a started result');
 const voidResult = v.pipe(
@@ -104,6 +115,20 @@ export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
         electron: true,
     },
     methods: {
+        getChannel: {
+            kind: 'async',
+            ipc: { args: noArgs, result: updateChannelStateSchema },
+            main: { method: 'getUpdateChannel', context: 'sender' },
+            browser: browserUnsupported,
+            lazy: 'forwarded',
+        },
+        setChannel: {
+            kind: 'async',
+            ipc: { args: v.strictTuple([updateChannelSchema]), result: updateChannelStateSchema },
+            main: { method: 'setUpdateChannel', context: 'sender' },
+            browser: browserUnsupported,
+            lazy: 'forwarded',
+        },
         getState: {
             kind: 'async',
             ipc: {

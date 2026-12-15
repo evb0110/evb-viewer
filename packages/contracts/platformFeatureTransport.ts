@@ -329,6 +329,8 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         onRendererHeavyWorkReclaim: { event: 'system:rendererHeavyWork:reclaim' },
     },
     updates: {
+        getChannel: 'updates:getChannel',
+        setChannel: 'updates:setChannel',
         getState: 'updates:getState',
         check: 'updates:check',
         download: 'updates:download',

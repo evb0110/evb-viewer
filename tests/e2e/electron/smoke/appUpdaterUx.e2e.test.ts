@@ -47,7 +47,7 @@ async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise
     const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
         const method = req.method ?? 'GET';
         const url = (req.url ?? '/').split('?')[0] ?? '/';
-        requests.push(`${method} ${url}`);
+        requests.push(`${method} ${req.url}`);
 
         if (method === 'GET' && url === '/latest') {
             metadataArrived.resolve();
@@ -170,6 +170,52 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         session = null;
         await fakeServer?.close();
         fakeServer = null;
+    });
+
+    it('selects Nightly through Settings and keeps it across a settings save and renderer restart', async () => {
+        const targetVersion = '99.0.1-nightly.20261215.1';
+        fakeServer = await startFakeUpdateServer({ version: targetVersion, holdMetadataCheck: true });
+        session = await startElectronE2ESession(`e2e-updater-channel-${Date.now()}`, {
+            clean: true,
+            extraEnv: { EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl },
+        });
+        const { page } = session;
+        const stable = '[role="radiogroup"][aria-label="Update channel"] [aria-label="Stable"]';
+        const nightly = '[role="radiogroup"][aria-label="Update channel"] [aria-label="Nightly"]';
+        const openSettings = async () => {
+            await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, { timeout: 30_000 });
+            await clickAsUser(page, 'button[aria-label="Settings"]');
+        };
+        await openSettings();
+        await page.waitForSelector(`${stable}[aria-checked="true"]`);
+        await clickAsUser(page, nightly);
+        await fakeServer.waitForMetadataRequest();
+        expect(fakeServer.requests).toContain('GET /latest?channel=nightly');
+        await page.waitForSelector(`${stable}[aria-checked="true"]:disabled`);
+        fakeServer.releaseMetadataCheck();
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () =>
+                        Array.from(document.querySelectorAll('[role="dialog"]'))
+                            .map((dialog) => dialog.textContent)
+                            .join(' '),
+                    ),
+                { timeout: 15_000 },
+            )
+            .toContain(targetVersion);
+        await clickFoundAsUser(
+            page,
+            () =>
+                Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+                    (button) => button.checkVisibility() && button.textContent?.trim() === 'Later',
+                ),
+            undefined,
+            { description: 'Defer Nightly offer' },
+        );
+        await session.resetForE2E();
+        await openSettings();
+        await page.waitForSelector(`${nightly}[aria-checked="true"]:enabled`);
     });
 
     it('shows check loader, live download progress, and restart prompt against a local update feed', async () => {

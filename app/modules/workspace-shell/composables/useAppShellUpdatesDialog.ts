@@ -129,7 +129,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
             case 'downloading':
                 return t('updates.downloadingTitle');
             case 'no-update':
-                return t('updates.upToDateTitle');
+                return t(options.updatesDialog.value.message ? 'settings.updates' : 'updates.upToDateTitle');
             case 'error':
                 return t('updates.errorTitle');
             case 'unsupported':
@@ -160,7 +160,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 });
             }
             case 'no-update':
-                return t('updates.upToDateDescription', { version });
+                return options.updatesDialog.value.message ?? t('updates.upToDateDescription', { version });
             case 'error':
                 return t('updates.errorDescription', { message: options.updatesDialog.value.message ?? t('updates.unknownError') });
             case 'unsupported':
