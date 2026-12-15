@@ -45,7 +45,6 @@
                 :recent-files="recentFiles"
                 :recent-files-resolved="recentFilesResolved"
                 :recent-files-error="recentFilesError"
-                :open-in-progress="isOpening && !isHoldingStartDuringOpen"
                 :is-recent-open-ready="isRecentOpenReady"
                 :is-visible="isStartVisible && isRenderActive"
                 :start-section="startSection"

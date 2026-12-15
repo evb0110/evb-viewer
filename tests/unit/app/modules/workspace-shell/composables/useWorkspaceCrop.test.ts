@@ -145,6 +145,7 @@ describe('useWorkspaceCrop', () => {
 
         await crop.handleCrop();
 
+        expect(crop.cropDialogOpen.value).toBe(true);
         expect(crop.cropDialogMargins.value).toEqual({
             top: expect.closeTo(margins.top, 6),
             bottom: expect.closeTo(margins.bottom, 6),
@@ -186,7 +187,7 @@ describe('useWorkspaceCrop', () => {
 
         expect(viewer.startCropSelection).toHaveBeenCalledOnce();
         expect(mocks.getPageGeometry).not.toHaveBeenCalled();
-        expect(crop.cropDialogLoading.value).toBe(false);
+        expect(crop.cropDialogGeometry.value).toBeNull();
         expect(crop.cropDialogOpen.value).toBe(false);
     });
 });

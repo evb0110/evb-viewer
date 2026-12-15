@@ -173,7 +173,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         reconcileCommittedVisual: () => renderingSessionRef.value?.reconcileCommittedVisual(),
         selectionMarkupStyle,
         classState: {
-            isAnySaving,
             isDragging,
             isViewerPanDragModeActive,
             isSelectionMarkupToolActive,

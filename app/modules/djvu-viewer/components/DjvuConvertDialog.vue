@@ -18,7 +18,15 @@
                     </div>
                     <div class="convert-info-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</dt>
-                        <dd class="convert-info-value">{{ pageCountLabel }}</dd>
+                        <dd class="convert-info-value">
+                            <span class="inline-flex items-center gap-1">
+                                <span>{{ pageCountLabel }}</span>
+                                <AppSpinner
+                                    v-if="infoLoading"
+                                    size="xs"
+                                />
+                            </span>
+                        </dd>
                     </div>
                     <div class="convert-info-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.sourceResolution') }}</dt>
@@ -171,22 +179,10 @@
             <UButton
                 :label="t('common.convert')"
                 color="primary"
-                :loading="infoLoading"
+                :aria-busy="infoLoading"
                 :disabled="infoLoading || info === null"
                 @click="handleConvert"
-            >
-                <template #leading>
-                    <span
-                        class="size-5 shrink-0"
-                        aria-hidden="true"
-                    >
-                        <AppSpinner
-                            v-if="infoLoading"
-                            tone="inherit"
-                        />
-                    </span>
-                </template>
-            </UButton>
+            />
         </template>
     </UModal>
 </template>

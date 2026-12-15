@@ -156,7 +156,6 @@
                             :icon="tool.icon"
                             :tooltip="tool.tooltip"
                             variant="segmented"
-                            grouped
                             :active="activeTool === tool.value"
                             @click="activeTool = tool.value"
                         />
@@ -164,7 +163,6 @@
                             icon="i-ph-crop"
                             :tooltip="t('toolbar.crop')"
                             variant="segmented"
-                            grouped
                             disabled
                         />
                     </div>

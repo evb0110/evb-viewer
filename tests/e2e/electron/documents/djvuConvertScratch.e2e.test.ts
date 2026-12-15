@@ -114,6 +114,19 @@ describe('DjVu conversion scratch', () => {
 
         await clickAsUser(session.page, '[data-focus-restore="djvu-convert"]');
         await expect.poll(() => readSourceResolution(session.page), { timeout: 60_000 }).toBe('72 DPI');
+        // An empty leading slot still consumes its width and the button's flex gap.
+        const insets = await session.page.evaluate(() => {
+            const label = Array.from(document.querySelectorAll('[role="dialog"] button [data-slot="label"]')).find(
+                (element) => element.textContent?.trim() === 'Convert',
+            );
+            const button = label?.closest('button')?.getBoundingClientRect();
+            if (!label || !button?.width) {
+                throw new Error('Convert action is not visible');
+            }
+            const bounds = label.getBoundingClientRect();
+            return { left: bounds.left - button.left, right: button.right - bounds.right };
+        });
+        expect(insets.left).toBeCloseTo(insets.right, 0);
         await confirmConversion(session.page);
 
         // The tab adopts the saved PDF once the conversion finishes.
