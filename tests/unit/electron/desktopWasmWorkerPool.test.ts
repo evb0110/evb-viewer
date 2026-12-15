@@ -21,7 +21,14 @@ import {
 import type * as TQpdfRunnerModule from '@node-runtime/qpdfWasmRunner';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { PDF_OCR_TEXT_VISIBILITY_FORMAT, PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION } from '@contracts/pdfOcrTextVisibility';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const EMPTY_VISIBILITY_REPORT = {
+    format: PDF_OCR_TEXT_VISIBILITY_FORMAT,
+    schemaVersion: PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
+    pages: [],
+};
 
 interface IMockWorkerHostOptions extends IDesktopPageOpsHostOptions {
     passwordFilePath?: string;
@@ -128,7 +135,13 @@ function installFakeHostedLanes() {
             ) => {
                 const posted = record.messages.find((message) => message.id === id);
                 const pageOpsKind = posted?.request?.kind ?? posted?.kind;
-                const data = pageOpsKind === undefined ? { stdout, stderr: '', exitCode: 0 } : JSON.parse(stdout);
+                // The worker forwards a visibility report as JSON text chunks; a '{}' filler stands for an empty report.
+                const data =
+                    pageOpsKind === undefined
+                        ? { stdout, stderr: '', exitCode: 0 }
+                        : pageOpsKind === 'ocrTextVisibility'
+                          ? { reportJsonChunks: [stdout === '{}' ? JSON.stringify(EMPTY_VISIBILITY_REPORT) : stdout] }
+                          : JSON.parse(stdout);
                 emitter.emit('message', {
                     id,
                     ok: true,
@@ -459,7 +472,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
                     { brokerRun },
                 );
                 await vi.waitFor(() => expect(mocks.workers).toHaveLength(1));
-                mocks.workers[0]!.reply(mocks.workers[0]!.messages[0]!.id, JSON.stringify({ pages: [] }));
+                mocks.workers[0]!.reply(mocks.workers[0]!.messages[0]!.id, JSON.stringify(EMPTY_VISIBILITY_REPORT));
                 await first;
 
                 // Second call on the same warm session must reuse the lane without spurious over-budget eviction.
@@ -475,7 +488,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
                 );
                 await vi.waitFor(() => expect(mocks.workers[0]!.messages).toHaveLength(2));
                 expect(mocks.workers).toHaveLength(1);
-                mocks.workers[0]!.reply(mocks.workers[0]!.messages[1]!.id, JSON.stringify({ pages: [] }));
+                mocks.workers[0]!.reply(mocks.workers[0]!.messages[1]!.id, JSON.stringify(EMPTY_VISIBILITY_REPORT));
                 await second;
             },
         );
@@ -623,7 +636,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
         await vi.waitFor(() => expect(mocks.workers[0]?.messages).toHaveLength(1));
         const worker0 = mocks.workers[0]!;
         worker0.reply(worker0.messages[0]!.id, '{}', undefined, sample(640, 4), 512 * MIB);
-        await expect(atLimit).resolves.toEqual({});
+        await expect(atLimit).resolves.toEqual(EMPTY_VISIBILITY_REPORT);
         expect(worker0.terminateCalls).toBe(0);
 
         const large = runDesktopPageOpsWasm(wasmPath, { ...sessionRequest, pages: [2] });
@@ -651,7 +664,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
         expect(broker.getSnapshot().active).toBe(1);
 
         terminateGate.resolve(0);
-        await expect(highWaterTask).resolves.toEqual({});
+        await expect(highWaterTask).resolves.toEqual(EMPTY_VISIBILITY_REPORT);
         await vi.waitFor(() => expect(broker.getSnapshot().active).toBe(0));
 
         // Next call must spawn a brand-new worker (worker0 was retired).
@@ -933,7 +946,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
 
             pageOpsWorker.reply(pageOpsWorker.messages[0]!.id, '{}');
             qpdfWorker.reply(qpdfWorker.messages[0]!.id, '4\n');
-            await expect(openSession).resolves.toEqual({});
+            await expect(openSession).resolves.toEqual(EMPTY_VISIBILITY_REPORT);
             await expect(qpdfWarm).resolves.toMatchObject({ stdout: '4\n' });
 
             const stagedWrite = runDesktopPageOpsWasm(wasmPath, {
@@ -1541,8 +1554,8 @@ describe('Optimize append extents through the PageOps and qpdf clients', () => {
             } as const);
             await vi.advanceTimersByTimeAsync(0);
             const worker = mocks.workers[0]!;
-            worker.reply(worker.messages[0]!.id, JSON.stringify({ pages: [] }));
-            await expect(batch1).resolves.toEqual({ pages: [] });
+            worker.reply(worker.messages[0]!.id, JSON.stringify(EMPTY_VISIBILITY_REPORT));
+            await expect(batch1).resolves.toEqual(EMPTY_VISIBILITY_REPORT);
 
             // Wait well past the 10s constrained idle TTL while the session stays open between batches.
             await vi.advanceTimersByTimeAsync(25_000);

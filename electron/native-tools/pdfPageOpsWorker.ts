@@ -12,6 +12,7 @@ import {
     type IDesktopPageOpsReplyMap,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
+import { PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES } from '@contracts/pdfOcrTextVisibility';
 import { PDF_VIEWER_DATA_MAX_JSON_BYTES } from '@contracts/pdfViewerData';
 import { AppendExtentUnsupportedError } from '@node-runtime/pdfAppendExtents';
 import { PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions } from '@node-runtime/pdfPageOpsHost';
@@ -33,6 +34,7 @@ const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
 const BOUNDED_JSON_CHUNK_MAX_CHARS = 256 * 1024;
 const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
 const VIEWER_DATA_JSON_MAX_CHARS = PDF_VIEWER_DATA_MAX_JSON_BYTES * 2;
+const OCR_TEXT_VISIBILITY_JSON_MAX_CHARS = PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES * 2;
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
@@ -486,6 +488,11 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 } else {
                     port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory() });
                 }
+            } else if (effectiveRequest.kind === 'ocrTextVisibility') {
+                // A window's OCR layer lines outgrow the host frame's plain-data node bound; JSON text chunks do not.
+                const json = JSON.stringify(rawData);
+                const data = { reportJsonChunks: chunkJsonText(json, OCR_TEXT_VISIBILITY_JSON_MAX_CHARS, 'ocr-text-visibility') };
+                port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data, ...appendExtent, ...readMemory() });
             } else {
                 port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory() });
             }

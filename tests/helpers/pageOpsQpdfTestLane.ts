@@ -423,6 +423,15 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                 }
                                 data = { viewerDataJsonChunks };
                             }
+                            if (effectiveRequest.kind === 'ocrTextVisibility') {
+                                // Like pdfPageOpsWorker, send the visibility report as bounded JSON text chunks.
+                                const serialized = JSON.stringify(rawData);
+                                const reportJsonChunks: string[] = [];
+                                for (let offset = 0; offset < serialized.length; offset += VIEWER_DATA_JSON_CHUNK_MAX_CHARS) {
+                                    reportJsonChunks.push(serialized.slice(offset, offset + VIEWER_DATA_JSON_CHUNK_MAX_CHARS));
+                                }
+                                data = { reportJsonChunks };
+                            }
                             if (
                                 effectiveRequest.kind === 'textBoxAppearance' &&
                                 typeof wireHost.textBoxAppearanceOutputPath === 'string' &&

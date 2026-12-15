@@ -16,6 +16,7 @@ import {
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
 import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfTextBoxAppearance';
+import { PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES, PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA } from '@contracts/pdfOcrTextVisibility';
 import { PDF_PAGE_DISPLAY_LIST_SCHEMA } from '@contracts/pdfPageDisplayList';
 import {
     PDF_PAGE_IMAGE_MAX_PIXELS,
@@ -90,6 +91,7 @@ const PAGE_OPS_MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
 const BOUNDED_JSON_CHUNK_MAX_CHARS = 256 * 1024;
 const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
 const VIEWER_DATA_JSON_MAX_CHARS = PDF_VIEWER_DATA_MAX_JSON_BYTES * 2;
+const OCR_TEXT_VISIBILITY_JSON_MAX_CHARS = PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES * 2;
 const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
 const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
 
@@ -989,6 +991,16 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         if (task.request.kind === 'readViewerData') {
                             dispatch.assertCurrent();
                             return decodeViewerDataJsonChunks(rawReplyData, task.request.query);
+                        }
+                        if (task.request.kind === 'ocrTextVisibility') {
+                            dispatch.assertCurrent();
+                            return decodeBoundedJsonChunks(rawReplyData, {
+                                requestKind: 'ocrTextVisibility',
+                                field: 'reportJsonChunks',
+                                label: 'ocr-text-visibility',
+                                maxChars: OCR_TEXT_VISIBILITY_JSON_MAX_CHARS,
+                                schema: PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA,
+                            });
                         }
                         return rawReplyData;
                     } finally {
