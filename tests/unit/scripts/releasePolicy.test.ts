@@ -926,7 +926,10 @@ describe('release policy', () => {
         );
         const { prepare_shared: prepareShared, package: packageJob, package_android: packageAndroid, finalize } = releaseWorkflow.jobs;
         expect(prepareShared?.permissions).toEqual({ contents: 'read' });
-        expect(prepareShared?.outputs).toMatchObject({ sha256: '${{ steps.pack.outputs.sha256 }}' });
+        expect(prepareShared?.outputs).toMatchObject({
+            artifact_id: '${{ steps.upload_shared.outputs.artifact-id }}',
+            sha256: '${{ steps.pack.outputs.sha256 }}',
+        });
         expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
         expect(prepareShared?.steps.find((step) => step.name === 'Upload shared build')?.with).toEqual({
             archive: false,
@@ -947,11 +950,18 @@ describe('release policy', () => {
             EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
         });
         expect(androidPackage?.run).toContain('run-wasm-transfer.mjs restore release release-shared-build.tar');
+        // A rerun keeps the failed attempt's same-named archive. Selecting by
+        // name restored that stale archive and failed the producer digest pin.
+        expect(packageAndroid?.steps.find((step) => step.name === 'Download canonical shared build')?.with).toEqual({
+            'artifact-ids': '${{ needs.prepare_shared.outputs.artifact_id }}',
+            'github-token': '${{ github.token }}',
+        });
         expect(finalize?.needs).toEqual(['gate', 'package', 'prepare_shared', 'package_android']);
         expect(finalize?.steps[1]?.name).toBe('Require selected Android package before any publication');
         expect(finalize?.steps[1]?.if).toContain("needs.package_android.result != 'success'");
         expect(finalize?.steps.find((step) => step.name === 'Download shared Store inputs')?.with).toEqual({
-            name: 'release-shared-build.tar',
+            'artifact-ids': '${{ needs.prepare_shared.outputs.artifact_id }}',
+            'github-token': '${{ github.token }}',
             path: 'artifacts',
         });
         expect(finalize?.steps.find((step) => step.name === 'Verify shared Store inputs before publication')?.env).toMatchObject({
