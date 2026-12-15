@@ -192,8 +192,17 @@ export class BrowserRecentFilesStore {
                 fileSize: normalizedSize,
                 modifiedAt: now,
             });
+            // A fresh copy of a file already in Recent (an Android "Open with" or share, a fallback
+            // pick) inherits the position its earlier copy was left at. Name and size only nominate
+            // the earlier entry: readReadingView still requires the new copy's content witness to
+            // match the one the view was left on.
+            const readingViews = readStoredReadingViews();
+            const inherited = readingViews.has(ref) ? undefined : replacedRefs.map((replaced) => readingViews.get(replaced)).find(Boolean);
+            if (inherited) {
+                readingViews.set(ref, inherited);
+            }
             const { recentFiles, evictedRefs } = pruneRecentFiles(nextFiles);
-            return { files: recentFiles, value: [...replacedRefs, ...evictedRefs] };
+            return { files: recentFiles, value: [...replacedRefs, ...evictedRefs], readingViews };
         });
         await forgetRecentCopies(evicted);
     }

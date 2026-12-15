@@ -9,6 +9,23 @@ export default {
         installDesktop: 'Установить настольное приложение',
         dismissInstallDesktop: 'Скрыть подсказку об установке настольного приложения',
     },
+    externalDocuments: {
+        unsupportedTitle: 'Не удаётся открыть {names}',
+        unsupportedDescription: 'EVB Viewer открывает PDF, DjVu и распространённые изображения, например PNG, JPEG и TIFF.',
+        openSupported: plural({
+            one: 'Открыть {count} поддерживаемый файл',
+            few: 'Открыть {count} поддерживаемых файла',
+            many: 'Открыть {count} поддерживаемых файлов',
+            other: 'Открыть {count} поддерживаемых файла',
+        }),
+        unreadable: 'Не удалось прочитать отправленные файлы. Отправьте их ещё раз.',
+        pickInterruptedTitle: 'Файл не получен',
+        pickInterruptedDescription: 'Android закрыл EVB Viewer, пока было открыто окно выбора файла. Выберите файл ещё раз.',
+        saveInterruptedTitle: 'Сохранение копии не завершено',
+        saveInterruptedDescription:
+            'Android закрыл EVB Viewer до записи файла «{name}», поэтому он может быть пустым. Ваш документ не изменён.',
+        retryFailed: 'Не удалось снова открыть документ. Откройте его из списка недавних файлов и снова выберите «Сохранить как».',
+    },
     localPdf: {
         saveCopy: 'Сохранить копию',
         saveSearchable: 'Сохранить копию с поиском',

@@ -3,7 +3,7 @@ import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { isAbortError } from '@contracts/isAbortError';
 import { contentOf, contentWitness, sameWitness } from '@document-store/contentWitness';
 import { type IPendingPublish, SavePublicationError } from '@document-store/documentDirectory';
-import type { TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
 import { isRecord } from '@contracts/runtimeGuards';
 import { readBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
@@ -637,7 +637,7 @@ export async function savePdfAsFromWorkingCopy(
                 if (host?.exportPdf) {
                     const name = publication ? fileName : pdfCopyName(fileName, workingCopyPath);
                     const blob = download instanceof Blob ? download : new Blob([new Uint8Array(download)], { type: 'application/pdf' });
-                    fileName = (await host.exportPdf(name, blob, signal)) ?? name;
+                    fileName = (await host.exportPdf(name, blob, signal, parseDocumentRef(previousSourceRef) ?? undefined)) ?? name;
                 } else {
                     await downloadBrowserBytes(download, fileName, 'application/pdf', signal);
                 }

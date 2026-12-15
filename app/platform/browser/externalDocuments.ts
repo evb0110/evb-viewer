@@ -11,7 +11,8 @@ export interface IExternalDocuments {
     pickFiles: (accept: string, multiple: boolean) => Promise<File[]>;
     pickSources: (accept: string) => Promise<TDocumentRef[]>;
     subscribe: (receive: (refs: TDocumentRef[]) => void) => () => void;
-    exportPdf?: (name: string, blob: Blob, signal?: AbortSignal) => Promise<string | undefined>;
+    /** `source` is the document being saved, so an interrupted export can offer to save it again. */
+    exportPdf?: (name: string, blob: Blob, signal?: AbortSignal, source?: TDocumentRef) => Promise<string | undefined>;
     saveCopy: (fileName: string, blob: Blob, signal?: AbortSignal) => Promise<void>;
     printBlob: (blob: Blob, title: string, signal?: AbortSignal) => Promise<void>;
     printPdfData: IDocumentsPdfCapability['printPdfData'];

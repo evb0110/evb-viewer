@@ -317,7 +317,8 @@ const AgentAssistantPanel = defineAsyncComponent(() =>
 <script setup lang="ts">
 import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { useFailureToast } from '@app/composables/useFailureToast';
-import { onPdfSaved } from '@app/utils/managedDocuments';
+import { onDocumentNotice, onPdfSaved, type TDocumentNotice } from '@app/utils/managedDocuments';
+import { assertNever } from '@contracts/assertNever';
 import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
 import { provideBackStack } from '@app/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
@@ -448,6 +449,70 @@ onScopeDispose(
         });
     }),
 );
+function presentDocumentNotice(notice: TDocumentNotice) {
+    switch (notice.kind) {
+        case 'unsupported': {
+            const { openSupported } = notice;
+            presentNoticeToast({
+                tone: 'warning',
+                title: t('externalDocuments.unsupportedTitle', { names: notice.names.join(', ') }),
+                description: t('externalDocuments.unsupportedDescription'),
+                duration: Number.POSITIVE_INFINITY,
+                ...(openSupported
+                    ? {
+                          actions: [
+                              {
+                                  label: t('externalDocuments.openSupported', { count: notice.supportedCount }),
+                                  onClick: () => {
+                                      void openSupported().catch(() => presentDocumentNotice({ kind: 'unreadable' }));
+                                  },
+                              },
+                          ],
+                      }
+                    : {}),
+            });
+            return;
+        }
+        case 'unreadable':
+            presentNoticeToast({ tone: 'warning', title: t('externalDocuments.unreadable') });
+            return;
+        case 'pick-interrupted':
+            presentNoticeToast({
+                tone: 'warning',
+                title: t('externalDocuments.pickInterruptedTitle'),
+                description: t('externalDocuments.pickInterruptedDescription'),
+                duration: Number.POSITIVE_INFINITY,
+            });
+            return;
+        case 'save-interrupted': {
+            const { retry } = notice;
+            presentNoticeToast({
+                tone: 'warning',
+                title: t('externalDocuments.saveInterruptedTitle'),
+                description: t('externalDocuments.saveInterruptedDescription', { name: notice.name }),
+                duration: Number.POSITIVE_INFINITY,
+                ...(retry
+                    ? {
+                          actions: [
+                              {
+                                  label: t('common.retry'),
+                                  onClick: () => {
+                                      void retry().catch(() =>
+                                          presentNoticeToast({ tone: 'warning', title: t('externalDocuments.retryFailed') }),
+                                      );
+                                  },
+                              },
+                          ],
+                      }
+                    : {}),
+            });
+            return;
+        }
+        default:
+            assertNever(notice);
+    }
+}
+onScopeDispose(onDocumentNotice(presentDocumentNotice));
 const { settings: appSettings, save: saveAppSettings, updateSetting } = useSettings();
 
 const equalizePageWidths = computed({
