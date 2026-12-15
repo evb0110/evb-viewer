@@ -45,7 +45,7 @@
                     >
                         <WorkspaceDocumentAlerts
                             :visible="surfaceMode === 'reader'"
-                            :show-djvu-banner="presentation.showDjvuConversionBanner.value"
+                            :djvu-banner-state="presentation.djvuBannerState.value"
                             :djvu-converting="file.conversionState.value.isConverting"
                             @convert="file.openConvertDialog"
                             @dismiss="file.djvuDismissBanner"
@@ -785,6 +785,8 @@ defineExpose(workspaceExpose);
     }
 
     :global(html[data-shell-runtime='browser'] .workspace-viewer-host:has(.djvu-banner-anchor) .document-viewer-chassis) {
+        --app-compact-topbar-inset: 0px;
+
         flex: 1;
         min-height: 0;
     }

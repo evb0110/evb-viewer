@@ -528,12 +528,35 @@ describe('browser Scan Cleanup workspace', () => {
                     await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
                     expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(44);
                 }
+                await page.setViewportSize({ width: 320, height: 720 });
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
                 const controls = page.getByRole('dialog', { name: 'Controls' });
                 const details = controls.locator('.scan-cleanup-details-trigger');
+                await expect.poll(async () => (await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
                 await details.tap();
                 const popover = page.locator('.scan-cleanup-details-popover');
                 await popover.waitFor({ state: 'visible' });
+                await expect
+                    .poll(() =>
+                        popover.evaluate((element) => {
+                            const box = element.getBoundingClientRect();
+                            return box.left >= -1 && box.top >= -1 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
+                        }),
+                    )
+                    .toBe(true);
+                expect(await popover.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+                await popover.evaluate((element) => {
+                    element.scrollTop = element.scrollHeight;
+                });
+                await expect
+                    .poll(() =>
+                        popover.evaluate((element) => {
+                            const box = element.getBoundingClientRect();
+                            const last = element.querySelector('p:last-child')!.getBoundingClientRect();
+                            return last.bottom <= box.bottom + 1 && last.bottom <= innerHeight + 1;
+                        }),
+                    )
+                    .toBe(true);
                 expect(
                     await popover.evaluate((element) => {
                         const box = element.getBoundingClientRect();
@@ -543,6 +566,7 @@ describe('browser Scan Cleanup workspace', () => {
                 ).toBe(true);
                 await details.tap();
                 const output = controls.getByRole('combobox', { name: 'Output', exact: true });
+                await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
                 await output.tap();
                 await page.getByRole('option', { name: 'Black and white', exact: true }).tap();
                 expect(await output.innerText()).toContain('Black and white');
@@ -550,6 +574,7 @@ describe('browser Scan Cleanup workspace', () => {
                 await page.getByRole('option', { name: 'Auto per page', exact: true }).tap();
                 expect(await output.innerText()).toContain('Auto per page');
                 await controls.getByRole('button', { name: 'Close', exact: true }).tap();
+                await page.setViewportSize({ width: 360, height: 786 });
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Hide', exact: true }).waitFor();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Cancel', exact: true }).waitFor();

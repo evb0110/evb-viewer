@@ -7,6 +7,7 @@ import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     lifecycle,
     openPdfFromChooser,
+    settleActiveOpen,
     waitForOpenFileReady,
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
@@ -315,7 +316,7 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
     try {
         const page = await context.newPage();
         const name = 'a-long-document-filename-for-compact-djvu-conversion-reader-test.djvu';
-        const buffer = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/search-marker.djvu'));
+        const buffer = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu'));
         await openPdfFromChooser(page, { name, mimeType: 'image/vnd.djvu', buffer });
         const image = page.locator('[data-testid="document-page-source-image"]').first();
         await image.waitFor({ state: 'visible', timeout: 60_000 });
@@ -323,6 +324,8 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
             .poll(() => image.evaluate((element) => element instanceof HTMLImageElement && element.complete && element.naturalWidth > 0))
             .toBe(true);
         const banner = page.locator('.djvu-banner');
+        await banner.waitFor();
+        await settleActiveOpen(page);
         const hint = banner.locator('.djvu-banner-text');
         expect(
             await hint.evaluate(
@@ -381,6 +384,15 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
         await dialog.waitFor({ state: 'hidden' });
         expect(await convert.evaluate((element) => element === document.activeElement)).toBe(true);
         expect(await image.isVisible()).toBe(true);
+        const firstPage = page.locator('[data-document-page-number="1"]').first();
+        expect(await firstPage.evaluate((element) => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+            await banner.evaluate((element) => element.getBoundingClientRect().bottom),
+        );
+        await close.tap();
+        await banner.waitFor({ state: 'hidden' });
+        expect(await firstPage.evaluate((element) => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+            await page.locator('.editor-global-toolbar-shell').evaluate((element) => element.getBoundingClientRect().bottom),
+        );
     } finally {
         await context.close();
     }

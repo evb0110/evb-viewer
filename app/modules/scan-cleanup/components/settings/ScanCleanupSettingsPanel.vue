@@ -78,7 +78,7 @@
                                         :label="t('scanCleanup.details')"
                                     />
                                     <template #content>
-                                        <div class="scan-cleanup-details-popover">
+                                        <div class="scan-cleanup-details-popover app-floating-scroll-region app-scrollbar">
                                             <p>{{ t('scanCleanup.rasterNotice') }}</p>
                                             <p>{{ t('scanCleanup.lossNotice') }}</p>
                                         </div>
@@ -1443,6 +1443,18 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     font-size: inherit;
     font-weight: var(--app-font-weight-semibold);
     line-height: inherit;
+
+    @include app.compact-browser {
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-settings-body {
+    @include app.compact-browser {
+        :deep([role='combobox']) {
+            min-block-size: var(--app-compact-touch-target);
+        }
+    }
 }
 
 .scan-cleanup-details-trigger:focus-visible {
@@ -1455,7 +1467,9 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 
 .scan-cleanup-details-popover {
     display: grid;
-    max-width: var(--app-scan-details-width);
+    inline-size: min(var(--app-scan-details-width), var(--reka-popover-content-available-width, var(--app-overlay-viewport-width)));
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
     gap: var(--app-space-9xl);
     padding: var(--app-space-12xl);
     color: var(--ui-text-muted);

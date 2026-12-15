@@ -127,14 +127,13 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
             Boolean(file.djvuOpeningPath.value) ||
             file.conversionState.value.isConverting,
     );
-    const showDjvuConversionBanner = computed(
-        () =>
-            showDjvuConversionUi.value &&
-            openSurface.snapshot.value.phase === 'ready' &&
-            showsDjvuSource.value &&
-            initialDocumentVisualReady.value &&
-            file.djvuShowBanner.value,
-    );
+    // Reserve the banner's space before the first page settles, avoiding a late viewport resize.
+    const djvuBannerState = computed(() => {
+        if (!showDjvuConversionUi.value || !showsDjvuSource.value || !file.djvuShowBanner.value) {
+            return 'absent';
+        }
+        return openSurface.snapshot.value.phase === 'ready' && initialDocumentVisualReady.value ? 'ready' : 'pending';
+    });
     // The document chassis stays laid out while Start covers it, so an open
     // presents its first frame at the final geometry.
     const showWorkspaceViewerDocument = computed(
@@ -184,7 +183,7 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         ocrTriggerDisabled: computed(() => ocrActionDisabled.value && !document.ocr.isActive.value),
         scanCleanupDisabled: computed(() => ocrActionDisabled.value || !file.workingCopyPath.value),
         showDjvuConversionUi,
-        showDjvuConversionBanner,
+        djvuBannerState,
         showWorkspaceViewerDocument,
         waitForDocumentOpenSettled,
         reportDocumentOpened,
