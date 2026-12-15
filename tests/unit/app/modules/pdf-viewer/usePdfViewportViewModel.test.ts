@@ -591,6 +591,7 @@ describe('usePdfViewportViewModel', () => {
                     isDragging: ref(false),
                     isViewerPanDragModeActive: computed(() => false),
                     isSelectionMarkupToolActive: computed(() => false),
+                    isPlacementToolActive: computed(() => false),
                     isTextSelectionModeActive: computed(() => false),
                     fitMode: computed(() => 'width' as const),
                     zoomMode: computed(() => 'custom' as const),
