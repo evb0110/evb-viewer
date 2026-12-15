@@ -36,7 +36,7 @@ interface IWebDeployAssetsModule {
         projectRoot?: string;
         sourceRoot?: string;
     }) => Promise<unknown>;
-    validateVercelFunctionBoot: (options?: { projectRoot?: string }) => Promise<void>;
+    validateVercelStaticOutput: (options?: { projectRoot?: string }) => Promise<void>;
     validateNodeServerBoot: (options?: { port?: number; projectRoot?: string }) => Promise<void>;
 }
 
@@ -47,6 +47,7 @@ const {
     assertInitialRendererDependencyGraph,
     collectWebDeployOutputViolations,
     parseWebDeployAssetOptions,
+    validateVercelStaticOutput,
     validateWebDeployAssets,
 } = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/check-web-deploy-assets.mjs')).href)) as IWebDeployAssetsModule;
 
@@ -308,5 +309,53 @@ describe('web deploy assets check', () => {
             outputRoots: ['.vercel/output/static'],
             vercelOutput: true,
         });
+    });
+
+    it('enforces static-only Vercel output with no serverless functions or fallback route', async () => {
+        const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-vercel-static-'));
+        const outputDir = path.join(tempRoot, '.vercel/output');
+        const configPath = path.join(outputDir, 'config.json');
+        const validConfig = {
+            version: 3,
+            routes: [
+                {
+                    src: '/wasm/by-content/(.*)',
+                    headers: {
+                        'Content-Security-Policy': "default-src 'self'",
+                        'cache-control': 'public, max-age=31536000, immutable',
+                    },
+                    continue: true,
+                },
+                { handle: 'filesystem' },
+            ],
+        };
+        try {
+            await mkdir(outputDir, { recursive: true });
+            await writeFile(configPath, JSON.stringify(validConfig), 'utf8');
+            await expect(validateVercelStaticOutput({ projectRoot: tempRoot })).resolves.toBeUndefined();
+
+            await writeFile(
+                configPath,
+                JSON.stringify({
+                    ...validConfig,
+                    routes: [...validConfig.routes, { src: '/(.*)', dest: '/__fallback' }],
+                }),
+                'utf8',
+            );
+            await expect(validateVercelStaticOutput({ projectRoot: tempRoot })).rejects.toThrow(
+                'Vercel static output must not route to a fallback function',
+            );
+
+            await writeFile(configPath, JSON.stringify(validConfig), 'utf8');
+            await mkdir(path.join(outputDir, 'functions'), { recursive: true });
+            await expect(validateVercelStaticOutput({ projectRoot: tempRoot })).rejects.toThrow(
+                'Vercel static output must not contain a serverless functions directory',
+            );
+        } finally {
+            await rm(tempRoot, {
+                force: true,
+                recursive: true,
+            });
+        }
     });
 });

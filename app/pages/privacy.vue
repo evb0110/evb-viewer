@@ -62,7 +62,16 @@
 import { PRIVACY_MESSAGES } from '@i18n-core';
 
 const { locale } = useTypedI18n();
+const runtimeConfig = useRuntimeConfig();
 const privacyCopy = computed(() => PRIVACY_MESSAGES[locale.value]);
+const landingPrivacyUrl = computed(() => {
+    const configured = typeof runtimeConfig.public.landingUrl === 'string' ? runtimeConfig.public.landingUrl.trim() : '';
+    try {
+        return new URL('/privacy', configured || 'https://evb-viewer.com').toString();
+    } catch {
+        return 'https://evb-viewer.com/privacy';
+    }
+});
 
 useHead(() => ({
     title: `${privacyCopy.value.seo.title} | EVB Viewer`,
@@ -75,7 +84,7 @@ useHead(() => ({
     link: [
         {
             rel: 'canonical',
-            href: 'https://web.evb-viewer.com/privacy',
+            href: landingPrivacyUrl.value,
         },
     ],
 }));

@@ -350,8 +350,8 @@ jobs:
       - name: Build shared renderer and Electron bundles
         shell: bash
         env:
-          # Desktop releases only ship nuxt-output/public (/electron); skip SSR
-          # and Nitro server bundling here (full SSR is gated by exact-SHA CI).
+          # Desktop releases only ship nuxt-output/public (/electron); skip web
+          # routes and Nitro server bundling here (full web output is gated by CI).
           EVB_DESKTOP_ONLY_BUILD: '1'
           # Defer Sentry renderer map network upload until after release-shared-build.tar
           # is uploaded so all 5 package legs unblock ~9s earlier; finalize still
