@@ -5,7 +5,7 @@ import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPl
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createApp, defineComponent, h, nextTick, provide, ref } from 'vue';
+import { createApp, defineComponent, h, nextTick, provide, ref, watch } from 'vue';
 import {
     scanCleanupSourceIdentityKey,
     type IScanCleanupSourceIdentity,
@@ -301,6 +301,7 @@ function mountSession(
         currentPage?: () => number;
         documentKey?: () => string | null;
         documentRevision?: () => string | null;
+        holdSameKeyRebuild?: () => boolean;
         initialPreviewPage?: () => number | undefined;
         ownerId?: () => string;
         pageMapping?: () => TScanCleanupPageOutputMapping | null | undefined;
@@ -320,6 +321,7 @@ function mountSession(
                 sourcePath: overrides.sourcePath ?? (() => requireDocumentRef(`/docs/${documentKey}.pdf`)),
                 documentKey: overrides.documentKey ?? (() => documentKey),
                 ...(overrides.documentRevision === undefined ? {} : { documentRevision: overrides.documentRevision }),
+                ...(overrides.holdSameKeyRebuild === undefined ? {} : { holdSameKeyRebuild: overrides.holdSameKeyRebuild }),
                 ...(overrides.sourceSha256 === undefined ? {} : { sourceSha256: overrides.sourceSha256 }),
                 currentPage: overrides.currentPage ?? (() => 1),
                 totalPages: overrides.totalPages ?? (() => 3),
@@ -1555,6 +1557,111 @@ describe('scan cleanup workspace session detection guidance', () => {
             mounted.unmount();
         }
     });
+
+    it.each(['stationary release', 'placement edit', 'explicit retry'] as const)(
+        'settles a held same-key preview rebuild after %s',
+        async (action) => {
+            const harness = capabilityHarness();
+            const rebuildStarted = Promise.withResolvers<void>();
+            const rebuilt = Promise.withResolvers<IScanCleanupPreviewResult>();
+            const placed = Promise.withResolvers<IScanCleanupPreviewResult>();
+            const original = { ...previewResult(1, 'two-page-spread'), basePreviewId: 'original-base' };
+            const rebuiltBase = { ...original, basePreviewId: 'rebuilt-base' };
+            const placedBase = { ...original, basePreviewId: 'placed-base' };
+            const manualBase = { ...original, basePreviewId: 'manual-retry-base' };
+            let rebuildRequested = false;
+            let manualRetry = false;
+            const detailBaseIds: string[] = [];
+            const viewport = {
+                full: { xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0 as const },
+            };
+            vi.mocked(harness.value.preview).mockImplementation((request) => {
+                if (request.detail) {
+                    detailBaseIds.push(request.detail.basePreviewId);
+                    if (request.detail.basePreviewId === original.basePreviewId) {
+                        rebuildRequested = true;
+                        return Promise.resolve({ canceled: true, staleBase: true });
+                    }
+                    return Promise.resolve(rebuiltBase);
+                }
+                if (request.options.pageOverrides['1']?.placementOverrides?.left === 'top-center') {
+                    return placed.promise;
+                }
+                if (manualRetry) {
+                    return Promise.resolve(manualBase);
+                }
+                if (rebuildRequested) {
+                    rebuildStarted.resolve();
+                    return rebuilt.promise;
+                }
+                return Promise.resolve(original);
+            });
+            capability.value = harness.value;
+            const active = ref(false);
+            const held = ref(false);
+            const mounted = mountSession(`held-preview-rebuild-${action}`, {
+                active: () => active.value,
+                holdSameKeyRebuild: () => held.value,
+            });
+            onTestFinished(mounted.unmount);
+            await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
+            mounted.session.settings.editDocumentSettings([], () => {
+                mounted.session.settings.values.outputMode = 'bw';
+                mounted.session.settings.values.pageAlignment = 'ink';
+            });
+            active.value = true;
+
+            const { preview, selection } = mounted.session;
+            await vi.waitFor(() => expect(preview.resultCurrent.value).toBe(true));
+            const originalFrame = preview.frame.value;
+            const published: Array<string | undefined> = [];
+            onTestFinished(watch(preview.frame, (frame) => published.push(frame?.result.basePreviewId), { flush: 'sync' }));
+
+            await preview.requestDetail(viewport);
+            expect(detailBaseIds).toEqual([original.basePreviewId]);
+            await rebuildStarted.promise;
+
+            // Real input can capture the old, still-current overlay while the
+            // worker rebuilds its expired detail base. Deliver the answer mid-drag.
+            held.value = true;
+            rebuilt.resolve(rebuiltBase);
+            await rebuilt.promise;
+            await nextTick();
+            expect(preview.frame.value).toBe(originalFrame);
+            expect(preview.resultCurrent.value).toBe(true);
+            expect(published).toEqual([]);
+
+            if (action === 'explicit retry') {
+                // Only background rebuilds wait; an explicit retry supersedes the
+                // staged result rather than publishing it when capture ends.
+                manualRetry = true;
+                preview.retry();
+                await vi.waitFor(() => expect(preview.result.value?.basePreviewId).toBe(manualBase.basePreviewId));
+                held.value = false;
+                await nextTick();
+                expect(published).toEqual([manualBase.basePreviewId]);
+                return;
+            }
+
+            held.value = false;
+            if (action === 'placement edit') {
+                // Pointerup clears capture first, then commits its new placement
+                // in the same task. The intermediate old placement must not flash.
+                selection.updateCurrentPlacement('left', 'top-center');
+                placed.resolve(placedBase);
+                await vi.waitFor(() => expect(preview.result.value?.basePreviewId).toBe(placedBase.basePreviewId));
+                expect(selection.currentPageOverride.value.placementOverrides).toEqual({ left: 'top-center' });
+                expect(published).toEqual([placedBase.basePreviewId]);
+            } else {
+                await vi.waitFor(() => expect(preview.result.value?.basePreviewId).toBe(rebuiltBase.basePreviewId));
+                expect(preview.frame.value?.key).toBe(originalFrame?.key);
+                expect(preview.frame.value?.presentationKey).not.toBe(originalFrame?.presentationKey);
+                expect(published).toEqual([rebuiltBase.basePreviewId]);
+                await preview.requestDetail(viewport);
+                expect(detailBaseIds).toEqual([original.basePreviewId, rebuiltBase.basePreviewId]);
+            }
+        },
+    );
 
     it('auto-detects on open and does not auto-restart a document after user cancellation', async () => {
         const harness = capabilityHarness();

@@ -27,9 +27,11 @@ private fun Intent.uris(): List<Uri> = buildList {
 }.distinct().filter { it.scheme == ContentResolver.SCHEME_CONTENT }
 
 class AndroidSafDocuments(private val activity: ComponentActivity, private val webView: WebView) {
+    private data class Incoming(val uris: List<Uri>, val mime: String?)
+
     private val sources = DocumentSources(activity.contentResolver)
     private val worker = Executors.newSingleThreadExecutor()
-    private val intents = ArrayDeque<List<Uri>>()
+    private val intents = ArrayDeque<Incoming>()
     private var awaiting: ((Intent?) -> Unit)? = null
     private val picker = activity.activityResultRegistry.register(
         "evb.documents",
@@ -94,17 +96,19 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         }
     }
 
-    private fun deliver(call: PluginCall, uris: List<Uri>, route: String) {
+    private fun deliver(call: PluginCall, uris: List<Uri>, route: String, intentMime: String? = null) {
         worker.execute {
             try {
                 require(uris.size <= MAX_FILES)
                 val files = JSONArray()
                 for (uri in uris) {
-                    files.put(sources.register(uri, route))
+                    files.put(sources.register(uri, route, intentMime = intentMime))
                 }
                 call.resolve(JSObject().apply { put("files", files) })
             } catch (_: Exception) {
                 call.reject("Cannot read selected documents")
+                // The rejected batch may be the first of several queued before JS subscribed.
+                if (route == "intent") activity.runOnUiThread(::wakeIfPending)
             }
         }
     }
@@ -120,12 +124,19 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
             }.distinct().filter { it.scheme == ContentResolver.SCHEME_CONTENT && it.authority != activity.packageName + ".documents" }
         }.getOrNull() ?: return
         if (uris.size !in 1..MAX_FILES || intents.size >= 16) return
-        intents.addLast(uris)
-        // A cold launch may precede JS. The menu subscriber also drains once at startup.
-        webView.evaluateJavascript("window.dispatchEvent(new Event('evb-document-intent'))", null)
+        intents.addLast(Incoming(uris, intent.type))
+        wakeIfPending()
     }
 
-    fun takeIntent(call: PluginCall) = deliver(call, intents.removeFirstOrNull().orEmpty(), "intent")
+    private fun wakeIfPending() {
+        // A cold launch may precede JS. The menu subscriber also drains once at startup.
+        if (intents.isNotEmpty()) webView.evaluateJavascript("window.dispatchEvent(new Event('evb-document-intent'))", null)
+    }
+
+    fun takeIntent(call: PluginCall) {
+        val next = intents.removeFirstOrNull()
+        deliver(call, next?.uris.orEmpty(), "intent", next?.mime)
+    }
 
     fun begin(call: PluginCall) {
         try {

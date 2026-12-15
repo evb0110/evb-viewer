@@ -54,6 +54,7 @@ function getRecoveryTarget(tab: IWorkspaceCheckpointTab): TOpenFileResult | null
               workingPath: tab.workingCopyRef,
               originalPath: tab.sourceRef,
               recoveryDirtyBaseline: true,
+              ...(tab.wasEncrypted === undefined ? {} : { wasEncrypted: tab.wasEncrypted }),
               ...(tab.requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
               ...(tab.keptOriginalPath ? { keptOriginalPath: tab.keptOriginalPath } : {}),
           }

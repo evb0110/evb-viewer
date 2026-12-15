@@ -5,6 +5,7 @@ import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import { createEpochMs } from '@contracts/timestamps';
 import type { ITab } from '@app/types/tabs';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import type { IWorkspaceDocumentRefs } from '@app/types/workspaceDocumentRecovery';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { buildAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
 
@@ -76,7 +77,7 @@ export function buildWorkspaceCheckpoint(options: IBuildWorkspaceCheckpointOptio
             const session = options.documentSessionsByTabId.value[snapshot.tabId];
             const view = session?.getView(snapshot.tabId) ?? null;
             const workspace = session ? findDocumentWorkspace(session, snapshot.tabId) : null;
-            const documentRefs = workspace
+            const documentRefs: IWorkspaceDocumentRefs = workspace
                 ? readWorkspaceDocumentRefs(workspace, snapshot.tabId)
                 : {
                       sourceRef: session?.snapshot.value.identity.originalPath ?? null,
@@ -98,6 +99,7 @@ export function buildWorkspaceCheckpoint(options: IBuildWorkspaceCheckpointOptio
                 workingCopyRef: documentRefs.workingCopyRef,
                 ...(linkedToTabId ? { linkedToTabId } : {}),
                 requiresSaveAsOnFirstSave: documentRefs.requiresSaveAsOnFirstSave,
+                ...(documentRefs.wasEncrypted === undefined ? {} : { wasEncrypted: documentRefs.wasEncrypted }),
                 isDirty: snapshot.isDirty,
                 isDjvu: snapshot.isDjvu,
                 currentPage: reader?.currentPage ?? null,

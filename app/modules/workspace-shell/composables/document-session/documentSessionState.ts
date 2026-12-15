@@ -37,8 +37,8 @@ export interface IDocumentSessionState {
     /** The one place the PDF source is published; returns the job its views load. */
     publishPdfSource: (source: TPdfSource | null, intent: TPdfSourceJobIntent) => IPdfSourceJob;
     pendingDjvu: Ref<TDocumentRef | null>;
-    /** True only after the current document completed a password-protected open. */
-    wasEncrypted: Ref<boolean>;
+    /** Original protection, unknown before open or when older recovery data did not record it. */
+    wasEncrypted: Ref<boolean | undefined>;
     requiresSaveAsOnFirstSave: Ref<boolean>;
     /** Unsaved bytes adopted from a crash checkpoint, independent of Save As. */
     recoveryDirtyBaseline: Ref<boolean>;
@@ -84,7 +84,7 @@ export function createDocumentSessionState(deps: {
     const lastSaveMode = ref<TPdfSaveMode>('rewrite');
     const requiresSaveAsOnFirstSave = ref(false);
     const recoveryDirtyBaseline = ref(false);
-    const wasEncrypted = ref(false);
+    const wasEncrypted = ref<boolean>();
     const pendingDjvu = ref<TDocumentRef | null>(null);
 
     function publishPdfSource(source: TPdfSource | null, intent: TPdfSourceJobIntent) {
@@ -116,7 +116,7 @@ export function createDocumentSessionState(deps: {
         deps.document.setOpeningLabel(null);
         requiresSaveAsOnFirstSave.value = false;
         recoveryDirtyBaseline.value = false;
-        wasEncrypted.value = false;
+        wasEncrypted.value = undefined;
         lastSaveMode.value = 'rewrite';
     }
 

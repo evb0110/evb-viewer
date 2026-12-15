@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { androidSafPublication, installAndroidDocuments } from '@app/platform/android/androidExternalDocuments';
 import { sendDocument, blobChunks } from '@app/platform/android/androidDocumentTransport';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
-import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { BrowserDocumentStore, browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import type { TDocumentRef } from '@contracts/documentRef';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { downloadDestination, handleDestination } from '@app/platform/browser/browserPublication';
 import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapter';
@@ -38,6 +40,38 @@ describe('Android SAF publication', () => {
         vi.resetAllMocks();
         vi.unstubAllGlobals();
         Reflect.deleteProperty(window, 'EvbDocumentOutput');
+    });
+    it('streams the current PDF with its display name and PDF type, without opening a save picker', async () => {
+        installAndroidDocuments();
+        const blob = new Blob([new Uint8Array(4 * 1024 * 1024), 'edit']);
+        const received: number[] = [];
+        channel((bytes) => received.push(bytes.length));
+        await getExternalDocuments()!.sharePdf!('Скан', blob, async () => undefined, new AbortController().signal);
+        expect(shell.beginDocument).toHaveBeenCalledExactlyOnceWith({
+            name: 'Скан.pdf',
+            mime: 'application/pdf',
+            purpose: 'share',
+            size: blob.size,
+        });
+        expect(received).toEqual([4 * 1024 * 1024, 4]);
+        expect(shell.finishDocument).toHaveBeenCalledExactlyOnceWith({ id: 'test', abort: false });
+    });
+    it('aborts the native share instead of opening the chooser if the source changes during transfer', async () => {
+        installAndroidDocuments();
+        let edited = false;
+        channel(() => {
+            edited = true;
+        });
+        const check = async () => {
+            if (edited) {
+                throw new Error('Stale share');
+            }
+        };
+        await expect(getExternalDocuments()!.sharePdf!('A.PDF', new Blob(['A']), check, new AbortController().signal)).rejects.toThrow(
+            'Stale share',
+        );
+        expect(shell.beginDocument).toHaveBeenCalledWith(expect.objectContaining({ name: 'A.PDF' }));
+        expect(shell.finishDocument).toHaveBeenCalledExactlyOnceWith({ id: 'test', abort: true });
     });
     it('stages before the first write, chunks and waits for verified completion', async () => {
         const file = await createMemoryStorePort().open('doc');
@@ -110,5 +144,36 @@ describe('Android SAF publication', () => {
         expect(await memory.port.list('documents')).toEqual([]);
         expect(await store.read(source)).toEqual(new Uint8Array([1, 2, 3]));
         await store.remove(source);
+    });
+    it.each(['unreadable stream', 'rejected native grant'])('opens the next shared PDF after a failed import: %s', async (failure) => {
+        installAndroidDocuments();
+        const file = { name: 'Next.pdf', id: 'next', mime: 'application/pdf', size: 4, modified: 0, persisted: false };
+        const fetch = vi.fn().mockResolvedValue(new Response('%PDF'));
+        if (failure === 'unreadable stream') {
+            shell.takeDocumentIntent.mockResolvedValueOnce({ files: [{ ...file, id: 'expired', name: 'Expired.pdf' }] });
+            fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+        } else {
+            shell.takeDocumentIntent.mockImplementationOnce(async () => {
+                window.dispatchEvent(new Event('evb-document-intent'));
+                throw new Error('Cannot read selected documents');
+            });
+        }
+        shell.takeDocumentIntent.mockResolvedValueOnce({ files: [file] }).mockResolvedValue({ files: [] });
+        vi.stubGlobal('fetch', fetch);
+        const ref = createBrowserDocumentRef(file.name);
+        const create = vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(ref);
+        const received = Promise.withResolvers<TDocumentRef[]>();
+        const stop = getExternalDocuments()!.subscribe(received.resolve);
+        try {
+            await expect(received.promise).resolves.toEqual([ref]);
+            expect(create).toHaveBeenCalledExactlyOnceWith(
+                file.name,
+                expect.anything(),
+                expect.objectContaining({ memoryFallback: false }),
+            );
+        } finally {
+            stop();
+            create.mockRestore();
+        }
     });
 });

@@ -22,6 +22,20 @@ The Android app packages the same workspace and verified WASM artifacts as the b
   stay readable without bulk migration. A writer-1 bundle must not be activated
   after writer 2 has used the library.
 
+## Sharing a PDF
+
+Open a PDF and choose **More tools → Share PDF**. On a wider screen, use
+**Menu → Share PDF** in the **File** section. Choose the receiving app in
+the Android share sheet. EVB Viewer sends a read-only copy with the current edits, including
+unsaved annotations and completed OCR. Sharing doesn't save the draft or
+change the original. Press **Back** to cancel without sending anything.
+
+This is different from **Share saved copy** in the EVB documents library,
+which sends the last saved revision. Share PDF isn't available on decrypted
+working copies of password-protected files or older unsaved drafts whose
+protection is unknown. To open a PDF from another app, choose **Share → EVB
+Viewer** in that app.
+
 ## Updating a direct-download installation
 
 In a signed release, open **Settings → Updates → Check for Updates** for the
@@ -63,7 +77,7 @@ node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug
 
 Don't run workspace Nuxt preparation or typechecking concurrently with the build in the same checkout: they can replace the generated TypeScript config while Vite reads it. Use the generated `android/app/build/outputs/apk/debug/app-debug.apk` to test locally. On Linux with KVM, CI runs `scripts/android/run-emulator-smoke.sh` with that APK and `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` against a dedicated API 35 AOSP emulator. The runner refuses to take over an existing emulator on its test port.
 
-Check ordinary PDF import, edits, Save a Copy, and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The background engine service currently rejects processing until a complete runtime is qualified; the existing workspace engines still run in the foreground.
+The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The background engine service currently rejects processing until a complete runtime is qualified; the existing workspace engines still run in the foreground.
 
 ## Release
 

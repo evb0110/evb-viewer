@@ -206,6 +206,22 @@ describe('createDocumentOpenFlow', () => {
         expect(deps.resetDocumentPresentation).not.toHaveBeenCalled();
     });
 
+    it.each([true, false, undefined])(
+        'preserves original encryption (%s) when reopening plaintext recovery bytes',
+        async (wasEncrypted) => {
+            const { openFlow, state } = createOpenFlowHarness();
+            const result = v.parse(OPEN_FILE_RESULT_SCHEMA, {
+                kind: 'pdf',
+                originalPath: requireDocumentRef('/documents/book.pdf'),
+                workingPath: requireDocumentRef('/managed/working.pdf'),
+                recoveryDirtyBaseline: true,
+                ...(wasEncrypted === undefined ? {} : { wasEncrypted }),
+            });
+            await expect(openFlow.openFile(result!)).resolves.toMatchObject({ status: 'opened' });
+            expect(state.wasEncrypted.value).toBe(wasEncrypted);
+        },
+    );
+
     it('retries typed password failures until the writer-backed open succeeds', async () => {
         const { openFlow, state } = createOpenFlowHarness();
         const prompt = useDocumentPasswordPrompt();

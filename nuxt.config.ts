@@ -681,6 +681,7 @@ export default defineNuxtConfig({
         'circle-flags:br',
         'circle-flags:nl',
         'ph:export',
+        'ph:share-network',
         'ph:file-arrow-down',
         'ph:arrow-clockwise',
         'ph:arrow-counter-clockwise',

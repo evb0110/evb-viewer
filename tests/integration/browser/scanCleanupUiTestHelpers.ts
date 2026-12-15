@@ -19,8 +19,9 @@ const provisionalPageSizeNotice = 'Page size may still change until every page i
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 export interface IProbe {
-    holdNext: boolean;
-    held: Array<() => void>;
+    holdNextBasePreviewPage: number | null;
+    heldBasePreview: (() => void) | null;
+    placementPointerId: number | null;
     inputs: Array<{
         type: string;
         trusted: boolean;
@@ -36,8 +37,9 @@ export async function installProbe(page: Page) {
             value: undefined,
         });
         const probe: IProbe = {
-            holdNext: false,
-            held: [],
+            holdNextBasePreviewPage: null,
+            heldBasePreview: null,
+            placementPointerId: null,
             inputs: JSON.parse(window.sessionStorage.getItem('sc3b:trusted-inputs') ?? '[]'),
         };
         Reflect.set(window, '__sc3bProbe', probe);
@@ -57,13 +59,13 @@ export async function installProbe(page: Page) {
         const post = Worker.prototype.postMessage;
         const add = Worker.prototype.addEventListener;
         const remove = Worker.prototype.removeEventListener;
-        const requests = new WeakMap<Worker, Map<number, string>>();
+        const basePreviewPages = new WeakMap<Worker, Map<number, number>>();
         const listeners = new WeakMap<object, EventListenerOrEventListenerObject>();
         Worker.prototype.postMessage = function (message, transfer) {
-            if (message?.type === 'render-preview') {
-                const types = requests.get(this) ?? new Map<number, string>();
-                types.set(message.id, message.type);
-                requests.set(this, types);
+            if (message?.type === 'render-preview' && message.payload.detail === undefined) {
+                const pages = basePreviewPages.get(this) ?? new Map<number, number>();
+                pages.set(message.id, message.payload.page.sourcePageIndex + 1);
+                basePreviewPages.set(this, pages);
             }
             return Reflect.apply(post, this, [message, transfer ?? []]);
         };
@@ -84,11 +86,17 @@ export async function installProbe(page: Page) {
                 }
                 const wrapped: EventListener = (event) => {
                     const deliver = () => (typeof listener === 'function' ? listener.call(this, event) : listener.handleEvent(event));
-                    if (requests.get(this)?.get((event as MessageEvent).data?.id) === 'render-preview' && probe.holdNext) {
-                        // Delay a real completed engine response at the Worker boundary.
-                        // No fake raster, cleanup result, or application method is used.
-                        probe.holdNext = false;
-                        probe.held.push(deliver);
+                    const reply = (event as MessageEvent).data;
+                    if (
+                        probe.holdNextBasePreviewPage !== null &&
+                        reply?.type === 'render-preview' &&
+                        reply.ok === true &&
+                        reply.data?.status === 'succeeded' &&
+                        basePreviewPages.get(this)?.get(reply.id) === probe.holdNextBasePreviewPage
+                    ) {
+                        // Hold a real base result, not a progress event or detail tile.
+                        probe.holdNextBasePreviewPage = null;
+                        probe.heldBasePreview = deliver;
                     } else {
                         deliver();
                     }
@@ -561,13 +569,84 @@ export async function select(page: Page, name: string, option: string) {
         .click();
 }
 
-export async function drag(page: Page, locator: Locator, dx: number, dy: number) {
-    // A preview editor shown over a refreshing frame takes no input until the frame is current.
-    await expect.poll(() => locator.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
-    const box = await locator.boundingBox();
-    expect(box).not.toBeNull();
-    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box!.x + box!.width / 2 + dx, box!.y + box!.height / 2 + dy, { steps: 8 });
-    await page.mouse.up();
+export async function dragPlacementThroughPreviewRebuild(page: Page, control: Locator) {
+    // A refit can move the paper between hover and press. Reacquire only
+    // the hover, never repeat a press or a drag that failed to take effect.
+    await expect
+        .poll(async () => {
+            const before = await control.boundingBox();
+            if (!before) {
+                return false;
+            }
+            await control.hover();
+            return control.evaluate((element, origin) => {
+                const rect = element.getBoundingClientRect();
+                return (
+                    element.matches(':hover') &&
+                    !element.closest('[inert]') &&
+                    Math.abs(rect.left + rect.width / 2 - (origin.x + origin.width / 2)) < 1 &&
+                    Math.abs(rect.top + rect.height / 2 - (origin.y + origin.height / 2)) < 1
+                );
+            }, before);
+        })
+        .toBe(true);
+    const pressed = await control.elementHandle();
+    try {
+        const target = await pressed.evaluate((element) => {
+            const probe = Reflect.get(window, '__sc3bProbe') as IProbe;
+            probe.placementPointerId = null;
+            element.addEventListener(
+                'gotpointercapture',
+                (event) => {
+                    probe.placementPointerId = (event as PointerEvent).pointerId;
+                },
+                { once: true },
+            );
+            const paper = element.closest('.uniform-canvas')!.getBoundingClientRect();
+            const content = element.getBoundingClientRect();
+            return {
+                x: paper.left + paper.width / 2,
+                y: content.top + content.height / 2,
+            };
+        });
+        const ownsDrag = () =>
+            pressed.evaluate((element) => {
+                const { placementPointerId } = Reflect.get(window, '__sc3bProbe') as IProbe;
+                return (
+                    element.isConnected &&
+                    element.classList.contains('is-active') &&
+                    placementPointerId !== null &&
+                    element.hasPointerCapture(placementPointerId)
+                );
+            });
+        await page.mouse.down();
+        try {
+            // Snap distance is a fraction of the free space on the fitted paper.
+            await page.mouse.move(target.x, target.y, { steps: 8 });
+            expect(await ownsDrag(), 'The original placement control captured the physical pointer').toBe(true);
+
+            const refresh = page.locator('.refresh-indicator');
+            await refresh.waitFor({ state: 'attached' });
+            const delivered = await page.evaluate(() => {
+                const probe = Reflect.get(window, '__sc3bProbe') as IProbe;
+                const deliver = probe.heldBasePreview;
+                probe.heldBasePreview = null;
+                deliver?.();
+                return deliver !== null;
+            });
+            expect(delivered, 'Release the completed base render while the pointer is still down').toBe(true);
+            await refresh.waitFor({ state: 'detached' });
+            expect(await ownsDrag(), 'The same control still owns pointer capture after automatic detail-base recovery').toBe(true);
+
+            const snappedX = await pressed.evaluate((element) => {
+                const box = element.parentElement?.querySelector('.placement-snap-anchor.is-nearest')?.getBoundingClientRect();
+                return box ? box.left + box.width / 2 : null;
+            });
+            expect(snappedX).toBeCloseTo(target.x, 0);
+        } finally {
+            await page.mouse.up();
+        }
+    } finally {
+        await pressed.dispose();
+    }
 }
