@@ -23,7 +23,7 @@ import { resolveTesseractLanguageConfig } from '@ocr-core/resolveTesseractLangua
  * Bump whenever pass partitioning, line placement, span decision, or reading
  * order semantics change so checkpointed pages from older recipes are not reused.
  */
-export const MULTILINGUAL_FUSION_RECIPE_REVISION = 4;
+export const MULTILINGUAL_FUSION_RECIPE_REVISION = 5;
 
 /** One Tesseract pass of a multi-language selection: the selected languages written in one script. */
 export interface IMultilingualScriptPass {
@@ -102,9 +102,29 @@ function requireOcrLanguage(code: string) {
     return language;
 }
 
+/** Whether a word, spelled as read, is in a pass's dictionary. */
+export interface IMultilingualLexicon {
+    has(word: string): boolean;
+}
+
+/**
+ * A pass's dictionary from its models' dictionaries: their union, or none when
+ * a model has none (null), so fusion never weighs one script's dictionary
+ * against a script without one.
+ */
+export function combinePassLexicons(lexicons: readonly (IMultilingualLexicon | null)[]): IMultilingualLexicon | undefined {
+    const present = lexicons.filter((lexicon) => lexicon !== null);
+    if (present.length === 0 || present.length < lexicons.length) {
+        return undefined;
+    }
+    return present.length === 1 ? present[0] : { has: (word) => present.some((lexicon) => lexicon.has(word)) };
+}
+
 /** One pass's reading of the pages, as `readHocrPages` gives it. */
 export interface IMultilingualHocrPass extends Pick<IMultilingualScriptPass, 'script' | 'languages'> {
     pages: readonly IHocrPage[];
+    /** The dictionary of every model the pass reads, when each has one: a tie-breaker between lookalike readings. */
+    lexicon?: IMultilingualLexicon;
 }
 
 /**
@@ -259,6 +279,7 @@ interface IFusion {
     primaryDirection: TOcrLanguageDirection;
     /** The next logical position of each pass's pieces. */
     orders: number[];
+    lexicons: readonly (IMultilingualLexicon | undefined)[];
 }
 
 /** The smallest box around `boxes`, read with a loop so a long page cannot overflow the call stack. */
@@ -555,6 +576,8 @@ interface ISpan {
      * direction and language those take.
      */
     run?: ISpan;
+    /** The passes whose readings print like the winner's, when there are several (`findLookalikePasses`). */
+    lookalikes?: ReadonlySet<number>;
 }
 
 /**
@@ -607,121 +630,280 @@ function groupSpans(entries: readonly ISpanEntry[]): ISpan[] {
 }
 
 /**
- * Single-letter cross-script visual homoglyphs across Latin, Cyrillic, and
- * Greek. When competing passes read the exact same homoglyph glyph in
- * different scripts on one span, flanking decided neighbors on the same line
- * break the visual ambiguity instead of local single-character confidence.
+ * Letters a Latin, Cyrillic or Greek reader takes for one another, grouped by
+ * shape. A letter can share shapes with several groups: Cyrillic `ь` prints as
+ * Latin `b`, or as `B` in a bold face; a Cyrillic lowercase letter is cut
+ * like a small capital, so the Latin reader reads `все` as `BCE`; and that
+ * reader takes `и` for the `H` it reads `н` as.
  */
-const SINGLE_LETTER_HOMOGLYPH_GROUP: ReadonlyMap<string, string> = new Map(
-    'AАΑ BВΒ CСϹ EЕΕ HНΗ IІΙ JЈ KКΚ MМΜ NΝ OОΟ PРΡ SЅ TТΤ XХΧ YУΥ ZΖ aа cсϲ eе iі jј kкκ oоο pрρ sѕ vνυ xхχ yу'
-        .split(' ')
-        .flatMap((group) => [...group].map((letter) => [letter, group[0]!] as const)),
-);
+const LOOKALIKE_GROUPS = [
+    'AАΑа',
+    'aа',
+    'BВΒвЬь',
+    'bЬь',
+    'CСϹcсϲ',
+    'EЕΕе',
+    'eе',
+    'ëё',
+    'HНΗни',
+    'IІΙlӀӏ',
+    'iі',
+    'JЈ',
+    'jј',
+    'KКΚк',
+    'kкκ',
+    'MМΜм',
+    'NΝ',
+    'nп',
+    'OОΟoоο',
+    'PРΡр',
+    'pрρ',
+    'rг',
+    'SЅsѕ',
+    'TТΤт',
+    'uи',
+    'vνυ',
+    'XХΧxхχ',
+    'YУΥу',
+    'yу',
+    'ZΖ',
+] as const;
+
+const LOOKALIKE_SHAPES: ReadonlyMap<string, readonly number[]> = (() => {
+    const shapes = new Map<string, number[]>();
+    LOOKALIKE_GROUPS.forEach((group, index) => {
+        for (const letter of group) {
+            shapes.set(letter, [...(shapes.get(letter) ?? []), index]);
+        }
+    });
+    return shapes;
+})();
+
+/** Cyrillic letters a Latin reader spells with two letters: `вольт` reads as `BOJIBT`. */
+const LOOKALIKE_DIGRAPHS: ReadonlyMap<string, readonly string[]> = new Map([
+    ['л', ['JI']],
+    ['Л', ['JI']],
+    ['ы', ['bI']],
+    ['Ы', ['bI', 'BI']],
+    ['ю', ['IO']],
+    ['Ю', ['IO']],
+]);
+
+function printsAlike(a: string, b: string) {
+    if (a === b) {
+        return true;
+    }
+    const shapes = LOOKALIKE_SHAPES.get(b);
+    return shapes !== undefined && (LOOKALIKE_SHAPES.get(a)?.some((shape) => shapes.includes(shape)) ?? false);
+}
+
+/** Whether `letter` prints as the two characters `pair` starts with. */
+function printsAsPair(letter: string, pair: readonly string[]) {
+    return (LOOKALIKE_DIGRAPHS.get(letter) ?? []).some(
+        (spelling) => pair.length >= 2 && printsAlike(spelling[0]!, pair[0]!) && printsAlike(spelling[1]!, pair[1]!),
+    );
+}
+
+/** Whether two readings could be the same print: letter by letter, a Cyrillic digraph letter against two, other characters equal. */
+function looksAlike(a: string, b: string) {
+    const left = [...a];
+    const right = [...b];
+    const width = right.length + 1;
+    const reached = new Uint8Array((left.length + 1) * width);
+    reached[0] = 1;
+    for (let i = 0; i <= left.length; i += 1) {
+        for (let j = 0; j <= right.length; j += 1) {
+            if (!reached[i * width + j]) {
+                continue;
+            }
+            if (i < left.length && j < right.length && printsAlike(left[i]!, right[j]!)) {
+                reached[(i + 1) * width + j + 1] = 1;
+            }
+            if (i < left.length && printsAsPair(left[i]!, right.slice(j, j + 2))) {
+                reached[(i + 1) * width + j + 2] = 1;
+            }
+            if (j < right.length && printsAsPair(right[j]!, left.slice(i, i + 2))) {
+                reached[(i + 2) * width + j + 1] = 1;
+            }
+        }
+    }
+    return reached[left.length * width + right.length] === 1;
+}
+
+/** A pass's pieces in a span, in its reading order. */
+function spanPieces(span: ISpan, pass: number) {
+    const pieces: IPiece[] = [];
+    for (const { piece } of span.entries) {
+        if (piece.pass === pass) {
+            pieces.push(piece);
+        }
+    }
+    return pieces.sort((a, b) => a.order - b.order);
+}
 
 /**
- * Canonical signature for a pass's reading of a span iff it consists of a
- * single owned piece containing exactly one unaccented cross-script homoglyph
- * letter (and any identical surrounding neutral punctuation/digits). Returns
- * null for multi-letter words, non-homoglyph letters, or accented glyphs.
+ * A pass's reading of a span as one string without spaces, or null when it
+ * holds no letters or letters of a script no pass owns.
  */
-function singleHomoglyphSignature(pieces: readonly IPiece[]): string | null {
-    if (pieces.length !== 1) {
-        return null;
-    }
-    const piece = pieces[0]!;
-    if (piece.owner !== piece.pass) {
-        return null;
-    }
-    let letterCount = 0;
-    let signature = '';
-    for (const char of piece.word.text.normalize('NFC')) {
-        if (ZERO_WIDTH.test(char)) {
+function readSpanText(span: ISpan, pass: number) {
+    let text = '';
+    for (const piece of spanPieces(span, pass)) {
+        if (piece.owner !== pass && LETTER.test(piece.word.text)) {
             return null;
         }
-        if (LETTER.test(char)) {
-            letterCount += 1;
-            if (letterCount > 1) {
-                return null;
-            }
-            const group = SINGLE_LETTER_HOMOGLYPH_GROUP.get(char);
-            if (group === undefined) {
-                return null;
-            }
-            signature += `\0${group}`;
-        } else {
-            signature += char;
-        }
+        text += piece.word.text;
     }
-    return letterCount === 1 ? signature : null;
+    text = text.normalize('NFC').replace(/\s/gu, '');
+    return countLetters(text) > 0 ? text : null;
 }
 
 /**
- * Returns the competing passes that all read the same single-letter cross-script
- * homoglyph as the span's confidence winner, or null when the span is not an
- * ambiguous single-glyph homoglyph tie.
+ * The passes whose reading of a span prints like the winner's, the winner
+ * among them, when there are two or more. Each reader is sure of its own
+ * alphabet, so their confidences say nothing about which script is printed:
+ * a Latin reader reads Cyrillic `на` as `Ha` and `вольт` as `BOJIBT` at over
+ * 80 per cent.
  */
-function findConfusableHomoglyphPasses(span: ISpan): ReadonlySet<number> | null {
+function findLookalikePasses(span: ISpan): ReadonlySet<number> | undefined {
     if (span.winner < 0) {
-        return null;
+        return undefined;
     }
-    const byPass = new Map<number, IPiece[]>();
-    for (const { piece } of span.entries) {
-        const list = byPass.get(piece.pass);
-        if (list) {
-            list.push(piece);
-        } else {
-            byPass.set(piece.pass, [piece]);
+    const reading = readSpanText(span, span.winner);
+    if (reading === null) {
+        return undefined;
+    }
+    const passes = new Set([span.winner]);
+    for (const pass of span.scores.keys()) {
+        const other = pass === span.winner ? null : readSpanText(span, pass);
+        if (other !== null && looksAlike(reading, other)) {
+            passes.add(pass);
         }
     }
-    const winnerSig = singleHomoglyphSignature(byPass.get(span.winner) ?? []);
-    if (winnerSig === null) {
-        return null;
-    }
-    const confusable = new Set<number>();
-    for (const [pass, pieces] of byPass) {
-        if (singleHomoglyphSignature(pieces) === winnerSig) {
-            confusable.add(pass);
-        }
-    }
-    return confusable.size >= 2 ? confusable : null;
+    return passes.size > 1 ? passes : undefined;
+}
+
+/** Shorter readings prove nothing: the English dictionary holds nearly every two-letter string and many three-letter ones. */
+const LEXICON_MIN_LETTERS = 4;
+/** A Roman numeral of two or more letters is a Latin word whatever its line: `XX век`. */
+const ROMAN_NUMERAL = /^(?=[IVX]{2})X{0,3}(?:IX|IV|V?I{0,3})$/u;
+const EDGE_NON_LETTERS = /^\P{L}+|\P{L}+$/gu;
+
+function inLexicon(lexicon: IMultilingualLexicon, word: string) {
+    const lower = word.toLocaleLowerCase();
+    return lexicon.has(word) || lexicon.has(lower) || lexicon.has(lower.charAt(0).toLocaleUpperCase() + lower.slice(1));
+}
+
+/** A pass's words in a span, without the punctuation around them. */
+function spanWords(span: ISpan, pass: number) {
+    return spanPieces(span, pass)
+        .map((piece) => piece.word.text.normalize('NFC').replace(EDGE_NON_LETTERS, ''))
+        .filter((word) => word.length > 0);
+}
+
+/** Whether a pass's words in a span, joined or each alone, are in its dictionary. */
+function readsAsWord(words: readonly string[], lexicon: IMultilingualLexicon) {
+    const joined = words.join('');
+    return countLetters(joined) >= LEXICON_MIN_LETTERS && (inLexicon(lexicon, joined) || words.every((word) => inLexicon(lexicon, word)));
 }
 
 /**
- * Resolves ambiguous single-letter cross-script homoglyph spans (such as Greek
- * `Η` vs Cyrillic `Н`) using the immediately flanking firmly script-decided
- * neighbor(s) on the same line when all present flanking neighbors belong to
- * one of the competing homoglyph scripts.
+ * The lookalike pass whose reading is a word: a Latin pass's Roman numeral,
+ * else the one reading in its pass's dictionary, when every pass has one.
  */
-function resolveHomoglyphSpans(spans: readonly ISpan[]) {
-    const confusableBySpan = spans.map((span) => findConfusableHomoglyphPasses(span));
-    const isFirm = (index: number) => spans[index]!.winner >= 0 && confusableBySpan[index] === null;
+function findWordReading(span: ISpan, lookalikes: ReadonlySet<number>, fusion: IFusion) {
+    for (const pass of lookalikes) {
+        if (fusion.passes[pass]!.script === 'latin' && ROMAN_NUMERAL.test(spanWords(span, pass).join(''))) {
+            return pass;
+        }
+    }
+    let found: number | undefined;
+    for (const pass of lookalikes) {
+        const lexicon = fusion.lexicons[pass];
+        if (lexicon === undefined) {
+            return undefined;
+        }
+        if (readsAsWord(spanWords(span, pass), lexicon)) {
+            if (found !== undefined) {
+                return undefined;
+            }
+            found = pass;
+        }
+    }
+    return found;
+}
+
+/**
+ * Decides the spans whose readings print alike in several scripts by what
+ * surrounds them, not by confidence: the reading that alone is a word (a
+ * Roman numeral, or in its dictionary), else the script of the nearest firmly decided spans on the line when
+ * they agree, else the script that dominates the page. A lookalike span with
+ * no such evidence keeps the confidence winner.
+ */
+function resolveLookalikeSpans(spans: readonly ISpan[], dominant: number | undefined, fusion: IFusion) {
+    const isFirm = (span: ISpan) => span.winner >= 0 && span.lookalikes === undefined;
     const nextFirm: (ISpan | undefined)[] = new Array<ISpan | undefined>(spans.length);
     let after: ISpan | undefined;
     for (let index = spans.length - 1; index >= 0; index -= 1) {
         nextFirm[index] = after;
-        if (isFirm(index)) {
+        if (isFirm(spans[index]!)) {
             after = spans[index];
         }
     }
     let before: ISpan | undefined;
     spans.forEach((span, index) => {
-        if (isFirm(index)) {
+        if (isFirm(span)) {
             before = span;
             return;
         }
-        const confusable = confusableBySpan[index];
-        if (!confusable) {
+        const { lookalikes } = span;
+        if (!lookalikes) {
+            return;
+        }
+        const word = findWordReading(span, lookalikes, fusion);
+        if (word !== undefined) {
+            span.winner = word;
             return;
         }
         const right = nextFirm[index];
         if (before && right && before.winner !== right.winner) {
             return;
         }
-        const neighborPass = before?.winner ?? right?.winner;
-        if (neighborPass !== undefined && confusable.has(neighborPass)) {
-            span.winner = neighborPass;
+        const context = before?.winner ?? right?.winner ?? dominant;
+        if (context !== undefined && lookalikes.has(context)) {
+            span.winner = context;
         }
     });
+}
+
+/** A page's dominant script holds this share of the letters its firmly decided spans keep. */
+const DOMINANT_SHARE = 0.85;
+/** Fewer letters say too little about a page. */
+const DOMINANT_MIN_LETTERS = 60;
+
+/** The pass whose script dominates the page's firmly decided spans, if one does. */
+function findDominantPass(lines: Iterable<readonly ISpan[]>) {
+    const letters = new Map<number, number>();
+    let total = 0;
+    for (const spans of lines) {
+        for (const span of spans) {
+            if (span.winner < 0 || span.lookalikes !== undefined) {
+                continue;
+            }
+            for (const { piece } of span.entries) {
+                if (piece.pass === span.winner && piece.owner === span.winner) {
+                    const count = countLetters(piece.word.text);
+                    letters.set(span.winner, (letters.get(span.winner) ?? 0) + count);
+                    total += count;
+                }
+            }
+        }
+    }
+    for (const [pass, count] of letters) {
+        if (count >= DOMINANT_MIN_LETTERS && count >= total * DOMINANT_SHARE) {
+            return pass;
+        }
+    }
+    return undefined;
 }
 
 /** High-confidence threshold above which an inline script switch incurs no continuity penalty. */
@@ -995,16 +1177,22 @@ function resolveSyriacBodySpans(spans: readonly ISpan[], syr: number, latin: num
     });
 }
 
+/** A line's spans as their own readings decide them, before the page's lookalike spans are settled. */
+interface ILineSpans {
+    spans: ISpan[];
+    /** The Syriac pass when it reads the line's body (`syriacBodyReader`). */
+    syr: number | undefined;
+}
+
 /**
- * Keeps one pass's reading of each span of a line. A pass's letters in a
+ * Decides each span of a line by its own readings. A pass's letters in a
  * script another selected pass owns never survive. The pass that reads its
  * own script in a span takes it; when several do, the higher
- * character-weighted confidence decides, ties going to the earlier pass.
- * Digits and punctuation belong to the run they sit in: a span of them goes to
- * the pass that took the nearest span a script decided, and on a line without
- * letters to the line's own pass, Primary for its lines.
+ * character-weighted confidence decides, ties going to the earlier pass, and
+ * the line's coherence smooths the choices. Spans whose readings print alike
+ * in several scripts are marked for `resolveLookalikeSpans`.
  */
-function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
+function decideLineSpans(work: IWorkLine, fusion: IFusion): ILineSpans {
     const entries: ISpanEntry[] = [];
     for (const piece of work.pieces) {
         if (piece.owner === -1 || piece.owner === piece.pass) {
@@ -1028,7 +1216,25 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
     }
     dropUncontestedEdgeSlivers(spans);
     resolveLineScriptCoherence(spans);
-    resolveHomoglyphSpans(spans);
+    for (const span of spans) {
+        const lookalikes = findLookalikePasses(span);
+        if (lookalikes) {
+            span.lookalikes = lookalikes;
+        }
+    }
+    return { spans, syr };
+}
+
+/**
+ * Keeps one pass's reading of each span of a line: the decided reading of a
+ * span its own readings settle, the lookalike spans settled by their context
+ * and the page's `dominant` script. Digits and punctuation belong to the run
+ * they sit in: a span of them goes to the pass that took the nearest span a
+ * script decided, and on a line without letters to the line's own pass,
+ * Primary for its lines.
+ */
+function fuseLineWords(work: IWorkLine, { spans, syr }: ILineSpans, dominant: number | undefined, fusion: IFusion): IFusedLine {
+    resolveLookalikeSpans(spans, dominant, fusion);
     if (syr !== undefined) {
         resolveSyriacBodySpans(spans, syr, fusion.owners.get('latin')!);
     }
@@ -1420,9 +1626,18 @@ function fusePage(pages: readonly (IHocrPage | undefined)[], fusion: IFusion): I
         }
     });
 
+    const decided = new Map<IWorkLine, ILineSpans>();
+    for (const block of blocks) {
+        for (const paragraph of block.paragraphs) {
+            for (const line of paragraph.lines) {
+                decided.set(line, decideLineSpans(line, fusion));
+            }
+        }
+    }
+    const dominant = findDominantPass([...decided.values()].map((line) => line.spans));
     const fusedBlocks = blocks.flatMap((block): IHocrTextBlock[] => {
         const paragraphs = block.paragraphs.flatMap((entry): IHocrParagraph[] => {
-            const fused = entry.lines.map((work) => ({ work, ...fuseLineWords(work, fusion) }));
+            const fused = entry.lines.map((work) => ({ work, ...fuseLineWords(work, decided.get(work)!, dominant, fusion) }));
             const lines = fused.flatMap(({ work, words, label }) => rebuildLine(work.line, words, label, work.axis) ?? []);
             const box = unionBoxes(lines.map((line) => line.box));
             if (!box) {
@@ -1476,6 +1691,7 @@ export function fuseMultilingualHocrPages(passes: readonly IMultilingualHocrPass
         directions,
         primaryDirection: directions[0]!,
         orders: passes.map(() => 0),
+        lexicons: passes.map((pass) => pass.lexicon),
     };
     let pageCount = 0;
     for (const pass of passes) {
