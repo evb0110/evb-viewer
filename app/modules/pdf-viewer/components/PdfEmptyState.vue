@@ -2,9 +2,14 @@
     <div
         ref="startScroll"
         class="empty-state"
+        :class="{ 'is-compact-task': isCompactViewport && activeSection !== 'recent' }"
     >
-        <div class="start-shell">
+        <div
+            class="start-shell"
+            :class="{ 'is-compact-task': isCompactViewport && activeSection !== 'recent' }"
+        >
             <aside
+                v-if="!isCompactViewport"
                 class="start-rail"
                 :aria-label="t('emptyState.start')"
             >
@@ -148,6 +153,28 @@
                         />
                     </section>
 
+                    <nav
+                        v-if="isCompactViewport"
+                        class="start-compact-actions"
+                        :aria-label="t('emptyState.workspace')"
+                    >
+                        <UButton
+                            v-if="canCombineFiles"
+                            variant="outline"
+                            color="neutral"
+                            icon="i-ph-stack-plus"
+                            :label="t('dialogs.combineFiles')"
+                            :disabled="openInProgress"
+                            @click="selectSection('combine')"
+                        />
+                        <UButton
+                            variant="outline"
+                            color="neutral"
+                            icon="i-ph-gear"
+                            :label="t('toolbar.settings')"
+                            @click="selectSection('settings')"
+                        />
+                    </nav>
                     <StartRecentFiles
                         v-model:search="recentSearch"
                         :recent-files="recentFiles"
@@ -167,9 +194,10 @@
                 <CombinePdfPage
                     v-else-if="activeSection === 'combine'"
                     class="start-tool-page"
-                    :show-back="false"
+                    :show-back="isCompactViewport"
                     :show-eyebrow="false"
-                    :show-header="false"
+                    :show-header="isCompactViewport"
+                    :embedded="true"
                     :open-result="openCombineResult"
                     @close="activeSection = 'recent'"
                     @running-change="handleCombineRunningChange"
@@ -178,9 +206,10 @@
                     :is="settingsComponent"
                     v-else-if="isVisible && settingsLoadState === 'loaded' && settingsComponent"
                     class="start-tool-page"
-                    :show-back="false"
+                    :show-back="isCompactViewport"
                     :show-eyebrow="false"
-                    :show-header="false"
+                    :show-header="isCompactViewport"
+                    :embedded="true"
                     :presentation="settingsPresentation"
                     :start-scroll="startScroll"
                     @close="activeSection = 'recent'"
@@ -376,6 +405,7 @@ function loadSettingsPage() {
 
 <script setup lang="ts">
 import { useManagedLibrary } from '@app/composables/useManagedLibrary';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
 import { hasElectronAPI } from '@app/utils/platform';
@@ -423,6 +453,7 @@ const emit = defineEmits<{
     'retry-recent': [];
 }>();
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 const openLibrary = useManagedLibrary();
 const openPanelButtonId = useId();
 const startScroll = useTemplateRef<HTMLElement>('startScroll');
@@ -446,6 +477,11 @@ function handleCombineRunningChange(running: boolean) {
     isCombineRunning.value = running;
     emit('update:busy', running);
 }
+
+useBackDismissal(
+    () => isVisible && isCompactViewport.value && activeSection.value !== 'recent',
+    () => selectSection('recent'),
+);
 
 function selectSection(section: TStartSection) {
     if (isCombineRunning.value && section !== 'combine') {
@@ -922,5 +958,40 @@ function openFile() {
     }
 
     @include start-single-scroll;
+}
+
+@include app.compact-browser {
+    .start-compact-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--app-space-3xl);
+    }
+
+    .start-compact-actions :deep(button) {
+        min-block-size: var(--app-compact-touch-target);
+        min-inline-size: 0;
+        white-space: normal;
+    }
+
+    .open-panel-art,
+    .open-panel-copy {
+        display: none;
+    }
+
+    .empty-state.is-compact-task {
+        overflow: hidden;
+    }
+
+    .start-shell.is-compact-task {
+        height: 100%;
+        min-height: 0;
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .start-shell.is-compact-task .start-main {
+        height: 100%;
+        min-height: 0;
+        overflow: hidden;
+    }
 }
 </style>

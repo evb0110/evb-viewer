@@ -3,9 +3,11 @@
         v-bind="containerProps"
         class="combine-file-list app-scrollbar app-scroll-region--balanced"
         :class="{ 'is-reordering': isReordering }"
-        role="list"
     >
-        <div :style="wrapperProps.style">
+        <div
+            :style="wrapperProps.style"
+            role="list"
+        >
             <div
                 v-for="row in mountedRows"
                 :key="row.id"
@@ -87,6 +89,7 @@
                 </span>
             </div>
         </div>
+        <slot name="after-list" />
     </div>
 </template>
 
@@ -206,6 +209,11 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     /* Where Start scrolls as one page, this list would otherwise take the
        height of every row: all of them mount and the actions end up far below. */
     max-height: var(--start-page-scroll-list-max-height, none);
+
+    @include app.compact-browser {
+        max-height: none;
+    }
+
     margin: 0;
     padding: 0;
     border-top: 1px solid var(--app-start-row-divider);
@@ -317,6 +325,13 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     display: flex;
     align-items: center;
     gap: var(--app-space-2xs);
+}
+
+@include app.touch-browser {
+    .combine-row-actions :deep(button) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
 }
 
 .combine-row-actions :deep(button:focus-visible) {

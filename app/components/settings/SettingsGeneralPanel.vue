@@ -20,6 +20,7 @@
             <div class="settings-field-control-col">
                 <USwitch
                     id="settings-suppress-unencrypted-save-notice"
+                    class="settings-suppress-switch"
                     :model-value="settings.suppressUnencryptedSaveNotice === true"
                     :label="t('settings.suppressUnencryptedSaveNotice')"
                     size="sm"
@@ -69,7 +70,7 @@
                 :items="uiScaleOptions"
                 value-key="value"
                 variant="table"
-                orientation="horizontal"
+                :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                 indicator="hidden"
                 :ui="settingsRadioGroupUi"
                 @update:model-value="updateUiScale"
@@ -81,6 +82,8 @@
 <script setup lang="ts">
 import type { ISettingsData, TAppTheme, TUiScalePreference } from '@contracts/shared';
 import SettingsFormField from './SettingsFormField.vue';
+
+const { isCompactViewport } = useCompactViewport();
 
 interface ILocaleItem {
     value: string;
@@ -216,6 +219,19 @@ function updateUiScale(value: TUiScalePreference) {
     text-align: center;
     font-size: var(--app-text-size-body-sm);
     line-height: var(--app-line-height-text);
+}
+
+@include app.compact-browser {
+    :deep(.settings-scale-options .settings-radio-item) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    .settings-suppress-switch :deep(label[data-slot='label']) {
+        display: flex;
+        min-block-size: var(--app-compact-touch-target);
+        align-items: center;
+    }
 }
 
 @media (pointer: coarse) {

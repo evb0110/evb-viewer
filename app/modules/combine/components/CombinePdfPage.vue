@@ -6,6 +6,8 @@
         :show-back="showBack"
         :show-eyebrow="showEyebrow"
         :show-header="showHeader"
+        :embedded="embedded"
+        :back-disabled="isCompactViewport && hasActiveOrPendingCombine"
         :body-scroll="false"
         @close="closePage"
     >
@@ -72,6 +74,15 @@
                     </div>
                     <div class="combine-list-actions">
                         <UButton
+                            v-if="isCompactViewport"
+                            color="neutral"
+                            variant="outline"
+                            icon="i-ph-folder-open"
+                            :label="t('combinePdf.addMore')"
+                            :disabled="queueMutationLocked"
+                            @click="openFileInput"
+                        />
+                        <UButton
                             v-if="pendingCombinedResult && !isCombining"
                             color="neutral"
                             variant="outline"
@@ -115,7 +126,18 @@
                     @move-file="moveFile"
                     @remove-file="removeFile"
                     @reorder="handleReorder"
-                />
+                >
+                    <template
+                        v-if="isCompactViewport"
+                        #after-list
+                    >
+                        <CombinePdfOptions
+                            v-model="matchImagePageWidths"
+                            :disabled="isCombining"
+                            show-hint
+                        />
+                    </template>
+                </CombinePdfFileList>
 
                 <div
                     v-if="progress"
@@ -138,19 +160,18 @@
                     <AppProgressBar :value="phase === 'opening' ? null : progress.percent" />
                 </div>
 
-                <div class="combine-option">
-                    <USwitch
-                        v-model="matchImagePageWidths"
-                        size="sm"
-                        :label="t('combinePdf.matchImagePageWidths')"
-                        :description="t('combinePdf.matchImagePageWidthsHint')"
-                        :disabled="isCombining"
-                        data-combine-match-image-widths
-                    />
-                </div>
+                <CombinePdfOptions
+                    v-if="!isCompactViewport"
+                    v-model="matchImagePageWidths"
+                    :disabled="isCombining"
+                />
 
                 <footer class="combine-actions">
-                    <p class="combine-actions-note">{{ t('combinePdf.outputHint') }}</p>
+                    <p
+                        v-if="!isCompactViewport"
+                        class="combine-actions-note"
+                        >{{ t('combinePdf.outputHint') }}</p
+                    >
                     <div class="combine-actions-buttons">
                         <UButton
                             v-if="phase === 'combining' && canCancel"
@@ -181,6 +202,7 @@ import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppToolPageShell from '@app/components/AppToolPageShell.vue';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import CombinePdfFileList from '@app/modules/combine/components/CombinePdfFileList.vue';
+import CombinePdfOptions from '@app/modules/combine/components/CombinePdfOptions.vue';
 import type { ICombineFile } from '@app/modules/combine/combineFile';
 import { useCombinePdfQueue } from '@app/modules/combine/useCombinePdfQueue';
 import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
@@ -196,23 +218,30 @@ const emit = defineEmits<{
 }>();
 
 function closePage() {
-    cancelCombine();
-    emit('close');
+    if (!isCompactViewport.value) {
+        cancelCombine();
+        emit('close');
+    } else if (!hasActiveOrPendingCombine.value) {
+        emit('close');
+    }
 }
 
 const {
     showBack = true,
     showEyebrow = true,
     showHeader = true,
+    embedded = false,
     openResult = undefined,
 } = defineProps<{
     showBack?: boolean;
     showEyebrow?: boolean;
     showHeader?: boolean;
+    embedded?: boolean;
     openResult?: ((result: TOpenFileResult) => Promise<boolean>) | undefined;
 }>();
 
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 const listTitleId = useId();
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef');
 const files = shallowRef<ICombineFile[]>([]);
@@ -722,6 +751,54 @@ onBeforeUnmount(() => {
     .combine-actions-buttons {
         justify-content: flex-end;
         flex-wrap: wrap;
+    }
+}
+
+@include app.compact-browser {
+    .combine-page.has-files {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .combine-page.has-files .combine-dropzone {
+        display: none;
+    }
+
+    .combine-page.is-empty .combine-dropzone {
+        min-height: 0;
+    }
+
+    .combine-page.is-empty .combine-dropzone-art {
+        display: none;
+    }
+
+    .combine-workbench {
+        min-height: 0;
+    }
+
+    .combine-list-header {
+        flex-direction: row;
+    }
+
+    .combine-list-actions {
+        flex: 1;
+    }
+
+    .combine-page :deep(button:not([role='switch'])) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    .combine-actions {
+        position: static;
+    }
+
+    .combine-actions-buttons {
+        width: 100%;
+    }
+
+    .combine-actions-buttons :deep(button) {
+        flex: 1;
     }
 }
 </style>

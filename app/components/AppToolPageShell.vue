@@ -13,6 +13,7 @@
                 variant="ghost"
                 icon="i-ph-arrow-left"
                 :aria-label="t('common.back')"
+                :disabled="backDisabled"
                 @click="close"
             />
             <div class="tool-page-heading">
@@ -49,7 +50,7 @@
         </h1>
 
         <component
-            :is="showHeader ? 'main' : 'div'"
+            :is="showHeader && !embedded ? 'main' : 'div'"
             ref="body"
             class="tool-page-body"
             :class="bodyScroll ? 'app-scrollbar app-scroll-region--balanced' : 'tool-page-body--no-scroll'"
@@ -69,6 +70,8 @@ const {
     showEyebrow = true,
     showHeader = true,
     bodyScroll = true,
+    embedded = false,
+    backDisabled = false,
 } = defineProps<{
     title: string;
     eyebrow: string;
@@ -78,6 +81,8 @@ const {
     showEyebrow?: boolean;
     showHeader?: boolean;
     bodyScroll?: boolean;
+    embedded?: boolean;
+    backDisabled?: boolean;
 }>();
 
 const emit = defineEmits<{ close: [] }>();
@@ -159,5 +164,17 @@ function close() {
 
 .tool-page-body--no-scroll {
     overflow: hidden;
+}
+
+@media (width <= 640px), (pointer: coarse) and (height <= 500px) {
+    .tool-page-header {
+        align-items: center;
+        padding: var(--app-space-sm) var(--app-space-3xl);
+    }
+
+    .tool-page-header :deep(button) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
 }
 </style>
