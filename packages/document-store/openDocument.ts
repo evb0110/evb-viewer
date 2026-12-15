@@ -123,6 +123,8 @@ export interface IOpenSaveOptions {
     commitReplacement?: TReplacement | undefined;
     saveAs?: string | undefined;
     beforeSave?: () => Promise<unknown>;
+    /** A working revision is readable immediately, even while publishing it to the destination. */
+    onRevisionChange?: (previousToken: string) => void;
 }
 
 interface IPendingAppend {
@@ -487,9 +489,7 @@ export class OpenDocument {
             return this.stale(expected);
         }
         const previousToken = this.token();
-        const result = await this.doc.run(() =>
-            this.commitPendingAppendInQueue(expected, lease, options.requireToken ?? false, options.ocrApplied),
-        );
+        const result = await this.doc.run(() => this.commitPendingAppendInQueue(expected, lease, options));
         if (result.status === 'missing-revision') {
             return result;
         }
@@ -548,6 +548,15 @@ export class OpenDocument {
      */
     async save(expected: string | null | undefined, options: IOpenSaveOptions = {}): Promise<TOpenSaveOutcome> {
         const previousToken = this.token();
+        let announced = previousToken;
+        const onCommitted = () => {
+            const current = this.token();
+            if (current !== announced) {
+                const previous = announced;
+                announced = current;
+                options.onRevisionChange?.(previous);
+            }
+        };
         try {
             let expectedId: number | null;
             if (options.commitLease !== undefined) {
@@ -564,7 +573,10 @@ export class OpenDocument {
                     return this.stale(expected);
                 }
                 const committed = await this.doc.run(() =>
-                    this.commitPendingAppendInQueue(expected, options.commitLease!, options.requireToken ?? false),
+                    this.commitPendingAppendInQueue(expected, options.commitLease!, {
+                        requireToken: options.requireToken ?? false,
+                        onCommitted,
+                    }),
                 );
                 if (committed.status === 'missing-revision') {
                     return committed;
@@ -603,7 +615,7 @@ export class OpenDocument {
             const result = await this.doc.save({
                 expected: expectedId,
                 byteRevision: this.doc.state().byteRevision,
-                ...(options.commitReplacement ? { commit: { ...options.commitReplacement, drafts: 'clear' as const } } : {}),
+                ...(options.commitReplacement ? { commit: { ...options.commitReplacement, drafts: 'clear' as const, onCommitted } } : {}),
                 ...(options.saveAs !== undefined ? { saveAs: options.saveAs } : {}),
             });
             return { status: 'result', result, previousToken, currentToken: this.token() };
@@ -612,6 +624,9 @@ export class OpenDocument {
                 return this.stale(expected);
             }
             throw error;
+        } finally {
+            // Save As can also change the token when it adopts a different destination's bytes.
+            onCommitted();
         }
     }
 
@@ -626,8 +641,11 @@ export class OpenDocument {
     private async commitPendingAppendInQueue(
         expected: string | null | undefined,
         lease: string,
-        requireToken: boolean,
-        ocrApplied = false,
+        {
+            requireToken = false,
+            ocrApplied = false,
+            onCommitted,
+        }: { requireToken?: boolean; ocrApplied?: boolean; onCommitted?: () => void },
     ): Promise<TMutationResult | { status: 'missing-revision'; currentToken: string }> {
         const check = this.checkRevision(expected, { requireToken, allowStagedBase: true });
         if (check.status === 'missing-revision') {
@@ -641,7 +659,7 @@ export class OpenDocument {
             throw new Error('The edit staged for this document is no longer its next revision');
         }
         this.pendingAppend = undefined;
-        return this.doc.applyMutation(check.expectedId, { kind: 'extend', drafts: 'clear', ocrApplied });
+        return this.doc.applyMutation(check.expectedId, { kind: 'extend', drafts: 'clear', ocrApplied, onCommitted });
     }
 
     private stale(expected: string | null | undefined) {
