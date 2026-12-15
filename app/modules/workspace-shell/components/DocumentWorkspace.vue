@@ -365,14 +365,8 @@ const isDocumentSidebarActive = computed(
 // content instead of an empty strip; the opening slide reveals it the same way.
 const isSidebarPresented = computed(() => showSidebar.value || isSlidingSidebar.value);
 // The sidebar panels keep their width through the slide. Only a pointer drag or
-// a host-level layout change can reflow them.
-const isSourceSidebarResizing = computed(
-    () =>
-        isPointerResizingSidebar.value ||
-        isExternalWorkspaceLayoutResizingRef.value ||
-        isTabTransitionBusy ||
-        ((isRenderActive ?? isActive) && !isActive),
-);
+// a host-level layout change pauses thumbnail rasterization while geometry updates live.
+const isSourceSidebarResizing = computed(() => isPointerResizingSidebar.value || isExternalWorkspaceLayoutResizingRef.value);
 const { handleInitialVisualReady: emitFirstPageRendered, handleSave: handleSaveWithAutomationEvent } =
     createDocumentWorkspaceAutomationHandlers({
         getContext: () => ({
