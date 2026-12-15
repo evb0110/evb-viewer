@@ -19,6 +19,7 @@ import {
     getLayoutRowHeight,
     getLayoutRowTop,
     resolveBoundedRasterDimensions,
+    resolveFitAvailableWidth,
     resolveLayoutPhysicalScrollOrigin,
     createLayoutPhysicalScrollSession,
     readScrollbarGutterThickness,
@@ -440,8 +441,22 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     const openSurfaceViewportCallbacks = createPdfOpenSurfaceViewportCallbacks(chassisAuthority, () =>
         options.reconcileCommittedVisual?.(),
     );
+    let observedViewportSize: {
+        width: number;
+        height: number;
+    } | null = null;
+    let observedViewportPaddingTop = 0;
     const singlePageScroll = usePdfSinglePageNavigationController({
         viewerContainer: options.viewerContainer,
+        isResizing: options.isResizing,
+        getObservedViewportMetrics: () =>
+            observedViewportSize
+                ? {
+                      width: observedViewportSize.width,
+                      height: observedViewportSize.height,
+                      paddingBlockStart: observedViewportPaddingTop,
+                  }
+                : null,
         isHorizontalScrollLocked: () => horizontalScrollLockOwner.value?.value ?? false,
         chassisAuthority,
         numPages,
@@ -480,6 +495,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     const viewModel = usePdfViewportViewModel({
         performancePolicy: options.performancePolicy,
         isActive: options.isActive,
+        isResizing: options.isResizing,
         viewerContainer: options.viewerContainer,
         bufferPages: options.bufferPages,
         viewMode: options.viewMode,
@@ -769,7 +785,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         typeof ResizeObserver === 'undefined'
             ? null
             : new ResizeObserver(() => {
-                  if (!options.continuousScroll.value) {
+                  if (!options.continuousScroll.value || options.isResizing.value) {
                       return;
                   }
                   scrollClipRevision.value += 1;
@@ -1020,6 +1036,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         const container = options.viewerContainer.value;
         if (!container) {
             return;
+        }
+        if (resizePreview !== null) {
+            clearResizePreview();
         }
         const scrollEventSequence = ++physicalScrollTransitionSequence;
         const wasAuthorityScroll = viewportWritePort.consumeAuthorityScroll(container);
@@ -1340,9 +1359,117 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                   },
         );
     }
+    const RESIZE_PREVIEW_TRACK_PROPS = ['width', 'minWidth', 'transform', 'transformOrigin', 'willChange'] as const;
+    interface IResizePreviewState {
+        readonly container: HTMLElement;
+        readonly track: HTMLElement;
+        readonly startWidth: number;
+        readonly startHeight: number;
+        readonly startAvailableWidth: number;
+        readonly spreadColumns: 1 | 2;
+        readonly scaleMode: 'fit-width' | 'fixed';
+        readonly anchor: IPdfSemanticAnchor;
+        readonly restoreStyles: () => void;
+    }
+    let resizePreview: IResizePreviewState | null = null;
+
+    function clearResizePreview(): IPdfSemanticAnchor | null {
+        const current = resizePreview;
+        if (!current) {
+            return null;
+        }
+        resizePreview = null;
+        current.restoreStyles();
+        return current.anchor;
+    }
+
+    function beginResizePreview(container: HTMLElement): boolean {
+        clearResizePreview();
+        if (numPages.value <= 0 || isLoading.value || viewportAuthority.activeIntent.value !== null) {
+            return false;
+        }
+        const track = container.querySelector<HTMLElement>('[data-pdf-page-track]');
+        if (!track || track === container) {
+            return false;
+        }
+        const startWidth = container.clientWidth;
+        const startHeight = container.clientHeight;
+        if (startWidth <= 0 || startHeight <= 0) {
+            return false;
+        }
+        const spreadColumns: 1 | 2 = options.viewMode.value === 'single' ? 1 : 2;
+        const startAvailableWidth = resolveFitAvailableWidth(startWidth, spreadColumns);
+        if (startAvailableWidth <= 0) {
+            return false;
+        }
+        const isFitWidth = options.zoomMode.value === 'fit-width' && options.fitMode.value === 'width';
+        if (!isFitWidth && container.scrollWidth > startWidth + 1) {
+            return false;
+        }
+        const anchor = singlePageScroll.captureRelayoutAnchor() ?? toRaw(viewportAuthority.committedAnchor.value);
+        if (!anchor) {
+            return false;
+        }
+        const originY = options.continuousScroll.value ? container.scrollTop + startHeight / 2 : startHeight / 2;
+        const savedOverflowX = container.style.overflowX;
+        const savedTrackStyles = RESIZE_PREVIEW_TRACK_PROPS.map((prop) => [prop, track.style[prop]] as const);
+        resizePreview = {
+            container,
+            track,
+            startWidth,
+            startHeight,
+            startAvailableWidth,
+            spreadColumns,
+            scaleMode: isFitWidth ? 'fit-width' : 'fixed',
+            anchor,
+            restoreStyles() {
+                for (const [prop, value] of savedTrackStyles) {
+                    track.style[prop] = value;
+                }
+                container.style.overflowX = savedOverflowX;
+            },
+        };
+        observedViewportSize = {
+            width: startWidth,
+            height: startHeight,
+        };
+        container.style.overflowX = 'hidden';
+        track.style.width = `${String(startWidth)}px`;
+        track.style.minWidth = `${String(startWidth)}px`;
+        track.style.transformOrigin = `${String(startWidth / 2)}px ${String(originY)}px`;
+        track.style.willChange = 'transform';
+        return true;
+    }
+
+    function updateResizePreview(container: HTMLElement): boolean {
+        const preview = resizePreview;
+        if (!preview || !options.isResizing.value || preview.container !== container || !preview.track.isConnected) {
+            return false;
+        }
+        const nextWidth = container.clientWidth;
+        const nextHeight = container.clientHeight;
+        if (nextWidth <= 0 || nextHeight !== preview.startHeight) {
+            clearResizePreview();
+            return false;
+        }
+        const dx = (nextWidth - preview.startWidth) / 2;
+        if (preview.scaleMode === 'fit-width') {
+            const nextAvailableWidth = resolveFitAvailableWidth(nextWidth, preview.spreadColumns);
+            if (nextAvailableWidth <= 0) {
+                return true;
+            }
+            const ratio = Math.min(4, Math.max(0.25, nextAvailableWidth / preview.startAvailableWidth));
+            preview.track.style.transform = `translate3d(${String(dx)}px, 0, 0) scale(${String(ratio)})`;
+        } else {
+            preview.track.style.transform = `translate3d(${String(dx)}px, 0, 0)`;
+        }
+        return true;
+    }
+
     watch(
         [options.zoom, options.zoomMode, viewRotation, equalizePageWidths],
         ([, , rotation, equalize], [, , previousRotation, previousEqualize]) => {
+            clearResizePreview();
             if (rotation !== previousRotation || equalize !== previousEqualize || !acceptingZoomGestureStep) {
                 endZoomGesture();
             }
@@ -1355,6 +1482,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     watch(
         [options.viewMode, options.continuousScroll],
         () => {
+            clearResizePreview();
             endZoomGesture();
             singlePageScroll.relayout(fitToViewport, pageTopAnchor());
         },
@@ -1364,6 +1492,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         viewportAuthority.activeWorkKind,
         (workKind) => {
             if (workKind === 'navigation' || workKind === 'reload') {
+                clearResizePreview();
                 endZoomGesture();
             }
         },
@@ -1379,12 +1508,19 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         [options.isActive, options.isResizing],
         ([active, resizing], [wasActive]) => {
             if (!active) {
+                clearResizePreview();
                 endZoomGesture();
                 viewportAuthority.suspend();
                 return;
             }
             const container = options.viewerContainer.value;
+            if (wasActive && resizing && container !== null && beginResizePreview(container)) {
+                singlePageScroll.resumeNavigation();
+                return;
+            }
+            const previewAnchor = !resizing ? clearResizePreview() : null;
             const alreadySettledAfterResize =
+                previewAnchor === null &&
                 wasActive &&
                 !resizing &&
                 container !== null &&
@@ -1395,7 +1531,8 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             if (!alreadySettledAfterResize) {
                 singlePageScroll.relayout(
                     fitToViewport,
-                    wasActive && resizing ? singlePageScroll.captureRelayoutAnchor() : toRaw(viewportAuthority.committedAnchor.value),
+                    previewAnchor ??
+                        (wasActive && resizing ? singlePageScroll.captureRelayoutAnchor() : toRaw(viewportAuthority.committedAnchor.value)),
                 );
             }
             // A navigation the inactive view suspended runs again now.
@@ -1403,10 +1540,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         },
         { flush: 'sync' },
     );
-    let observedViewportSize: {
-        width: number;
-        height: number;
-    } | null = null;
     function observeViewportSize() {
         const container = options.viewerContainer.value;
         if (!container) {
@@ -1417,11 +1550,18 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             width: container.clientWidth,
             height: container.clientHeight,
         };
+        if (!previous || !options.isResizing.value) {
+            observedViewportPaddingTop =
+                Number.parseFloat(container.ownerDocument.defaultView?.getComputedStyle(container).paddingTop ?? '') || 0;
+        }
         if (
             !previous ||
             !options.isActive.value ||
             (previous.width === container.clientWidth && previous.height === container.clientHeight)
         ) {
+            return;
+        }
+        if (updateResizePreview(container)) {
             return;
         }
         scrollClipRevision.value += 1;
@@ -1608,6 +1748,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     });
     documentSession.registerDisposable(() => {
         physicalScrollTransitionSequence += 1;
+        clearResizePreview();
         endZoomGesture();
         cancelMountedPageFlush();
         mountedPageGeometryObserver?.disconnect();

@@ -297,7 +297,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         numPages: documentSession.numPages,
     });
 
-    const SKELETON_BUFFER = 3;
+    const SKELETON_BUFFER = 1;
     function isPageNearVisibleAndUnrendered(pageNumber: TPageNumber) {
         const start = Math.max(1, viewportSession.visibleRange.value.start - SKELETON_BUFFER);
         const end = Math.min(documentSession.numPages.value, viewportSession.visibleRange.value.end + SKELETON_BUFFER);

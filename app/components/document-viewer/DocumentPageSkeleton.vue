@@ -79,6 +79,7 @@ interface IProps {
 const ROOT_FONT_SIZE_PX = 16;
 const REFERENCE_PAGE_HEIGHT_PX = 760;
 const MIN_HEIGHT_SCALE = 0.38;
+const MAX_REPEAT_PARAGRAPHS = 8;
 const SKELETON_LAYOUT_REM = {
     innerGap: 1.15,
     headerGap: 0.4,
@@ -134,32 +135,33 @@ const paddingStyle = computed(() =>
 
 const repeatParagraphs = computed(() => {
     const height = contentHeight ?? 0;
-    const scale = Math.min(1, Math.max(MIN_HEIGHT_SCALE, height / REFERENCE_PAGE_HEIGHT_PX));
+    const scale = Math.max(MIN_HEIGHT_SCALE, height / REFERENCE_PAGE_HEIGHT_PX);
     const paddingY = (padding?.top ?? 0) + (padding?.bottom ?? 0);
     const availableHeight = Math.max(height - paddingY - FIXED_RESERVED_HEIGHT_PX * scale, 0);
-    return Math.max(0, Math.floor(availableHeight / (PARAGRAPH_STRIDE_PX * scale)));
+    return Math.min(MAX_REPEAT_PARAGRAPHS, Math.max(0, Math.floor(availableHeight / (PARAGRAPH_STRIDE_PX * scale))));
 });
 </script>
 
 <style scoped>
 .document-page-skeleton {
-    --document-page-skeleton-default-padding: clamp(0.625rem, 8.5cqh, 3.25rem) clamp(0.625rem, 8.5cqw, 3.25rem);
-    --skeleton-gap: clamp(0.42rem, 2.8cqw, 1.15rem);
-    --skeleton-header-margin: clamp(0.2rem, 1.4cqw, 0.55rem);
-    --skeleton-title-height: clamp(0.28rem, 1.9cqw, 0.8rem);
-    --skeleton-subtitle-height: clamp(0.2rem, 1.25cqw, 0.52rem);
-    --skeleton-paragraph-gap: clamp(0.16rem, 1.1cqw, 0.45rem);
-    --skeleton-line-tall-height: clamp(0.2rem, 1.25cqw, 0.52rem);
-    --skeleton-line-height: clamp(0.18rem, 1.15cqw, 0.48rem);
-    --skeleton-line-short-height: clamp(0.16rem, 1.05cqw, 0.44rem);
-    --skeleton-formula-margin: clamp(0.14rem, 0.95cqw, 0.38rem);
-    --skeleton-formula-height: clamp(0.32rem, 2.2cqw, 0.9rem);
-    --skeleton-inline-gap: clamp(0.18rem, 1.3cqw, 0.5rem);
-    --skeleton-inline-margin: clamp(0.14rem, 0.9cqw, 0.36rem);
+    --document-page-skeleton-default-padding: clamp(0.625rem, 8.5cqh, 6.5rem) clamp(0.625rem, 8.5cqw, 6.5rem);
+    --skeleton-gap: clamp(0.42rem, 2.8cqw, 3rem);
+    --skeleton-header-margin: clamp(0.2rem, 1.4cqw, 1.5rem);
+    --skeleton-title-height: clamp(0.28rem, 1.9cqw, 2.2rem);
+    --skeleton-subtitle-height: clamp(0.2rem, 1.25cqw, 1.5rem);
+    --skeleton-paragraph-gap: clamp(0.16rem, 1.1cqw, 1.25rem);
+    --skeleton-line-tall-height: clamp(0.2rem, 1.25cqw, 1.5rem);
+    --skeleton-line-height: clamp(0.18rem, 1.15cqw, 1.35rem);
+    --skeleton-line-short-height: clamp(0.16rem, 1.05cqw, 1.25rem);
+    --skeleton-formula-margin: clamp(0.14rem, 0.95cqw, 1.1rem);
+    --skeleton-formula-height: clamp(0.32rem, 2.2cqw, 2.5rem);
+    --skeleton-inline-gap: clamp(0.18rem, 1.3cqw, 1.5rem);
+    --skeleton-inline-margin: clamp(0.14rem, 0.9cqw, 1.1rem);
 
     position: absolute;
     inset: 0;
     z-index: var(--app-z-document-page-skeleton);
+    contain: strict;
     container-type: size;
     display: flex;
     box-sizing: border-box;

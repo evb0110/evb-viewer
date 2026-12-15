@@ -12,6 +12,7 @@ import {
 } from '@tests/helpers/document-viewer/documentThumbnailListHarness';
 
 import * as performanceProfileModule from '@app/utils/performanceProfile';
+import { documentViewportScrollActivity } from '@app/modules/document-viewer/public';
 import {
     THUMBNAIL_RENDER_OVERSCAN_PX_DEFAULT,
     THUMBNAIL_RENDER_OVERSCAN_PX_LOW_TIER,
@@ -114,5 +115,26 @@ describe('DocumentThumbnailList virtualization', () => {
         expect(harness.metricsCalls).toContain(250);
         expect(harness.metricsCalls).toContain(500);
         mounted.unmount();
+    });
+
+    it('defers thumbnail rasterization while main viewport scroll motion is active', async () => {
+        const viewport = document.createElement('div');
+        document.body.append(viewport);
+        documentViewportScrollActivity.reset();
+        documentViewportScrollActivity.markMotion(viewport);
+        const harness = createDocumentThumbnailSourceHarness(200, '/scroll-defer.pdf');
+        const mounted = mountDocumentThumbnailList(harness.source);
+        try {
+            await vi.advanceTimersByTimeAsync(50);
+            expect(harness.renderCalls).toEqual([]);
+
+            documentViewportScrollActivity.flushSettled(viewport);
+            await settleDocumentThumbnailList();
+            expect(harness.renderCalls.length).toBeGreaterThan(0);
+        } finally {
+            documentViewportScrollActivity.reset();
+            mounted.unmount();
+            viewport.remove();
+        }
     });
 });

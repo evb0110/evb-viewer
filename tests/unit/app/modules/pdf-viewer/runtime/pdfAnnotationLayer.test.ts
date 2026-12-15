@@ -768,4 +768,22 @@ describe('renderPdfAnnotationLayer', () => {
         destroyPdfAnnotationLayer(div);
         expect(div.children).toHaveLength(0);
     });
+
+    it('detects inline --total-scale-factor on the parent without forcing getComputedStyle', async () => {
+        const { div } = createLayerHost(true);
+        const computedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+
+        const layer = await renderPdfAnnotationLayer({
+            div,
+            page: createMockPage(),
+            viewport: createViewport(),
+            linkService: createLinkService(),
+            annotations: [],
+            renderForms: false,
+        });
+
+        expect(computedStyleSpy).not.toHaveBeenCalled();
+        expect(div.style.getPropertyValue('--total-scale-factor')).toBe('');
+        layer.destroy();
+    });
 });

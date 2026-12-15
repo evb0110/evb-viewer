@@ -237,6 +237,11 @@ export {
     resolvePdfFitWidthRowWidths,
 } from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';
 export {
+    createDocumentViewportScrollActivityTracker,
+    documentViewportScrollActivity,
+    type IDocumentViewportScrollActivity,
+} from '@app/modules/document-viewer/runtime/documentViewportScrollActivity';
+export {
     createPdfViewportGeometryFromLayout,
     resolvePageIndicatorFromScroll,
     resolveAnchorFromScroll,

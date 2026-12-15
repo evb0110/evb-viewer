@@ -25,6 +25,7 @@ import type { IPdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine
 interface IUsePdfViewportViewModelOptions {
     performancePolicy: IPdfRenderPerformancePolicy;
     isActive: ComputedRef<boolean>;
+    isResizing?: ComputedRef<boolean>;
     viewerContainer: Ref<HTMLElement | null>;
     bufferPages: ComputedRef<number>;
     viewMode: ComputedRef<TPdfViewMode>;
@@ -84,6 +85,9 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         if (activeRowGeometryObserver === null && typeof ResizeObserver !== 'undefined') {
             activeRowGeometryObserver = new ResizeObserver(() => {
                 lastHorizontalClampCache = null;
+                if (options.isResizing?.value) {
+                    return;
+                }
                 syncHorizontalScrollForZoomMode();
             });
         }
@@ -129,9 +133,20 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     };
 
     useResizeObserver(options.viewerContainer, () => {
+        if (options.isResizing?.value) {
+            return;
+        }
         viewportDimensionVersion.value += 1;
         lastHorizontalClampCache = null;
     });
+    if (options.isResizing) {
+        watch(options.isResizing, (resizing, wasResizing) => {
+            if (wasResizing && !resizing) {
+                viewportDimensionVersion.value += 1;
+                lastHorizontalClampCache = null;
+            }
+        });
+    }
 
     const virtualization = usePdfViewerVirtualization({
         performancePolicy: options.performancePolicy,
