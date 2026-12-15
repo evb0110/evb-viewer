@@ -103,7 +103,6 @@ interface IChangedAreaClassifierModule {
         options?: {
             event?: string;
             ref?: string;
-            fastGateOnly?: boolean;
             fileExists?: (file: string) => boolean;
             lanes?: IElectronLane[];
             provedRust?: IProvedRust | null;
@@ -329,15 +328,8 @@ const { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } = (await imp
 const REQUIRED_LANES = listRequiredElectronE2ELanes();
 const ALL_LANES = REQUIRED_LANES.map((lane) => lane.name).sort();
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'];
-const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e', 'android_build'];
-const ELECTRON_HELPER_JOBS = [
-    ...BASE_JOBS,
-    'strict_build',
-    'native_pdf_integration',
-    'browser_integration',
-    'electron_e2e',
-    'android_build',
-];
+const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e'];
+const ELECTRON_HELPER_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'browser_integration', 'electron_e2e'];
 const PRODUCT_JOBS = [
     ...BASE_JOBS,
     'strict_build',
@@ -345,11 +337,10 @@ const PRODUCT_JOBS = [
     'windows_atomic_pdf_replacement',
     'browser_integration',
     'electron_e2e',
-    'android_build',
 ];
 const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'electron_e2e'];
-const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -2), 'scan_cleanup_oracles', 'electron_e2e', 'android_build'];
-const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS, 'android_e2e'];
+const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
+const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS, 'android_build', 'android_e2e'];
 const NATIVE_RUNTIME_JOBS = NATIVE_AND_ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
 const RUST_PR = {
     event: 'pull_request',
@@ -377,9 +368,9 @@ const ELECTRON_TEST = 'tests/e2e/electron/smoke/newDocument.e2e.test.ts';
 const BROWSER_TEST = 'tests/integration/browser/documentLifecycle.test.ts';
 
 describe('changed-area classifier', () => {
-    it('requires Android assembly on app-only changes and Android emulator tests at runtime boundaries', () => {
+    it('selects Android build and emulator tests at Android and shared runtime boundaries without forcing them on generic app or main pushes', () => {
         const pr = { event: 'pull_request' };
-        expect(classifyChangedFiles(['app/app.vue'], pr).selected).toContain('android_build');
+        expect(classifyChangedFiles(['app/app.vue'], pr).selected).not.toContain('android_build');
         expect(classifyChangedFiles(['app/app.vue'], pr).selected).not.toContain('android_e2e');
         for (const file of [
             'app/platform/browser-api/rangePdf.worker.ts',
@@ -394,18 +385,19 @@ describe('changed-area classifier', () => {
         }
         expect(classifyChangedFiles(['android/app/build.gradle'], pr).lanes).toEqual([]);
         expect(selectLocalPrelandChecks(['android/app/build.gradle']).commands).toContain('pnpm run android:test');
-        expect(classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main' }).selected).toContain('android_e2e');
+        expect(classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main' }).selected).toEqual([
+            'publication_policy',
+            'lint',
+        ]);
         expect(classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main', verifiedTree: true }).selected).toEqual([
             'publication_policy',
             'build_wasm',
-            'android_build',
-            'android_e2e',
         ]);
     });
 
-    it.each([false, true])('uses only lint and policy for documentation PRs with fastGateOnly=%s', (fastGateOnly) => {
+    it('uses only lint and policy for documentation PRs', () => {
         const files = ['README.md', 'docs/architecture.md'];
-        const options = { event: 'pull_request', fastGateOnly };
+        const options = { event: 'pull_request' };
         expect(classifyChangedFiles(files, options)).toMatchObject({
             selected: ['publication_policy', 'lint'],
             docsOnly: true,
@@ -528,14 +520,10 @@ describe('changed-area classifier', () => {
             expect(classifyChangedFiles(null, RUST_PR)).toMatchObject(expected);
         });
 
-        it('skips catastrophe when Rust is omitted, including fast-gate PRs', () => {
-            for (const selection of [
-                classifyChangedFiles([scanCleanup], { ...RUST_PR, fastGateOnly: true }),
-                classifyChangedFiles(['README.md'], RUST_PR),
-            ]) {
-                expect(selection.selected).not.toContain('rust');
-                expect(selection.selected).not.toContain('scan_cleanup_catastrophe');
-            }
+        it('skips catastrophe when Rust is omitted', () => {
+            const selection = classifyChangedFiles(['README.md'], RUST_PR);
+            expect(selection.selected).not.toContain('rust');
+            expect(selection.selected).not.toContain('scan_cleanup_catastrophe');
         });
     });
 
@@ -750,7 +738,8 @@ describe('changed-area classifier', () => {
         'scripts/check-electron-install.mjs',
     ])('selects the product gates and full real-app selection for %s', (file) => {
         expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
-            selected: file === 'app/platform/browser-api/rangePdf.worker.ts' ? [...PRODUCT_JOBS, 'android_e2e'] : PRODUCT_JOBS,
+            selected:
+                file === 'app/platform/browser-api/rangePdf.worker.ts' ? [...PRODUCT_JOBS, 'android_build', 'android_e2e'] : PRODUCT_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
             packaged_smoke: true,
@@ -785,7 +774,7 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('requests packaged smoke only for full PR gates with packaging changes or an unavailable diff', () => {
+    it('requests packaged smoke only for PR gates with packaging changes or an unavailable diff', () => {
         const packaging = 'app/platform/pdf-raster/entry.ts';
         const pullRequest = { event: 'pull_request' };
         expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
@@ -796,7 +785,6 @@ describe('changed-area classifier', () => {
         });
         expect(classifyChangedFiles(['unknown-folder/new-file.txt', packaging], pullRequest).packaged_smoke).toBe(true);
         expect(classifyChangedFiles(null, pullRequest).packaged_smoke).toBe(true);
-        expect(classifyChangedFiles([packaging], { ...pullRequest, fastGateOnly: true }).packaged_smoke).toBe(false);
         expect(classifyChangedFiles([packaging], { event: 'push' }).packaged_smoke).toBe(false);
     });
 
@@ -1199,11 +1187,10 @@ describe('changed-area classifier', () => {
             files: string[],
             event = 'pull_request',
             verifiedTree = false,
-            fastGateOnly = false,
             provedRust: IProvedRust | null = null,
             wasmCacheHit = false,
         ): IWorkflowNeeds {
-            const selection = classifyChangedFiles(files, { ...RUST_PR, event, fastGateOnly, provedRust, verifiedTree, wasmCacheHit });
+            const selection = classifyChangedFiles(files, { ...RUST_PR, event, provedRust, verifiedTree, wasmCacheHit });
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
@@ -1541,21 +1528,17 @@ describe('changed-area classifier', () => {
         });
 
         it.each([
-            { event: 'pull_request', files: [OPTIMIZE_PREVIEW], fastGateOnly: false },
-            { event: 'pull_request', files: [OPTIMIZE_PREVIEW], fastGateOnly: true },
-            { event: 'pull_request', files: ['README.md'], fastGateOnly: false },
-            { event: 'pull_request', files: ['native/pdf-search/src/lib.rs'], fastGateOnly: false },
-            { event: 'pull_request', files: ['native/scan-cleanup/src/lib.rs'], fastGateOnly: false },
-            { event: 'push', files: ['docs/testing.md'], fastGateOnly: false },
-            { event: 'push', files: [], verifiedTree: true, fastGateOnly: false },
-            { event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true, fastGateOnly: false },
-            { event: 'workflow_dispatch', files: [], fastGateOnly: false },
-        ])(
-            'allows selected successes and applicable skips for $event (fastGateOnly=$fastGateOnly)',
-            ({ event, files, verifiedTree, fastGateOnly }) => {
-                expect(() => requireWorkflowGates(makeNeeds(files, event, verifiedTree, fastGateOnly), event)).not.toThrow();
-            },
-        );
+            { event: 'pull_request', files: [OPTIMIZE_PREVIEW] },
+            { event: 'pull_request', files: ['README.md'] },
+            { event: 'pull_request', files: ['native/pdf-search/src/lib.rs'] },
+            { event: 'pull_request', files: ['native/scan-cleanup/src/lib.rs'] },
+            { event: 'push', files: ['docs/testing.md'] },
+            { event: 'push', files: [], verifiedTree: true },
+            { event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true },
+            { event: 'workflow_dispatch', files: [] },
+        ])('allows selected successes and applicable skips for $event', ({ event, files, verifiedTree }) => {
+            expect(() => requireWorkflowGates(makeNeeds(files, event, verifiedTree), event)).not.toThrow();
+        });
 
         it('requires the documentation-only decision before accepting a lint-only selection', () => {
             const needs = makeNeeds(['README.md']);
@@ -1567,16 +1550,23 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
         });
 
-        it('skips only cancelled draft verdicts without failures, even after classification succeeds', () => {
-            expect(gate.if?.replace(/\s+/gu, ' ')).toContain(
-                "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && !failure() && (cancelled() || contains(needs.*.result, 'cancelled')))",
+        it('runs single-pass gates_ok on non-draft PRs and skips changed_areas and gates_ok on drafts', () => {
+            expect(jobs.publication_policy?.name).toBe('Publication Policy');
+            expect(gate.name).toBe('gates_ok');
+            expect(jobs.changed_areas?.if?.replace(/\s+/gu, ' ').trim()).toBe(
+                "${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
-            const superseded = makeNeeds(['app/app.vue'], 'pull_request', false, true);
-            for (const job of ['lint', 'typecheck', 'unit_app', 'unit']) {
-                superseded[job] = { result: 'cancelled' };
-            }
-            // The gate itself must still reject these results whenever it runs.
-            expect(() => requireWorkflowGates(superseded, 'pull_request')).toThrow();
+            expect(gate.if?.replace(/\s+/gu, ' ').trim()).toBe(
+                "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
+            );
+            const nightly = getStaticYAMLValue(
+                parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')),
+            ) as {
+                jobs: Record<string, { needs?: string[] }>;
+            };
+            expect(nightly.jobs.nightly_android_build).toBeDefined();
+            expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
+            expect(nightly.jobs.report?.needs).toEqual(expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e']));
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('changed_areas: cancelled');
@@ -1584,11 +1574,10 @@ describe('changed-area classifier', () => {
         });
 
         it.each(['skipped', 'cancelled', 'failure', 'missing'])(
-            'rejects a selected unit_app, Electron, or catastrophe job with result %s for both draft and full gates',
+            'rejects a selected unit_app, Electron, or catastrophe job with result %s',
             (result) => {
                 for (const [job, needs] of [
-                    ['unit_app', makeNeeds(['app/app.vue'], 'pull_request', false, true)],
-                    ['unit_app', makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, false)],
+                    ['unit_app', makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false)],
                     ['electron_e2e', makeNeeds([OPTIMIZE_PREVIEW])],
                     ['scan_cleanup_catastrophe', makeNeeds(['native/Cargo.toml'])],
                 ] as const) {
@@ -1714,13 +1703,7 @@ describe('changed-area classifier', () => {
 
             const reusedBaseline = { runId: '55123', attempt: '2', wasmAttempt: '1', commit: 'a'.repeat(40) };
             const selection = classifyChangedFiles([OPTIMIZE_PREVIEW], { ...RUST_PR, event: 'pull_request', reusedBaseline });
-            expect(selection.selected).toEqual([
-                'publication_policy',
-                'strict_build',
-                'browser_integration',
-                'electron_e2e',
-                'android_build',
-            ]);
+            expect(selection.selected).toEqual(['publication_policy', 'strict_build', 'browser_integration', 'electron_e2e']);
             expect(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))).toEqual([]);
 
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
@@ -1756,7 +1739,7 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(reusedNeeds, 'pull_request')).not.toThrow();
 
             // PR WASM cache hit bypasses build_wasm cleanly when windows_atomic_pdf_replacement is not selected.
-            const wasmCacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, false, null, true);
+            const wasmCacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, null, true);
             expect(JSON.parse(wasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'pull_request')).not.toThrow();
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'push')).toThrow('Incomplete changed-area job selection');
@@ -1824,21 +1807,9 @@ describe('changed-area classifier', () => {
                 value: '[{"shard":1,"projects":["unit-core","unit-app","unit-policy"]},{"shard":1,"projects":["unit-core","unit-app","unit-policy"]}]',
             },
         ])('rejects invalid workflow output $key=$value', ({ key, value }) => {
-            for (const fastGateOnly of [false, true]) {
-                if (
-                    fastGateOnly &&
-                    (key === 'lanes' ||
-                        key === 'browser_specs' ||
-                        key === 'browser_shards' ||
-                        key === 'browser_esbuild_shards' ||
-                        key === 'browser_nuxt_shards')
-                ) {
-                    continue;
-                }
-                const needs = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, fastGateOnly);
-                needs.changed_areas.outputs[key] = value;
-                expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow();
-            }
+            const needs = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false);
+            needs.changed_areas.outputs[key] = value;
+            expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow();
         });
 
         it('rejects a non-empty unit_app_shards matrix when unit_app is unselected', () => {
@@ -1853,14 +1824,14 @@ describe('changed-area classifier', () => {
             const pdfPageOpsShards = expandRustShardMatrix(true, ['evb-pdf-page-ops']);
 
             // All 4 verified-tree subsets of {rust, scan_cleanup_catastrophe} are accepted when consistent.
-            const fullProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, false, {
+            const fullProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
                 rustShards: fullShards,
                 catastrophe: true,
             });
             expect(JSON.parse(fullProved.changed_areas.outputs.selected!)).toEqual(['publication_policy', 'build_wasm']);
             expect(() => requireWorkflowGates(fullProved, 'push')).not.toThrow();
 
-            const fullShardsNoCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, false, {
+            const fullShardsNoCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
                 rustShards: fullShards,
                 catastrophe: false,
             });
@@ -1871,7 +1842,7 @@ describe('changed-area classifier', () => {
             ]);
             expect(() => requireWorkflowGates(fullShardsNoCatastrophe, 'push')).not.toThrow();
 
-            const partialWithCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, false, {
+            const partialWithCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, {
                 rustShards: scanCleanupShards,
                 catastrophe: true,
             });
@@ -1882,7 +1853,7 @@ describe('changed-area classifier', () => {
             ]);
             expect(() => requireWorkflowGates(partialWithCatastrophe, 'push')).not.toThrow();
 
-            const partialNoCatastrophe = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'push', true, false, {
+            const partialNoCatastrophe = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'push', true, {
                 rustShards: pdfPageOpsShards,
                 catastrophe: false,
             });
@@ -1919,7 +1890,7 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(duplicateProved, 'push')).toThrow('Invalid rust selection matrix');
 
             // Rejects non-empty rust_proved_shards on non-verified-tree PR runs.
-            const prWithProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'pull_request', false, false);
+            const prWithProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'pull_request', false);
             prWithProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib']);
             expect(() => requireWorkflowGates(prWithProved, 'pull_request')).toThrow('Invalid rust selection matrix');
 
@@ -2238,7 +2209,7 @@ describe('changed-area classifier', () => {
                 rust_catastrophe: true,
             });
             expect(await runClassifierForRangeAsync(root, head, head, { event: 'push', ref: 'refs/heads/main' })).toMatchObject({
-                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe', 'android_build', 'android_e2e'],
+                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
                 verifiedTree: true,
                 rust_crates: [],
                 rust_catastrophe: true,
@@ -2768,6 +2739,119 @@ exit 1
                 );
                 expect(ffPushResult.status, ffPushResult.stderr).toBe(0);
                 expect(ffPushResult.stdout.trim()).toBe(ffMergeHead);
+                expect(existsSync(proofFile)).toBe(false);
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
+        });
+
+        it('chains proofs across coalesced PR merges, writes only the last proof, and fails closed on intermediate Rust merges', () => {
+            const root = createTempRepository();
+            const fakeBin = join(root, '.fake-bin');
+            try {
+                mkdirSync(fakeBin, { recursive: true });
+                mkdirSync(join(root, 'docs'), { recursive: true });
+                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
+                const greenBase = commitAll(root, 'green base');
+
+                // Coalesced merge 1 (docs-only PR, main push run was cancelled).
+                runGit(root, ['checkout', '-b', 'pr-one']);
+                writeFileSync(join(root, 'docs/one.md'), '# PR 1\n', 'utf8');
+                const prOneHead = commitAll(root, 'pr one');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prOneHead, '-m', 'Merge PR 1']);
+                const mergeOne = runGit(root, ['rev-parse', 'HEAD']);
+
+                // Coalesced merge 2 (docs-only PR on top of merge 1).
+                runGit(root, ['checkout', '-b', 'pr-two']);
+                writeFileSync(join(root, 'docs/two.md'), '# PR 2\n', 'utf8');
+                const prTwoHead = commitAll(root, 'pr two');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prTwoHead, '-m', 'Merge PR 2']);
+                const mergeTwo = runGit(root, ['rev-parse', 'HEAD']);
+
+                const proofFile = join(root, 'chain-proof');
+                const ghStubPath = join(fakeBin, 'gh');
+                const writeChainStub = (passingPush: string, merges: Array<{ mergeSha: string; prHead: string; runId: string }>) => {
+                    const pullCases = merges
+                        .map((m) => `if [[ "$args" == *"commits/${m.mergeSha}/pulls"* ]]; then echo "1"; exit 0; fi`)
+                        .join('\n');
+                    const runCases = merges
+                        .map((m) => `if [[ "$args" == *"head_sha=${m.prHead}"* ]]; then echo "pull_request ${m.runId} 1"; exit 0; fi`)
+                        .join('\n');
+                    const jobCases = merges
+                        .map((m) => `if [[ "$args" == *"actions/runs/${m.runId}/attempts/1/jobs"* ]]; then echo "2"; exit 0; fi`)
+                        .join('\n');
+                    writeFileSync(
+                        ghStubPath,
+                        `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
+  echo "${passingPush}"
+  exit 0
+fi
+${pullCases}
+${runCases}
+${jobCases}
+exit 1
+`,
+                        'utf8',
+                    );
+                    chmodSync(ghStubPath, 0o755);
+                };
+
+                const runChain = (before: string, head: string) =>
+                    spawnSync('bash', [pushDiffBasePath, '--proof-file', proofFile, before, head, 'ci.yml'], {
+                        cwd: root,
+                        encoding: 'utf8',
+                        env: {
+                            ...process.env,
+                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
+                            GITHUB_REF_NAME: 'main',
+                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                        },
+                    });
+
+                writeChainStub(greenBase, [
+                    { mergeSha: mergeOne, prHead: prOneHead, runId: '88001' },
+                    { mergeSha: mergeTwo, prHead: prTwoHead, runId: '88002' },
+                ]);
+                const chained = runChain(mergeOne, mergeTwo);
+                expect(chained.status, chained.stderr).toBe(0);
+                expect(chained.stdout.trim()).toBe(mergeTwo);
+                expect(readFileSync(proofFile, 'utf8').trim()).toBe(`88002 1 ${prTwoHead}`);
+
+                // Fails closed to greenBase when an intermediate merge lacks proof.
+                writeChainStub(greenBase, [{ mergeSha: mergeTwo, prHead: prTwoHead, runId: '88002' }]);
+                const brokenLink = runChain(mergeOne, mergeTwo);
+                expect(brokenLink.status, brokenLink.stderr).toBe(0);
+                expect(brokenLink.stdout.trim()).toBe(greenBase);
+                expect(existsSync(proofFile)).toBe(false);
+
+                // Fails closed when an intermediate coalesced merge touched Rust.
+                runGit(root, ['checkout', '-b', 'pr-rust']);
+                mkdirSync(join(root, 'native/pdf-search/src'), { recursive: true });
+                writeFileSync(join(root, 'native/pdf-search/src/lib.rs'), 'pub const X: u8 = 1;\n', 'utf8');
+                const prRustHead = commitAll(root, 'pr rust');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prRustHead, '-m', 'Merge Rust PR']);
+                const mergeRust = runGit(root, ['rev-parse', 'HEAD']);
+
+                runGit(root, ['checkout', '-b', 'pr-after-rust']);
+                writeFileSync(join(root, 'docs/after-rust.md'), '# After Rust\n', 'utf8');
+                const prAfterRustHead = commitAll(root, 'pr after rust');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', prAfterRustHead, '-m', 'Merge docs PR after Rust']);
+                const mergeAfterRust = runGit(root, ['rev-parse', 'HEAD']);
+
+                writeChainStub(mergeTwo, [
+                    { mergeSha: mergeRust, prHead: prRustHead, runId: '88003' },
+                    { mergeSha: mergeAfterRust, prHead: prAfterRustHead, runId: '88004' },
+                ]);
+                const rustIntermediate = runChain(mergeRust, mergeAfterRust);
+                expect(rustIntermediate.status, rustIntermediate.stderr).toBe(0);
+                expect(rustIntermediate.stdout.trim()).toBe(mergeTwo);
                 expect(existsSync(proofFile)).toBe(false);
             } finally {
                 removeTemporaryDirectorySync(root);

@@ -110,7 +110,7 @@ function makeReceipt(overrides: Record<string, unknown> = {}) {
         testedTreeSha: TESTED_TREE_SHA,
         runId: '42001',
         runAttempt: '1',
-        gateMode: 'draft_gates',
+        gateMode: 'gates_ok',
         nodeVersion: NODE_VERSION,
         selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'],
         passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'],
@@ -319,7 +319,7 @@ describe('exact-head CI receipt module', () => {
         expect(written.wasmProducerAttempt).toBe('1');
     });
 
-    it('reuses a verified same-repo draft_gates baseline including partial-rerun WASM attempts', () => {
+    it('reuses a verified same-repo gates_ok baseline including partial-rerun WASM attempts', () => {
         const baseOptions = {
             repo: REPO,
             workflow: WORKFLOW,
@@ -345,7 +345,7 @@ describe('exact-head CI receipt module', () => {
             receiptOverrides: { runAttempt: '2', wasmProducerAttempt: '1' },
             jobsByAttempt: {
                 '1': [{ name: 'Build Browser WASM', conclusion: 'success' }],
-                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({ name, conclusion: 'success' })),
+                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'gates_ok'].map((name) => ({ name, conclusion: 'success' })),
             },
         });
         expect(findReusableBaseline(baseOptions, partialRerunDeps)).toEqual({
@@ -366,7 +366,7 @@ describe('exact-head CI receipt module', () => {
                     receiptOverrides: { runAttempt: '2', wasmProducerAttempt: '1' },
                     jobsByAttempt: {
                         '1': [{ name: 'Build Browser WASM', conclusion: 'failure' }],
-                        '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({ name, conclusion: 'success' })),
+                        '2': [...REQUIRED_BASELINE_JOB_NAMES, 'gates_ok'].map((name) => ({ name, conclusion: 'success' })),
                     },
                 }),
             ),
@@ -392,7 +392,7 @@ describe('exact-head CI receipt module', () => {
             reason: 'missing_receipt_artifact',
         });
 
-        // Cache-backed draft_gates baseline (build_wasm skipped on wasm-v6 cache hit).
+        // Cache-backed gates_ok baseline (build_wasm skipped on wasm-v6 cache hit).
         const cacheBackedDeps = makeBaselineDeps({
             receiptOverrides: {
                 selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit'],
@@ -527,7 +527,7 @@ describe('exact-head CI receipt module', () => {
             receiptOverrides: { runAttempt: '2', wasmProducerAttempt: '1' },
             jobsByAttempt: {
                 '1': [{ name: 'Build Browser WASM', conclusion: 'success' }],
-                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({ name, conclusion: 'success' })),
+                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'gates_ok'].map((name) => ({ name, conclusion: 'success' })),
             },
         });
         expect(verifyReusedBaseline(baseOptions, partialRerunDeps).valid).toBe(true);
@@ -599,10 +599,10 @@ describe('exact-head CI receipt module', () => {
                 .valid,
         ).toBe(true);
 
-        // Rejects draft_gates receipts.
-        expect(verifyMainMerge(baseOptions, makeBaselineDeps({ receiptOverrides: { gateMode: 'draft_gates' } }))).toEqual({
+        // Rejects legacy draft_gates receipts.
+        expect(verifyMainMerge(baseOptions, makeBaselineDeps({ rawReceipt: { ...makeReceipt(), gateMode: 'draft_gates' } }))).toEqual({
             valid: false,
-            reason: 'receipt_metadata_mismatch',
+            reason: 'invalid_receipt_schema',
         });
 
         // Rejects tree mismatch.
@@ -895,12 +895,12 @@ describe('exact-head CI receipt module', () => {
             ),
         ).toEqual(emptyProof);
 
-        // draft_gates receipt returns empty proof.
+        // Legacy draft_gates receipt returns empty proof.
         expect(
             readRustProof(
                 proofOptions,
                 makeBaselineDeps({
-                    receiptOverrides: { ...v2RustReceipt, gateMode: 'draft_gates' },
+                    rawReceipt: { ...makeReceipt(v2RustReceipt), gateMode: 'draft_gates' },
                     jobs: rustJobsWithCatastrophe,
                 }),
             ),
