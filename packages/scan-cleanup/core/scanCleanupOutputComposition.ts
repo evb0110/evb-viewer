@@ -267,7 +267,7 @@ export function resolveScanCleanupMixedLayerExpectation(
     const dimension = (pixels: number, dpi: number) => Math.max(1, Math.round((pixels * dpi) / renderDpi));
     const backgroundDimension = (pixels: number, points: number | null | undefined) =>
         !placed && points != null && Number.isFinite(points) && points > 0
-            ? Math.max(1, Math.round((points / 72) * backgroundDpi))
+            ? Math.min(pixels, Math.max(1, Math.round((points / 72) * backgroundDpi)))
             : dimension(pixels, backgroundDpi);
     return {
         background: {

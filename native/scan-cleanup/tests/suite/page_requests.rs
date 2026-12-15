@@ -3761,7 +3761,7 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
     fs::write(&input, encode_gray(&image).unwrap()).unwrap();
     // 140 x 100 = 14_000 pixels, which is exactly the budget the accepting run
     // is given and one pixel more than the refusing one is.
-    let run = |label: &str, max_pixels: u64| {
+    let run = |label: &str, max_pixels: u64, dpi: u32, place_pdf: bool| {
         let output = scratch.path(&format!("budget-{label}-output.png"));
         let metadata_path = scratch.path(&format!("budget-{label}-metadata.json"));
         let page_metadata_path = scratch.path(&format!("budget-{label}-page.json"));
@@ -3782,7 +3782,7 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
                 "pageMetadataPath": page_metadata_path,
                 "options": {
                     "despeckle": true,
-                    "dpi": 300,
+                    "dpi": dpi,
                     "layout": "force-single",
                     "normalizeIllumination": false,
                     "cropContent": false,
@@ -3791,14 +3791,14 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
                     "pageAlignment": "center",
                     "maxPixels": max_pixels
                 },
-                "outputs": [{"outputPath": output, "metadataPath": metadata_path}]
+                "outputs": [{"outputPath": output, "metadataPath": metadata_path, "allowPdfPlacement": place_pdf}]
             }]
         }));
         (result, output, metadata_path, page_metadata_path)
     };
 
     let (accepted, accepted_output, accepted_metadata, accepted_page_metadata) =
-        run("exact", 14_000);
+        run("exact", 14_000, 300, false);
     assert!(
         accepted.is_ok(),
         "a canvas of exactly maxPixels has to render; stderr={}",
@@ -3816,7 +3816,20 @@ fn matched_canvas_renders_at_exactly_the_pixel_budget_and_refuses_one_past_it() 
     assert_native_canvas_owns_image(&metadata);
     assert!(accepted_page_metadata.exists());
 
-    let (refused, refused_output, refused_metadata, refused_page_metadata) = run("over", 13_999);
+    // A denser input would need 280 x 200 for a full sheet. Both its
+    // intrinsic pixels and the bounded placement grid fit independently.
+    let (placed, scan, placement, _) = run("placed", 14_000, 600, true);
+    placed.unwrap();
+    let image = decode_gray(&fs::read(scan).unwrap(), 14_000, 400).unwrap();
+    assert_eq!((image.width(), image.height()), (80, 60));
+    let metadata: Value = serde_json::from_slice(&fs::read(placement).unwrap()).unwrap();
+    assert_eq!(metadata["canvasWidthPx"], 140);
+    assert_eq!(metadata["canvasHeightPx"], 100);
+    assert_eq!(metadata["renderDpi"], 600.0);
+    assert!(metadata["pdfImagePlacement"].is_object());
+
+    let (refused, refused_output, refused_metadata, refused_page_metadata) =
+        run("over", 13_999, 300, true);
     assert!(
         refused.is_err(),
         "a canvas one pixel past maxPixels has to be refused"

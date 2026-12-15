@@ -556,12 +556,10 @@ async function runRasterConversion(
         const planned = await planScanCleanupFinalPages(
             {
                 request: batchRequest,
-                documentCanvas,
                 rasterSource,
                 pageSizeStore,
                 log: () => undefined,
                 signal,
-                warnEvent: context.warnEvent,
                 probeGuardrail: async (_pageNumber, page) => {
                     const probe = await rasterizePage(context, page, SCAN_CLEANUP_SIZE_PROBE_DPI, SCAN_CLEANUP_RASTER_MAX_PIXELS);
                     return {

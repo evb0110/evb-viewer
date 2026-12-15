@@ -36,7 +36,6 @@ import {
     type IScanCleanupDocumentCanvasAccumulator,
     resolveScanCleanupDocumentCanvasDpi,
     resolveScanCleanupDocumentCanvasFromAccumulator,
-    resolveScanCleanupDocumentCanvasRenderDpi,
     resolveScanCleanupDroppedMatchWarningEventFromAccumulator,
     SCAN_CLEANUP_LOSSLESS_CANVAS_GRID_DPI,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
@@ -56,7 +55,7 @@ import {
     resolveSourceMrcReuseRejection,
     shouldExtractTrustedMrcForeground,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import { describePageNumbers, toScanCleanupDpiThousandths } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
+import { describePageNumbers } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
 
 export type TScanCleanupBoundedDetectionRequestFields = Pick<
     IRunScanCleanupPipelineRequest,
@@ -544,13 +543,11 @@ export interface IScanCleanupRasterGuardrail {
 
 export interface IPlanScanCleanupFinalPagesInput {
     request: IRunScanCleanupPipelineRequest;
-    documentCanvas: TScanCleanupDocumentCanvas | null;
     rasterSource: IScanCleanupPageRasterSource;
     pageSizeStore: IPdfPageSizeStore;
     rasterMaxPixels?: number | undefined;
     log: TScanCleanupLog;
     signal: AbortSignal;
-    warnEvent: TWarnEvent;
     /** Measure a bilevel page whose geometry names no trusted raster. */
     probeGuardrail: (pageNumber: number, page: IPdfPageSize) => Promise<IScanCleanupRasterGuardrail>;
 }
@@ -563,17 +560,7 @@ export type TScanCleanupFinalPagePlan = Awaited<ReturnType<typeof planScanCleanu
  * preflighted from trusted geometry before any producer starts.
  */
 export async function planScanCleanupFinalPages(
-    {
-        request,
-        documentCanvas,
-        rasterSource,
-        pageSizeStore,
-        rasterMaxPixels,
-        log,
-        signal,
-        warnEvent,
-        probeGuardrail,
-    }: IPlanScanCleanupFinalPagesInput,
+    { request, rasterSource, pageSizeStore, rasterMaxPixels, log, signal, probeGuardrail }: IPlanScanCleanupFinalPagesInput,
     pageNumbers: Iterable<number>,
 ) {
     const documentDpi = resolveSourceDpi(rasterSource.documentDpi);
@@ -673,31 +660,14 @@ export async function planScanCleanupFinalPages(
             guardrail,
         };
     };
-    // Native reconstructs the common paper rectangle at the page's render
-    // DPI. Keep the source grid within the page and canvas pixel budgets.
-    const capRasterPlanDpi = (plan: ReturnType<typeof resolveRasterPlan>) => {
-        const dpi = resolveScanCleanupDocumentCanvasRenderDpi(plan.dpi, documentCanvas);
-        if (dpi < plan.dpi) {
-            warnEvent({
-                code: 'matched-canvas-page-dpi-capped',
-                pageNumber: requirePageNumber(plan.pageNumber),
-                appliedDpiThousandths: toScanCleanupDpiThousandths(dpi),
-                requestedDpiThousandths: toScanCleanupDpiThousandths(plan.dpi),
-            });
-        }
-        return dpi === plan.dpi
-            ? plan
-            : {
-                  ...plan,
-                  dpi,
-              };
-    };
+    // The PDF places this raster on a separately bounded sheet. Capping
+    // the input by that sheet would discard detail on small dense pages.
     const pagePlanResolver = createPagePlanResolver(request, log, 'final');
-    const rasterPlans: Array<ReturnType<typeof capRasterPlanDpi>> = [];
+    const rasterPlans: Array<ReturnType<typeof resolveRasterPlan>> = [];
     for (const pageNumber of pageNumbers) {
         const guardrail = await ensureGuardrail(pageNumber);
         const page = pageGeometryByNumber.get(pageNumber)!;
-        rasterPlans.push(capRasterPlanDpi(resolveRasterPlan(pageNumber, guardrail, page.renderBox ?? 'cropbox')));
+        rasterPlans.push(resolveRasterPlan(pageNumber, guardrail, page.renderBox ?? 'cropbox'));
     }
     const resolvedPagePlanByNumber = new Map(rasterPlans.map((plan) => [plan.pageNumber, pagePlanResolver.resolve(plan.pageNumber)]));
     pagePlanResolver.report();

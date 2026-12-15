@@ -1205,9 +1205,8 @@ export function resolveScanCleanupOutputPageRect(pageSize: IPdfPageSize, shares:
 }
 
 /**
- * Keeps the one document-wide pixel grid inside the guardrails a single page
- * has, by lowering the resolution the whole document is normalized to rather
- * than letting one oversized rectangle fail the run.
+ * Bound the shared placement grid and any materialized paper independently
+ * of the pixel budget for the scan that will be placed on it.
  */
 function resolveCanvasDpi(canvas: IScanCleanupOrientedRect, renderDpi: number, maxPixels: number) {
     const widthPx = Math.max(1, (canvas.widthPoints / 72) * renderDpi);
@@ -1265,17 +1264,15 @@ function resolveCanvasGrid(canvas: IScanCleanupOrientedRect, dpi: number, maxPix
 /**
  * The DPI represented by the pixel grid in a document-canvas plan.
  *
- * The final sidecar render reconstructs a page canvas from its physical
- * rectangle and that page's render DPI. Keeping this conversion beside the
- * planner makes the DPI used by that consumer explicit instead of allowing a
- * page's independent render plan to recreate a grid larger than the plan.
+ * Preview may need to materialize the entire sheet. A final PDF can place
+ * a denser image within this same physical rectangle.
  */
 export function resolveScanCleanupDocumentCanvasDpi(canvas: IScanCleanupDocumentCanvasPlan) {
     return Math.min(canvas.widthPx / canvas.widthPoints, canvas.heightPx / canvas.heightPoints) * 72;
 }
 
 /**
- * Each page keeps its own sample density up to the document's pixel budget.
+ * Preview keeps its sample density up to the display canvas budget.
  * Matching is in PDF points. Enlarging a scan here interpolates its strokes
  * before cleanup, and can exceed the page's own raster limit. Compare the
  * rounded native dimensions first so a subpixel rounding difference does

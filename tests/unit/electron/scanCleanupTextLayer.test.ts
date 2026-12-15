@@ -108,6 +108,31 @@ describe('scan-cleanup source text layer', () => {
         expect(resolveScanCleanupTextLayerInstruction(rendered, 0, pageSize)?.matrix).toEqual([0.5, 0, 0, 0.5, 19, 27]);
     });
 
+    it('bounds a full-sheet background separately from the intrinsic image placed on the sheet', () => {
+        const rendered = output({
+            canvasWidthPx: 800,
+            canvasHeightPx: 480,
+            matchedCanvasTargetWidthPoints: 400,
+            matchedCanvasTargetHeightPoints: 240,
+            layeredForegroundKind: 'stencil',
+            layeredBackgroundDpi: 200,
+        });
+        // A clipped scan materializes the sheet. Its background must fit
+        // within the same 144 DPI budget as the foreground.
+        expect(resolveScanCleanupMixedLayerExpectation(rendered.metadata, rendered.dpi, 1)).toEqual({
+            foreground: { width: 800, height: 480 },
+            background: { width: 800, height: 480 },
+        });
+        const placed = {
+            ...rendered.metadata,
+            pdfImagePlacement: { xPoints: 100, yPoints: 60, widthPoints: 200, heightPoints: 120 },
+        };
+        expect(resolveScanCleanupMixedLayerExpectation(placed, rendered.dpi, 1)).toEqual({
+            foreground: { width: 1000, height: 600 },
+            background: { width: 556, height: 333 },
+        });
+    });
+
     it('keeps split ownership in the source raster before padded placement', () => {
         const instruction = resolveScanCleanupTextLayerInstruction(
             output({

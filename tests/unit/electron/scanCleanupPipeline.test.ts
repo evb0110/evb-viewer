@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import type { WebContents } from 'electron';
 import type { IScanCleanupOptions, TScanCleanupOutputMode, TScanCleanupProgress } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS } from '@contracts/scan-cleanup/inputLimits';
 import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
 import type { INativeScanCleanupOptionsV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
 import { isScanCleanupCompactLayeredRaster, type IDetectedPageRaster } from '@evb/scan-cleanup/core/types';
@@ -3428,6 +3429,26 @@ describe('scan cleanup pipeline', () => {
         );
         expect(result.renderDpis).toEqual([150, 150, 150, 72]);
         expect(result.canvas).toMatchObject(letter);
+    });
+
+    it('keeps a small high-density scan intact when the common paper would exceed the pixel budget at its DPI', async () => {
+        const result = await measuredCanvas(
+            [
+                { widthPoints: 1440, heightPoints: 2016 },
+                { widthPoints: 144, heightPoints: 201.6 },
+            ],
+            { outputMode: 'grayscale', layoutMode: 'force-single', matchPageSize: true },
+            {},
+            new Map([
+                [1, 72],
+                [2, 720],
+            ]),
+        );
+        // Both images are 1440 by 2016. Only the paper at 720 DPI would
+        // require a 290 MP canvas. The PDF places each scan independently.
+        expect(result.canvas).toMatchObject({ widthPoints: 1440, heightPoints: 2016 });
+        expect(result.canvas!.widthPx * result.canvas!.heightPx).toBeLessThanOrEqual(SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS);
+        expect(result.renderDpis).toEqual([72, 720]);
     });
 
     it('measures a document of spreads by the half sheets it produces', async () => {

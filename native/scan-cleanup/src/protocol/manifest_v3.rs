@@ -316,14 +316,14 @@ impl DocumentCanvas {
         self.width_px as f64 / self.width_points * 72.0
     }
 
-    /// Keeps the document's physical page box while giving a continuous-tone
-    /// page the pixel grid it was actually rendered on. Matched page size is a
-    /// PDF geometry promise, not permission to inflate every low-resolution
-    /// gray/color scan to the finest page's raster dimensions.
+    /// Sample the sheet at most as finely as the admitted document grid.
+    /// A small scan may have a much higher DPI than fits on a whole sheet.
+    /// Its intrinsic samples stay independent of these placement coordinates.
     pub fn at_dpi(self, dpi: f64) -> Self {
         Self {
-            width_px: ((self.width_points / 72.0 * dpi).round() as usize).max(1),
-            height_px: ((self.height_points / 72.0 * dpi).round() as usize).max(1),
+            width_px: ((self.width_points / 72.0 * dpi).round() as usize).clamp(1, self.width_px),
+            height_px: ((self.height_points / 72.0 * dpi).round() as usize)
+                .clamp(1, self.height_px),
             ..self
         }
     }
