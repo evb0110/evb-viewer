@@ -6,7 +6,7 @@ export function inspectLayout() {
         hints.push(`Page extends ${root.scrollWidth - root.clientWidth}px beyond the viewport`);
     }
     for (const element of document.querySelectorAll<HTMLElement>(
-        'dialog,[role=dialog],[role=menu],button,[role=tab],[role=menuitem],label',
+        'dialog,[role=dialog],[role=menu],button,[role=tab],[role=menuitem],label,input:placeholder-shown',
     )) {
         const rect = element.getBoundingClientRect();
         if (
@@ -20,10 +20,8 @@ export function inspectLayout() {
         ) {
             continue;
         }
-        const label = (element.getAttribute('aria-label') || element.innerText || element.tagName)
-            .replace(/\s+/gu, ' ')
-            .trim()
-            .slice(0, 80);
+        const text = element instanceof HTMLInputElement ? element.placeholder : element.innerText;
+        const label = (element.getAttribute('aria-label') || text || element.tagName).replace(/\s+/gu, ' ').trim().slice(0, 80);
         const location = `"${label}" at (${Math.round(rect.left)}, ${Math.round(rect.top)})`;
         if (
             element.matches('dialog,[role=dialog],[role=menu]') &&
@@ -34,7 +32,24 @@ export function inspectLayout() {
         // Ellipses and scroll containers are intentional. Only flag content
         // cut off by the control itself, not the viewer's scrollable pages.
         const style = getComputedStyle(element);
-        if (!element.innerText.trim() || style.textOverflow === 'ellipsis') {
+        if (style.textOverflow === 'ellipsis') {
+            continue;
+        }
+        // Placeholders don't contribute to scrollWidth, even when cut mid-word.
+        if (element instanceof HTMLInputElement) {
+            const context = document.createElement('canvas').getContext('2d');
+            const font = getComputedStyle(element, '::placeholder').font;
+            if (context && font) {
+                context.font = font;
+                const available = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+                const overflow = context.measureText(element.placeholder).width - available;
+                if (overflow > 1) {
+                    hints.push(`Placeholder clipping (${Math.round(overflow)}px): ${location}`);
+                }
+            }
+            continue;
+        }
+        if (!text.trim()) {
             continue;
         }
         const x = element.scrollWidth - element.clientWidth;

@@ -1871,7 +1871,6 @@ export default {
         recentFiles: 'Zuletzt verwendete Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
         removeFromRecent: 'Aus zuletzt verwendet entfernen',
-        searchPlaceholder: 'Zuletzt verwendete Dateien suchen',
         searchRecentFiles: 'Zuletzt verwendete Dateien suchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',

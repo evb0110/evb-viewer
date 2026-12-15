@@ -59,8 +59,9 @@ async function main() {
                 const comparison = baseline ? await compareCapture(baseline, runtime, out, result) : null;
                 const rerun = `pnpm run visual:review${prebuilt ? ' --prebuilt' : ''} --states=${item.state.id} --profiles=${item.profile.id} --locales=${item.locale}`;
                 captures.push({ ...result, comparison, rerun });
+                const count = result.notes.length;
                 console.log(
-                    `[${captures.length}/${cases.length}] ${item.id} ${result.error ?? comparison?.status ?? 'captured'}${result.notes.length ? ` · ${result.notes.length} notes` : ''}`,
+                    `[${captures.length}/${cases.length}] ${item.id} ${result.error ?? comparison?.status ?? 'captured'}${count ? ` · ${count} ${count === 1 ? 'note' : 'notes'}` : ''}`,
                 );
             }
         } finally {

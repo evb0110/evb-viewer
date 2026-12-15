@@ -1856,7 +1856,6 @@ export default {
         recentFiles: 'Arquivos Recentes',
         clearRecentFiles: 'Limpar Arquivos Recentes',
         removeFromRecent: 'Remover dos Recentes',
-        searchPlaceholder: 'Pesquisar arquivos recentes',
         searchRecentFiles: 'Pesquisar arquivos recentes',
         noRecentFiles: 'Ainda não há arquivos recentes',
         noSearchResults: 'Nenhum arquivo recente correspondente',

@@ -1857,7 +1857,6 @@ export default {
         recentFiles: 'Recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
         removeFromRecent: 'Uit recente bestanden verwijderen',
-        searchPlaceholder: 'Recente bestanden zoeken',
         searchRecentFiles: 'Recente bestanden zoeken',
         noRecentFiles: 'Nog geen recente bestanden',
         noSearchResults: 'Geen overeenkomende recente bestanden',

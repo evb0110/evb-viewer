@@ -1858,7 +1858,6 @@ export default {
         recentFiles: 'File recenti',
         clearRecentFiles: 'Cancella file recenti',
         removeFromRecent: 'Rimuovi dai recenti',
-        searchPlaceholder: 'Cerca file recenti',
         searchRecentFiles: 'Cerca file recenti',
         noRecentFiles: 'Nessun file recente',
         noSearchResults: 'Nessun file recente corrispondente',

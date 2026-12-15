@@ -1894,7 +1894,6 @@ export default {
         recentFiles: 'Недавние файлы',
         clearRecentFiles: 'Очистить список',
         removeFromRecent: 'Удалить из недавних',
-        searchPlaceholder: 'Поиск недавних файлов',
         searchRecentFiles: 'Поиск недавних файлов',
         noRecentFiles: 'Недавних файлов пока нет',
         noSearchResults: 'Подходящих недавних файлов нет',

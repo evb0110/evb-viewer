@@ -60,7 +60,8 @@ to name a new directory. Existing directories are never overwritten.
 `manifest.json` records the checkout and dirty flag, renderer, selected profile,
 locale, fixture paths, review prompt, rerun command, SHA-256 hashes of the
 actual PDF inputs and PNGs, notes and sheet membership. Notes include
-renderer diagnostics, viewer invariant violations and possible clipping.
+renderer diagnostics, viewer invariant violations and possible clipping of
+controls and input placeholders.
 They are hints. A successful capture can still contain a visual defect.
 
 ## Compare two runs

@@ -1830,7 +1830,6 @@ export default {
         recentFiles: 'Recent Files',
         clearRecentFiles: 'Clear Recent Files',
         removeFromRecent: 'Remove from Recent',
-        searchPlaceholder: 'Search recent files',
         searchRecentFiles: 'Search recent files',
         noRecentFiles: 'No recent files yet',
         noSearchResults: 'No matching recent files',
