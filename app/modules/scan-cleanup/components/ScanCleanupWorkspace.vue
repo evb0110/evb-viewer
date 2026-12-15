@@ -76,6 +76,8 @@
         </UModal>
         <div
             class="scan-cleanup-workspace app-scrollbar"
+            :inert="controlsOpen"
+            :aria-hidden="controlsOpen ? 'true' : undefined"
             :style="{
                 '--scan-cleanup-settings-width': `${String(settingsPresentedWidth)}px`,
                 '--scan-cleanup-page-list-width': `${String(pageListPresentedWidth)}px`,

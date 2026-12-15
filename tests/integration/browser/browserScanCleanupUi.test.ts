@@ -535,6 +535,10 @@ describe('browser Scan Cleanup workspace', () => {
                 expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
                 const controls = page.getByRole('dialog', { name: 'Controls' });
+                expect(await surface.locator('.scan-cleanup-workspace').getAttribute('aria-hidden')).toBe('true');
+                expect(
+                    await surface.locator('.scan-cleanup-workspace').evaluate((element) => element instanceof HTMLElement && element.inert),
+                ).toBe(true);
                 const details = controls.locator('.scan-cleanup-details-trigger');
                 await expect.poll(async () => (await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await details.tap();
@@ -573,6 +577,9 @@ describe('browser Scan Cleanup workspace', () => {
                 await page.getByRole('option', { name: 'Auto per page', exact: true }).tap();
                 expect(await output.innerText()).toContain('Auto per page');
                 await controls.getByRole('button', { name: 'Close', exact: true }).tap();
+                await controls.waitFor({ state: 'hidden' });
+                expect(await zoom.isEnabled()).toBe(true);
+                expect(await zoom.evaluate((element) => element.closest('[inert], [aria-hidden="true"]') === null)).toBe(true);
                 await page.setViewportSize({ width: 360, height: 786 });
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Hide', exact: true }).waitFor();
