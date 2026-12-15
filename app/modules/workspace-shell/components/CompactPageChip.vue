@@ -41,6 +41,7 @@
         <UModal
             v-model:open="jumpOpen"
             :title="t('mobile.jumpToPage')"
+            :close="{ 'aria-label': t('common.close') }"
         >
             <template #body>
                 <form
@@ -51,7 +52,7 @@
                         ref="pageInput"
                         v-model="query"
                         autofocus
-                        :inputmode="hasCustomLabels ? 'text' : 'numeric'"
+                        inputmode="numeric"
                         enterkeyhint="go"
                         size="xl"
                         :aria-label="t('mobile.jumpToPage')"
@@ -75,14 +76,14 @@
                     <UButton
                         type="button"
                         color="neutral"
-                        variant="ghost"
+                        variant="outline"
                         :label="t('pageDropdown.firstPage')"
                         @click="jump(1)"
                     />
                     <UButton
                         type="button"
                         color="neutral"
-                        variant="ghost"
+                        variant="outline"
                         :label="t('pageDropdown.lastPage')"
                         @click="jump(snapshot.totalPages)"
                     />
@@ -95,7 +96,7 @@
 <script setup lang="ts">
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import { findPageByPageLabelInput, isImplicitDefaultPageLabels, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import { findPageByPageLabelInput, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/public';
 
 const {
@@ -125,15 +126,6 @@ const display = computed(() =>
         pageLabels,
     }),
 );
-const hasCustomLabels = computed(() => {
-    const labels = display.value.effectivePageLabels;
-    if (!labels) {
-        return false;
-    }
-    return 'ranges' in labels
-        ? labels.ranges.length > 0 && !isImplicitDefaultPageLabels(labels.ranges, labels.totalPages)
-        : labels.some((label, index) => label !== String(index + 1));
-});
 watch(jumpOpen, (open) => emit('update:jump-open', open));
 onScopeDispose(() => {
     if (jumpOpen.value) {

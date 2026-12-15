@@ -1553,30 +1553,38 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
     overflow: auto;
 }
 
-.app-scrollbar::-webkit-scrollbar {
-    width: var(--app-scrollbar-size);
-    height: var(--app-scrollbar-size);
+@media (pointer: fine) {
+    .app-scrollbar::-webkit-scrollbar {
+        width: var(--app-scrollbar-size);
+        height: var(--app-scrollbar-size);
+    }
+
+    .app-scrollbar::-webkit-scrollbar-track {
+        background: var(--app-scrollbar-track);
+        border-radius: 999px;
+    }
+
+    .app-scrollbar::-webkit-scrollbar-thumb {
+        background-color: var(--app-scrollbar-thumb);
+        border-radius: 999px;
+        border: 1px solid transparent;
+        background-clip: padding-box;
+        min-height: 24px;
+    }
+
+    .app-scrollbar::-webkit-scrollbar-thumb:hover {
+        background-color: var(--app-scrollbar-thumb-hover);
+    }
+
+    .app-scrollbar::-webkit-scrollbar-corner {
+        background: transparent;
+    }
 }
 
-.app-scrollbar::-webkit-scrollbar-track {
-    background: var(--app-scrollbar-track);
-    border-radius: 999px;
-}
-
-.app-scrollbar::-webkit-scrollbar-thumb {
-    background-color: var(--app-scrollbar-thumb);
-    border-radius: 999px;
-    border: 1px solid transparent;
-    background-clip: padding-box;
-    min-height: 24px;
-}
-
-.app-scrollbar::-webkit-scrollbar-thumb:hover {
-    background-color: var(--app-scrollbar-thumb-hover);
-}
-
-.app-scrollbar::-webkit-scrollbar-corner {
-    background: transparent;
+@media (pointer: coarse) {
+    .app-scroll-region--balanced {
+        scrollbar-gutter: auto;
+    }
 }
 
 html {
@@ -1750,8 +1758,14 @@ textarea,
         min-block-size: 0;
         overflow-y: auto;
         overscroll-behavior: contain;
-        scrollbar-gutter: stable;
+        scrollbar-gutter: auto;
         font-size: 1rem;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body'].app-task-page-panel {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
     }
 
     html[data-shell-runtime='browser'] [role='dialog'].app-task-page [data-slot='close']:focus-visible {
@@ -1857,5 +1871,15 @@ textarea,
     html[data-shell-runtime='browser'] [role='listbox'] [role='option'] [data-slot='itemLabel'] {
         white-space: normal;
         overflow-wrap: anywhere;
+    }
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px) and (max-height: 500px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser']
+        [role='dialog'].app-task-page[data-slot='content']
+        > :is([data-slot='header'], [data-slot='footer']) {
+        max-block-size: 30dvh;
+        overflow-y: auto;
     }
 }
