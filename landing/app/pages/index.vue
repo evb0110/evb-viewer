@@ -170,7 +170,8 @@
                     'installer-item-recommended': isRecommendedInstaller(installer),
                     'installer-item-android': installer.platform === 'android',
                   }"
-                  :href="installer.downloadUrl"
+                  :href="installerDownloadHref(installer)"
+                  :download="installer.name"
                   :aria-label="downloadAriaLabel(installer)"
                   @click="trackInstallerDownload(installer, 'github')"
                 >
@@ -435,6 +436,7 @@ import {
   resolveInitialClientProfile,
   serializeClientProfileCookie,
 } from '~~/shared/clientProfileCookie';
+import { toLandingReleaseDownloadHref } from '~~/shared/releaseDownloadRoute';
 import { selectInstallersForPlatform } from '~~/shared/selectInstallersForPlatform';
 import SentryAcknowledgement from '~/components/SentryAcknowledgement.vue';
 import SiteCopyright from '~/components/SiteCopyright.vue';
@@ -873,6 +875,10 @@ function downloadAriaLabel(installer: IReleaseInstaller): string {
     return installerLabel(installer);
   }
   return t('home.hero.downloadInstaller', { installerLabel: `${installerLabel(installer)} ${packageLabel(installer)}` });
+}
+
+function installerDownloadHref(installer: IReleaseInstaller): string {
+  return toLandingReleaseDownloadHref(installer.downloadUrl, GITHUB_REPOSITORY_URL);
 }
 
 function mirrorDownloadAriaLabel(installer: IReleaseInstaller): string {
