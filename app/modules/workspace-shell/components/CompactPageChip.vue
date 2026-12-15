@@ -93,7 +93,7 @@
 </template>
 
 <script setup lang="ts">
-import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import { findPageByPageLabelInput, isImplicitDefaultPageLabels, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/public';

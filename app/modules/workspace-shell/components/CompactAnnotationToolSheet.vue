@@ -2,7 +2,8 @@
     <UModal
         v-model:open="open"
         :title="t('mobile.annotate')"
-        :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none' }"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
     >
         <template #body>
             <div class="compact-tool-grid">
@@ -30,6 +31,7 @@ const open = defineModel<boolean>('open', { required: true });
 const { activeTool } = defineProps<{ activeTool: TAnnotationTool }>();
 const emit = defineEmits<{ select: [tool: TAnnotationTool] }>();
 const { t } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 </script>
 
 <style lang="scss" scoped>

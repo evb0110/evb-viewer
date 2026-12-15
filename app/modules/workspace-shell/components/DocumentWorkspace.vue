@@ -159,6 +159,8 @@
                 <UModal
                     v-model:open="compactStyleOpen"
                     :title="t('mobile.annotationStyle')"
+                    :fullscreen="context.isCompactViewport.value"
+                    :transition="!context.isCompactViewport.value"
                 >
                     <template #body>
                         <div class="compact-annotation-style">
@@ -198,7 +200,7 @@
 </template>
 
 <script setup lang="ts">
-import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import '@app/assets/css/pdf-comment-markers.scss';
 import '@app/assets/css/pdf-comment-ui.scss';
 import '@app/assets/css/pdf-search-highlights.scss';

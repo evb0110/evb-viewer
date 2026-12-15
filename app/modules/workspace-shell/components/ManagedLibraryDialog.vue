@@ -2,6 +2,8 @@
     <UModal
         open
         :title="t('localPdf.library')"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :dismissible="!busy"
         :close="{ disabled: busy }"
         :ui="{ close: 'min-h-(--app-compact-touch-target) min-w-(--app-compact-touch-target) justify-center' }"
@@ -132,11 +134,12 @@ import type { DropdownMenuItem } from '@nuxt/ui';
 import type { TTranslationKey } from '@i18n-app';
 import type { IManagedDocuments, IManagedPdf } from '@app/utils/managedDocuments';
 import { formatBytes } from '@app/utils/formatters';
-import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 
 const { documents } = defineProps<{ documents: IManagedDocuments }>();
 const emit = defineEmits<{ close: [] }>();
 const { t, locale } = useTypedI18n();
+const { isCompactViewport } = useCompactViewport();
 const files = shallowRef<IManagedPdf[] | null>(null);
 const deleting = shallowRef<IManagedPdf | null>(null);
 const menuRef = ref<IManagedPdf['ref'] | null>(null);

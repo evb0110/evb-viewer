@@ -1716,6 +1716,54 @@ textarea,
 /* Compact and touch browser dialogs share accessible controls and wrapping. */
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        inline-size: 100%;
+        block-size: 100dvh;
+        max-inline-size: none;
+        max-block-size: none;
+        box-sizing: border-box;
+        margin: 0;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+        transform: none;
+        border: 0;
+        border-radius: 0;
+        background: var(--ui-bg);
+        box-shadow: none;
+        outline: none;
+        --tw-ring-shadow: 0 0 transparent;
+    }
+
+    html[data-shell-runtime='browser']
+        [role='dialog'].app-task-page[data-slot='content']
+        > :is([data-slot='header'], [data-slot='footer']) {
+        flex: 0 0 auto;
+        min-block-size: 0;
+        padding: var(--app-space-sm) var(--app-space-3xl);
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body'] {
+        flex: 1 1 auto;
+        min-block-size: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-gutter: stable;
+        font-size: 1rem;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'].app-task-page [data-slot='close']:focus-visible {
+        outline: 2px solid var(--ui-primary);
+        outline-offset: -2px;
+    }
+
+    html[data-shell-runtime='browser'] [role='dialog'] :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea) {
+        min-block-size: var(--app-compact-touch-target);
+        font-size: 1rem;
+    }
+
     /* Keep background notifications behind an open modal. */
     html[data-shell-runtime='browser'] body:has([role='dialog'][data-state='open']) {
         --app-z-toast: auto;

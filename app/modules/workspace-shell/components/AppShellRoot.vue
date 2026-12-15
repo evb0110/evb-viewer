@@ -318,7 +318,7 @@ import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { onPdfSaved } from '@app/utils/managedDocuments';
 import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
-import { provideBackStack } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { provideBackStack } from '@app/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useEventListener } from '@vueuse/core';
 import { guardAsync } from '@app/utils/asyncGuard';
