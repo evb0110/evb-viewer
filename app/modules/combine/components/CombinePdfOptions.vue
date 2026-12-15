@@ -37,11 +37,13 @@ const { t } = useTypedI18n();
     line-height: var(--app-line-height-body);
 }
 
-@include app.touch-browser {
-    .combine-option :deep(label[data-slot='label']) {
-        display: flex;
-        min-block-size: var(--app-compact-touch-target);
-        align-items: center;
+.combine-option {
+    @include app.touch-browser {
+        & :deep(label[data-slot='label']) {
+            display: flex;
+            min-block-size: var(--app-compact-touch-target);
+            align-items: center;
+        }
     }
 }
 </style>

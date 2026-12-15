@@ -754,51 +754,53 @@ onBeforeUnmount(() => {
     }
 }
 
-@include app.compact-browser {
-    .combine-page.has-files {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: minmax(0, 1fr);
-    }
+.combine-page {
+    @include app.compact-browser {
+        &.has-files {
+            grid-template-columns: minmax(0, 1fr);
+            grid-template-rows: minmax(0, 1fr);
+        }
 
-    .combine-page.has-files .combine-dropzone {
-        display: none;
-    }
+        &.has-files .combine-dropzone {
+            display: none;
+        }
 
-    .combine-page.is-empty .combine-dropzone {
-        min-height: 0;
-    }
+        &.is-empty .combine-dropzone {
+            min-height: 0;
+        }
 
-    .combine-page.is-empty .combine-dropzone-art {
-        display: none;
-    }
+        &.is-empty .combine-dropzone-art {
+            display: none;
+        }
 
-    .combine-workbench {
-        min-height: 0;
-    }
+        .combine-workbench {
+            min-height: 0;
+        }
 
-    .combine-list-header {
-        flex-direction: row;
-    }
+        .combine-list-header {
+            flex-direction: row;
+        }
 
-    .combine-list-actions {
-        flex: 1;
-    }
+        .combine-list-actions {
+            flex: 1;
+        }
 
-    .combine-page :deep(button:not([role='switch'])) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-    }
+        & :deep(button:not([role='switch'])) {
+            min-inline-size: var(--app-compact-touch-target);
+            min-block-size: var(--app-compact-touch-target);
+        }
 
-    .combine-actions {
-        position: static;
-    }
+        .combine-actions {
+            position: static;
+        }
 
-    .combine-actions-buttons {
-        width: 100%;
-    }
+        .combine-actions-buttons {
+            width: 100%;
+        }
 
-    .combine-actions-buttons :deep(button) {
-        flex: 1;
+        .combine-actions-buttons :deep(button) {
+            flex: 1;
+        }
     }
 }
 </style>

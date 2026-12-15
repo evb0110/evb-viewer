@@ -327,10 +327,12 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     gap: var(--app-space-2xs);
 }
 
-@include app.touch-browser {
-    .combine-row-actions :deep(button) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
+.combine-file-list {
+    @include app.touch-browser {
+        .combine-row-actions :deep(button) {
+            min-inline-size: var(--app-compact-touch-target);
+            min-block-size: var(--app-compact-touch-target);
+        }
     }
 }
 

@@ -960,38 +960,40 @@ function openFile() {
     @include start-single-scroll;
 }
 
-@include app.compact-browser {
-    .start-compact-actions {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: var(--app-space-3xl);
-    }
+.empty-state {
+    @include app.compact-browser {
+        .start-compact-actions {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: var(--app-space-3xl);
+        }
 
-    .start-compact-actions :deep(button) {
-        min-block-size: var(--app-compact-touch-target);
-        min-inline-size: 0;
-        white-space: normal;
-    }
+        .start-compact-actions :deep(button) {
+            min-block-size: var(--app-compact-touch-target);
+            min-inline-size: 0;
+            white-space: normal;
+        }
 
-    .open-panel-art,
-    .open-panel-copy {
-        display: none;
-    }
+        .open-panel-art,
+        .open-panel-copy {
+            display: none;
+        }
 
-    .empty-state.is-compact-task {
-        overflow: hidden;
-    }
+        &.is-compact-task {
+            overflow: hidden;
+        }
 
-    .start-shell.is-compact-task {
-        height: 100%;
-        min-height: 0;
-        grid-template-rows: minmax(0, 1fr);
-    }
+        .start-shell.is-compact-task {
+            height: 100%;
+            min-height: 0;
+            grid-template-rows: minmax(0, 1fr);
+        }
 
-    .start-shell.is-compact-task .start-main {
-        height: 100%;
-        min-height: 0;
-        overflow: hidden;
+        .start-shell.is-compact-task .start-main {
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
     }
 }
 </style>
