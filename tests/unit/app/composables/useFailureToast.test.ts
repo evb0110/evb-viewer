@@ -183,4 +183,67 @@ describe('useFailureToast', () => {
 
         expect(getNonEmptyDetails([undefined, '   ', 'First line', '', 'Second line'])).toBe('First line\nSecond line');
     });
+
+    it('supports a caller-provided toast id and onDismiss callback', async () => {
+        const { useFailureToast } = await loadFailureToast();
+        const failure = createFailure();
+        const onDismiss = vi.fn();
+
+        const returnedId = useFailureToast().presentFailureToast({
+            id: 'page-1-failure',
+            failure,
+            title: 'PDF page 1',
+            onDismiss,
+        });
+
+        expect(returnedId).toBe('page-1-failure');
+        const options = toastAdd.mock.calls[0]?.[0] as { id?: string; 'onUpdate:open'?: (open: boolean) => void };
+        expect(options.id).toBe('page-1-failure');
+        options['onUpdate:open']?.(true);
+        expect(onDismiss).not.toHaveBeenCalled();
+        options['onUpdate:open']?.(false);
+        expect(onDismiss).toHaveBeenCalledOnce();
+    });
+
+    it('dismisses only open, closeable toasts and notifies onDismiss once each', async () => {
+        const { dismissAllToasts, getDismissibleToasts } = await loadFailureToast();
+        const onDismissA = vi.fn();
+        const onDismissB = vi.fn();
+        const onDismissClosed = vi.fn();
+        const onDismissConsent = vi.fn();
+        const toasts = ref([
+            { id: 'a', open: true, 'onUpdate:open': (open: boolean) => open || onDismissA() },
+            { id: 'b', open: true, close: true, 'onUpdate:open': (open: boolean) => open || onDismissB() },
+            { id: 'already-closing', open: false, 'onUpdate:open': (open: boolean) => open || onDismissClosed() },
+            { id: 'consent', open: true, close: false, 'onUpdate:open': (open: boolean) => open || onDismissConsent() },
+        ]);
+        const removed: Array<string | number> = [];
+        const toast = {
+            toasts,
+            remove: (id: string | number) => {
+                removed.push(id);
+                const entry = toasts.value.find((item) => item.id === id);
+                if (entry) {
+                    entry.open = false;
+                }
+            },
+        };
+
+        expect(getDismissibleToasts(toasts.value).map((entry) => entry.id)).toEqual(['a', 'b']);
+
+        dismissAllToasts(toast);
+
+        expect(removed).toEqual(['a', 'b']);
+        expect(onDismissA).toHaveBeenCalledOnce();
+        expect(onDismissB).toHaveBeenCalledOnce();
+        expect(onDismissClosed).not.toHaveBeenCalled();
+        expect(onDismissConsent).not.toHaveBeenCalled();
+        expect(getDismissibleToasts(toasts.value)).toEqual([]);
+
+        // A second click while toasts are closing is a no-op and never double-fires onDismiss.
+        dismissAllToasts(toast);
+        expect(removed).toEqual(['a', 'b']);
+        expect(onDismissA).toHaveBeenCalledOnce();
+        expect(onDismissB).toHaveBeenCalledOnce();
+    });
 });

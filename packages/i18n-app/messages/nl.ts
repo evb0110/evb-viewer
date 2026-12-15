@@ -1300,6 +1300,7 @@ export default {
         close: 'Sluiten',
         hide: 'Verbergen',
         dismiss: 'Negeren',
+        dismissAll: 'Alles sluiten',
         back: 'Terug',
         convert: 'Converteren',
         unitDpi: 'DPI',

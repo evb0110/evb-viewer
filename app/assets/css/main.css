@@ -289,6 +289,7 @@
     --app-z-preview: 70;
     --app-z-popover: 80;
     --app-z-menu: 90;
+    --app-z-toast: 100;
 
     /* Component-local slots. These values are meaningful only inside an
        isolated/positioned component stacking context. */
@@ -511,6 +512,11 @@
     --app-sidebar-caption-font-size: var(--app-text-size-caption);
     --app-sidebar-outline-depth-indent: var(--app-space-12xl);
     --app-tooltip-max-inline-size: min(22rem, var(--app-floating-panel-viewport-width));
+    --app-toast-edge-gutter: var(--app-space-12xl);
+    --app-toast-statusbar-gap: var(--app-space-9xl);
+    --app-toast-dismiss-all-height: 1.85rem;
+    --app-toast-dismiss-all-gap: var(--app-space-3xl);
+    --app-toast-bottom-offset: calc(var(--app-toast-edge-gutter) + env(safe-area-inset-bottom, 0px));
     --app-overlay-viewport-gutter: 2rem;
     --app-overlay-viewport-width: calc(100vw - var(--app-overlay-viewport-gutter));
     --app-install-hint-gap: var(--app-space-sm);
@@ -1176,9 +1182,25 @@
     font-variant-numeric: tabular-nums;
 }
 
-@media (width <= 640px) {
+body:has(.app-shell-root:not(.is-zen-mode)) {
+    --app-toast-bottom-offset: calc(var(--app-statusbar-height) + var(--app-toast-statusbar-gap) + env(safe-area-inset-bottom, 0px));
+}
+
+/* Keep the toast stack above the status bar (and above the Dismiss all pill
+   when multiple dismissible toasts are visible). Positioning via `bottom`
+   moves the absolutely positioned toast cards cleanly; padding would not. */
+.app-toast-viewport {
+    bottom: var(--app-toast-bottom-offset);
+    transition: bottom var(--app-transition-reorder);
+}
+
+body:has(.app-toast-dismiss-all) .app-toast-viewport {
+    bottom: calc(var(--app-toast-bottom-offset) + var(--app-toast-dismiss-all-height) + var(--app-toast-dismiss-all-gap));
+}
+
+@media (prefers-reduced-motion: reduce) {
     .app-toast-viewport {
-        padding-bottom: calc(var(--app-space-5xl) + env(safe-area-inset-bottom));
+        transition: none;
     }
 }
 
@@ -1568,6 +1590,7 @@ html {
         --app-tab-close-size: 2rem;
         --app-action-size-sm: 2rem;
         --app-statusbar-action-size: 1.5rem;
+        --app-toast-dismiss-all-height: var(--app-control-height-md);
         --app-touch-field-min-font-size: 16px;
 
         /* Read at arm's length: the small sizes grow by about a pixel. */
@@ -1637,7 +1660,8 @@ textarea,
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .app-toast-viewport {
-        padding-bottom: calc(var(--app-space-5xl) + var(--app-bottom-lane-inset));
+    html[data-shell-runtime='browser'] body,
+    html[data-shell-runtime='browser'] body:has(.app-shell-root:not(.is-zen-mode)) {
+        --app-toast-bottom-offset: calc(var(--app-bottom-lane-inset) + var(--app-toast-statusbar-gap));
     }
 }

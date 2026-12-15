@@ -74,6 +74,7 @@ export type TPdfRasterPublication = (layers: 'hydrating' | 'canvas-only' | 'reta
  * resource of PdfRenderingSession.
  */
 export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
+    const toast = useToast();
     const { presentFailureToast } = useFailureToast();
     const { t } = useTypedI18n();
     const viewport = options.viewport;
@@ -114,7 +115,39 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     const resources = options.pageResources;
     const annotationPaintIdentity = (pageNumber: number) => projection.value?.paintIdentity(pageNumber) ?? '';
     const pendingHydrations = new Set<Promise<void>>();
+    const activePageFailureToastIds = new Map<string, string>();
     let disposed = false;
+
+    type TPageFailureKind = 'canvas' | 'layer';
+
+    function pageFailureKey(pageNumber: TPageNumber, kind: TPageFailureKind) {
+        return `${kind}:${String(pageNumber)}`;
+    }
+
+    function clearPageFailureToast(pageNumber: TPageNumber, kind: TPageFailureKind) {
+        const key = pageFailureKey(pageNumber, kind);
+        const toastId = activePageFailureToastIds.get(key);
+        if (!toastId) {
+            return;
+        }
+        activePageFailureToastIds.delete(key);
+        if (typeof toast.remove === 'function') {
+            toast.remove(toastId);
+        }
+    }
+
+    function clearAllPageFailureToasts() {
+        if (activePageFailureToastIds.size === 0) {
+            return;
+        }
+        const toastIds = [...activePageFailureToastIds.values()];
+        activePageFailureToastIds.clear();
+        if (typeof toast.remove === 'function') {
+            for (const toastId of toastIds) {
+                toast.remove(toastId);
+            }
+        }
+    }
     async function promoteQueuedTextLayer(pageNumber: TPageNumber) {
         const resource = resources.get(pageNumber);
         if (!resource.textFirst || isPdfPageBusy(resource)) {
@@ -207,6 +240,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         }
     }
     function cleanupAllLayers() {
+        clearAllPageFailureToasts();
         const pending = Promise.all(pendingHydrations).then(() => undefined);
         for (const pageNumber of [...resources.resources.keys()]) {
             releasePageLayers(pageNumber);
@@ -234,6 +268,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
      */
     function presentPageFailure(
         pageNumber: TPageNumber,
+        kind: TPageFailureKind,
         report: {
             receipt: IFailureReceipt;
             error: unknown;
@@ -242,12 +277,21 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         },
     ) {
         const documentFence = options.document.captureFence();
+        const key = pageFailureKey(pageNumber, kind);
+        const toastId = activePageFailureToastIds.get(key) ?? report.receipt.eventId;
+        activePageFailureToastIds.set(key, toastId);
         presentFailureToast({
+            id: toastId,
             failure: report.receipt,
             title: t('common.pdfPage', { page: pageNumber }),
             description: report.description,
             technicalDetails: getErrorMessage(report.error),
             persistent: true,
+            onDismiss: () => {
+                if (activePageFailureToastIds.get(key) === toastId) {
+                    activePageFailureToastIds.delete(key);
+                }
+            },
             actions: report.retry
                 ? [
                       {
@@ -333,7 +377,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         if (!layer.failure) {
             return;
         }
-        presentPageFailure(pageNumber, {
+        presentPageFailure(pageNumber, 'layer', {
             receipt: layer.failure,
             error: layer.error,
             description: t('common.pageInteractionFailed', { page: pageNumber }),
@@ -495,6 +539,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             if (!shouldContinue() || !resources.settleHydration(pageNumber, hydration, 'ready')) {
                 return;
             }
+            clearPageFailureToast(pageNumber, 'layer');
             options.onPageLayersCommitted?.(
                 {
                     kind: 'page-layer-committed',
@@ -617,7 +662,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                 return;
             }
             const present = () =>
-                presentPageFailure(pageNumber, {
+                presentPageFailure(pageNumber, 'canvas', {
                     receipt,
                     error,
                     description: t('common.pageRenderFailed'),
@@ -646,11 +691,15 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             );
             options.document.registerDisposable(stop);
         },
+        clearPageRenderFailure(pageNumber: TPageNumber) {
+            clearPageFailureToast(pageNumber, 'canvas');
+        },
         resolveLayerPromotionDemand,
         promoteTextLayers,
         cleanupAllLayers,
         dispose() {
             disposed = true;
+            clearAllPageFailureToasts();
         },
         releasePageLayers,
         applySearchHighlights: searchController.applySearchHighlights,

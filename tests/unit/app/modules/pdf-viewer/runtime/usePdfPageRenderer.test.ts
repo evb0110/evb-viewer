@@ -47,7 +47,8 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/usePdfRendererSearchControlle
 }));
 
 const toastAdd = vi.fn();
-vi.stubGlobal('useToast', () => ({ add: toastAdd }));
+const toastRemove = vi.fn();
+vi.stubGlobal('useToast', () => ({ add: toastAdd, remove: toastRemove }));
 vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
 afterAll(() => vi.unstubAllGlobals());
 
@@ -305,6 +306,40 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
             retryAction.onClick();
             await Promise.resolve();
             expect(retry).toHaveBeenCalledOnce();
+        } finally {
+            harness.root.remove();
+        }
+    });
+
+    it('reuses one toast per page for repeated render failures and clears it on recovery or cleanup', async () => {
+        const harness = createHarness();
+        const retry = vi.fn(async () => undefined);
+        try {
+            harness.renderer.presentPageRenderFailure(requirePageNumber(1), new Error('first failure'), retry);
+            harness.renderer.presentPageRenderFailure(requirePageNumber(1), new Error('second failure'), retry);
+
+            expect(toastAdd).toHaveBeenCalledTimes(2);
+            const firstToast = toastAdd.mock.calls[0]?.[0] as { id: string; 'onUpdate:open'?: (open: boolean) => void };
+            const secondToast = toastAdd.mock.calls[1]?.[0] as { id: string; 'onUpdate:open'?: (open: boolean) => void };
+            expect(secondToast.id).toBe(firstToast.id);
+
+            // Clearing after a successful raster commit dismisses that page's toast.
+            harness.renderer.clearPageRenderFailure(requirePageNumber(1));
+            expect(toastRemove).toHaveBeenCalledWith(firstToast.id);
+
+            // A failure after dismissal allocates a fresh toast id instead of colliding with the closing one.
+            harness.renderer.presentPageRenderFailure(requirePageNumber(1), new Error('third failure'), retry);
+            const thirdToast = toastAdd.mock.calls[2]?.[0] as { id: string };
+            expect(thirdToast.id).not.toBe(firstToast.id);
+
+            // Closing or switching documents clears any remaining page failure toasts.
+            await harness.renderer.cleanupAllLayers();
+            expect(toastRemove).toHaveBeenCalledWith(thirdToast.id);
+
+            harness.renderer.presentPageRenderFailure(requirePageNumber(1), new Error('fourth failure'), retry);
+            const fourthToast = toastAdd.mock.calls[3]?.[0] as { id: string };
+            harness.renderer.dispose();
+            expect(toastRemove).toHaveBeenCalledWith(fourthToast.id);
         } finally {
             harness.root.remove();
         }
