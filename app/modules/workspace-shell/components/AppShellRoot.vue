@@ -290,6 +290,7 @@
             :title="updatesDialogBindings.updatesDialogTitle.value"
             :description="updatesDialogBindings.updatesDialogDescription.value"
             :available="updatesDialog.kind === 'available'"
+            :web-update="updatesStatus.androidPayload === 'web'"
             :ready="updatesDialog.kind === 'ready'"
             @update:open="handleUpdatesDialogOpenUpdate"
             @defer="updatesDialogBindings.handleDeferUpdate"

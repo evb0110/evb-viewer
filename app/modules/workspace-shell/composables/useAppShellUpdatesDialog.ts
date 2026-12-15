@@ -1,6 +1,5 @@
 import type { ComputedRef, Ref } from 'vue';
-import { updateReadyDescription } from '@app/utils/platformUpdates';
-import { usesSystemUpdateInstaller } from '@app/utils/platform';
+import { updateReadyDescription, usesPackageInstaller } from '@app/utils/platformUpdates';
 import { whenever } from '@vueuse/core';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -67,7 +66,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                     {
                         label: t(
                             ready
-                                ? usesSystemUpdateInstaller()
+                                ? usesPackageInstaller(options.updatesStatus.value)
                                     ? 'updates.systemInstallAction'
                                     : 'updates.installAction'
                                 : 'updates.downloadAction',
@@ -101,7 +100,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 presentNoticeToast({
                     tone: 'warning',
                     title: t('updates.restartHeldTitle'),
-                    description: t('updates.restartHeldDescription'),
+                    description: updateReadyDescription(status, t),
                 });
             } else if (status.phase === 'idle' && status.reason === 'update-applied') {
                 presentNoticeToast({

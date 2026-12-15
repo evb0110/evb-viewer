@@ -31,8 +31,18 @@ allow this source for EVB Viewer, return and tap **Install update** again.
 Review Android’s confirmation and choose **Update**. A cancelled prompt leaves
 the old app installed. Reopen EVB Viewer if Android does not return to it.
 
-The automatic check can still stage compatible signed web bundles. It does not
-install APKs. The native installer rechecks rollout eligibility and verifies the
+If EVB Viewer postpones installation, save your edits and tap **Install update**
+again. Restarting alone does not install an APK. On reopening, EVB Viewer checks
+that the release is still offered and verifies the cached package before
+offering installation again. Android may reclaim cached downloads.
+
+The automatic check can stage compatible signed web bundles. Settings shows
+the transfer progress and still lets you check for a full package. **Install
+and Restart** applies a web bundle locally. **Install update** uses Android’s
+package installer. Bridge ABI 3 distinguishes these two actions, so earlier
+shells receive a full APK offer before they can use the new updater.
+
+Automatic checks do not install APKs. The native installer rechecks rollout eligibility and verifies the
 signed digest, package, strictly increasing version code and pinned current
 signer before handing the APK to Android. No Play services, privileged installer,
 or update ownership are required. Device or regional installation policies still
