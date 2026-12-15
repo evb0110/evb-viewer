@@ -784,7 +784,11 @@ function findLookalikePasses(span: ISpan): ReadonlySet<number> | undefined {
 
 /** Shorter readings prove nothing: the English dictionary holds nearly every two-letter string and many three-letter ones. */
 const LEXICON_MIN_LETTERS = 4;
-/** A Roman numeral of two or more letters is a Latin word whatever its line: `XX век`. */
+/**
+ * A Roman numeral of two or more letters is a Latin word whatever its line:
+ * `XX век`. Only I, V and X: with C, L, D and M, Cyrillic `см.` and `мм` would
+ * read as numerals.
+ */
 const ROMAN_NUMERAL = /^(?=[IVX]{2})X{0,3}(?:IX|IV|V?I{0,3})$/u;
 const EDGE_NON_LETTERS = /^\P{L}+|\P{L}+$/gu;
 
@@ -835,9 +839,11 @@ function findWordReading(span: ISpan, lookalikes: ReadonlySet<number>, fusion: I
 /**
  * Decides the spans whose readings print alike in several scripts by what
  * surrounds them, not by confidence: the reading that alone is a word (a
- * Roman numeral, or in its dictionary), else the script of the nearest firmly decided spans on the line when
- * they agree, else the script that dominates the page. A lookalike span with
- * no such evidence keeps the confidence winner.
+ * Roman numeral, or in its dictionary), else the script of the nearest
+ * firmly decided spans on the line when they agree and it is one of the
+ * readings', else the script that dominates the page. Neighbours that
+ * disagree mark a switch of script, so there the confidence winner stays, as
+ * it does on a span with no such evidence.
  */
 function resolveLookalikeSpans(spans: readonly ISpan[], dominant: number | undefined, fusion: IFusion) {
     const isFirm = (span: ISpan) => span.winner >= 0 && span.lookalikes === undefined;
@@ -868,8 +874,9 @@ function resolveLookalikeSpans(spans: readonly ISpan[], dominant: number | undef
         if (before && right && before.winner !== right.winner) {
             return;
         }
-        const context = before?.winner ?? right?.winner ?? dominant;
-        if (context !== undefined && lookalikes.has(context)) {
+        // Neighbours in a script none of the readings is in leave it to the page.
+        const context = [before?.winner ?? right?.winner, dominant].find((pass) => pass !== undefined && lookalikes.has(pass));
+        if (context !== undefined) {
             span.winner = context;
         }
     });
@@ -899,7 +906,7 @@ function findDominantPass(lines: Iterable<readonly ISpan[]>) {
         }
     }
     for (const [pass, count] of letters) {
-        if (count >= DOMINANT_MIN_LETTERS && count >= total * DOMINANT_SHARE) {
+        if (total >= DOMINANT_MIN_LETTERS && count >= total * DOMINANT_SHARE) {
             return pass;
         }
     }

@@ -1863,6 +1863,28 @@ describe('fuseMultilingualHocrPages', () => {
             );
         expect(lineTexts(page(true)).at(-1)).toBe('на том');
         expect(lineTexts(page(false))).toEqual(['Ha TOM']);
+
+        // Greek neighbours say nothing between Latin and Cyrillic readings, so the page decides.
+        const greekNeighbours = fuseMultilingualHocrPages([
+            hocrPass('rus', hocrPage([hocrParagraph([proseLine(100, 'rus'), hocrLine(160, [['на', 200, 250, 90]], rus)])])),
+            hocrPass('eng', hocrPage([hocrParagraph([proseLine(100, 'eng'), hocrLine(160, [['Ha', 200, 250, 95]], eng)])])),
+            hocrPass(
+                'ell',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            160,
+                            [
+                                ['λόγος', 10, 190, 96],
+                                ['λέξη', 260, 400, 96],
+                            ],
+                            { lang: 'ell' },
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(greekNeighbours).at(-1)).toBe('λόγος на λέξη');
     });
 
     it('keeps a Roman numeral Latin inside a Cyrillic line', () => {
@@ -1903,6 +1925,43 @@ describe('fuseMultilingualHocrPages', () => {
         ]);
         expect(lineTexts(fused)).toEqual(['Начало XX века']);
         expect(words(fused).map((word) => word.lang)).toEqual(['rus', 'eng', 'rus']);
+
+        // `см.` would be CM, a numeral with C and M; it stays Cyrillic among Cyrillic words.
+        const abbreviation = fuseMultilingualHocrPages([
+            hocrPass(
+                'rus',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Начало', 10, 150, 95],
+                                ['СМ.', 160, 230, 88],
+                                ['выше', 240, 340, 95],
+                            ],
+                            rus,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Hayano', 10, 150, 30],
+                                ['CM.', 160, 230, 93],
+                                ['Bbiwe', 240, 340, 40],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(abbreviation)).toEqual(['Начало СМ. выше']);
     });
 
     it('drops stray neutral tokens and uncontested low-confidence edge slivers from a non-winning pass', () => {
