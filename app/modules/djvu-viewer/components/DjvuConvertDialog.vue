@@ -172,14 +172,28 @@
                 :label="t('common.convert')"
                 color="primary"
                 :loading="infoLoading"
+                :aria-busy="infoLoading"
                 :disabled="infoLoading || info === null"
                 @click="handleConvert"
-            />
+            >
+                <template #leading>
+                    <span
+                        class="size-5 shrink-0 convert-loading-slot"
+                        aria-hidden="true"
+                    >
+                        <AppSpinner
+                            v-if="infoLoading"
+                            tone="inherit"
+                        />
+                    </span>
+                </template>
+            </UButton>
         </template>
     </UModal>
 </template>
 
 <script setup lang="ts">
+import AppSpinner from '@app/components/AppSpinner.vue';
 import { formatBytes } from '@app/utils/formatters';
 
 import type { TDocumentRef } from '@contracts/documentRef';
@@ -516,6 +530,13 @@ function handleConvert() {
 </script>
 
 <style lang="scss" scoped>
+/* Mobile metadata already shows loading; keep the short action label centered. */
+.convert-loading-slot {
+    @include app.compact-browser {
+        display: none;
+    }
+}
+
 .convert-info {
     display: grid;
     grid-template-columns: fit-content(50%) minmax(0, 1fr);
