@@ -38,6 +38,9 @@ export async function runShareSmoke(page, adb, name) {
     const share = async () => {
         await more.click();
         await menu('Share PDF').click();
+        // Preparing an edited PDF is asynchronous. Probing the changing WebView
+        // before the chooser takes focus can crash Android's UIAutomator on exit.
+        await page.waitForFunction(() => !document.hasFocus(), undefined, { polling: 100, timeout: 30_000 });
         return findProbe(adb);
     };
     const receipt = 'files/' + name;
