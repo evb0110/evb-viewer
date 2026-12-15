@@ -2324,6 +2324,159 @@ describe('Scan cleanup components', () => {
         expect(box.widthNormalized).toBeCloseTo(0.42, 10);
     });
 
+    it('keeps both crop outlines on the displayed spread while detection revises the same page', async () => {
+        const spread = (inset: number) => {
+            const result = spreadPreviewResult();
+            for (const output of result.outputs) {
+                output.metadata.contentBox = { xPx: inset, yPx: 100, widthPx: 400, heightPx: 600 };
+            }
+            return result;
+        };
+        const result = shallowRef(spread(50));
+        const current = ref(true);
+        const settled = ref(false);
+        const page = ref(1);
+        const harness = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupPreviewPane, {
+                        result: result.value,
+                        resultCurrent: current.value,
+                        resultPresentationKey: 'spread',
+                        layoutDetectionComplete: settled.value,
+                        loading: !current.value,
+                        error: '',
+                        viewMode: 'cleaned',
+                        matchPageSize: true,
+                        alignment: 'ink',
+                        pageNumber: page.value,
+                        totalPages: 3,
+                        manualSplit: null,
+                        readingOrder: 'ltr',
+                    }),
+            }),
+        );
+        const outlines = () => Array.from(harness.host.querySelectorAll<HTMLElement>('.content-overlay'));
+        const checkFrame = (editable: boolean, left: string) => {
+            expect(outlines()).toHaveLength(2);
+            for (const box of outlines()) {
+                expect(box.style.left).toBe(left);
+                expect(box.closest('[inert]') === null).toBe(editable);
+            }
+            expect(harness.host.querySelector('.cutter-control')?.closest('[inert]') === null).toBe(editable);
+        };
+        const incoming = () => Array.from(harness.host.querySelectorAll<HTMLImageElement>('.preview-cleaned-pixel-preload'));
+        const decode = async (image: HTMLImageElement) => {
+            image.dispatchEvent(new Event('load'));
+            await nextTick();
+        };
+        await nextTick();
+        checkFrame(true, '10%');
+        current.value = false;
+        await nextTick();
+        checkFrame(false, '10%');
+
+        // An intermediate replan can decode without replacing the page on screen.
+        result.value = spread(30);
+        current.value = true;
+        await nextTick();
+        for (const image of incoming()) {
+            await decode(image);
+        }
+        checkFrame(false, '10%');
+
+        // The final pair swaps together, not as each half decodes.
+        settled.value = true;
+        result.value = spread(40);
+        await nextTick();
+        const [left, right] = incoming();
+        await decode(left!);
+        checkFrame(false, '10%');
+        await decode(right!);
+        checkFrame(true, '8%');
+
+        page.value = 2;
+        current.value = false;
+        await nextTick();
+        expect(outlines()).toHaveLength(0);
+    });
+
+    it('keeps a captured crop and keyboard focus through a same-page refresh, without reviving a different page', async () => {
+        const result = spreadPreviewResult();
+        result.outputs[0]!.metadata.contentBox = { xPx: 50, yPx: 100, widthPx: 400, heightPx: 600 };
+        const commit = vi.fn();
+        const current = ref(true);
+        const page = ref(1);
+        const harness = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupPreviewPane, {
+                        result,
+                        resultCurrent: current.value,
+                        resultPresentationKey: 'page-1',
+                        layoutDetectionComplete: false,
+                        loading: !current.value,
+                        error: '',
+                        viewMode: 'cleaned',
+                        matchPageSize: false,
+                        alignment: 'top-center',
+                        pageNumber: page.value,
+                        totalPages: 3,
+                        manualSplit: null,
+                        readingOrder: 'ltr',
+                        'onUpdate:manualContentBox': commit,
+                    }),
+            }),
+        );
+        mockPreviewGeometry(harness.host, [domRect(0, 0, 500, 800), domRect(500, 0, 500, 800)]);
+        await nextTick();
+        const handle = harness.host.querySelector<HTMLButtonElement>('.content-overlay .content-handle.is-e')!;
+        mockPointerCapture(handle);
+        const pointer = (type: string, clientX: number) =>
+            handle.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX, clientY: 400, pointerId: 23 }));
+        pointer('pointerdown', 450);
+        pointer('pointermove', 438);
+        await nextTick();
+        current.value = false;
+        await nextTick();
+        expect(handle.hasPointerCapture(23)).toBe(true);
+        pointer('pointerup', 430);
+        await nextTick();
+        expect(commit).toHaveBeenCalledOnce();
+        expect(commit.mock.calls[0]![1].widthNormalized).toBeCloseTo(0.38, 10);
+        expect(handle.closest('[inert]')).not.toBeNull();
+
+        current.value = true;
+        await nextTick();
+        handle.focus();
+        handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' }));
+        expect(commit).toHaveBeenCalledTimes(2);
+        current.value = false;
+        await nextTick();
+        expect(handle.closest('[inert]')).not.toBeNull();
+        handle.blur(); // Browsers remove focus from inert descendants.
+        current.value = true;
+        await nextTick();
+        expect(document.activeElement).toBe(handle);
+
+        current.value = false;
+        await nextTick();
+        const zoom = harness.host.querySelector<HTMLButtonElement>('.preview-zoom-button:last-child')!;
+        zoom.focus();
+        current.value = true;
+        await nextTick();
+        expect(document.activeElement).toBe(zoom);
+
+        pointer('pointerdown', 450);
+        pointer('pointermove', 428);
+        page.value = 2;
+        current.value = false;
+        await nextTick();
+        expect(handle.hasPointerCapture(23)).toBe(false);
+        expect(commit).toHaveBeenCalledTimes(2);
+        expect(handle.isConnected).toBe(false);
+    });
+
     it('keeps the placeholder paper visible while the page metrics load', async () => {
         const metrics = Promise.withResolvers<never>();
         const harness = mount(

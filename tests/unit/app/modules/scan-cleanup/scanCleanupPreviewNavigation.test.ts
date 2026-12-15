@@ -319,7 +319,10 @@ function mountPreviewSession(
     placementAnchorsByPage: TScanCleanupPlacementAnchorsByPage = new Map(),
     detectionResultStoreId: Ref<string | null> = ref(null),
     sourceAndRevision?: {
+        detectionPending?: Ref<boolean>;
+        documentCanvasSignature?: Ref<string>;
         documentRevision?: Ref<string>;
+        layoutDetectionComplete?: Ref<boolean>;
         initialViewMode?: 'original' | 'cleaned';
         sourcePath?: Ref<string>;
     },
@@ -337,14 +340,15 @@ function mountPreviewSession(
                 session = useScanCleanupPreviewSession({
                     active: () => true,
                     authoritativeLayoutByPage: computed(() => new Map()),
-                    documentCanvasSignature: computed(() => ''),
+                    ...(sourceAndRevision?.detectionPending === undefined ? {} : { detectionPending: sourceAndRevision.detectionPending }),
+                    documentCanvasSignature: computed(() => sourceAndRevision?.documentCanvasSignature?.value ?? ''),
                     getPreviewPageEvidence: (pageNumber) => {
                         const documentPrior = documentPriorByPage.get(pageNumber);
                         return documentPrior === undefined ? undefined : { documentPrior };
                     },
                     documentRevision: computed(() => sourceAndRevision?.documentRevision?.value ?? 'revision-1'),
                     ...(sourceAndRevision?.initialViewMode === undefined ? {} : { initialViewMode: sourceAndRevision.initialViewMode }),
-                    layoutDetectionComplete: computed(() => false),
+                    layoutDetectionComplete: computed(() => sourceAndRevision?.layoutDetectionComplete?.value ?? false),
                     lifecycleDocumentKey: computed(() => requireDocumentRef(`/docs/${lifecycleKey?.value ?? 'reference.pdf'}`)),
                     ownerId: 'owner-1',
                     ...(placementAnchorSummary === undefined ? {} : { placementAnchorSummary }),
@@ -384,6 +388,49 @@ describe('scan cleanup preview navigation', () => {
         vi.useRealTimers();
         capability.value = null;
         cacheProbe.instances.length = 0;
+    });
+
+    it('lets the provisional preview finish through changing document geometry but still renders edits and the final plan', async () => {
+        const backend = previewBackend();
+        capability.value = backend.capability;
+        const pending = ref(true);
+        const complete = ref(false);
+        const canvas = ref('canvas-0');
+        const anchors = reactive(new Map([[100, { full: { yNormalized: 0.2 } }]]));
+        const mounted = mountPreviewSession(ref(100), new Map(), undefined, undefined, undefined, 'ink', anchors, ref(null), {
+            documentCanvasSignature: canvas,
+            detectionPending: pending,
+            layoutDetectionComplete: complete,
+        });
+        try {
+            await backend.advanceBy(50);
+            for (let step = 1; step <= 8; step += 1) {
+                canvas.value = 'canvas-' + String(step);
+                anchors.set(100, { full: { yNormalized: step / 10 } });
+                await backend.advanceBy(500);
+            }
+            expect(backend.previewCalls).toHaveBeenCalledOnce();
+            expect(mounted.session.result.value?.pageNumber).toBe(100);
+            expect(mounted.session.resultCurrent.value).toBe(false);
+
+            mounted.settings.thickness = 1;
+            await backend.advanceBy(PREVIEW_MS + 500);
+            expect(backend.previewCalls).toHaveBeenCalledTimes(2);
+            expect(backend.previewCalls.mock.calls[1]![0].options.thickness).toBe(1);
+            expect(backend.previewCalls.mock.calls[1]![0].placementAnchors?.full?.yNormalized).toBe(0.8);
+            expect(mounted.session.resultCurrent.value).toBe(true);
+
+            anchors.set(100, { full: { yNormalized: 0.9 } });
+            complete.value = true;
+            pending.value = false;
+            await backend.advanceBy(PREVIEW_MS + 500);
+            expect(backend.previewCalls).toHaveBeenCalledTimes(3);
+            expect(backend.previewCalls.mock.calls[2]![0].layoutDetectionComplete).toBe(true);
+            expect(backend.previewCalls.mock.calls[2]![0].placementAnchors?.full?.yNormalized).toBe(0.9);
+            expect(mounted.session.resultCurrent.value).toBe(true);
+        } finally {
+            mounted.unmount();
+        }
     });
 
     it('cancels in-flight work and discards results from a retired lifecycle', async () => {
