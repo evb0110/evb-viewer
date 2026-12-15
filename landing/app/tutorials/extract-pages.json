@@ -38,8 +38,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Open the sidebar",
-        "text": "With your PDF open, tap the sidebar button next to the menu at the top left. If needed, choose Pages to see the thumbnails."
+        "title": "Open “Pages and bookmarks”",
+        "text": "With your PDF open, tap the three dots (⋮) at the top right. Choose “Pages and bookmarks”. If the thumbnails aren’t visible, tap “Pages”."
       },
       {
         "id": "select-pages",
@@ -54,7 +54,7 @@
       {
         "id": "check-copy",
         "title": "Check the new PDF: 2, 3, 5",
-        "text": "Open the sidebar in the new PDF. Its three thumbnails show the original pages 2, 3 and 5, in that order. Look in your downloads for the copy."
+        "text": "In the new PDF, open ⋮ → “Pages and bookmarks” again. The three thumbnails show pages 2, 3 and 5 of the original, in that order. Find the saved copy in your downloads."
       }
     ]
   },
@@ -97,8 +97,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Откройте боковую панель",
-        "text": "Откройте PDF и нажмите кнопку рядом с меню слева вверху. Если не видны миниатюры, выберите «Страницы»."
+        "title": "Откройте «Страницы и закладки»",
+        "text": "Откройте PDF, нажмите на три точки (⋮) вверху справа и выберите «Страницы и закладки». Если миниатюры не видны, нажмите «Страницы»."
       },
       {
         "id": "select-pages",
@@ -113,7 +113,7 @@
       {
         "id": "check-copy",
         "title": "Проверьте новый PDF: 2, 3, 5",
-        "text": "Откройте боковую панель в новом PDF. На трёх миниатюрах видны страницы 2, 3 и 5 исходного документа в этом порядке. Копию ищите в загрузках."
+        "text": "В новом PDF снова откройте ⋮ → «Страницы и закладки». На трёх миниатюрах должны быть страницы 2, 3 и 5 исходного документа в этом порядке. Копию файла ищите в загрузках."
       }
     ]
   },
@@ -156,8 +156,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Öffnen Sie die Seitenleiste",
-        "text": "Tippen Sie in der geöffneten PDF oben links auf die Taste für die Seitenleiste neben dem Menü. Wählen Sie bei Bedarf „Seiten“."
+        "title": "„Seiten und Lesezeichen“ öffnen",
+        "text": "Tippen Sie im geöffneten PDF oben rechts auf die drei Punkte (⋮). Wählen Sie „Seiten und Lesezeichen“. Sind die Vorschaubilder nicht zu sehen, tippen Sie auf „Seiten“."
       },
       {
         "id": "select-pages",
@@ -172,7 +172,7 @@
       {
         "id": "check-copy",
         "title": "Prüfen Sie die neue PDF: 2, 3, 5",
-        "text": "Öffnen Sie dort die Seitenleiste. Die drei Vorschaubilder zeigen der Reihe nach die ursprünglichen Seiten 2, 3 und 5. Die Kopie finden Sie in den Downloads."
+        "text": "Öffnen Sie im neuen PDF erneut ⋮ → „Seiten und Lesezeichen“. Die drei Vorschaubilder zeigen nacheinander die ursprünglichen Seiten 2, 3 und 5. Die gespeicherte Datei finden Sie in Ihren Downloads."
       }
     ]
   },
@@ -215,8 +215,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Ouvrez le panneau latéral",
-        "text": "Dans le PDF, touchez le bouton du panneau en haut à gauche, à côté du menu. Si nécessaire, choisissez Pages pour afficher les vignettes."
+        "title": "Ouvrez « Pages et signets »",
+        "text": "Dans le PDF, touchez les trois points (⋮) en haut à droite, puis « Pages et signets ». Si les vignettes ne s’affichent pas, touchez « Pages »."
       },
       {
         "id": "select-pages",
@@ -231,7 +231,7 @@
       {
         "id": "check-copy",
         "title": "Vérifiez le nouveau PDF: 2, 3, 5",
-        "text": "Ouvrez le panneau latéral du nouveau PDF. Les trois vignettes montrent les pages 2, 3 et 5 de l’original, dans cet ordre. La copie se trouve dans les téléchargements."
+        "text": "Dans le nouveau PDF, ouvrez de nouveau ⋮ → « Pages et signets ». Les trois vignettes montrent les pages 2, 3 et 5 de l’original, dans cet ordre. Retrouvez le fichier dans vos téléchargements."
       }
     ]
   },
@@ -274,8 +274,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Abre el panel lateral",
-        "text": "Con el PDF abierto, toca el botón del panel junto al menú, arriba a la izquierda. Si no ves miniaturas, elige Páginas."
+        "title": "Abre «Páginas y marcadores»",
+        "text": "Con el PDF abierto, toca los tres puntos (⋮) de la esquina superior derecha y elige «Páginas y marcadores». Si no ves las miniaturas, toca «Páginas»."
       },
       {
         "id": "select-pages",
@@ -290,7 +290,7 @@
       {
         "id": "check-copy",
         "title": "Comprueba el nuevo PDF: 2, 3, 5",
-        "text": "Abre el panel lateral del nuevo PDF. Las tres miniaturas muestran las páginas 2, 3 y 5 del original en ese orden. Busca la copia en Descargas."
+        "text": "En el nuevo PDF, abre de nuevo ⋮ → «Páginas y marcadores». Las tres miniaturas muestran las páginas 2, 3 y 5 del original en ese orden. Busca la copia en Descargas."
       }
     ]
   },
@@ -333,8 +333,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Apri la barra laterale",
-        "text": "Con il PDF aperto, tocca il pulsante della barra accanto al menu in alto a sinistra. Se non vedi le miniature, scegli Pagine."
+        "title": "Apri «Pagine e segnalibri»",
+        "text": "Con il PDF aperto, tocca i tre puntini (⋮) in alto a destra e scegli «Pagine e segnalibri». Se non vedi le miniature, tocca «Pagine»."
       },
       {
         "id": "select-pages",
@@ -349,7 +349,7 @@
       {
         "id": "check-copy",
         "title": "Controlla il nuovo PDF: 2, 3, 5",
-        "text": "Apri la barra laterale del nuovo PDF. Le tre miniature mostrano le pagine 2, 3 e 5 dell’originale, in quest’ordine. Cerca la copia nei download."
+        "text": "Nel nuovo PDF, apri di nuovo ⋮ → «Pagine e segnalibri». Le tre miniature mostrano le pagine 2, 3 e 5 dell’originale, in quest’ordine. Trovi la copia nei download."
       }
     ]
   },
@@ -392,8 +392,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Open de zijbalk",
-        "text": "Tik in het geopende pdf-bestand linksboven naast het menu op de knop voor de zijbalk. Zie je geen miniaturen? Kies dan Pagina’s."
+        "title": "Open ‘Pagina's en bladwijzers’",
+        "text": "Tik in de geopende pdf rechtsboven op de drie puntjes (⋮) en kies ‘Pagina's en bladwijzers’. Zie je geen miniaturen? Tik dan op ‘Pagina's’."
       },
       {
         "id": "select-pages",
@@ -408,7 +408,7 @@
       {
         "id": "check-copy",
         "title": "Controleer het nieuwe bestand: 2, 3, 5",
-        "text": "Open de zijbalk in het nieuwe pdf-bestand. De drie miniaturen tonen achtereenvolgens pagina 2, 3 en 5 van het origineel. De kopie staat in je downloads."
+        "text": "Open in de nieuwe pdf opnieuw ⋮ → ‘Pagina's en bladwijzers’. De drie miniaturen tonen achtereenvolgens pagina 2, 3 en 5 van het origineel. De opgeslagen kopie staat in je downloads."
       }
     ]
   },
@@ -451,8 +451,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Abra o painel lateral",
-        "text": "Com o PDF aberto, toque no botão do painel junto ao menu, no canto superior esquerdo. Se não vir miniaturas, escolha Páginas."
+        "title": "Abra «Páginas e marcadores»",
+        "text": "Com o PDF aberto, toque nos três pontos (⋮) no canto superior direito e escolha «Páginas e marcadores». Se não vir as miniaturas, toque em «Páginas»."
       },
       {
         "id": "select-pages",
@@ -467,7 +467,7 @@
       {
         "id": "check-copy",
         "title": "Confirme o novo PDF: 2, 3, 5",
-        "text": "Abra o painel lateral no novo PDF. As três miniaturas mostram as páginas 2, 3 e 5 do original, por esta ordem. Procure a cópia nas transferências."
+        "text": "No novo PDF, abra novamente ⋮ → «Páginas e marcadores». As três miniaturas mostram as páginas 2, 3 e 5 do original, por esta ordem. Procure a cópia nas transferências."
       }
     ]
   },
@@ -510,8 +510,8 @@
     "phoneSteps": [
       {
         "id": "sidebar",
-        "title": "Abra o painel lateral",
-        "text": "Com o PDF aberto, toque no botão do painel ao lado do menu no canto superior esquerdo. Se as miniaturas não aparecerem, escolha Páginas."
+        "title": "Abra “Páginas e marcadores”",
+        "text": "Com o PDF aberto, toque nos três pontos (⋮) no canto superior direito e escolha “Páginas e marcadores”. Se as miniaturas não aparecerem, toque em “Páginas”."
       },
       {
         "id": "select-pages",
@@ -526,7 +526,7 @@
       {
         "id": "check-copy",
         "title": "Confira o novo PDF: 2, 3, 5",
-        "text": "Abra o painel lateral no novo PDF. As três miniaturas mostram as páginas 2, 3 e 5 do original, nessa ordem. Procure a cópia nos downloads."
+        "text": "No novo PDF, abra de novo ⋮ → “Páginas e marcadores”. As três miniaturas mostram as páginas 2, 3 e 5 do original, nessa ordem. Procure a cópia nos downloads."
       }
     ]
   }

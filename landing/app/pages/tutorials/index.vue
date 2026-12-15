@@ -129,7 +129,10 @@ const groups = computed(() => {
             lesson.title,
             lesson.description,
             lesson.aliases,
-            ...lesson.layouts.flatMap((variant) => variant.steps.flatMap((step) => [step.title, step.text])),
+            ...lesson.layouts.flatMap((variant) => [
+              t(`tutorials.${variant.view}`),
+              ...variant.steps.flatMap((step) => [step.title, step.text]),
+            ]),
           ].join(' '),
         );
         return words.every((word) => haystack.includes(word));

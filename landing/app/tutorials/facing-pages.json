@@ -22,13 +22,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Open More tools (…) → View",
-        "text": "Tap (…) at the top right, then swipe up in the menu until you reach View."
+        "title": "Open More tools (⋮) → View",
+        "text": "Tap the three dots at the top right. Swipe up in the menu, then tap “View”."
       },
       {
         "id": "facing",
         "title": "Choose “Facing (First Page Single)”",
-        "text": "Choose the row just below Facing Pages."
+        "text": "Choose the option that keeps the first page on its own."
       },
       {
         "id": "check-spread",
@@ -60,13 +60,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Откройте «Ещё» (…) → «Вид»",
-        "text": "Нажмите (…) справа вверху. Проведите по меню вверх до раздела «Вид»."
+        "title": "Откройте «Ещё» (⋮) → «Вид»",
+        "text": "Нажмите на три точки вверху справа. Пролистайте меню и нажмите «Вид»."
       },
       {
         "id": "facing",
         "title": "Выберите «Развороты (первая отдельно)»",
-        "text": "Выберите второй вариант разворота, с отдельной первой страницей."
+        "text": "Этот режим оставляет первую страницу отдельно, как обложку."
       },
       {
         "id": "check-spread",
@@ -98,13 +98,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Ouvrez Plus d’outils (…) → Affichage",
-        "text": "Touchez (…) en haut à droite. Balayez le menu vers le haut jusqu’à Affichage."
+        "title": "Ouvrez Plus d’outils (⋮) → Affichage",
+        "text": "Touchez les trois points en haut à droite. Faites défiler le menu, puis touchez « Affichage »."
       },
       {
         "id": "facing",
         "title": "Choisissez « Vis-à-vis (première page seule) »",
-        "text": "Choisissez la seconde option de vis-à-vis, avec la première page seule."
+        "text": "Choisissez l’option qui affiche la première page seule."
       },
       {
         "id": "check-spread",
@@ -136,18 +136,18 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Öffnen Sie Weitere Werkzeuge (…) → Ansicht",
-        "text": "Tippen Sie oben rechts auf (…). Wischen Sie im Menü nach oben bis „Ansicht“."
+        "title": "Öffnen Sie Weitere Werkzeuge (⋮) → Ansicht",
+        "text": "Tippen Sie oben rechts auf die drei Punkte. Wischen Sie im Menü nach oben und tippen Sie auf „Ansicht“."
       },
       {
         "id": "facing",
         "title": "Wählen Sie „Doppelseiten (erste Seite einzeln)“",
-        "text": "Wählen Sie die zweite Doppelseitenoption mit einzelner erster Seite."
+        "text": "Wählen Sie die Option, bei der die erste Seite einzeln angezeigt wird."
       },
       {
         "id": "check-spread",
         "title": "Prüfen Sie das Deckblatt",
-        "text": "Das Deckblatt steht allein. Seite 2 und 3 stehen nebeneinander. Für das erste Paar 1 und 2 wählen Sie „Doppelseiten“."
+        "text": "Das Deckblatt steht allein. Die Seiten 2 und 3 stehen nebeneinander. Wenn die Seiten 1 und 2 das erste Paar bilden sollen, wählen Sie „Doppelseiten“."
       }
     ]
   },
@@ -174,13 +174,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Abre Más herramientas (…) → Ver",
-        "text": "Toca (…) arriba a la derecha y desliza el dedo hacia arriba en el menú hasta Ver."
+        "title": "Abre Más herramientas (⋮) → Ver",
+        "text": "Toca los tres puntos en la esquina superior derecha. Desliza el menú hacia arriba y toca «Ver»."
       },
       {
         "id": "facing",
         "title": "Elige «Enfrentadas (primera página sola)»",
-        "text": "Elige la segunda opción de páginas enfrentadas, con la primera sola."
+        "text": "Elige la opción que deja la primera página sola."
       },
       {
         "id": "check-spread",
@@ -212,13 +212,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Apri Altri strumenti (…) → Vista",
-        "text": "Tocca (…) in alto a destra e scorri il menu verso l’alto fino a Vista."
+        "title": "Apri Altri strumenti (⋮) → Vista",
+        "text": "Tocca i tre puntini in alto a destra. Scorri il menu verso l’alto e tocca «Vista»."
       },
       {
         "id": "facing",
         "title": "Scegli «Affiancate (prima pagina singola)»",
-        "text": "Scegli la seconda opzione per le pagine affiancate, con la prima da sola."
+        "text": "Scegli l’opzione che lascia la prima pagina da sola."
       },
       {
         "id": "check-spread",
@@ -250,13 +250,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Abra Mais ferramentas (…) → Vista",
-        "text": "Toque em (…) no canto superior direito. Deslize o dedo para cima no menu até Vista."
+        "title": "Abra Mais ferramentas (⋮) → Vista",
+        "text": "Toque nos três pontos no canto superior direito. Deslize o menu para cima e toque em «Vista»."
       },
       {
         "id": "facing",
         "title": "Selecione «Opostas (Primeira Página Única)»",
-        "text": "Escolha a segunda opção de páginas opostas, com a primeira isolada."
+        "text": "Escolha a opção que mostra a primeira página sozinha."
       },
       {
         "id": "check-spread",
@@ -288,13 +288,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Abra Mais ferramentas (…) → Exibir",
-        "text": "Toque em (…) no canto superior direito. Deslize o dedo para cima no menu até Exibir."
+        "title": "Abra Mais ferramentas (⋮) → Exibir",
+        "text": "Toque nos três pontos no canto superior direito. Deslize o menu para cima e toque em “Exibir”."
       },
       {
         "id": "facing",
         "title": "Selecione “Opostas (Primeira Página Única)”",
-        "text": "Escolha a segunda opção de páginas opostas, com a primeira sozinha."
+        "text": "Escolha a opção que exibe a primeira página sozinha."
       },
       {
         "id": "check-spread",
@@ -326,13 +326,13 @@
     "phoneSteps": [
       {
         "id": "more-tools",
-        "title": "Open Meer gereedschap (…) → Weergave",
-        "text": "Tik rechtsboven op (…). Veeg omhoog in het menu tot Weergave."
+        "title": "Open Meer gereedschap (⋮) → Weergave",
+        "text": "Tik rechtsboven op de drie puntjes. Veeg omhoog in het menu en tik op ‘Weergave’."
       },
       {
         "id": "facing",
         "title": "Kies ‘Tegenoverliggend (eerste pagina los)’",
-        "text": "Kies de tweede optie voor tegenoverliggende pagina’s, met de eerste pagina los."
+        "text": "Kies de optie die de eerste pagina los weergeeft."
       },
       {
         "id": "check-spread",

@@ -536,6 +536,56 @@ it('points the desktop capture lesson to localized installers, not the browser a
     }
 });
 
+it('prerenders only the Android share guide and its video controls without JavaScript', async () => {
+    const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 320, height: 568 } });
+    try {
+        const page = await context.newPage();
+        await page.goto(origin + '/tutorials/android-share-pdf');
+        const main = page.getByRole('main');
+        const guide = main.getByRole('region', { name: 'Android app', exact: true });
+        expect(await guide.locator('video[controls][preload=none]').getAttribute('src')).toBe('/films/android-share-pdf/v4-android.mp4');
+        expect(await guide.locator('ol li').count()).toBe(3);
+        expect(await guide.locator('a[href="/#installers"]').isVisible()).toBe(true);
+        expect(await main.locator('#guide-phone, #guide-computer, a[href="/app"]').count()).toBe(0);
+    } finally {
+        await context.close();
+    }
+});
+
+it('finds Android app guidance without offering the phone browser as an app substitute', async () => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 800 }, hasTouch: true, isMobile: true });
+    try {
+        const page = await context.newPage();
+        const main = page.getByRole('main');
+        const path = '/ru/tutorials/android-updates';
+        await page.goto(origin + '/ru/tutorials');
+        const search = main.getByRole('searchbox');
+        await search.fill('обновлен android');
+        const update = main.locator('a[href="' + path + '"]');
+        await update.waitFor();
+        await expect.poll(() => main.locator('a[href="/ru/tutorials/extract-pages"]').count()).toBe(0);
+        await update.tap();
+        await page.waitForURL(origin + path);
+        const guide = main.getByRole('region', { name: 'Приложение для Android', exact: true });
+        await guide.locator('video[src^="/films/android-updates/v4-android"]').waitFor();
+        expect(await main.locator('video').count()).toBe(1);
+        expect(await guide.locator('a[href="/ru#installers"]').isVisible()).toBe(true);
+        expect(await guide.locator('a[href="/app"]').count()).toBe(0);
+        expect(await main.locator('a[href="/ru/tutorials/android-share-pdf"]').isVisible()).toBe(true);
+        expect(await main.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+        await page.route('**/films/android-updates/*.mp4', (route) => route.abort());
+        await page.goto(origin + path + '?view=android#check');
+        await guide.locator('#check[aria-current=step]').waitFor();
+        expect(await page.locator('link[rel=canonical]').getAttribute('href')).toBe('https://evb-viewer.com' + path);
+        await page.goto(origin + path + '?view=phone');
+        await main.getByRole('link', { name: 'Приложение для Android', exact: true }).waitFor();
+        expect(await main.locator('video').count()).toBe(0);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps Russian tutorial links shareable and playback opt-in on phones', async () => {
     const context = await browser.newContext({ viewport: { width: 320, height: 800 }, hasTouch: true, isMobile: true });
     try {
@@ -564,9 +614,9 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         expect(await video.evaluate((element: HTMLVideoElement) => element.paused && !element.autoplay)).toBe(true);
         expect(await video.getAttribute('src')).toBe('/films/extract-pages/v3-computer-ru.mp4');
         expect(await page.locator('main ol li').count()).toBeGreaterThan(3);
-        await page.getByRole('link', { name: 'Телефон', exact: true }).tap();
+        await page.getByRole('link', { name: 'Браузер на телефоне', exact: true }).tap();
         await page.waitForURL(origin + lesson + '?view=phone');
-        await page.locator('video[src$="v3-phone-ru.mp4"]').waitFor();
+        await page.locator('video[src$="v4-phone-ru.mp4"]').waitFor();
         for (const size of ['200%', '']) {
             await page.evaluate((fontSize) => {
                 document.documentElement.style.fontSize = fontSize;
@@ -579,7 +629,7 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         expect(shared.pathname).toBe(lesson);
         expect(shared.searchParams.get('view')).toBe('phone');
         expect(await page.getByText('Ссылка скопирована').count()).toBe(0);
-        const media = await context.request.head(origin + '/films/extract-pages/v3-phone-ru.mp4');
+        const media = await context.request.head(origin + '/films/extract-pages/v4-phone-ru.mp4');
         expect(media.headers()['content-type']).toContain('video/mp4');
         await tutorials.tap();
         await page.waitForURL(origin + '/ru/tutorials');
@@ -598,7 +648,8 @@ it('renders both named guides and opt-in native videos before enhancement', asyn
             const guide = main.locator('#guide-' + view);
             await main.locator('a[href="#guide-' + view + '"]').click();
             expect(await guide.locator('ol li').count()).toBeGreaterThan(3);
-            expect(await guide.locator('video[controls][preload=none]').getAttribute('src')).toBe('/films/clean-scans/v3-' + view + '.mp4');
+            const stem = view === 'phone' ? 'v4-phone' : 'v3-computer';
+            expect(await guide.locator('video[controls][preload=none]').getAttribute('src')).toBe('/films/clean-scans/' + stem + '.mp4');
             expect(await guide.locator('video[autoplay],track[default]').count()).toBe(0);
             expect(await guide.locator('video').evaluate((el) => el.clientWidth)).toBeGreaterThan(250);
         }
@@ -623,9 +674,9 @@ it('retains the selected interface across rotation and navigation, without loadi
         const main = p.getByRole('main');
         await p.goto(lesson);
         await main.getByRole('slider').waitFor();
-        await main.getByRole('link', { name: 'Phone', exact: true }).tap();
+        await main.getByRole('link', { name: 'Phone browser', exact: true }).tap();
         await p.waitForURL(lesson + '?view=phone');
-        const film = main.locator('video[src$="v3-phone.mp4"]');
+        const film = main.locator('video[src$="v4-phone.mp4"]');
         await film.waitFor();
         expect(await main.locator('video').count()).toBe(1);
         expect(await main.locator('video[autoplay],track[default]').count()).toBe(0);
