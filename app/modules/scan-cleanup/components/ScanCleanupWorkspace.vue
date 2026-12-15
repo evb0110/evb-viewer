@@ -48,11 +48,19 @@
             :title="t('scanCleanup.workspaceTitle')"
             :fullscreen="isCompactViewport"
             :transition="!isCompactViewport"
-            :close="{ icon: 'i-ph-arrow-left', 'aria-label': t('common.back') }"
             @after:enter="focusCompactSizeFindings"
             @after:leave="focusCompactCropPreview"
             :ui="{ header: 'compact-scan-controls-header', body: 'app-task-page-panel' }"
         >
+            <template #close>
+                <UButton
+                    data-slot="close"
+                    icon="i-ph-arrow-left"
+                    :aria-label="t('common.back')"
+                    variant="ghost"
+                    color="neutral"
+                />
+            </template>
             <template #body>
                 <div
                     class="compact-scan-controls-switch"

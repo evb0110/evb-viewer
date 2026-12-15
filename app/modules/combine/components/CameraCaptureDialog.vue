@@ -5,9 +5,21 @@
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :dismissible="!isCombining"
-        :close="isCombining ? false : { icon: 'i-ph-arrow-left', 'aria-label': t('common.back') }"
+        :close="!isCombining"
         @update:open="if (!$event) emit('close');"
     >
+        <template
+            v-if="isCompactViewport && !isCombining"
+            #close
+        >
+            <UButton
+                data-slot="close"
+                icon="i-ph-arrow-left"
+                :aria-label="t('common.back')"
+                variant="ghost"
+                color="neutral"
+            />
+        </template>
         <template #description>
             <span class="sr-only">{{ t('combinePdf.previewScan') }}</span>
         </template>
