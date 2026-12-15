@@ -1633,7 +1633,7 @@ it.each([
         dialogName: 'OCR ausführen',
         close: 'Schließen',
         help: 'Über Vorhandener Text',
-        search: 'Erkennungssprachen oder Codes suchen',
+        search: 'Nach Name oder Code suchen',
         clear: 'Suche löschen',
     },
     {
