@@ -40,6 +40,7 @@
     "preview": "pnpm exec nuxi preview",
     "postinstall": "pnpm exec nuxi prepare && pnpm run check:electron:install",
     "fetch:runtime-binaries": "node --import tsx scripts/fetchRuntimeBinaries.ts",
+    "verify": "node scripts/verify.mjs",
     "verify:pdfjs-provenance": "node scripts/verify-pdfjs-provenance.mjs",
     "typecheck": "node scripts/run-nuxt-typecheck.mjs --all",
     "typecheck:clean": "node scripts/run-nuxt-typecheck.mjs --cold --all",
