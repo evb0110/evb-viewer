@@ -93,7 +93,8 @@ function selectReviewPane(value: string) {
 <style lang="scss" scoped>
 .compact-mode-bar {
     display: flex;
-    align-items: center;
+    flex-wrap: wrap;
+    align-items: stretch;
     justify-content: center;
     gap: var(--app-compact-modebar-gap);
     min-block-size: var(--app-compact-modebar-height);
@@ -101,6 +102,11 @@ function selectReviewPane(value: string) {
     background: var(--app-toolbar-bg);
     border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
     color: var(--ui-text);
+}
+
+.compact-mode-bar > span {
+    align-self: center;
+    text-align: center;
 }
 
 .compact-mode-bar button {
@@ -111,6 +117,9 @@ function selectReviewPane(value: string) {
     min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-touch-target);
     padding-inline: var(--app-space-xs);
+    white-space: normal;
+    overflow-wrap: break-word;
+    line-height: var(--app-line-height-text);
 }
 
 .compact-mode-bar button:focus-visible {

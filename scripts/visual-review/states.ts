@@ -64,7 +64,7 @@ async function printDialog(scene: IScene) {
 async function ocrDialog(scene: IScene) {
     await command(scene, scene.messages.ocr.button);
     const dialog = scene.page.getByRole('dialog', { name: scene.messages.ocr.runTitle });
-    await dialog.locator('.language-chip-toggle').first().waitFor();
+    await dialog.locator('.language-summary, .language-chip-toggle').first().waitFor();
     return dialog;
 }
 
@@ -231,7 +231,11 @@ export const STATES = [
         fixture: 'scan',
         show: async (scene) => {
             const dialog = await ocrDialog(scene);
-            const input = dialog.getByRole('textbox', { name: scene.messages.ocr.languagePicker.searchPlaceholder, exact: true });
+            const summary = dialog.locator('.language-summary');
+            if (await summary.isVisible()) {
+                await summary.click();
+            }
+            const input = scene.page.getByRole('textbox', { name: scene.messages.ocr.languagePicker.searchPlaceholder, exact: true });
             await input.click();
             return input.and(scene.page.locator(':focus'));
         },

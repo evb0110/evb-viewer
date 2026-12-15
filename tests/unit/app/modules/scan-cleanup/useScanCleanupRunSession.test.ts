@@ -240,7 +240,7 @@ it('activates the owning linked view on Show and hides Show when the owning view
     expect(cancel).toHaveBeenCalledWith(jobId, { ownerId: 'second-view-owner', documentRevision: 'split-revision' });
 });
 
-it("treats another document's completed run during open handoff as finishing and non-cancelable", async () => {
+it('treats completed handoff as finishing and non-cancelable for owner and other session', async () => {
     const t: TTranslateFn = (key, ...args) => (args.length === 0 ? key : `${key}:${JSON.stringify(args[0])}`);
     vi.stubGlobal('useTypedI18n', () => ({ t }));
     const disposeCoordinator = installScanCleanupRunCoordinator({
@@ -285,14 +285,23 @@ it("treats another document's completed run during open handoff as finishing and
     });
 
     let runSession!: ReturnType<typeof useScanCleanupRunSession>;
+    let ownerSession!: ReturnType<typeof useScanCleanupRunSession>;
     const app = createApp({
         setup() {
             runSession = useScanCleanupRunSession(runSessionOptions('reader-owner'));
+            ownerSession = useScanCleanupRunSession(runSessionOptions('ledger-owner'));
             return () => null;
         },
     });
     app.mount(document.createElement('div'));
     onTestFinished(() => app.unmount());
+
+    expect(ownerSession.isRunning.value).toBe(true);
+    expect(ownerSession.finishing.value).toBe(true);
+    expect(ownerSession.cancelStatusText.value).toBe('scanCleanup.cancelFinishing');
+    await ownerSession.cancel();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(ownerSession.cancelRequested.value).toBe(false);
 
     expect(runSession.otherDocumentRun.value).toMatchObject({
         documentName: 'Ledger 1898.pdf',

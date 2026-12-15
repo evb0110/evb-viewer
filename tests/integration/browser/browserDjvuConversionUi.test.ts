@@ -1,11 +1,14 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     lifecycle,
+    expectTouchButtonRows,
+    openPdfFromChooser,
+    settleActiveOpen,
     waitForOpenFileReady,
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
@@ -301,4 +304,138 @@ describe('browser document lifecycle UI', () => {
             await rm(dir, { recursive: true, force: true });
         }
     }, 240_000);
+});
+
+it('keeps the DjVu banner and conversion dialog usable on a compact touch screen', async () => {
+    const context = await lifecycle.browser.newContext({
+        viewport: { width: 360, height: 786 },
+        hasTouch: true,
+        isMobile: true,
+        locale: 'en-US',
+        reducedMotion: 'reduce',
+    });
+    try {
+        const page = await context.newPage();
+        const name = 'a-long-document-filename-for-compact-djvu-conversion-reader-test.djvu';
+        const buffer = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu'));
+        await openPdfFromChooser(page, { name, mimeType: 'image/vnd.djvu', buffer });
+        const image = page.locator('[data-testid="document-page-source-image"]').first();
+        await image.waitFor({ state: 'visible', timeout: 60_000 });
+        await expect
+            .poll(() => image.evaluate((element) => element instanceof HTMLImageElement && element.complete && element.naturalWidth > 0))
+            .toBe(true);
+        const banner = page.locator('.djvu-banner');
+        await banner.waitFor();
+        await settleActiveOpen(page);
+        const hint = banner.locator('.djvu-banner-text');
+        expect(
+            await hint.evaluate(
+                (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
+            ),
+        ).toBe(true);
+        const pageTop = await page
+            .locator('[data-document-page-number="1"]')
+            .first()
+            .evaluate((element) => element.getBoundingClientRect().top);
+        const bannerBottom = await banner.evaluate((element) => element.getBoundingClientRect().bottom);
+        expect(bannerBottom).toBeLessThanOrEqual(pageTop);
+        const convert = banner.getByRole('button', { name: 'Convert to PDF...', exact: true });
+        const close = banner.getByRole('button', { name: 'Close', exact: true });
+        for (const button of [convert, close]) {
+            const size = await button.evaluate((element) => ({
+                width: element.getBoundingClientRect().width,
+                height: element.getBoundingClientRect().height,
+            }));
+            expect(size.width).toBeGreaterThanOrEqual(48);
+            expect(size.height).toBeGreaterThanOrEqual(48);
+        }
+        await convert.tap();
+        const dialog = page.getByRole('dialog', { name: 'Convert DjVu to PDF' });
+        await dialog.waitFor();
+        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Conversion method', exact: true }).count()).toBe(1);
+        const geometry = await dialog.evaluate((element) => ({
+            left: element.getBoundingClientRect().left,
+            right: element.getBoundingClientRect().right,
+            width: innerWidth,
+            fits: element.scrollWidth <= element.clientWidth + 1,
+        }));
+        expect(geometry.left).toBeGreaterThanOrEqual(0);
+        expect(geometry.right).toBeLessThanOrEqual(geometry.width);
+        expect(geometry.fits).toBe(true);
+        const filename = dialog.getByText(name, { exact: true });
+        expect(
+            await filename.evaluate(
+                (element) => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
+            ),
+        ).toBe(true);
+        const full = await dialog.boundingBox();
+        expect(full).not.toBeNull();
+        expect(Math.abs(full!.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(full!.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(full!.width - 360)).toBeLessThanOrEqual(1);
+        expect(Math.abs(full!.height - 786)).toBeLessThanOrEqual(1);
+        const scrollOwners = await dialog.evaluate(
+            (root) =>
+                [...root.querySelectorAll('*')].filter((node) => {
+                    const style = getComputedStyle(node);
+                    return /(auto|scroll)/u.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1 && node.clientHeight > 0;
+                }).length,
+        );
+        expect(scrollOwners).toBeLessThanOrEqual(1);
+        expect(await dialog.getByRole('button', { name: 'Cancel', exact: true }).count()).toBe(0);
+        for (const label of ['Convert', 'Close']) {
+            const button = dialog.getByRole('button', { name: label, exact: true });
+            const box = await button.evaluate((element) => ({
+                ...element.getBoundingClientRect().toJSON(),
+                widthLimit: innerWidth,
+                heightLimit: innerHeight,
+            }));
+            expect(box.width).toBeGreaterThanOrEqual(48);
+            expect(box.height).toBeGreaterThanOrEqual(48);
+            expect(box.left).toBeGreaterThanOrEqual(0);
+            expect(box.right).toBeLessThanOrEqual(box.widthLimit);
+            expect(box.top).toBeGreaterThanOrEqual(0);
+            expect(box.bottom).toBeLessThanOrEqual(box.heightLimit);
+        }
+        await expectTouchButtonRows(dialog.locator('[data-slot="footer"] > button'), 1);
+        await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
+        await dialog.waitFor({ state: 'hidden' });
+        expect(await convert.evaluate((element) => element === document.activeElement)).toBe(true);
+        await convert.tap();
+        await dialog.waitFor({ state: 'visible' });
+        const handled = await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })));
+        expect(handled).toBe(true);
+        await dialog.waitFor({ state: 'hidden' });
+        // 844x390 physical pixels at 200% zoom expose a 422x195 CSS viewport.
+        await page.setViewportSize({ width: 422, height: 195 });
+        await convert.tap();
+        await dialog.waitFor({ state: 'visible' });
+        const primary = dialog.getByRole('button', { name: 'Convert', exact: true });
+        await primary.scrollIntoViewIfNeeded();
+        const landscapePrimary = await primary.boundingBox();
+        expect(landscapePrimary!.height).toBeGreaterThanOrEqual(48);
+        expect(landscapePrimary!.width).toBeGreaterThanOrEqual(48);
+        expect(
+            await primary.evaluate((element) => {
+                const rect = element.getBoundingClientRect();
+                const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+                return hit === element || (hit !== null && element.contains(hit));
+            }),
+        ).toBe(true);
+        await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
+        await dialog.waitFor({ state: 'hidden' });
+        await page.setViewportSize({ width: 360, height: 786 });
+        expect(await image.isVisible()).toBe(true);
+        const firstPage = page.locator('[data-document-page-number="1"]').first();
+        expect(await firstPage.evaluate((element) => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+            await banner.evaluate((element) => element.getBoundingClientRect().bottom),
+        );
+        await close.tap();
+        await banner.waitFor({ state: 'hidden' });
+        expect(await firstPage.evaluate((element) => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+            await page.locator('.editor-global-toolbar-shell').evaluate((element) => element.getBoundingClientRect().bottom),
+        );
+    } finally {
+        await context.close();
+    }
 });

@@ -72,6 +72,7 @@ const saveDescriptionId = useId();
     @include app.compact-browser {
         display: flex;
         flex: 1;
+        container: compact-identity / inline-size;
         align-items: center;
         min-inline-size: 0;
         gap: var(--app-compact-modebar-gap);
@@ -87,6 +88,7 @@ const saveDescriptionId = useId();
 .compact-document-name {
     display: flex;
     min-inline-size: 0;
+    overflow: hidden;
 }
 
 .compact-name-start {
@@ -96,6 +98,14 @@ const saveDescriptionId = useId();
 .compact-name-end {
     flex-shrink: 0;
     white-space: nowrap;
+}
+
+@container compact-identity (max-width: 8rem) {
+    .compact-document-name {
+        display: block;
+
+        @include app.truncate-single-line;
+    }
 }
 
 .compact-save-status {

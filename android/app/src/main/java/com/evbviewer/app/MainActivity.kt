@@ -2,6 +2,7 @@ package com.evbviewer.app
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +25,7 @@ import com.evbviewer.app.ota.Ota
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.CapConfig
 import com.getcapacitor.ServerPath
+import kotlin.math.roundToInt
 
 class MainActivity : BridgeActivity() {
     internal lateinit var documents: AndroidSafDocuments
@@ -32,6 +34,7 @@ class MainActivity : BridgeActivity() {
     internal var healthy = false
         private set
     private var retired = false
+    private var activeFontScale: Float? = null
     private var cameraRequest: PermissionRequest? = null
     private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = cameraRequest ?: return@registerForActivityResult
@@ -89,10 +92,8 @@ class MainActivity : BridgeActivity() {
         bridge = bridgeBuilder.setServerPath(server).setConfig(cfg).addPlugin(EvbShell::class.java).create()
         keepRunning = bridge.shouldKeepRunning()
         val view = bridge.webView
+        activeFontScale = resources.configuration.fontScale
         view.settings.apply {
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
             allowContentAccess = false
             allowFileAccess = false
         }
@@ -168,6 +169,15 @@ class MainActivity : BridgeActivity() {
         bridge.onDestroy()
         bridge = null
         view.destroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val previous = activeFontScale ?: return
+        if (!retired && previous != newConfig.fontScale) {
+            bridge?.webView?.settings?.textZoom = (newConfig.fontScale * 100).roundToInt()
+            activeFontScale = newConfig.fontScale
+        }
     }
 
     override fun onDestroy() {

@@ -60,6 +60,7 @@ const platformApi = createElectronPlatformApiFixture({
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
     hasElectronAPI: mocks.hasElectronAPI,
+    isElectronRoutePath: () => false,
 }));
 vi.mock('@app/composables/useTypedI18n', () => ({
     useTypedI18n: () => ({

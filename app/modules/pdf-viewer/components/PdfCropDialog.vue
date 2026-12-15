@@ -1,6 +1,8 @@
 <template>
     <UModal
         v-model:open="open"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :title="t('crop.dialogTitle')"
         :ui="{ content: 'sm:max-w-lg', footer: 'justify-between' }"
     >
@@ -59,6 +61,7 @@
                 <URadioGroup
                     :model-value="unit"
                     :legend="t('crop.units')"
+                    :aria-label="t('crop.units')"
                     :items="unitOptions"
                     orientation="horizontal"
                     :ui="horizontalRadioGroupUi"
@@ -78,14 +81,16 @@
 
         <template #footer>
             <UButton
+                :class="isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined"
                 color="neutral"
                 variant="outline"
                 :label="t('crop.removeCrop')"
                 :disabled="pageSelectionCount(cropSelection) === 0"
                 @click="handleRemoveCrop"
             />
-            <div class="ms-auto flex min-w-0 flex-wrap justify-end gap-2">
+            <div :class="isCompactViewport ? 'w-full' : 'ms-auto flex min-w-0 flex-wrap justify-end gap-2'">
                 <UButton
+                    v-if="!isCompactViewport"
                     color="neutral"
                     variant="outline"
                     :label="t('common.cancel')"
@@ -93,6 +98,11 @@
                 />
                 <UButton
                     color="primary"
+                    :class="
+                        isCompactViewport
+                            ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
+                            : undefined
+                    "
                     :label="t('crop.apply')"
                     :disabled="!isValid"
                     @click="handleApply"
@@ -103,6 +113,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { ICropApplyPayload, ICropMargins, ICropRemovePayload, IPageGeometry, TCropUnit } from '@app/types/crop';
 import {
     boxToDisplayNormalizedRect,
@@ -125,6 +136,13 @@ interface ICropMarginField {
 }
 
 const open = defineModel<boolean>('open', { required: true });
+const { isCompactViewport } = useCompactViewport();
+useBackDismissal(
+    () => open.value && isCompactViewport.value,
+    () => {
+        open.value = false;
+    },
+);
 
 const {
     currentPage,
@@ -156,13 +174,15 @@ const marginFieldUi = {
     container: 'w-24 min-w-0',
 } as const;
 
-const horizontalRadioGroupUi = {
+const horizontalRadioGroupUi = computed(() => ({
     fieldset: 'items-center gap-x-3',
     legend: 'm-0 text-xs text-muted font-normal',
-    item: 'items-center',
+    item: isCompactViewport.value ? 'min-h-[var(--app-compact-touch-target)] items-center' : 'items-center',
     wrapper: 'ms-1',
-    label: 'font-normal',
-} as const;
+    label: isCompactViewport.value
+        ? 'flex min-h-[var(--app-compact-touch-target)] items-center whitespace-normal font-normal'
+        : 'font-normal',
+}));
 
 const margins = reactive<ICropMargins>({
     top: 0,

@@ -57,7 +57,7 @@ export const useSidebarResize = (deps: {
     const isSidebarOverlay = computed(() => containerWidth.value < SIDEBAR_DOCK_MIN_WIDTH || deps.isCompactViewport?.value === true);
     const sidebarContentWidth = computed(() =>
         deps.isCompactViewport?.value
-            ? Math.min(Math.round(containerWidth.value * 0.85), 352)
+            ? containerWidth.value
             : isSidebarOverlay.value
               ? Math.min(sidebarWidth.value, containerWidth.value)
               : presentedWidth.value,

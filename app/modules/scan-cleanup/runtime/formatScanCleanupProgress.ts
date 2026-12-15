@@ -9,6 +9,9 @@ import {
     SCAN_CLEANUP_ACTIVITY_DETAILS,
 } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 
+export const resolveScanCleanupCancelStateKey = (finishing: boolean, cancelRequested: boolean) =>
+    finishing ? 'scanCleanup.finishing' : cancelRequested ? 'scanCleanup.canceling' : null;
+
 export const formatScanCleanupActivityCount = (count: IScanCleanupActivityCount, t: TTranslateFn) =>
     count.total === undefined
         ? t('scanCleanup.activity.rechecked', { count: count.completed })

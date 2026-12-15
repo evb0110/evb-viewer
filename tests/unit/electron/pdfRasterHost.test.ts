@@ -52,7 +52,7 @@ interface IMockElectronState {
     appReady: boolean;
     nextWebContentsId: number;
     nextPid: number;
-    sessionFromPathCalls: number;
+    windowSessions: Array<{ partitionName: string; cache: boolean }>;
     sessionProxyConfigs: Array<{ mode?: string }>;
     storageClear?: Promise<void>;
     browserWindowCalls: number;
@@ -68,8 +68,8 @@ interface IMockElectronState {
 const mockState = vi.hoisted<IMockElectronState>(() => ({
     appReady: false,
     nextWebContentsId: 100,
-    nextPid: 50_000,
-    sessionFromPathCalls: 0,
+    nextPid: process.pid + 1,
+    windowSessions: [],
     sessionProxyConfigs: [],
     browserWindowCalls: 0,
     destroyedWindows: 0,
@@ -137,6 +137,13 @@ vi.mock('electron', async () => {
     }
 
     class MockSession extends EventEmitter {
+        readonly partitionName: string;
+        readonly cache: boolean;
+        constructor(partitionName = '', cache = true) {
+            super();
+            this.partitionName = partitionName;
+            this.cache = cache;
+        }
         async setProxy(config: { mode?: string }) {
             mockState.sessionProxyConfigs.push(config);
         }
@@ -173,6 +180,7 @@ vi.mock('electron', async () => {
             const wcId = mockState.nextWebContentsId++;
             const pid = mockState.nextPid++;
             this.sessionRef = options.webPreferences?.session ?? new MockSession();
+            mockState.windowSessions.push(this.sessionRef);
             const wc = new EventEmitter() as MockBrowserWindow['webContents'];
             wc.id = wcId;
             wc.session = this.sessionRef;
@@ -292,9 +300,8 @@ vi.mock('electron', async () => {
         BrowserWindow: MockBrowserWindow,
         MessageChannelMain: MockMessageChannelMain,
         session: {
-            fromPath: () => {
-                mockState.sessionFromPathCalls += 1;
-                return new MockSession();
+            fromPartition: (name: string, options: { cache: boolean }) => {
+                return new MockSession(name, options.cache);
             },
         },
         webContents: { getAllWebContents: () => [] },
@@ -332,7 +339,7 @@ function createTestBroker() {
 
 function resetMockState() {
     mockState.appReady = false;
-    mockState.sessionFromPathCalls = 0;
+    mockState.windowSessions.length = 0;
     delete mockState.storageClear;
     mockState.browserWindowCalls = 0;
     mockState.destroyedWindows = 0;
@@ -702,16 +709,14 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         expect(existsSync(liveJob.stagedDir)).toBe(true);
 
         // Chromium's storage wipe can stall indefinitely after the renderer exits.
-        // OCR still needs the verified page, and the disposable profile must go.
+        // OCR still needs the verified page, and the job keeps no profile directory.
         mockState.storageClear = new Promise<void>(() => {});
-        const sessionDir = join(liveJob.stagedDir, '..', 'session');
         const output = join(liveJob.stagedDir, 'page.ppm');
         await writeFile(output, 'P6\n1 1\n255\nabc');
-        await writeFile(join(sessionDir, 'Preferences'), '{}');
         const closed = await liveJob.close({ keepStagedOutputs: true });
         expect(closed.terminationProven).toBe(true);
         expect(broker.getSnapshot().active).toBe(0);
-        expect(existsSync(sessionDir)).toBe(false);
+        expect(existsSync(join(liveJob.stagedDir, '..', 'session'))).toBe(false);
         expect(await readFile(output, 'utf8')).toBe('P6\n1 1\n255\nabc');
         await liveJob.cleanupStagedOutputs();
         expect(existsSync(liveJob.stagedDir)).toBe(false);
@@ -747,7 +752,7 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         expect(existsSync(unprovenJob.stagedDir)).toBe(true);
     });
 
-    it('S7b: removes stagedDir and resolves cleanly even when jobDir removal fails with locked Windows session handles', async () => {
+    it('S7b: removes stagedDir and resolves cleanly even when jobDir removal fails', async () => {
         mockState.appReady = true;
         const fixtures = await makeMockHostFixtures();
         const broker = createTestBroker();
@@ -764,12 +769,10 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             },
         });
         const jobDir = join(job.stagedDir, '..');
-        const sessionDir = join(jobDir, 'session');
         await writeFile(join(job.stagedDir, 'page-1.ppm'), 'P6\n1 1\n255\n\x00\x00\x00');
-        await writeFile(join(sessionDir, 'DIPS-wal'), 'locked');
 
-        // Simulate Windows EBUSY on session/jobDir while stagedDir itself can be removed.
-        mockState.failRmPredicate = (targetPath) => targetPath === sessionDir || targetPath === jobDir;
+        // Simulate a locked job directory while stagedDir itself can be removed.
+        mockState.failRmPredicate = (targetPath) => targetPath === jobDir;
 
         const closed = await job.close({ keepStagedOutputs: true });
         expect(closed.terminationProven).toBe(true);
@@ -793,10 +796,8 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             },
         });
         const secondJobDir = join(secondJob.stagedDir, '..');
-        const secondSessionDir = join(secondJobDir, 'session');
         await writeFile(join(secondJob.stagedDir, 'page-1.ppm'), 'P6\n1 1\n255\n\x00\x00\x00');
-        await writeFile(join(secondSessionDir, 'DIPS'), 'locked');
-        mockState.failRmPredicate = (targetPath) => targetPath === secondSessionDir || targetPath === secondJobDir;
+        mockState.failRmPredicate = (targetPath) => targetPath === secondJobDir;
 
         const secondClosed = await secondJob.close({ keepStagedOutputs: false });
         expect(secondClosed.terminationProven).toBe(true);
@@ -1745,6 +1746,34 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         expect(existsSync(crashTargetPath)).toBe(false);
         await crashJob.close({ keepStagedOutputs: false });
         expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('gives each job a distinct nonpersistent session used by its renderer', async () => {
+        mockState.appReady = true;
+        const fixtures = await makeMockHostFixtures();
+        const options = {
+            sourcePath: fixtures.pdfPath,
+            scratchRoot: fixtures.scratchRoot,
+            assetsDir: fixtures.assetsDir,
+            broker: createTestBroker(),
+            processOps: {
+                getAllWebContents: () => [],
+                readProcessStartTime: async () => '5000.0001',
+                isRecordedProcessRunning: async () => false,
+            },
+        };
+        const first = await openPdfRasterJob(options);
+        await first.close({ keepStagedOutputs: false });
+        const second = await openPdfRasterJob(options);
+        await second.close({ keepStagedOutputs: false });
+        expect(mockState.windowSessions).toHaveLength(2);
+        for (const observed of mockState.windowSessions) {
+            expect(observed.partitionName).not.toBe('');
+            expect(observed.partitionName.startsWith('persist:')).toBe(false);
+            expect(observed.cache).toBe(false);
+        }
+        expect(mockState.windowSessions[0]!.partitionName).not.toBe(mockState.windowSessions[1]!.partitionName);
+        expect(mockState.windowSessions[0]).not.toBe(mockState.windowSessions[1]);
     });
 
     it('sets direct proxy mode on the isolated raster session before loading the entry URL', async () => {

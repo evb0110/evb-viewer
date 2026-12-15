@@ -6,8 +6,10 @@
         <Transition name="document-status">
             <!-- Hidden, not unmounted, while converting: the convert dialog returns focus to its button. -->
             <DjvuBanner
-                v-if="showDjvuBanner"
+                v-if="djvuBannerState !== 'absent'"
                 v-show="!djvuConverting"
+                :class="{ 'is-pending': djvuBannerState === 'pending' }"
+                :inert="djvuBannerState === 'pending'"
                 @convert="handleConvert"
                 @dismiss="handleDismiss"
             />
@@ -20,7 +22,7 @@ import { DjvuBanner } from '@app/modules/djvu-viewer/public/component-exports/dj
 
 defineProps<{
     visible: boolean;
-    showDjvuBanner: boolean;
+    djvuBannerState: 'absent' | 'pending' | 'ready';
     djvuConverting: boolean;
 }>();
 
@@ -39,6 +41,10 @@ function handleDismiss() {
 </script>
 
 <style scoped>
+.is-pending {
+    visibility: hidden;
+}
+
 .workspace-document-alerts-root {
     display: contents;
 }

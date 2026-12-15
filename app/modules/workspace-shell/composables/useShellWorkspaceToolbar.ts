@@ -144,7 +144,8 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
     );
     // A dialog takes over from a window menu, whichever command or shortcut opened it.
     useEventListener('focusin', (event) => {
-        if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"]')) {
+        const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"], [role="alertdialog"]') : null;
+        if (dialog && !dialog.classList.contains('compact-task-menu-dialog')) {
             shellToolbarAppMenuOpen.value = false;
             shellToolbarOverflowMenuOpen.value = false;
         }

@@ -29,6 +29,12 @@
                         :document-opening="presentation.isOpeningDocumentForDisplay.value"
                     />
                 </template>
+                <h1
+                    v-if="context.isCompactViewport.value && workspaceToolbarSnapshot.documentTitle.trim()"
+                    class="sr-only"
+                >
+                    {{ workspaceToolbarSnapshot.documentTitle }}
+                </h1>
                 <div
                     ref="readingArea"
                     class="reading-area"
@@ -41,11 +47,12 @@
                         ref="viewerHost"
                         class="workspace-viewer-host"
                         :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
+                        :inert="!presentation.showWorkspaceViewerDocument.value"
                         @mousedown.capture="handleViewerMouseSideButton"
                     >
                         <WorkspaceDocumentAlerts
                             :visible="surfaceMode === 'reader'"
-                            :show-djvu-banner="presentation.showDjvuConversionBanner.value"
+                            :djvu-banner-state="presentation.djvuBannerState.value"
                             :djvu-converting="file.conversionState.value.isConverting"
                             @convert="file.openConvertDialog"
                             @dismiss="file.djvuDismissBanner"
@@ -152,6 +159,8 @@
                 <UModal
                     v-model:open="compactStyleOpen"
                     :title="t('mobile.annotationStyle')"
+                    :fullscreen="context.isCompactViewport.value"
+                    :transition="!context.isCompactViewport.value"
                 >
                     <template #body>
                         <div class="compact-annotation-style">
@@ -191,7 +200,7 @@
 </template>
 
 <script setup lang="ts">
-import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import '@app/assets/css/pdf-search-highlights.scss';
 import '@app/assets/css/pdf-debug-overlays.scss';
 import { useElementSize } from '@vueuse/core';
@@ -643,6 +652,7 @@ const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     toolbarHasPdf: presentation.toolbarHasPdf,
     documentBusy: presentation.toolbarDocumentBusyForDisplay,
     canToggleSidebar: presentation.canToggleSidebar,
+    sidebarVisible: presentation.toolbarShowSidebarForDisplay,
     ocrActionDisabled: presentation.ocrActionDisabled,
     ocrTriggerDisabled: presentation.ocrTriggerDisabled,
     scanCleanupDisabled: presentation.scanCleanupDisabled,
@@ -765,6 +775,21 @@ defineExpose(workspaceExpose);
     flex: 1;
     min-width: 0;
     min-height: 0;
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    :global(html[data-shell-runtime='browser'] .workspace-viewer-host:has(.djvu-banner-anchor)) {
+        display: flex;
+        flex-direction: column;
+    }
+
+    :global(html[data-shell-runtime='browser'] .workspace-viewer-host:has(.djvu-banner-anchor) .document-viewer-chassis) {
+        --app-compact-topbar-inset: 0px;
+
+        flex: 1;
+        min-height: 0;
+    }
 }
 
 .is-stacked .workspace-viewer-host {

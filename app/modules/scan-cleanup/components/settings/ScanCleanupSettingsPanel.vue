@@ -5,7 +5,7 @@
     >
         <!-- The header reserves the same balanced gutters as the scrolling
         settings below it, so the tabs line up with every control. -->
-        <header class="scan-cleanup-settings-header app-scroll-region--balanced">
+        <div class="scan-cleanup-settings-header app-scroll-region--balanced">
             <AppSegmentedControl
                 class="scan-cleanup-settings-tabs"
                 variant="tabs"
@@ -14,10 +14,15 @@
                 :group-label="t('scanCleanup.settings.title')"
                 @update:model-value="selectTab"
             />
-        </header>
+        </div>
 
         <div class="scan-cleanup-settings-scroll app-scrollbar app-scroll-region--balanced">
             <div class="scan-cleanup-settings-body">
+                <p
+                    v-if="compact && outputEstimate"
+                    class="app-inspector-note"
+                    >{{ outputEstimate }}</p
+                >
                 <ScanCleanupPageFindings
                     v-if="!documentTab && pageFacts"
                     part="hints"
@@ -68,7 +73,17 @@
                             />
                             <div class="scan-cleanup-footnote-text">
                                 <span>{{ t('scanCleanup.imageOnly') }}</span>
-                                <UPopover>
+                                <details
+                                    v-if="compact"
+                                    class="scan-cleanup-inline-details"
+                                >
+                                    <summary class="scan-cleanup-details-trigger">{{ t('scanCleanup.details') }}</summary>
+                                    <div class="scan-cleanup-details-copy">
+                                        <p>{{ t('scanCleanup.rasterNotice') }}</p>
+                                        <p>{{ t('scanCleanup.lossNotice') }}</p>
+                                    </div>
+                                </details>
+                                <UPopover v-else>
                                     <UButton
                                         type="button"
                                         class="scan-cleanup-details-trigger"
@@ -78,7 +93,12 @@
                                         :label="t('scanCleanup.details')"
                                     />
                                     <template #content>
-                                        <div class="scan-cleanup-details-popover">
+                                        <div
+                                            class="scan-cleanup-details-popover app-floating-scroll-region app-scrollbar"
+                                            tabindex="0"
+                                            role="region"
+                                            :aria-label="t('scanCleanup.details')"
+                                        >
                                             <p>{{ t('scanCleanup.rasterNotice') }}</p>
                                             <p>{{ t('scanCleanup.lossNotice') }}</p>
                                         </div>
@@ -143,7 +163,7 @@
 
                     <div
                         class="app-inspector-row scan-cleanup-row"
-                        :class="{ 'is-stacked': isMultiPageTab }"
+                        :class="{ 'is-stacked': isMultiPageTab || compact }"
                         data-settings-field="rotation"
                     >
                         <ScanCleanupSettingLabel
@@ -796,6 +816,7 @@ const {
     blankPageCount,
     canRunSelection,
     changedSettings,
+    compact = false,
     contentBoxes,
     detectedSkewDegrees,
     disabled = false,
@@ -807,6 +828,7 @@ const {
     manualSkew,
     margins,
     marginsLinked,
+    outputEstimate,
     outputItems,
     outputModeOverride,
     outputModeOverrideItems,
@@ -846,6 +868,8 @@ const {
     canRunSelection: boolean;
     /** Labels of the settings that differ from the defaults. */
     changedSettings: readonly string[];
+    compact?: boolean;
+    outputEstimate?: string;
     contentBoxes: IScanCleanupMixedValue<Partial<Record<TScanCleanupOutputHalf, IScanCleanupNormalizedRect>>>;
     /** The angle detection found for the page on screen, on the Pages tab with one page. */
     detectedSkewDegrees: number | undefined;
@@ -1339,6 +1363,10 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 .scan-cleanup-margins-control {
     --scan-cleanup-stepper-inset: calc(var(--app-control-height-xs) + var(--app-space-sm));
 
+    @include app.compact-browser {
+        --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+    }
+
     display: grid;
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
@@ -1388,6 +1416,22 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 
 /* A checkbox is optically centred on its label's first line, so a label
    that wraps hangs under its own text rather than under the box. */
+.scan-cleanup-check {
+    @include app.compact-browser {
+        position: relative;
+        align-items: center;
+
+        /* Extend the checkbox hit area into the empty leading part of the row. */
+        :deep([role='checkbox']::before) {
+            position: absolute;
+            inset-block: 0;
+            inset-inline-start: 0;
+            inline-size: var(--app-compact-touch-target);
+            content: '';
+        }
+    }
+}
+
 .scan-cleanup-check :deep([data-slot='container']) {
     height: var(--app-line-height-control);
 }
@@ -1420,6 +1464,10 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     min-width: 0;
     align-items: flex-start;
     gap: var(--app-space-sm);
+
+    @include app.compact-browser {
+        align-items: baseline;
+    }
 }
 
 .scan-cleanup-footnote-icon {
@@ -1443,6 +1491,36 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     font-size: inherit;
     font-weight: var(--app-font-weight-semibold);
     line-height: inherit;
+
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        align-content: center;
+    }
+}
+
+.scan-cleanup-inline-details .scan-cleanup-details-trigger {
+    color: var(--ui-primary);
+    cursor: pointer;
+}
+
+.scan-cleanup-inline-details[open] {
+    flex-basis: 100%;
+}
+
+.scan-cleanup-details-copy {
+    display: grid;
+    gap: var(--app-space-sm);
+    line-height: var(--app-line-height-text);
+    overflow-wrap: anywhere;
+}
+
+.scan-cleanup-settings-body {
+    @include app.compact-browser {
+        :deep([role='combobox']) {
+            min-block-size: var(--app-compact-touch-target);
+        }
+    }
 }
 
 .scan-cleanup-details-trigger:focus-visible {
@@ -1455,7 +1533,9 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 
 .scan-cleanup-details-popover {
     display: grid;
-    max-width: var(--app-scan-details-width);
+    inline-size: min(var(--app-scan-details-width), var(--reka-popover-content-available-width, var(--app-overlay-viewport-width)));
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
     gap: var(--app-space-9xl);
     padding: var(--app-space-12xl);
     color: var(--ui-text-muted);
@@ -1973,6 +2053,89 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     .scan-cleanup-placement-anchor,
     .scan-cleanup-advanced-icon {
         transition: none;
+    }
+}
+
+.scan-cleanup-settings-scroll {
+    @include app.compact-browser {
+        --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(button:not([role='checkbox'])),
+.scan-cleanup-settings-scroll :deep(input[data-slot='base']) {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-settings-scroll :deep([data-slot='decrement'] > button),
+.scan-cleanup-settings-scroll :deep([data-slot='increment'] > button) {
+    @include app.compact-browser {
+        width: var(--app-compact-touch-target);
+        height: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-check :deep(label[data-slot='label']) {
+    @include app.compact-browser {
+        display: flex;
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        align-items: center;
+        line-height: var(--app-line-height-text);
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(.app-segmented) {
+    @include app.compact-browser {
+        align-items: stretch;
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(.app-segmented-option) {
+    @include app.compact-browser {
+        height: auto;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
+    }
+}
+
+.scan-cleanup-margins-grid {
+    @include app.compact-browser {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.scan-cleanup-margins-value:not(.is-unlinked) {
+    @include app.compact-browser {
+        max-width: none;
+        justify-self: stretch;
+    }
+}
+
+.scan-cleanup-placement-page {
+    @include app.compact-browser {
+        grid-template-columns: repeat(3, var(--app-compact-touch-target));
+        grid-auto-rows: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-placement-ink,
+.scan-cleanup-placement-anchor {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-settings-scroll :deep(button [data-slot='label']) {
+    @include app.compact-browser {
+        overflow: visible;
+        white-space: normal;
+        line-height: var(--app-line-height-text);
+        text-overflow: clip;
     }
 }
 </style>

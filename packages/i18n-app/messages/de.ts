@@ -1092,6 +1092,7 @@ export default {
         shape: 'Form',
     },
     ocr: {
+        recognitionOptions: 'Erkennungsoptionen',
         button: 'OCR',
         dialogDescription: 'Konfigurieren Sie die Texterkennung und überprüfen Sie die Ergebnisse.',
         runTitle: 'OCR ausführen',
@@ -1806,6 +1807,7 @@ export default {
         pageProgress: '{current} / {total}',
         documentInfo: 'Dokumentinformationen',
         jumpToPage: 'Zur Seite springen',
+        invalidPage: 'Geben Sie eine Seitenzahl von 1 bis {total} ein.',
         annotate: 'Kommentieren',
         annotationStyle: 'Stil',
         modeDone: 'Fertig',

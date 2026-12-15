@@ -1,6 +1,8 @@
 <template>
     <UModal
         v-model:open="open"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :title="t('djvu.convertDialog.title')"
     >
         <template #description>
@@ -12,7 +14,7 @@
         <template #body>
             <div class="flex flex-col gap-4">
                 <dl class="convert-info">
-                    <div class="convert-info-row">
+                    <div class="convert-info-row convert-file-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.file') }}</dt>
                         <dd class="convert-info-value">{{ fileName }}</dd>
                     </div>
@@ -53,6 +55,7 @@
                     <URadioGroup
                         v-model="presetSelection"
                         :legend="t('djvu.convertDialog.method')"
+                        :aria-label="t('djvu.convertDialog.method')"
                         :items="recommendedPresets"
                         value-key="value"
                         variant="card"
@@ -110,6 +113,7 @@
                                 <URadioGroup
                                     v-model="presetSelection"
                                     :legend="t('djvu.convertDialog.advancedRaster')"
+                                    :aria-label="t('djvu.convertDialog.advancedRaster')"
                                     :items="advancedDirectPresets"
                                     value-key="value"
                                     variant="card"
@@ -171,6 +175,7 @@
 
         <template #footer="{ close }">
             <UButton
+                v-if="!isCompactViewport"
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
@@ -179,6 +184,11 @@
             <UButton
                 :label="t('common.convert')"
                 color="primary"
+                :class="
+                    isCompactViewport
+                        ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
+                        : undefined
+                "
                 :aria-busy="infoLoading"
                 :disabled="infoLoading || info === null"
                 @click="handleConvert"
@@ -188,6 +198,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import AppSpinner from '@app/components/AppSpinner.vue';
 import { formatBytes } from '@app/utils/formatters';
 
@@ -220,6 +231,13 @@ const { djvuPath } = defineProps<{ djvuPath: TDocumentRef | null }>();
 const emit = defineEmits<IDjvuConvertDialogEmits>();
 
 const open = defineModel<boolean>('open', { required: true });
+const { isCompactViewport } = useCompactViewport();
+useBackDismissal(
+    () => open.value && isCompactViewport.value,
+    () => {
+        open.value = false;
+    },
+);
 
 interface IInfo {
     pageCount: number;
@@ -531,6 +549,10 @@ function handleConvert() {
     align-items: start;
     gap: var(--app-space-sm) var(--app-space-3xl);
     font-size: var(--app-text-size-body-sm);
+
+    @include app.compact-browser {
+        grid-template-columns: minmax(0, 1fr) fit-content(45%);
+    }
 }
 
 .convert-info-row {
@@ -540,6 +562,11 @@ function handleConvert() {
 .convert-info-label {
     min-width: 0;
     color: var(--ui-text-muted);
+
+    @include app.compact-browser {
+        hyphens: auto;
+        overflow-wrap: anywhere;
+    }
 }
 
 .convert-info-value {
@@ -555,6 +582,20 @@ function handleConvert() {
     color: var(--ui-text);
 }
 
+.convert-info-row:not(.convert-file-row) > .convert-info-value {
+    @include app.compact-browser {
+        text-align: end;
+    }
+}
+
+.convert-file-row {
+    @include app.compact-browser {
+        > * {
+            grid-column: 1 / -1;
+        }
+    }
+}
+
 .convert-preset-label {
     display: flex;
     align-items: center;
@@ -563,6 +604,11 @@ function handleConvert() {
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     color: var(--ui-text);
+
+    @include app.compact-browser {
+        flex-wrap: wrap;
+        gap: var(--app-space-xs) var(--app-space-sm);
+    }
 }
 
 .convert-preset-dpi {
@@ -573,6 +619,10 @@ function handleConvert() {
 
 .convert-preset-badge {
     flex-shrink: 0;
+
+    @include app.compact-browser {
+        font-size: var(--app-text-size-caption);
+    }
 }
 
 .convert-preset-description {
@@ -582,10 +632,6 @@ function handleConvert() {
     font-size: var(--app-text-size-kicker);
     color: var(--ui-text-muted);
     margin-top: var(--app-space-3xs);
-}
-
-.convert-preset-note {
-    color: var(--ui-text-dimmed);
 }
 
 .convert-advanced {
@@ -603,6 +649,16 @@ function handleConvert() {
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
+
+    @include app.compact-browser {
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+:deep(.convert-advanced-content [data-slot='item']) {
+    @include app.compact-browser {
+        min-block-size: var(--app-compact-touch-target);
+    }
 }
 
 .convert-advanced-icon {

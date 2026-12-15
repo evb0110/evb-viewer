@@ -36,6 +36,7 @@
     >
         <DocumentViewerFlingBackdrop v-if="hasViewportFlingBackdrop" />
         <DocumentViewportHost
+            :tabindex="isCompactViewport && rendererKind === 'page-source' ? 0 : undefined"
             :viewport-id="viewportId"
             :set-viewport="chassisAuthority.bindViewportElement"
             :opening-page-shell="openingPageFrameAuthority.shell.value"
@@ -95,6 +96,7 @@ const viewportIds: Record<TDocumentViewerRendererKind, string | undefined> = {
 </script>
 
 <script setup lang="ts">
+import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { immersiveScrollSampleKey } from '@app/modules/workspace-shell/composables/useImmersiveScrollChrome';
 import { useResizeObserver } from '@vueuse/core';
 import {
@@ -148,6 +150,7 @@ const sourceKindRef = computed(() => sourceKind);
 const attrs = useAttrs();
 
 const activeFeaturePackRef = shallowRef<Record<PropertyKey, unknown> | null>(null);
+const { isCompactViewport } = useCompactViewport();
 const viewportId = computed(() => viewportIds[rendererKind]);
 const activeFeaturePack = computed(() => featurePacks[rendererKind]);
 const openingFrameLayoutRevision = ref(0);
@@ -418,6 +421,12 @@ defineExpose(
     @include app.compact-browser {
         padding-block-start: var(--app-compact-topbar-inset);
         scroll-padding-block-start: var(--app-compact-topbar-inset);
+    }
+}
+
+[data-document-viewer-chassis-viewport]:focus-visible {
+    @include app.compact-browser {
+        @include app.focus-ring-inset;
     }
 }
 

@@ -102,9 +102,8 @@ function handleWheel(event: WheelEvent) {
 }
 
 /*
- * A two-finger pinch zooms the document, not the page: the page forbids the
- * browser's own pinch zoom (touch-action in the app shell), and each move of
- * the pinch reaches the viewer as the zoom interaction a trackpad pinch makes,
+ * A two-finger pinch on an unmagnified document zooms the document. Each move
+ * reaches the viewer as the zoom interaction a trackpad pinch makes,
  * anchored between the fingers. Moving both fingers scrolls the document.
  *
  * Zooming re-renders the page under the fingers, and touch events stay with
@@ -123,9 +122,9 @@ let pinch: ITouchPinch | null = null;
 let stopFollowingPinch: (() => void) | null = null;
 
 /*
- * A browser the page cannot refuse (Android's "Force enable zoom") may still
- * magnify the page itself, and only its own pinch brings that back. While the
- * page is magnified at all, however slightly, the pinch is the browser's.
+ * A browser can magnify the interface itself, and only its own pinch brings
+ * that back. While the page is magnified at all, however slightly, the pinch
+ * is the browser's.
  */
 function isPageMagnified() {
     return (window.visualViewport?.scale ?? 1) !== 1;

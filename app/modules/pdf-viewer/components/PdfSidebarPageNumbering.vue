@@ -34,6 +34,7 @@
                                 v-model="numberingScope"
                                 :name="scopeRadioName"
                                 :legend="t('pageNumbering.applyTo')"
+                                :aria-label="t('pageNumbering.applyTo')"
                                 :items="numberingScopeOptions"
                                 value-key="value"
                                 variant="card"
@@ -108,7 +109,7 @@
                                 <UInputNumber
                                     id="page-label-start-input"
                                     :model-value="pageLabelStartNumber"
-                                    class="w-full"
+                                    class="pdf-sidebar-pages-stepper w-full"
                                     size="xs"
                                     :min="1"
                                     :step="1"
@@ -663,5 +664,52 @@ function clearAll() {
 
 .pdf-sidebar-pages-selection-text--error {
     color: var(--ui-error);
+}
+
+.pdf-sidebar-pages-panel {
+    @include app.touch-browser {
+        .pdf-sidebar-pages-disclosure,
+        .pdf-sidebar-pages-clear-button,
+        .pdf-sidebar-pages-primary-button,
+        :deep(input[data-slot='base']),
+        :deep(button[data-slot='base']),
+        :deep([data-slot='item']) {
+            min-block-size: var(--app-compact-touch-target);
+            align-items: center;
+        }
+
+        .pdf-sidebar-pages-disclosure,
+        .pdf-sidebar-pages-clear-button,
+        .pdf-sidebar-pages-primary-button {
+            min-inline-size: var(--app-compact-touch-target);
+        }
+
+        .pdf-sidebar-pages-disclosure,
+        .pdf-sidebar-pages-primary-button,
+        .pdf-sidebar-pages-button-label,
+        :deep([data-slot='label']) {
+            white-space: normal;
+            overflow: visible;
+            overflow-wrap: anywhere;
+            text-overflow: clip;
+        }
+
+        .pdf-sidebar-pages-selection-text {
+            display: block;
+            block-size: auto;
+            overflow: visible;
+            -webkit-line-clamp: unset;
+        }
+
+        .pdf-sidebar-pages-stepper :deep(input[data-slot='base']) {
+            padding-inline: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+        }
+
+        .pdf-sidebar-pages-stepper :deep([data-slot='decrement'] > button),
+        .pdf-sidebar-pages-stepper :deep([data-slot='increment'] > button) {
+            min-inline-size: var(--app-compact-touch-target);
+            min-block-size: var(--app-compact-touch-target);
+        }
+    }
 }
 </style>

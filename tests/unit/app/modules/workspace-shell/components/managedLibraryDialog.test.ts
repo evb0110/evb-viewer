@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { IManagedDocuments, IManagedPdf } from '@app/utils/managedDocuments';
 import ManagedLibraryDialog from '@app/modules/workspace-shell/components/ManagedLibraryDialog.vue';
-import { provideBackStack } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { provideBackStack } from '@app/composables/androidBackStack';
 import { provideManagedLibrary, useManagedLibrary } from '@app/composables/useManagedLibrary';
 
 const pdf: IManagedPdf = { ref: requireDocumentRef('browser://documents/evb/pdf'), name: 'A report.pdf', size: 3100 };

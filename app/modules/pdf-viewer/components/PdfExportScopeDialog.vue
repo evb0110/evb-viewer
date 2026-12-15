@@ -1,6 +1,8 @@
 <template>
     <UModal
         v-model:open="open"
+        :fullscreen="isCompactViewport"
+        :transition="!isCompactViewport"
         :title="dialogTitle"
     >
         <template #description>
@@ -35,6 +37,7 @@
 
         <template #footer>
             <UButton
+                v-if="!isCompactViewport"
                 color="neutral"
                 variant="outline"
                 :label="t('common.cancel')"
@@ -42,6 +45,11 @@
             />
             <UButton
                 color="primary"
+                :class="
+                    isCompactViewport
+                        ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
+                        : undefined
+                "
                 :label="dialogActionLabel"
                 :disabled="totalPages <= 0"
                 @click="handleSubmit"
@@ -51,6 +59,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { whenever } from '@vueuse/core';
 import { type TDocumentPageLabelLookup, getVisiblePageLabel } from '@app/modules/document-viewer/public';
 import { parsePrintPageRangeSelectionInput } from '@app/utils/pdfPrintShared';
@@ -62,6 +71,13 @@ import { pageSelectionCount } from '@pdf-core/pdfPageSelection';
 type TExportMode = 'images' | 'multipage-tiff' | 'docx';
 
 const open = defineModel<boolean>('open', { required: true });
+const { isCompactViewport } = useCompactViewport();
+useBackDismissal(
+    () => open.value && isCompactViewport.value,
+    () => {
+        open.value = false;
+    },
+);
 
 const {
     currentPage,

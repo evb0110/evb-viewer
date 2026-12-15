@@ -1,6 +1,6 @@
 import { effectScope, ref } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
-import { createBackStack } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { createBackStack } from '@app/composables/androidBackStack';
 
 describe('system Back dismissal', () => {
     it('dismisses one active surface at a time and restores ordering when a surface reopens', () => {

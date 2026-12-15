@@ -503,3 +503,15 @@ function handleShellTabUpdate(value: string) {
 
 const sidebarWidth = computed(() => width ?? SIDEBAR.DEFAULT_WIDTH);
 </script>
+
+<style lang="scss" scoped>
+.pdf-sidebar-pages {
+    @include app.touch-browser {
+        overflow-y: auto;
+
+        :deep(.document-sidebar-pages-panel__rail) {
+            min-block-size: var(--app-compact-touch-target);
+        }
+    }
+}
+</style>

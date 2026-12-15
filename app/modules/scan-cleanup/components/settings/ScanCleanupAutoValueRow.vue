@@ -157,4 +157,26 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     max-width: calc(var(--app-control-height-sm) * 5);
     flex: 1 1 var(--app-crop-dialog-input-width);
 }
+
+.scan-cleanup-auto-value-entry {
+    @include app.compact-browser {
+        min-width: 100%;
+        max-width: none;
+        flex-basis: 100%;
+    }
+}
+
+.scan-cleanup-auto-value-state {
+    @include app.compact-browser {
+        height: auto;
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+.scan-cleanup-auto-value-reset {
+    @include app.compact-browser {
+        width: var(--app-compact-touch-target);
+        height: var(--app-compact-touch-target);
+    }
+}
 </style>

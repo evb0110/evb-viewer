@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString } from 'pdf-lib';
-import type { Browser, BrowserContext, Page, FileChooser } from 'playwright';
+import type { Browser, BrowserContext, Page, FileChooser, Locator } from 'playwright';
 import { afterAll, beforeAll, expect, inject } from 'vitest';
 import { chooseViewerFile, openBrowserViewer } from './browserViewer';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
@@ -86,6 +86,38 @@ export async function readPersistedDocumentBytes(page: Page, ref: string, sha256
     );
 }
 
+export async function expectTouchButtonRows(buttons: Locator, count: number) {
+    const boxes = await buttons.evaluateAll((elements) =>
+        elements.map((element) => {
+            const rect = element.getBoundingClientRect();
+            const label = element.querySelector('.truncate');
+            return {
+                x: rect.x,
+                top: rect.top,
+                bottom: rect.bottom,
+                width: rect.width,
+                height: rect.height,
+                fits: !label || (label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1),
+            };
+        }),
+    );
+    expect(boxes).toHaveLength(count);
+    for (const box of boxes) {
+        expect(box.width).toBeGreaterThanOrEqual(48);
+        expect(box.height).toBeGreaterThanOrEqual(48);
+        expect(box.fits).toBe(true);
+    }
+    for (const a of boxes) {
+        for (const b of boxes) {
+            if (a.x < b.x && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)) {
+                expect(a.x + a.width).toBeLessThanOrEqual(b.x + 1);
+                expect(Math.abs(a.top - b.top)).toBeLessThanOrEqual(1);
+                expect(Math.abs(a.bottom - b.bottom)).toBeLessThanOrEqual(1);
+            }
+        }
+    }
+}
+
 // A structured-cloneable picker handle whose bytes and writes use real OPFS.
 // Keep this installer closure-free for page.evaluate and page.addInitScript.
 export function installPickerHandleFixture() {
@@ -116,9 +148,14 @@ export function installPickerHandleFixture() {
     });
 }
 
-export async function openPdfFromChooser(page: Page, fixture: Parameters<FileChooser['setFiles']>[0], origin = lifecycle.origin) {
+export async function openPdfFromChooser(
+    page: Page,
+    fixture: Parameters<FileChooser['setFiles']>[0],
+    origin = lifecycle.origin,
+    openLabel = 'Open File',
+) {
     await openBrowserViewer(page, origin);
-    await chooseViewerFile(page, fixture, 'Open File');
+    await chooseViewerFile(page, fixture, openLabel);
 }
 
 // Headless pages ignore Page.setWebLifecycleState: they stay visible and keep

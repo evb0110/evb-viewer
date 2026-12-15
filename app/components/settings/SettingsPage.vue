@@ -7,6 +7,7 @@
         :show-back="showBack"
         :show-eyebrow="showEyebrow"
         :show-header="showHeader"
+        :embedded="embedded"
         @close="emit('close')"
     >
         <div
@@ -36,12 +37,14 @@ const {
     showBack = true,
     showEyebrow = true,
     showHeader = true,
+    embedded = false,
     presentation,
     startScroll,
 } = defineProps<{
     showBack?: boolean;
     showEyebrow?: boolean;
     showHeader?: boolean;
+    embedded?: boolean;
     presentation?: ISettingsPresentation | undefined;
     startScroll?: HTMLElement | null | undefined;
 }>();

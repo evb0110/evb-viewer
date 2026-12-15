@@ -15,7 +15,7 @@
         </button>
         <button
             type="button"
-            :aria-label="t('mobile.jumpToPage')"
+            :aria-label="`${display.label}, ${t('mobile.jumpToPage')}`"
             aria-haspopup="dialog"
             @click="openJump"
         >
@@ -33,10 +33,10 @@
         <button
             v-if="!snapshot.isFitWidthActive"
             type="button"
-            :aria-label="t('zoom.fitWidth')"
+            :aria-label="`${zoomPercent}, ${t('zoom.fitWidth')}`"
             @click="emit('fit-width')"
         >
-            {{ Math.round(snapshot.effectiveZoom * 100) }}% <UIcon name="i-ph-corners-in" />
+            {{ zoomPercent }} <UIcon name="i-ph-corners-in" />
         </button>
         <UModal
             v-model:open="jumpOpen"
@@ -48,16 +48,26 @@
                     @submit.prevent="submit"
                 >
                     <UInput
+                        ref="pageInput"
                         v-model="query"
                         autofocus
-                        :inputmode="hasCustomLabels ? 'text' : 'numeric'"
+                        inputmode="numeric"
                         enterkeyhint="go"
                         size="xl"
                         :aria-label="t('mobile.jumpToPage')"
                         :aria-invalid="invalid"
+                        :aria-describedby="invalid ? errorId : undefined"
                         :ui="{ base: 'text-base' }"
                         @update:model-value="invalid = false"
                     />
+                    <p
+                        v-if="invalid"
+                        :id="errorId"
+                        class="compact-page-error"
+                        role="alert"
+                    >
+                        {{ t('mobile.invalidPage', { total: snapshot.totalPages }) }}
+                    </p>
                     <UButton
                         type="submit"
                         :label="t('mobile.jumpToPage')"
@@ -65,14 +75,14 @@
                     <UButton
                         type="button"
                         color="neutral"
-                        variant="ghost"
+                        variant="outline"
                         :label="t('pageDropdown.firstPage')"
                         @click="jump(1)"
                     />
                     <UButton
                         type="button"
                         color="neutral"
-                        variant="ghost"
+                        variant="outline"
                         :label="t('pageDropdown.lastPage')"
                         @click="jump(snapshot.totalPages)"
                     />
@@ -83,9 +93,9 @@
 </template>
 
 <script setup lang="ts">
-import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import { findPageByPageLabelInput, isImplicitDefaultPageLabels, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import { findPageByPageLabelInput, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/public';
 
 const {
@@ -105,6 +115,9 @@ useBackDismissal(jumpOpen, () => {
 });
 const query = ref('');
 const invalid = ref(false);
+const errorId = useId();
+const pageInput = useTemplateRef<{ inputRef: HTMLInputElement | null }>('pageInput');
+const zoomPercent = computed(() => `${Math.round(snapshot.effectiveZoom * 100)}%`);
 const display = computed(() =>
     getPdfPageDropdownDisplayState({
         page: snapshot.currentPage,
@@ -112,15 +125,6 @@ const display = computed(() =>
         pageLabels,
     }),
 );
-const hasCustomLabels = computed(() => {
-    const labels = display.value.effectivePageLabels;
-    if (!labels) {
-        return false;
-    }
-    return 'ranges' in labels
-        ? labels.ranges.length > 0 && !isImplicitDefaultPageLabels(labels.ranges, labels.totalPages)
-        : labels.some((label, index) => label !== String(index + 1));
-});
 watch(jumpOpen, (open) => emit('update:jump-open', open));
 onScopeDispose(() => {
     if (jumpOpen.value) {
@@ -140,6 +144,7 @@ function submit() {
     const page = findPageByPageLabelInput(query.value, snapshot.totalPages, display.value.effectivePageLabels);
     if (page === null) {
         invalid.value = true;
+        pageInput.value?.inputRef?.focus();
         return;
     }
     jump(page);
@@ -189,9 +194,32 @@ function step(direction: -1 | 1) {
 }
 
 .compact-page-form {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--app-space-sm);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--app-space-3xl);
+}
+
+.compact-page-form > :first-child,
+.compact-page-form > .compact-page-error,
+.compact-page-form > [type='submit'] {
+    grid-column: 1 / -1;
+}
+
+.compact-page-form :deep(input),
+.compact-page-form :deep(button) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+}
+
+.compact-page-form :deep(button) {
+    justify-content: center;
+}
+
+.compact-page-form :deep(button .truncate) {
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: break-word;
+    line-height: var(--app-line-height-text);
 }
 
 @media (prefers-reduced-motion: reduce) {
