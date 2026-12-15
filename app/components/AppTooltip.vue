@@ -176,8 +176,12 @@ function refreshUsefulness() {
         (usefulness === 'auto' && (!hasUsefulText(root) || hasOverflowingContent(root)));
 }
 
-watch(() => usefulness, refreshUsefulness);
-onMounted(refreshUsefulness);
+watch(
+    () => usefulness,
+    () => {
+        measuredUseful.value = null;
+    },
+);
 // A tooltip that has positioned against an element its trigger then replaced
 // takes a new reference, so floating-ui observes the replacement.
 onUpdated(() => {
