@@ -25,6 +25,7 @@ import type { IPdfLayerRenderResult, IRenderVisiblePagesOptions } from '@app/mod
 import {
     isCanvasContextLost,
     isNativeCanvas2dContextLost,
+    LARGE_CONTENT_BACKDROP_PIXELS,
     usePdfCanvasRenderer,
     watchCanvasContextLoss,
     watchCanvasContextRestore,
@@ -52,7 +53,6 @@ import { createPdfRasterQualityRefineGate } from '@app/modules/pdf-viewer/runtim
 import { createPdfDetailRaster } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
 import { resolvePdfPagePixelGrid } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import { getParsedPageAnnotations } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
-import type { IPdfPage } from '@app/types/pdfDocument';
 import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import { resolvePdfPageRenderTimeoutMs, resolvePdfPageTextLayerTimeoutMs } from '@app/constants/timeouts';
 import { resolvePdfRasterJobPages } from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';
@@ -497,6 +497,21 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     isRasterScaleCurrent(geometry.height * shown.targetScale, layout.height)))
         );
     }
+    function targetPixelGrid(pageNumber: TPageNumber) {
+        const scale = viewport.getPageRenderScale(pageNumber);
+        const metric = documentSession.pageMetrics.value[pageNumber - 1];
+        const geometry = metric && projectPdfPageMetricForView(metric, options.viewRotation?.value ?? 0);
+        const estimated = geometry
+            ? { width: geometry.width * scale, height: geometry.height * scale }
+            : viewport.getPageEstimatedCssDimensions(pageNumber);
+        return resolvePdfPagePixelGrid(estimated.width, estimated.height, options.outputScale.value);
+    }
+    function exceedsSupersampleLimit(canvas: HTMLCanvasElement, grid: ReturnType<typeof targetPixelGrid>) {
+        return (
+            canvas.width > Math.ceil(grid.pixelWidth * PDF_RASTER_SUPERSAMPLE_REUSE_MAX_RATIO) ||
+            canvas.height > Math.ceil(grid.pixelHeight * PDF_RASTER_SUPERSAMPLE_REUSE_MAX_RATIO)
+        );
+    }
     function isCommittedRasterSupersampledForTarget(
         shown: NonNullable<ReturnType<typeof pageResources.get>['shown']>,
         pageNumber: TPageNumber,
@@ -524,13 +539,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         ) {
             return false;
         }
-        const metric = documentSession.pageMetrics.value[pageNumber - 1];
-        const geometry = metric && projectPdfPageMetricForView(metric, options.viewRotation?.value ?? 0);
-        const estimated = geometry
-            ? { width: geometry.width * currentScale, height: geometry.height * currentScale }
-            : viewport.getPageEstimatedCssDimensions(pageNumber);
-        const targetGrid = resolvePdfPagePixelGrid(estimated.width, estimated.height, options.outputScale.value);
-        return shown.render.canvas.width >= targetGrid.pixelWidth && shown.render.canvas.height >= targetGrid.pixelHeight;
+        const grid = targetPixelGrid(pageNumber);
+        const canvas = shown.render.canvas;
+        return canvas.width >= grid.pixelWidth && canvas.height >= grid.pixelHeight && !exceedsSupersampleLimit(canvas, grid);
     }
     function isCommittedVisual(pageNumber: TPageNumber) {
         const shown = pageResources.get(pageNumber).shown;
@@ -543,52 +554,44 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             (isRasterTargetCurrent(shown, pageNumber) || isCommittedRasterSupersampledForTarget(shown, pageNumber))
         );
     }
-    // A committed raster that a raster of the same page at another zoom may
-    // reuse unpainted, when its content is unchanged. The canvas renderer
-    // reuses it only when the cap leaves the pixel size equal.
-    async function resolveReusableCommittedRender(job: IPdfRasterJob, page: IPdfPage, signal: AbortSignal, shouldContinue: () => boolean) {
-        const pageNumber = job.demand.pageNumber;
+    function getCommittedRender(pageNumber: TPageNumber) {
+        return isCommittedVisual(pageNumber) ? (pageResources.get(pageNumber).shown?.render ?? null) : null;
+    }
+    // Share or downsample the committed page when only its zoom changed.
+    function resolveReusableCommittedRender(pageNumber: TPageNumber, renderOptions: IRenderVisiblePagesOptions, outputScale: number) {
         const shown = pageResources.get(pageNumber).shown;
         const render = shown?.render;
-        const intent = job.renderOptions.contentIntent;
+        const intent = renderOptions.contentIntent;
         if (
             !shown ||
             !render ||
             shown.quality.intent !== 'settled' ||
-            !shown.quality.wasClamped ||
+            (!shown.quality.wasClamped && !render.preferDetail) ||
             !shown.quality.paintsAnnotations ||
             (intent !== undefined && intent !== 'full-visible') ||
-            job.renderOptions.annotationCommit ||
-            job.renderOptions.forceRerender === true ||
+            renderOptions.annotationCommit ||
+            renderOptions.forceRerender === true ||
+            // A NoZoom appearance stays fixed on screen. A failed annotation
+            // read also rules out sharing until the next successful paint.
+            render.hasNoZoomAnnotations !== false ||
             render.annotationOutput?.ownCanvases.length !== 0 ||
             render.annotationInput?.nativeAnnotationAppearance ||
             rotationPreviewCanvases.has(pageNumber) ||
             isAwaitingRotationRevision(pageNumber) ||
             !isPagePainted(pageNumber) ||
             shown.documentToken !== getRenderDocumentToken() ||
-            shown.version !== job.demand.consumerGeneration ||
-            shown.targetViewRotation !== job.targetViewRotation ||
-            !isRasterScaleCurrent(job.targetOutputScale, shown.targetOutputScale) ||
+            shown.version !== renderVersion ||
+            shown.targetViewRotation !== (options.viewRotation?.value ?? 0) ||
+            !isRasterScaleCurrent(outputScale, shown.targetOutputScale) ||
             !pageRenderer.isAnnotationInputCurrent(pageNumber, render.annotationInput)
         ) {
             return null;
         }
-        // A NoZoom appearance (ISO 32000-1, table 165) keeps its size on screen,
-        // so its pixels differ at every zoom.
-        const annotations = await withPageStageTimeout(
-            getParsedPageAnnotations(page),
-            {
-                pageNumber,
-                stage: 'canvas-prepare',
-                timeoutMs: resolvePdfPageRenderTimeoutMs(),
-            },
-            shouldContinue,
-            undefined,
-            (payload) => handlePageRenderStall(payload),
-            undefined,
-            signal,
-        ).catch(() => null);
-        return annotations?.every((annotation) => ((annotation.annotationFlags ?? 0) & PDF_ANNOTATION_FLAG_NO_ZOOM) === 0) ? render : null;
+        // Shrinking far enough to release the oversized backing store still
+        // permits copying its pixels into the new, smaller grant.
+        return render.preferDetail && exceedsSupersampleLimit(render.canvas, targetPixelGrid(pageNumber))
+            ? { downsampleCanvasOf: render }
+            : { reuseCanvasOf: render };
     }
     function getPageRasterState(pageNumber: TPageNumber): TPdfPageRasterState {
         const { job, shown } = pageResources.get(pageNumber);
@@ -680,7 +683,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     },
                     job.targetViewRotation,
                 );
-            const reusable = await resolveReusableCommittedRender(job, page, signal, shouldContinue);
+            const reusable = resolveReusableCommittedRender(demand.pageNumber, job.renderOptions, job.targetOutputScale);
             const effectiveMaxCanvasPixels =
                 prepareContext?.maxGrantedPixels === undefined
                     ? job.renderOptions.maxCanvasPixels
@@ -712,7 +715,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 ...job.renderOptions,
                 ...(effectiveMaxCanvasPixels === undefined ? {} : { maxCanvasPixels: effectiveMaxCanvasPixels }),
                 ...(resolvePostAnnotationMaxCanvasPixels === undefined ? {} : { resolvePostAnnotationMaxCanvasPixels }),
-                ...(reusable ? { reuseCanvasOf: reusable } : {}),
+                ...reusable,
                 ...(annotationCommit
                     ? {
                           annotationInput: () => annotationCommit.prepare(page, captureSettlement, signal, reserveAppearanceBytes),
@@ -733,14 +736,16 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 },
             });
             // A reused render owns nothing until it commits.
-            const reusedRender = reusable && render?.canvas === reusable.canvas ? reusable : undefined;
+            const reusedRender = render && render.canvas === reusable?.reuseCanvasOf?.canvas ? reusable.reuseCanvasOf : undefined;
             if (!render || !shouldContinue()) {
                 if (render && !reusedRender) {
                     canvasRenderer.cleanupCanvasRenderResult(render);
                 }
                 return null;
             }
-            const isBudgetDowngraded = prepareContext?.budgetDowngraded === true || postAnnotationBudgetDowngraded;
+            const fullBackdropGrant = render.preferDetail && (prepareContext?.maxGrantedPixels ?? 0) >= LARGE_CONTENT_BACKDROP_PIXELS;
+            const isBudgetDowngraded =
+                !reusedRender && ((prepareContext?.budgetDowngraded === true && !fullBackdropGrant) || postAnnotationBudgetDowngraded);
             const currentShownRender = pageResources.get(demand.pageNumber).shown?.render;
             if (
                 job.renderOptions.contentIntent === 'canvas-only-refine' &&
@@ -761,7 +766,19 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             }
             render.layoutViewport = layoutViewport;
             if (render.hasNoZoomAnnotations === undefined) {
-                const parsedAnnotations = await getParsedPageAnnotations(page).catch(() => null);
+                const parsedAnnotations = await withPageStageTimeout(
+                    getParsedPageAnnotations(page),
+                    {
+                        pageNumber: demand.pageNumber,
+                        stage: 'canvas-prepare',
+                        timeoutMs: resolvePdfPageRenderTimeoutMs(),
+                    },
+                    shouldContinue,
+                    undefined,
+                    (payload) => handlePageRenderStall(payload),
+                    undefined,
+                    signal,
+                ).catch(() => null);
                 render.hasNoZoomAnnotations =
                     parsedAnnotations === null
                         ? undefined
@@ -779,6 +796,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     : { availableBytesBeforeRender: prepareContext.availableBytesBeforeRender }),
             };
         },
+        reusesRaster: (prepared) => prepared.reusedRender !== undefined,
         start: (prepared) => prepared.render.startRender(),
         additionalResourceBytes: (prepared) => prepared.render.additionalResourceBytes,
         grantedPixels: (prepared) => prepared.render.grantedPixels,
@@ -1076,10 +1094,20 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 maxPixels: effectiveMaxPixels,
                 maxDimension: performanceProfile.settledMaxCanvasDimension,
             });
+            // Reserve the backdrop we intend to keep. Charging the full
+            // zoomed sheet here can evict useful pages before preparation
+            // reconciles the grant against the unchanged canvas.
+            const backdrop =
+                !retainedJob && !retainedShown && shown?.render.preferDetail
+                    ? resolveReusableCommittedRender(pageNumber, pageRenderOptions, outputScale)?.reuseCanvasOf?.canvas
+                    : undefined;
             const demand: IPdfRasterDemand = {
                 consumerGeneration: renderVersion,
                 documentFence: scheduler.documentFence,
-                estimatedPixels: retainedJob?.demand.estimatedPixels ?? retainedShown?.demand.estimatedPixels ?? boundedDimensions.pixels,
+                estimatedPixels:
+                    retainedJob?.demand.estimatedPixels ??
+                    retainedShown?.demand.estimatedPixels ??
+                    (backdrop ? Math.min(effectiveMaxPixels, backdrop.width * backdrop.height) : boundedDimensions.pixels),
                 lane,
                 ordinal: visible ? pageNumber - range.start : distance,
                 pageNumber,
@@ -1278,7 +1306,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             queueFrame();
         },
         pageResources,
-        getCommittedRender: (pageNumber) => (isCommittedVisual(pageNumber) ? (pageResources.get(pageNumber).shown?.render ?? null) : null),
+        getCommittedRender,
         requestSearchPageRaster: async (pageNumber, replace) => {
             if (replace) {
                 await cancelInFlightRenders();
@@ -1317,7 +1345,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     }
     async function cancelRasterDemand(cancelOptions?: { demoteResidents?: boolean }) {
         dropJobs();
-        await Promise.all([activeRasterScheduler?.cancelSource(viewportRasterSourceId, cancelOptions), detailRaster.cancel()]);
+        await Promise.all([activeRasterScheduler?.cancelSource(viewportRasterSourceId, cancelOptions), detailRaster.cancel(cancelOptions)]);
     }
     async function cancelInFlightRenders(cancelOptions?: { demoteResidents?: boolean }) {
         const cancellation = cancelRasterDemand(cancelOptions);
@@ -1717,6 +1745,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const qualityRefineGate = createPdfRasterQualityRefineGate({
         getClampedVisibleRefineMode: () => options.performancePolicy.clampedVisibleRefineMode,
         getInteractionEpoch: () => viewport.viewportWritePort.getInteractionEpoch(),
+        isZoomGestureActive: () => viewport.isZoomGestureActive?.value === true,
         hasActiveTransaction: () => viewport.viewportWork.activeWorkKind.value !== null,
         isScrollMotionActive: () => pdfViewportScrollActivity.isMotionActive(options.viewerContainer.value),
         requestReconcileFrame: () => queueFrame(),
@@ -1731,6 +1760,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         canvasRenderer,
         pageResources,
         viewerContainer: options.viewerContainer,
+        isActive: options.isActive,
         getScheduler: () => documentSession.rasterScheduler,
         getDocument: () => documentSession.pdfDocument.value,
         getMountedTarget: getMountedRasterTarget,
@@ -1741,7 +1771,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getSourceMaxPixels: (pageNumber) => resolvePdfRasterSourceMaxPixels(options.rasterDisplayProfile.value, pageNumber),
         // A rotation preview turns the old raster; a detail of it would not.
         isCommittedVisual: (pageNumber) => !rotationPreviewCanvases.has(pageNumber) && isCommittedVisual(pageNumber),
-        canStartWork: () => qualityRefineGate.canRefineVisibleRaster(),
+        canStartWork: qualityRefineGate.canRefineVisibleRaster,
+        requestReconcileFrame: queueDetailReconcileFrame,
         onCanvasContextLost: () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
                 pendingVisibilityReconcile = true;
@@ -1967,7 +1998,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         qualityRefineGate.synchronizeViewportInteractionEpoch();
         const demand = viewport.demand.value;
         if (!demand.operational) {
-            detailRaster.reconcile([], false);
+            if (options.isActive.value) {
+                detailRaster.reconcile([], false);
+            }
             if (demand.mandatoryRaster) {
                 viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
             }
@@ -2012,6 +2045,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             void reconcileStretchDemand(requiredPages);
             return;
         }
+        // A detail paint can be waiting for idle. Neither refining another
+        // page nor promoting text layers guarantees a subsequent frame, so
+        // leave the gate's wake-up scheduled across both operations.
         const repairPages = requiredPages.filter((_, index) => requiredStates[index] === 'stale-scale');
         const allRequiredSettled =
             repairPages.length === 0 &&
@@ -2034,7 +2070,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 return true;
             });
             if (refinePage !== undefined && qualityRefineGate.canRefineVisibleRaster()) {
-                qualityRefineGate.clearIdleTimer();
                 void runVisiblePageRender(
                     singlePageRange(refinePage),
                     {
@@ -2326,6 +2361,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     }
                     return renderPdfDocumentThumbnail({
                         paintPage,
+                        getCommittedRender,
                         surfaceBudget: authority.surfaceBudget,
                         scheduler,
                         sourceId: thumbnailRasterSourceId,

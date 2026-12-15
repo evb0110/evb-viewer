@@ -236,6 +236,60 @@ describe('usePdfCanvasRenderer', () => {
         });
         const renderOptions = { maxCanvasPixels: 2 ** 24 };
 
+        it('bounds the first large drawing backdrop at a saved high zoom without limiting the sharp region', async () => {
+            installCanvasDocument();
+            const page = createPdfPage({ largeContentSpan: true, getViewport: vi.fn(() => a4AtZoom(10)) });
+            const renderer = usePdfCanvasRenderer({ outputScale: 2, defaultMaxCanvasPixels: 2 ** 26 });
+            const base = await renderer.renderCanvas(page as never, 10);
+            expect(base?.preferDetail).toBe(true);
+            expect(base?.wasClamped).toBe(true);
+            expect(base!.grantedPixels).toBeLessThanOrEqual(2 ** 24);
+            expect(base!.grantedPixels).toBeGreaterThan(16_000_000);
+            const detail = await renderer.renderCanvas(page as never, 10, {
+                region: { area: { x0: 0, y0: 0, x1: 0.35, y1: 0.35 }, base: base! },
+            });
+            expect(detail!.grantedPixels).toBeGreaterThan(2 ** 24);
+            expect(detail?.wasClamped).toBe(false);
+        });
+
+        it('keeps an expensive page as the zoom backdrop and charges only the pixels it actually holds', async () => {
+            const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+            const { canvas } = installCanvasDocument();
+            const page = createPdfPage({ getViewport: vi.fn(() => a4AtZoom(1)) });
+            const renderer = usePdfCanvasRenderer({ outputScale: 2 });
+            const first = await renderer.prepareCanvasRender(page as never, 1, renderOptions);
+            const paint = first!.startRender();
+            clock.mockReturnValue(1200);
+            await paint.promise;
+            const pixels = canvas.width * canvas.height;
+            page.getViewport.mockReturnValue(a4AtZoom(2));
+            const larger = await renderer.renderCanvas(page as never, 2, { ...renderOptions, reuseCanvasOf: first! });
+            expect(page.render).toHaveBeenCalledOnce();
+            expect(larger?.canvas).toBe(canvas);
+            expect(larger?.grantedPixels).toBe(pixels);
+            expect(larger?.requestedPixels).toBeGreaterThan(3.9 * pixels);
+            expect(larger?.pixelScaleFactor).toBeCloseTo(0.5, 2);
+            expect(larger?.scaleX).toBe(canvas.width / a4AtZoom(2).width);
+            expect(larger?.wasClamped).toBe(true);
+            page.getViewport.mockReturnValue(a4AtZoom(0.8));
+            const smaller = await renderer.renderCanvas(page as never, 0.8, { ...renderOptions, reuseCanvasOf: larger! });
+            expect(page.render).toHaveBeenCalledOnce();
+            expect(smaller?.grantedPixels).toBe(pixels);
+            expect(smaller?.wasClamped).toBe(false);
+            expect(smaller?.pixelScaleFactor).toBe(1);
+            const bounded = await renderer.renderCanvas(page as never, 0.8, { maxCanvasPixels: pixels / 2, reuseCanvasOf: smaller! });
+            expect(page.render).toHaveBeenCalledTimes(2);
+            expect(bounded!.grantedPixels).toBeLessThanOrEqual(pixels / 2);
+        });
+
+        it('keeps painting a new full-resolution canvas on ordinary zooms', async () => {
+            const { pdfPage, renderer, result } = await renderScenario({ viewport: a4AtZoom(1), outputScale: 2 });
+            pdfPage.getViewport.mockReturnValue(a4AtZoom(2));
+            const larger = await renderer.renderCanvas(pdfPage as never, 2, { ...renderOptions, reuseCanvasOf: result! });
+            expect(pdfPage.render).toHaveBeenCalledTimes(2);
+            expect(larger?.wasClamped).toBe(false);
+        });
+
         it('keeps the clamped canvas size of the page shape and cap', async () => {
             // Rounding the requested axes first gave a US Letter page 3601x4659
             // at 600 % and 3600x4660 at 601 %.

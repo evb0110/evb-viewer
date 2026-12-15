@@ -124,6 +124,9 @@ import {
     createPdfPageTileRunner,
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
+    hasLargeTilePreparation,
+    MAX_RETAINED_TILE_BYTES,
+    MAX_RETAINED_TILE_OPTIONS,
     openPdfPageTileSession,
     type IPdfPageTileRunner,
     type IPdfPageTileSession,
@@ -1089,13 +1092,11 @@ interface IPreparedTilePage {
     module: WebAssembly.Module;
     options: Uint8Array;
     sliceBytes: number;
+    largePreparation: boolean;
     session: IPdfPageTileSession;
 }
 
 // Reuse the last page and pool the underlying tile WASM instance. Include its linear memory in runner retirement.
-const MAX_RETAINED_TILE_BYTES = 64 * MIB;
-const MAX_RETAINED_TILE_OPTIONS = 64 * 1024;
-
 const preparedTilePages = new WeakMap<IPdfPageOpsWasmRunner, IPreparedTilePage>();
 const pooledTileRunners = new WeakMap<IPdfPageOpsWasmRunner, { module: WebAssembly.Module; runner: IPdfPageTileRunner }>();
 
@@ -1116,7 +1117,7 @@ function getOrCreateTileRunner(runner: IPdfPageOpsWasmRunner, tileModule: WebAss
         return existing.runner;
     }
     disposeTileRunner(runner);
-    const tileRunner = createPdfPageTileRunner(tileModule, { maxRetainedBytes: MAX_RETAINED_TILE_BYTES });
+    const tileRunner = createPdfPageTileRunner(tileModule, { highWaterBytes: MAX_RETAINED_TILE_BYTES });
     pooledTileRunners.set(runner, { module: tileModule, runner: tileRunner });
     return tileRunner;
 }
@@ -3062,17 +3063,21 @@ function runRenderPageTile(
             return { result: { slice, sourceId }, commitOutput: false };
         },
     );
-    const page =
-        'slice' in prepared
-            ? {
-                  sourceId: prepared.sourceId,
-                  pageNumber: request.pageNumber,
-                  module: tileModule,
-                  options: tail,
-                  sliceBytes: prepared.slice.byteLength,
-                  session: getOrCreateTileRunner(runner, tileModule).open(prepared.slice),
-              }
-            : prepared;
+    let page: IPreparedTilePage;
+    if ('slice' in prepared) {
+        const session = getOrCreateTileRunner(runner, tileModule).openSlice(prepared.slice);
+        page = {
+            sourceId: prepared.sourceId,
+            pageNumber: request.pageNumber,
+            module: tileModule,
+            options: tail,
+            sliceBytes: prepared.slice.byteLength,
+            largePreparation: hasLargeTilePreparation(session, prepared.slice.byteLength),
+            session,
+        };
+    } else {
+        page = prepared;
+    }
     let retain = false;
     try {
         const pixels = page.session.render(request);
@@ -3082,12 +3087,14 @@ function runRenderPageTile(
                 `evb-pdf-tile returned ${pixels instanceof Uint8Array ? pixels.byteLength : 'non-binary'} bytes for expected ${expectedByteLength}-byte tile`,
             );
         }
-        retain =
-            page.sourceId !== 0 &&
-            tail.length <= MAX_RETAINED_TILE_OPTIONS &&
-            (page.session.memory?.buffer.byteLength ?? Infinity) <= MAX_RETAINED_TILE_BYTES;
-        if (retain) {
+        if (page.sourceId !== 0 && tail.length <= MAX_RETAINED_TILE_OPTIONS && page.session.memory) {
+            // Count the open session in the worker's own combined memory
+            // limit. Never keep a large raster-only allocation. Compiled
+            // drawings can be expensive to reopen on every zoom and scroll.
             preparedTilePages.set(runner, page);
+            retain =
+                (page.session.memory.buffer.byteLength <= MAX_RETAINED_TILE_BYTES || page.largePreparation) &&
+                !runner.readWorkerMemoryDisposition().retireWorker;
         }
         return pixels;
     } finally {

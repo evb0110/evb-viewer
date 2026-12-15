@@ -1,5 +1,5 @@
 import type { TPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
-import type { IPdfPage } from '@app/types/pdfDocument';
+import type { IPdfPage, IPdfRenderTask, TPdfPageRenderOptions } from '@app/types/pdfDocument';
 import type {
     ICancelableRenderTask,
     IPdfAnnotationRenderInput,
@@ -28,6 +28,12 @@ import { resolvePdfPageViewportRotation } from '@app/utils/pdfViewRotation';
 const lostCanvases = new WeakSet<HTMLCanvasElement>();
 const canvasContextWatchers = new WeakMap<HTMLCanvasElement, () => void>();
 const awaitingContextRestore = new WeakSet<HTMLCanvasElement>();
+// A second full paint of a complex sheet would leave the reader waiting at
+// every zoom. Time only the paint, excluding the scheduler queue and setup.
+const SLOW_PAGE_PAINT_MS = 500;
+// A saved high zoom can otherwise allocate a 256 MiB backdrop before the
+// first paint. Only the backdrop is bounded here. Detail keeps its own grant.
+export const LARGE_CONTENT_BACKDROP_PIXELS = 2 ** 24;
 
 export function isNativeCanvas2dContextLost(canvas: HTMLCanvasElement) {
     const context = canvas.getContext('2d');
@@ -36,6 +42,39 @@ export function isNativeCanvas2dContextLost(canvas: HTMLCanvasElement) {
 
 export function isCanvasContextLost(canvas: HTMLCanvasElement) {
     return lostCanvases.has(canvas) || isNativeCanvas2dContextLost(canvas);
+}
+
+/** Shrink a current, unannotated whole drawing into an independently budgeted surface. */
+export function tryDownsamplePdfDrawing(
+    page: IPdfPage,
+    source: IPdfLayerRenderResult | null | undefined,
+    target: TPdfPageRenderOptions,
+): IPdfRenderTask | null {
+    const { canvas } = target;
+    if (
+        !source ||
+        !canvas ||
+        !page.largeContentSpan ||
+        page.hasAnnotations !== false ||
+        source.viewport.rotation !== target.viewport.rotation ||
+        target.nativeAnnotationAppearance ||
+        source.annotationInput?.nativeAnnotationAppearance ||
+        source.annotationInput?.semanticInputs.length ||
+        source.annotationInput?.nativeTextBoxInputs?.length ||
+        source.annotationOutput?.ownCanvases.length !== 0 ||
+        source.canvas.width < canvas.width ||
+        source.canvas.height < canvas.height ||
+        isCanvasContextLost(source.canvas)
+    ) {
+        return null;
+    }
+    const context = target.canvasContext ?? canvas.getContext('2d', { alpha: false });
+    if (!context) {
+        return null;
+    }
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(source.canvas, 0, 0, canvas.width, canvas.height);
+    return { cancel() {}, promise: Promise.resolve() };
 }
 
 /**
@@ -125,11 +164,9 @@ interface IRenderCanvasOptions {
           }
         | undefined;
     annotationInput?: IPdfAnnotationRenderInput | (() => Promise<IPdfAnnotationRenderInput>);
-    /**
-     * The committed raster of this page. When the cap leaves the new raster
-     * the same pixel size, it is these pixels, so they are reused unpainted.
-     */
+    /** The committed raster, checked by the session for content and zoom-dependent annotations. */
     reuseCanvasOf?: IPdfLayerRenderResult | undefined;
+    downsampleCanvasOf?: IPdfLayerRenderResult | undefined;
     maxCanvasPixels?: number;
     maxCanvasDimension?: number;
     sourceMaxPixels?: number;
@@ -387,7 +424,11 @@ export const usePdfCanvasRenderer = (deps: {
             throw new RangeError(`PDF page ${pdfPage.pageNumber} has invalid viewport size ${rawRegionWidth}x${rawRegionHeight}`);
         }
 
-        let pixelSize = calculateCanvasPixelSize(viewport.width, viewport.height, options, region);
+        const largeBackdrop = pdfPage.largeContentSpan === true && !region && !options?.sourceMaxPixels;
+        const pixelOptions = largeBackdrop
+            ? { ...options, maxCanvasPixels: Math.min(LARGE_CONTENT_BACKDROP_PIXELS, getMaxCanvasPixels(options) ?? Infinity) }
+            : options;
+        let pixelSize = calculateCanvasPixelSize(viewport.width, viewport.height, pixelOptions, region);
         let canvasScale = {
             scaleX: pixelSize.pixelWidth / rawRegionWidth,
             scaleY: pixelSize.pixelHeight / rawRegionHeight,
@@ -404,34 +445,47 @@ export const usePdfCanvasRenderer = (deps: {
         if (!shouldContinueCanvasPreparation(options)) {
             return null;
         }
-        // The device transform is the canvas size over the page size, so equal
-        // clamped sizes paint the same pixels at any zoom.
+        // Equal clamped sizes paint the same pixels at any zoom. A slow page
+        // can also keep its original backdrop and sharpen just the region in
+        // view. Charge the actual canvas and respect a tighter replacement cap.
         const reusable = options?.reuseCanvasOf;
         if (
             reusable &&
             !region &&
             !options.reserveSurface &&
-            pixelSize.wasClamped &&
             !isCanvasContextLost(reusable.canvas) &&
             !reusable.annotationOutput?.ownCanvases.some(([, annotationCanvas]) => isCanvasContextLost(annotationCanvas)) &&
-            reusable.canvas.width === pixelSize.pixelWidth &&
-            reusable.canvas.height === pixelSize.pixelHeight
+            reusable.userUnit === userUnit &&
+            reusable.rawDims.pageWidth === rawDims.pageWidth &&
+            reusable.rawDims.pageHeight === rawDims.pageHeight &&
+            ((pixelSize.wasClamped && reusable.canvas.width === pixelSize.pixelWidth && reusable.canvas.height === pixelSize.pixelHeight) ||
+                (reusable.preferDetail &&
+                    reusable.canvas.width > 0 &&
+                    reusable.canvas.height > 0 &&
+                    reusable.canvas.width * reusable.canvas.height <= (getMaxCanvasPixels(pixelOptions) ?? Infinity) &&
+                    Math.max(reusable.canvas.width, reusable.canvas.height) <=
+                        (getMaxCanvasDimension(options) ?? DEFAULT_MAX_RASTER_DIMENSION)))
         ) {
+            const { width, height } = reusable.canvas;
+            const grid = resolvePdfPagePixelGrid(viewport.width, viewport.height, getOutputScale());
+            const density = Math.min(1, width / grid.pixelWidth, height / grid.pixelHeight);
             const reused: IPreparedCanvasRender = {
                 canvas: reusable.canvas,
+                preferDetail: reusable.preferDetail,
+                hasNoZoomAnnotations: reusable.hasNoZoomAnnotations,
                 viewport,
                 annotationCanvasMap: reusable.annotationCanvasMap,
                 annotationInput: reusable.annotationInput,
                 annotationOutput: reusable.annotationOutput,
                 additionalResourceBytes: 0,
                 paintsAnnotations: true,
-                scaleX: canvasScale.scaleX,
-                scaleY: canvasScale.scaleY,
+                scaleX: width / rawRegionWidth,
+                scaleY: height / rawRegionHeight,
                 rawDims,
                 requestedPixels: pixelSize.requestedPixels,
-                grantedPixels: pixelSize.grantedPixels,
-                pixelScaleFactor: pixelSize.pixelScaleFactor,
-                wasClamped: true,
+                grantedPixels: width * height,
+                pixelScaleFactor: density,
+                wasClamped: density < 1,
                 userUnit,
                 totalScaleFactor: scale * userUnit,
                 startRender: () => ({
@@ -543,6 +597,7 @@ export const usePdfCanvasRenderer = (deps: {
 
         const result: IPreparedCanvasRender = {
             canvas,
+            preferDetail: largeBackdrop,
             viewport,
             annotationCanvasMap: annotationOptions.annotationCanvasMap,
             annotationInput: annotationOptions.annotationInput,
@@ -565,7 +620,11 @@ export const usePdfCanvasRenderer = (deps: {
             totalScaleFactor: scale * userUnit,
             surfaceReservation: surfaceReservation ?? undefined,
             startRender() {
-                const task = deps.paintPage?.(pdfPage, renderContext, annotationOptions.annotationInput) ?? pdfPage.render(renderContext);
+                const startedAt = performance.now();
+                const task =
+                    (largeBackdrop ? tryDownsamplePdfDrawing(pdfPage, options?.downsampleCanvasOf, renderContext) : null) ??
+                    deps.paintPage?.(pdfPage, renderContext, annotationOptions.annotationInput) ??
+                    pdfPage.render(renderContext);
                 return {
                     cancel: () => task.cancel(),
                     get onContinue() {
@@ -575,6 +634,9 @@ export const usePdfCanvasRenderer = (deps: {
                         task.onContinue = value;
                     },
                     promise: task.promise.then(() => {
+                        if (!region && !options?.sourceMaxPixels && performance.now() - startedAt >= SLOW_PAGE_PAINT_MS) {
+                            result.preferDetail = true;
+                        }
                         result.annotationOutput = Object.freeze({
                             annotationMode: annotationOptions.annotationMode,
                             requestedSeparateCanvas: annotationOptions.annotationCanvasMap !== null,

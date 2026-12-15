@@ -109,7 +109,7 @@ vi.mock('@wasm-runtime/pdfPageTile', async (importOriginal) => {
         ...actual,
         openPdfPageTileSession: openFakeSession,
         createPdfPageTileRunner: (module: WebAssembly.Module) => ({
-            open: (slice: Uint8Array) => openFakeSession(module, slice),
+            openSlice: (slice: Uint8Array) => openFakeSession(module, slice),
             dispose: mocks.closeTile,
             get memory() {
                 return { buffer: { byteLength: mocks.tileMemoryBytes } } as WebAssembly.Memory;
@@ -533,6 +533,37 @@ describe('desktop PageOps tile runner transport', () => {
         expect(read).toHaveBeenCalledTimes(7);
     });
 
+    it('keeps expensive prepared geometry across zooms only while the combined worker fits', () => {
+        const read = vi.fn(() => encodeViewerSliceReply(SAMPLE_SLICE_BYTES));
+        const runner = createMockRunner(read);
+        runner.viewerSessionId = () => 1;
+        const paint = (width: number) =>
+            executeDesktopPageOpsRequest(
+                runner,
+                { kind: 'decodePageImage', inputPath, request: { ...SAMPLE_TILE_REQUEST, width } },
+                { tileWasmModule: FAKE_TILE_MODULE },
+            );
+        const mib = 1024 * 1024;
+        const disposition = runner.readWorkerMemoryDisposition;
+        runner.readWorkerMemoryDisposition = () => {
+            const sample = disposition();
+            const retainedLinearBytes = sample.retainedLinearBytes + mocks.tileMemoryBytes;
+            return { ...sample, retainedLinearBytes, retireWorker: retainedLinearBytes > sample.retirementLimitBytes };
+        };
+        mocks.tileMemoryBytes = 75 * mib;
+        paint(4);
+        mocks.tileMemoryBytes = 96 * mib;
+        paint(6);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(mocks.closeTile).not.toHaveBeenCalled();
+        // 128 MiB budget includes the 64 KiB page-ops instance.
+        mocks.tileMemoryBytes = 128 * mib;
+        paint(8);
+        expect(mocks.closeTile).toHaveBeenCalledTimes(1);
+        paint(10);
+        expect(read).toHaveBeenCalledTimes(2);
+    });
+
     it('preserves op 53 image requests untouched without calling tile loader or renderer', () => {
         let observedOp = -1;
         let observedHasSink = false;
@@ -769,6 +800,77 @@ describe('desktop PageOps worker & client tile transport', () => {
         });
         return { lane, replies };
     }
+
+    it('routes successive zooms back to the idle worker that prepared the page', async () => {
+        const held = Promise.withResolvers<() => void>();
+        const reply = (message: ICapturedWireMessage, emit: (value: Record<string, unknown>) => void) => {
+            emit({ id: message.id, kind: 'decodePageImage', ok: true, data: { pixels: SAMPLE_RGBA_BYTES } });
+        };
+        const first = createFakeWorkerLane((message, emit) => {
+            if (first.messages.length === 1) {
+                held.resolve(() => reply(message, emit));
+            } else {
+                reply(message, emit);
+            }
+        });
+        const second = createFakeWorkerLane(reply);
+        setDesktopWasmOpenLaneForTests((family, start) => (first.starts.length ? second : first).openLane(family, start));
+        const render = (pageNumber: number, scale: number) =>
+            runDesktopPageOpsWasm(WORKER_PAGE_OPS_WASM_PATH, {
+                kind: 'decodePageImage',
+                inputPath,
+                request: { ...SAMPLE_TILE_REQUEST, pageNumber, matrix: [scale, 0, 0, -scale, 0, 600] },
+            });
+        const pageOne = render(1, 1);
+        const finish = await held.promise;
+        await render(2, 1);
+        finish();
+        await pageOne;
+        await render(1, 2);
+        await render(2, 2);
+        expect(first.messages).toHaveLength(2);
+        expect(second.messages).toHaveLength(2);
+    });
+
+    it('keeps both drawings prepared when metadata and an earlier image read also match an idle worker', async () => {
+        const held = Promise.withResolvers<() => void>();
+        const reply = (message: ICapturedWireMessage, emit: (value: Record<string, unknown>) => void) => {
+            const kind = message.request?.kind;
+            emit({ id: message.id, kind, ok: true, data: kind === 'decodePageImage' ? { pixels: SAMPLE_RGBA_BYTES } : {} });
+        };
+        const spare = createFakeWorkerLane((message, emit) => {
+            if (spare.messages.length === 1) {
+                held.resolve(() => reply(message, emit));
+            } else {
+                reply(message, emit);
+            }
+        });
+        const drawing = createFakeWorkerLane(reply);
+        setDesktopWasmOpenLaneForTests((family, start) => (spare.starts.length ? drawing : spare).openLane(family, start));
+        const other = join(tempDir, 'other.pdf');
+        const paint = (source: string, request: TPdfPageImageRequest = SAMPLE_TILE_REQUEST) =>
+            runDesktopPageOpsWasm(WORKER_PAGE_OPS_WASM_PATH, { kind: 'decodePageImage', inputPath: source, request });
+        const catalog = () => runDesktopPageOpsWasm(WORKER_PAGE_OPS_WASM_PATH, { kind: 'readCatalog', inputPath: other });
+        const pending = catalog();
+        const finish = await held.promise;
+        // The first worker is busy. The second has read both files but only
+        // prepared the first drawing. It is first in idle order after finish.
+        await paint(other, SAMPLE_IMAGE_REQUEST);
+        await paint(inputPath);
+        finish();
+        await pending;
+        await catalog();
+        await paint(other);
+        await paint(inputPath);
+        await paint(other);
+        const drawingSources = (lane: typeof spare) =>
+            lane.messages.flatMap(({ request }) =>
+                request?.kind === 'decodePageImage' && 'matrix' in request.request ? [request.inputPath] : [],
+            );
+        expect(drawingSources(drawing)).toEqual([inputPath, inputPath]);
+        expect(drawingSources(spare)).toEqual([other, other]);
+        expect(drawing.messages.some(({ request }) => request?.kind === 'readCatalog')).toBe(false);
+    });
 
     it('lazily loads evb-pdf-tile.wasm on first tile request (not on op53), caches it across renders, and returns RGBA in memory without disk staging', async () => {
         // First run an op53 image request through the real worker: tile loader must NOT be called.

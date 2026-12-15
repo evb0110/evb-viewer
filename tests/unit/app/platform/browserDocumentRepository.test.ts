@@ -122,7 +122,9 @@ it("leaves a Save its file's change refused on the revision it committed, so Sav
     const events: string[] = [];
     repo.onDocumentRevisionChanged((event) => events.push(event.token));
     const publish = browserPublication.publish.bind(browserPublication);
+    let atPublish: string[] | undefined;
     vi.spyOn(browserPublication, 'publish').mockImplementationOnce(async (...args) => {
+        atPublish = [...events];
         picked.disk.bytes = encode('changed elsewhere');
         picked.disk.lastModified = 200;
         return publish(...args);
@@ -132,6 +134,7 @@ it("leaves a Save its file's change refused on the revision it committed, so Sav
     expect(await repo.save(working, token, { commit: lease })).toEqual({ status: 'conflict' });
     const committed = repo.tokenOf(entry);
     expect(committed).not.toBe(token);
+    expect(atPublish).toEqual([committed]);
     expect(events).toEqual([committed]);
     expect(decode(picked.disk.bytes)).toBe('changed elsewhere');
 

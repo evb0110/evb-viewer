@@ -172,8 +172,8 @@ fn indexed_base_admission<S: ByteSource>(
     ) {
         return Ok(admission);
     }
-    let mut pdf = match SourcePdf::open_append_base_for_repair(source, len) {
-        Ok(pdf) => pdf,
+    let tree = match SourcePdf::inspect_append_page_tree(source, len) {
+        Ok(tree) => tree,
         Err(error) => {
             return match error.downcast_ref::<NativeError>().map(|error| error.code) {
                 Some(NativeErrorCode::CorruptXref) => Ok(AppendAdmission::Repairable {
@@ -187,7 +187,7 @@ fn indexed_base_admission<S: ByteSource>(
             };
         }
     };
-    match plan_page_tree_repair(&pdf.document) {
+    match plan_page_tree_repair(&tree) {
         PageTreeRepairPlan::Repairable(actions) => {
             return Ok(AppendAdmission::Repairable {
                 kind: AppendRepairKind::PageTree,
@@ -199,7 +199,9 @@ fn indexed_base_admission<S: ByteSource>(
         }
         PageTreeRepairPlan::Clean { .. } | PageTreeRepairPlan::Unsupported(_) => {}
     }
-    let Err(error) = check_indexed_page_count(&pdf.document).and_then(|()| pdf.take_append_base())
+    // All reachable objects have been checked. Run the appender's remaining
+    // structural checks without constructing a writable copy of the file.
+    let Err(error) = check_indexed_page_count(&tree).and_then(|()| validate_append_tree(&tree))
     else {
         return Ok(admission);
     };

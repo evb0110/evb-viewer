@@ -785,28 +785,27 @@ export class BrowserDocumentStore {
             await readPickedFileItself(entry.doc?.state());
         }
         const session = this.requireSession(entry);
-        const previous = this.tokenOf(entry);
-        try {
-            const checked = this.unwrapRevisionCheck(
-                entry,
-                token,
-                await this.withReopen(
-                    session.save(token, {
-                        requireToken: entry.kind === 'working',
-                        ...(options.commit !== undefined ? { commitLease: options.commit } : {}),
-                        ...(options.saveAs !== undefined ? { saveAs: options.saveAs } : {}),
-                    }),
-                ),
-            );
-            if (checked.result.status === 'stale-revision') {
-                this.throwStale(entry, token);
-            }
-            return checked.result;
-        } finally {
-            if (entry.session === session && this.tokenOf(entry) !== previous) {
-                this.commitEntry(entry, session.doc.state().current?.length ?? entry.fileSize, previous, 'save-sync');
-            }
+        const checked = this.unwrapRevisionCheck(
+            entry,
+            token,
+            await this.withReopen(
+                session.save(token, {
+                    requireToken: entry.kind === 'working',
+                    ...(options.commit !== undefined ? { commitLease: options.commit } : {}),
+                    ...(options.saveAs !== undefined ? { saveAs: options.saveAs } : {}),
+                    onRevisionChange: (previous) => {
+                        if (entry.session === session) {
+                            const size = session.doc.state().current?.length ?? entry.fileSize;
+                            this.commitEntry(entry, size, requireDocumentRevisionToken(previous), 'save-sync');
+                        }
+                    },
+                }),
+            ),
+        );
+        if (checked.result.status === 'stale-revision') {
+            this.throwStale(entry, token);
         }
+        return checked.result;
     }
 
     public async restoreRevision(ref: string, revision: TDocumentRevisionToken, token: TExpectedToken) {
@@ -1382,7 +1381,11 @@ export class BrowserDocumentStore {
     ) {
         const event = { ...this.revisionInfo(entry), ...(previousToken ? { previousToken } : {}), reason };
         for (const listener of this.revisionListeners) {
-            listener(event);
+            try {
+                listener(event);
+            } catch (error) {
+                BrowserLogger.warn('documents', 'Failed to notify a document revision listener', { error });
+            }
         }
     }
 }

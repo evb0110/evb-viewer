@@ -142,6 +142,7 @@ export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
         userUnit: v.pipe(finite, v.gtValue(0)),
         hasAnnotations: v.boolean(),
         hasStructure: v.boolean(),
+        largeContentSpan: v.optional(v.boolean()),
     }),
     PDF_VIEWER_ANNOTATIONS_SCHEMA,
     v.strictObject({ kind: v.literal('structure'), tree: v.nullable(structureTree) }),
