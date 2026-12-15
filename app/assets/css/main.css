@@ -1689,6 +1689,5 @@ textarea,
 @media (pointer: coarse) and (max-height: 500px) and (orientation: landscape) {
     html[data-shell-runtime='browser'] .app-toast [data-slot='description'] {
         max-block-size: 4lh;
-
     }
 }

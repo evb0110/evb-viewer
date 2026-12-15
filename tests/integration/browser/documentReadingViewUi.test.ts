@@ -1462,7 +1462,7 @@ it('keeps the selected German language and its primary action readable at large 
         const dialog = page.getByRole('dialog', { name: 'Run OCR' });
         const german = dialog.locator('[data-language-code="deu"] .language-chip-toggle');
         await german.tap();
-        await expect(german).toHaveAttribute('aria-checked', 'true');
+        expect(await german.getAttribute('aria-checked')).toBe('true');
         const geometry = await german.evaluate((toggle) => {
             const word = toggle.querySelector('.chip-name')!;
             const range = document.createRange();

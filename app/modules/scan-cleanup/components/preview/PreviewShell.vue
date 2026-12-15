@@ -2659,13 +2659,13 @@ watch(
 }
 /* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
 @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    :global(html[data-shell-runtime='browser']) .preview-viewport-stage-slot :deep(.scan-cleanup-stable-width-value) {
+    html[data-shell-runtime='browser'] .preview-viewport-stage-slot :deep(.scan-cleanup-stable-width-value) {
         overflow: visible;
         white-space: normal;
         overflow-wrap: anywhere;
     }
 
-    :global(html[data-shell-runtime='browser']) .preview-header :deep(button) {
+    html[data-shell-runtime='browser'] .preview-header :deep(button) {
         min-width: var(--app-compact-touch-target);
         min-height: var(--app-compact-touch-target);
     }
