@@ -8,7 +8,13 @@ import { SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS } from '@evb/scan-cleanup/core/as
 import type { IScanCleanupTextLayerInstruction } from '@evb/scan-cleanup/core/compactManifest';
 import { ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
 import { inspectScanCleanupSourceTextOmission, type IScanCleanupTextLayerPlan } from '@evb/scan-cleanup/core/sourceTextLayer';
-import type { TScanCleanupLog, TScanCleanupRunPageOps, TScanCleanupRunQpdf } from '@evb/scan-cleanup/core/types';
+import type {
+    IScanCleanupRepresentationReport,
+    IScanCleanupOutputMapping,
+    TScanCleanupLog,
+    TScanCleanupRunPageOps,
+    TScanCleanupRunQpdf,
+} from '@evb/scan-cleanup/core/types';
 import type { TScanCleanupSummary } from '@contracts/scan-cleanup/electronApiScanCleanup';
 
 type TJsonlFileHandle = Awaited<ReturnType<typeof open>>;
@@ -18,6 +24,22 @@ type TJsonlFileHandle = Awaited<ReturnType<typeof open>>;
 // smaller resident batch. The larger native limit is not a document limit.
 const QPDF_MERGE_INPUT_WINDOW = SCAN_CLEANUP_STREAMING_BATCH_PAGES;
 const STREAMING_JSONL_MAX_LINE_BYTES = 4 * 1024 * 1024;
+
+/** An empty child has no PDF but still owes its parent a complete report. */
+export function emptyScanCleanupBatchReport(
+    sourceBytes: number,
+    outputMappings: IScanCleanupOutputMapping[],
+): IScanCleanupRepresentationReport {
+    return {
+        schemaVersion: 1,
+        sourceBytes,
+        outputBytes: 0,
+        outputToSourceByteRatio: 0,
+        compactSourceBudget: null,
+        outputMappings,
+        pages: [],
+    };
+}
 
 export async function appendJsonLine(handle: TJsonlFileHandle, value: unknown) {
     const line = `${JSON.stringify(value)}\n`;

@@ -45,7 +45,7 @@ export class ScanCleanupContractError extends Error {
     }
 }
 
-class ScanCleanupAllBlankError extends Error {
+export class ScanCleanupAllBlankError extends Error {
     readonly code = 'all-blank' as const;
 
     constructor() {
@@ -56,24 +56,33 @@ class ScanCleanupAllBlankError extends Error {
 
 // A spread may skip two halves. An aggregate skip count cannot establish
 // that nothing was lost: every included source must report its own skip.
-export function createScanCleanupEmptyOutputError(
+export function countConfirmedBlankSources(
     skipBlankPages: boolean,
     pageNumbers: Iterable<number>,
     metadata: ReadonlyMap<number, Pick<INativeScanCleanupPageMetadataV3, 'excluded' | 'outputCount' | 'blankOutputsSkipped'>>,
 ) {
-    const missing = new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
-    if (!skipBlankPages) {
-        return missing;
-    }
-    let skipped = false;
+    let skipped = 0;
     for (const pageNumber of pageNumbers) {
         const page = metadata.get(pageNumber);
-        if (!page || page.outputCount !== 0 || (!page.excluded && !(page.blankOutputsSkipped > 0))) {
-            return missing;
+        if (!page || page.outputCount !== 0) {
+            return null;
         }
-        skipped ||= !page.excluded;
+        if (page.excluded) {
+            continue;
+        }
+        if (!skipBlankPages || !Number.isSafeInteger(page.blankOutputsSkipped) || page.blankOutputsSkipped <= 0) {
+            return null;
+        }
+        skipped += 1;
     }
-    return skipped ? new ScanCleanupAllBlankError() : missing;
+    return skipped;
+}
+
+export function createScanCleanupEmptyOutputError(...args: Parameters<typeof countConfirmedBlankSources>) {
+    const confirmed = countConfirmedBlankSources(...args);
+    return confirmed !== null && confirmed > 0
+        ? new ScanCleanupAllBlankError()
+        : new ScanCleanupContractError('evb-scan-cleanup produced no output pages');
 }
 
 export class ScanCleanupTooLargeError extends Error {
