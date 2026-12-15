@@ -1,8 +1,13 @@
-.pdf-thumbnail-selection-toggle {
+.pdf-thumbnail-selection-cell {
     position: absolute;
     z-index: var(--app-z-local-overlay);
     top: var(--app-thumbnail-selection-offset);
     left: var(--app-thumbnail-selection-offset);
+    display: flex;
+}
+
+.pdf-thumbnail-selection-toggle {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -32,7 +37,17 @@
 
 @media (hover: none) {
     .pdf-thumbnail-selection-toggle {
+        border-color: var(--ui-text-dimmed);
         opacity: 1;
+    }
+
+    .pdf-thumbnail-selection-toggle::before {
+        position: absolute;
+        top: calc(-1 * var(--app-thumbnail-selection-offset));
+        left: calc(-1 * var(--app-thumbnail-selection-offset));
+        width: var(--app-compact-touch-target);
+        height: var(--app-compact-touch-target);
+        content: '';
     }
 }
 

@@ -556,7 +556,12 @@ describe('browser Scan Cleanup workspace', () => {
                     }),
                 ).toBe(true);
                 await controls.getByRole('button', { name: 'Pages', exact: true }).tap();
-                const pageToggle = controls.getByRole('switch').first();
+                const sourcePages = controls.getByRole('grid', { name: 'Source pages' });
+                await sourcePages.waitFor({ state: 'visible' });
+                expect(await sourcePages.getAttribute('aria-rowcount')).toBe('12');
+                const selectedRow = sourcePages.getByRole('row', { name: 'Go to page 1', exact: true, selected: true });
+                await selectedRow.waitFor({ state: 'visible' });
+                const pageToggle = selectedRow.getByRole('gridcell').getByRole('switch').first();
                 expect(await pageToggle.getAttribute('aria-label')).toBe('Include in output');
                 await pageToggle.tap();
                 await expect.poll(() => pageToggle.getAttribute('aria-checked')).toBe('false');

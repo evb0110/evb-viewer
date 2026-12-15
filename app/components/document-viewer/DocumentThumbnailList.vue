@@ -2,6 +2,9 @@
     <DocumentThumbnailRail
         :set-root="setScrollRoot"
         :scroll-suppressed="userScrollSuppressed"
+        :role="selectedPages !== undefined ? 'grid' : undefined"
+        :aria-multiselectable="selectedPages !== undefined ? true : undefined"
+        :aria-rowcount="selectedPages !== undefined ? source?.pageCount : undefined"
         class="document-thumbnail-list"
         data-testid="document-thumbnail-list"
         @scroll.passive="handleScroll"
@@ -35,6 +38,7 @@
                 :tag="itemTag"
                 :role="row.role"
                 :aria-selected="row.ariaSelected"
+                :aria-rowindex="row.selected !== undefined ? row.pageNumber : undefined"
                 :tabindex="row.tabindex"
                 :aspect-ratio="row.aspectRatio"
                 :style="row.placementStyle"
@@ -209,7 +213,7 @@ const mountedRows = computed(() => {
             },
             current: pageNumber === currentPage,
             selected,
-            role: hasSelection ? 'option' : undefined,
+            role: hasSelection ? 'row' : undefined,
             ariaSelected: selected,
             tabindex: itemTag === 'div' ? (disabled ? -1 : pageNumber === stopPage ? 0 : -1) : undefined,
             ariaLabel: showsRenderError

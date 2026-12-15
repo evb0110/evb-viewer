@@ -103,8 +103,6 @@
             :item-metrics-key="leaderPosition"
             :disabled="disabled"
             item-tag="div"
-            role="listbox"
-            aria-multiselectable="true"
             data-compare-hold-allowed
             :aria-disabled="disabled"
             :aria-label="t('scanCleanup.pages.title')"
@@ -117,7 +115,10 @@
                     v-for="overlay in [resolveOverlayProjection(position)]"
                     :key="overlay.page"
                 >
-                    <div v-bind="overlay.containerAttrs">
+                    <div
+                        v-bind="overlay.containerAttrs"
+                        role="gridcell"
+                    >
                         <div
                             class="scan-thumbnail-actions"
                             @click.stop
@@ -501,7 +502,7 @@ function restoreRailFocus(focus: IRailFocus) {
             : focus.control === null
               ? root.querySelector<HTMLElement>(`[data-thumbnail-page="${String(position)}"]`)
               : root.querySelector<HTMLElement>(`[data-rail-control="${focus.control}"][data-rail-page="${String(focus.page)}"]`);
-    (target ?? root.querySelector<HTMLElement>('[role="listbox"]'))?.focus({ preventScroll: true });
+    (target ?? root.querySelector<HTMLElement>('[role="grid"]'))?.focus({ preventScroll: true });
 }
 
 // Rows sit at positions, so when the filtered order shifts, focus inside the

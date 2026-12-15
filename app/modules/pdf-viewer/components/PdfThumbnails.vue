@@ -11,8 +11,6 @@
         :page-revision="pageRevision"
         item-tag="div"
         tabindex="-1"
-        role="listbox"
-        aria-multiselectable="true"
         :aria-label="t('sidebar.pages')"
         class="pdf-thumbnails"
         :class="{
@@ -45,26 +43,31 @@
                 class="pdf-thumbnail-dragged"
                 hidden
             />
-            <AppTooltip
-                :text="getThumbnailSelectionTooltip(pageNumber)"
-                :delay-duration="400"
+            <span
+                role="gridcell"
+                class="pdf-thumbnail-selection-cell"
             >
-                <button
-                    type="button"
-                    :aria-pressed="isSelected(pageNumber)"
-                    :aria-label="getThumbnailSelectionLabel(pageNumber)"
-                    class="pdf-thumbnail-selection-toggle"
-                    :class="{ 'is-selected': isSelected(pageNumber) }"
-                    @mousedown.stop
-                    @click.stop="toggleSinglePageSelection(pageNumber)"
+                <AppTooltip
+                    :text="getThumbnailSelectionTooltip(pageNumber)"
+                    :delay-duration="400"
                 >
-                    <UIcon
-                        v-if="isSelected(pageNumber)"
-                        name="i-ph-check"
-                        class="pdf-thumbnail-selection-icon"
-                    />
-                </button>
-            </AppTooltip>
+                    <button
+                        type="button"
+                        :aria-pressed="isSelected(pageNumber)"
+                        :aria-label="getThumbnailSelectionLabel(pageNumber)"
+                        class="pdf-thumbnail-selection-toggle"
+                        :class="{ 'is-selected': isSelected(pageNumber) }"
+                        @mousedown.stop
+                        @click.stop="toggleSinglePageSelection(pageNumber)"
+                    >
+                        <UIcon
+                            v-if="isSelected(pageNumber)"
+                            name="i-ph-check"
+                            class="pdf-thumbnail-selection-icon"
+                        />
+                    </button>
+                </AppTooltip>
+            </span>
         </template>
         <template #label="{ pageNumber }">{{ formatPageIndicatorWithOptions(pageNumber, pageLabels ?? null) }}</template>
     </DocumentThumbnailList>
