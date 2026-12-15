@@ -180,6 +180,14 @@ watch(
     border-radius: var(--app-radius-md);
 }
 
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    :global(html[data-shell-runtime='browser']) :deep(.app-sidebar-shell__tabs-trigger) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
 :deep(.app-sidebar-shell__tabs-trigger.is-compact) {
     flex: 1 1 0%;
     min-width: 0;

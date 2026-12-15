@@ -662,6 +662,7 @@ const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     toolbarHasPdf: presentation.toolbarHasPdf,
     documentBusy: presentation.toolbarDocumentBusyForDisplay,
     canToggleSidebar: presentation.canToggleSidebar,
+    sidebarVisible: presentation.toolbarShowSidebarForDisplay,
     ocrActionDisabled: presentation.ocrActionDisabled,
     ocrTriggerDisabled: presentation.ocrTriggerDisabled,
     scanCleanupDisabled: presentation.scanCleanupDisabled,

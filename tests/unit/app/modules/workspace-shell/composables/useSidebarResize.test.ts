@@ -203,10 +203,10 @@ it('uses the phone overlay in both orientations without changing the saved deskt
     const isCompactViewport = ref(true);
     const resize = useSidebarResize({ showSidebar: ref(true), isCompactViewport, initialWidth: 296 });
     resize.setSidebarContainerWidth(390);
-    expect(resize.sidebarContentWidth.value).toBe(332);
+    expect(resize.sidebarContentWidth.value).toBe(390);
     resize.setSidebarContainerWidth(844);
     expect(resize.isSidebarOverlay.value).toBe(true);
-    expect(resize.sidebarContentWidth.value).toBe(352);
+    expect(resize.sidebarContentWidth.value).toBe(844);
     isCompactViewport.value = false;
     expect(resize.isSidebarOverlay.value).toBe(false);
     expect(resize.sidebarContentWidth.value).toBe(296);

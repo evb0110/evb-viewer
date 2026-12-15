@@ -46,8 +46,9 @@
             :data-collapse-tier="shellToolbarCollapseTier"
             :data-shell-menus="showShellMenus"
             :data-shell-document="shellToolbarHasPdf"
-            :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar }"
-            :inert="hideImmersiveToolbar"
+            :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar || isCompactSidebarOverlay }"
+            :inert="hideImmersiveToolbar || isCompactSidebarOverlay"
+            :aria-hidden="isCompactSidebarOverlay ? 'true' : undefined"
         >
             <div
                 v-show="showShellMenus"
@@ -85,6 +86,7 @@
                 v-if="isBrowserShellRoute && shellToolbarHasPdf"
                 type="button"
                 class="compact-shell-button"
+                data-compact-sidebar-trigger
                 :aria-label="t('toolbar.toggleSidebar')"
                 :aria-pressed="shellToolbarSnapshot.showSidebar"
                 :disabled="!shellToolbarSnapshot.canToggleSidebar"
@@ -250,7 +252,7 @@
 
         <!-- The window, not the active document, owns update progress, so it
              stays in place across tabs. -->
-        <CompactBottomLane :inert-overlay="showShellMenus && shellToolbarSnapshot.showSidebar" />
+        <CompactBottomLane :inert-overlay="isCompactSidebarOverlay" />
         <div class="editor-global-status-row">
             <div
                 id="editor-global-status-host"
@@ -978,6 +980,15 @@ const hideImmersiveToolbar = computed(
 const route = useRoute();
 const isBrowserShellRoute = computed(() => !isElectronRoutePath(route.path));
 const { isCompactViewport } = useCompactViewport();
+const isCompactSidebarOverlay = computed(
+    () =>
+        isShellActive.value &&
+        isCompactViewport.value &&
+        showShellMenus.value &&
+        activeWorkspace.value !== null &&
+        shellToolbarSnapshot.value.sidebarVisible,
+);
+
 function openCompactSearch() {
     activeWorkspace.value?.focusCompactSearch();
 }

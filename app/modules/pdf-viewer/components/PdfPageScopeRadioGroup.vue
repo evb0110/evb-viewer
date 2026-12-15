@@ -19,7 +19,7 @@
         <UInput
             v-model="rangeInput"
             class="ms-6 max-w-[calc(100%-1.5rem)] self-start"
-            :ui="isCompactViewport ? { base: 'min-h-[var(--app-compact-touch-target)]' } : undefined"
+            :ui="isCompactViewport ? { base: 'min-h-[var(--app-compact-touch-target)]' } : {}"
             :placeholder="placeholder"
             :aria-label="rangeLabel"
             :aria-invalid="invalid || undefined"

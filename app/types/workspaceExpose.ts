@@ -73,6 +73,7 @@ export interface IWorkspaceToolbarSnapshot {
     isFitWidthActive: boolean;
     isFitHeightActive: boolean;
     showSidebar: boolean;
+    sidebarVisible: boolean;
     sidebarTab?: TDocumentSidebarTab;
     sidebarWidth?: number;
     showTextReview?: boolean;
@@ -174,6 +175,7 @@ export function createDefaultWorkspaceToolbarSnapshot(): IWorkspaceToolbarSnapsh
         isFitWidthActive: false,
         isFitHeightActive: false,
         showSidebar: false,
+        sidebarVisible: false,
         sidebarTab: 'thumbnails',
         sidebarWidth: 272,
         dragMode: false,

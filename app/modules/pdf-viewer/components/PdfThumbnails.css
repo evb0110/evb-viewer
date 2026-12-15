@@ -37,17 +37,7 @@
 
 @media (hover: none) {
     .pdf-thumbnail-selection-toggle {
-        border-color: var(--ui-text-dimmed);
         opacity: 1;
-    }
-
-    .pdf-thumbnail-selection-toggle::before {
-        position: absolute;
-        top: calc(-1 * var(--app-thumbnail-selection-offset));
-        left: calc(-1 * var(--app-thumbnail-selection-offset));
-        width: var(--app-compact-touch-target);
-        height: var(--app-compact-touch-target);
-        content: '';
     }
 }
 
@@ -71,6 +61,46 @@
 .pdf-thumbnail-selection-icon {
     width: var(--app-icon-size-sm);
     height: var(--app-icon-size-sm);
+}
+
+/* The real button is the touch target; its visible box stays compact and
+   anchored in the corner so the page preview remains tappable. */
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-toggle {
+        width: var(--app-compact-touch-target);
+        height: var(--app-compact-touch-target);
+        align-items: flex-start;
+        justify-content: flex-start;
+        border-color: transparent;
+        background: transparent;
+        box-shadow: none;
+    }
+
+    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-toggle::before {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: var(--app-sidebar-action-size);
+        height: var(--app-sidebar-action-size);
+        border: 1px solid var(--ui-text-dimmed);
+        border-radius: var(--app-radius-xs);
+        background: var(--ui-bg);
+        box-shadow: var(--app-document-page-shadow);
+        content: '';
+    }
+
+    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-toggle.is-selected::before {
+        border-color: var(--ui-primary);
+        background: var(--ui-primary);
+    }
+
+    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-icon {
+        position: absolute;
+        top: calc((var(--app-sidebar-action-size) - var(--app-icon-size-sm)) / 2);
+        left: calc((var(--app-sidebar-action-size) - var(--app-icon-size-sm)) / 2);
+        z-index: var(--app-z-local-overlay);
+    }
 }
 
 /* Rows clip their paint (`contain: paint`), so the insertion guide sits inside

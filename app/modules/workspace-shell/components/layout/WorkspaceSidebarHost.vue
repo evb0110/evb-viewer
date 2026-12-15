@@ -389,7 +389,7 @@ watch(
 
 .workspace-main.is-overlay .sidebar-wrapper {
     @include app.compact-browser {
-        padding-block-start: var(--app-compact-topbar-inset);
+        padding-block-start: env(safe-area-inset-top, 0);
     }
 }
 </style>
