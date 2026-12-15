@@ -40,6 +40,7 @@
                         </span>
                     </div>
                     <span
+                        v-if="compositionSummary || inspection.status === 'loading'"
                         class="app-inspector-note optimize-summary-composition"
                         data-testid="optimize-pdf-composition"
                     >
@@ -72,8 +73,33 @@
                     data-testid="optimize-pdf-ineligible"
                 />
 
+                <UAlert
+                    v-else-if="pdfaLevel && !candidate"
+                    color="warning"
+                    variant="soft"
+                    icon="i-ph-warning-circle"
+                    :title="t('optimizePdf.pdfa.title', { level: pdfaLevel })"
+                    data-testid="optimize-pdf-pdfa-warning"
+                >
+                    <template #description>
+                        <div class="optimize-pdfa-description">
+                            <p class="optimize-pdfa-copy">
+                                {{ t('optimizePdf.pdfa.description', { level: pdfaLevel }) }}
+                            </p>
+                            <UCheckbox
+                                :model-value="allowRemovePdfa"
+                                size="sm"
+                                :label="t('optimizePdf.pdfa.acceptLabel')"
+                                :disabled="isRunning || isSaving"
+                                data-testid="optimize-pdf-accept-remove-pdfa"
+                                @update:model-value="allowRemovePdfa = $event === true"
+                            />
+                        </div>
+                    </template>
+                </UAlert>
+
                 <p
-                    v-if="hasUnsavedChanges && !candidate"
+                    v-if="hasUnsavedChanges && !candidate && !isIneligible"
                     class="app-inspector-note optimize-dirty-note"
                     data-testid="optimize-pdf-dirty-note"
                 >
@@ -121,12 +147,12 @@
                         >
                             <UBadge
                                 v-for="chip in diagnosticChips"
-                                :key="chip"
+                                :key="chip.id"
                                 size="xs"
                                 color="neutral"
                                 variant="subtle"
                             >
-                                {{ chip }}
+                                {{ chip.label }}
                             </UBadge>
                         </div>
                         <p class="app-inspector-note optimize-ready-note">
@@ -223,7 +249,7 @@
                     </UCollapsible>
                 </div>
 
-                <template v-else>
+                <template v-else-if="!isIneligible">
                     <URadioGroup
                         v-model="presetSelection"
                         class="optimize-presets"
@@ -518,7 +544,7 @@
                             : undefined
                     "
                     class="justify-center"
-                    :disabled="isIneligible || inspection.status === 'loading'"
+                    :disabled="isIneligible || needsPdfaConsent || inspection.status === 'loading'"
                     data-testid="optimize-pdf-submit"
                     @click="handleSubmit"
                 >
@@ -630,7 +656,8 @@ const {
     inspection: {
         status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
         data: IPdfOptimizeInspection | null;
-        ineligibleReason: 'signed' | 'encrypted' | 'pdfa' | 'xfa' | null;
+        ineligibleReason: 'signed' | 'encrypted' | 'xfa' | null;
+        pdfaLevel?: string | null;
     };
     isRunning: boolean;
     isCancelling: boolean;
@@ -679,6 +706,7 @@ let userSelectedPreset = false;
 const customDpiChosen = ref(false);
 const customOpen = ref(false);
 const inspectSampleOpen = ref(false);
+const allowRemovePdfa = ref(false);
 const presetResults = shallowRef<Partial<Record<TNamedPreset, string>>>({});
 
 const radioGroupUi = {
@@ -731,6 +759,9 @@ const recommendedPreset = computed<TNamedPreset | null>(() => {
     return recommended === 'custom' ? null : recommended;
 });
 const isIneligible = computed(() => inspection.status === 'ineligible');
+const pdfaLevel = computed(() => inspection.pdfaLevel ?? inspection.data?.pdfaLevel ?? null);
+const needsPdfaConsent = computed(() => pdfaLevel.value !== null && !allowRemovePdfa.value);
+const removePdfaOption = computed(() => (pdfaLevel.value !== null && allowRemovePdfa.value ? { removePdfa: true } : {}));
 const isLosslessMode = computed(() => settings.value.mode === 'lossless');
 const isQualityDisabled = computed(() => isLosslessMode.value || settings.value.colorMode === 'blackAndWhite');
 
@@ -741,12 +772,12 @@ function applyPreset(value: TNamedPreset) {
 }
 
 function switchAndRunPreset(value: TNamedPreset) {
-    if (isRunning || isSaving || isIneligible.value || candidate?.preset === value) {
+    if (isRunning || isSaving || isIneligible.value || needsPdfaConsent.value || candidate?.preset === value) {
         return;
     }
     userSelectedPreset = true;
     applyPreset(value);
-    emit('submit', { preset: value });
+    emit('submit', { preset: value, ...removePdfaOption.value });
 }
 
 function presetReductionLabel(value: TNamedPreset) {
@@ -995,8 +1026,12 @@ const currentOptions = computed<IPdfOptimizeOptions>(() =>
         ? {
               preset: 'custom',
               settings: { ...settings.value },
+              ...removePdfaOption.value,
           }
-        : { preset: preset.value },
+        : {
+              preset: preset.value,
+              ...removePdfaOption.value,
+          },
 );
 
 const draftSettings = computed(() => resolvePdfOptimizeSettings(currentOptions.value));
@@ -1131,12 +1166,12 @@ const ineligibleMessage = computed(() => {
             return t('optimizePdf.ineligible.signed');
         case 'encrypted':
             return t('optimizePdf.ineligible.encrypted');
-        case 'pdfa':
-            return t('optimizePdf.ineligible.pdfa');
         case 'xfa':
             return t('optimizePdf.ineligible.xfa');
         case null:
             return '';
+        default:
+            return assertNever(inspection.ineligibleReason);
     }
 });
 
@@ -1145,28 +1180,34 @@ const diagnosticChips = computed(() => {
         return [];
     }
     const diagnostics = candidate.diagnostics;
-    const chips: string[] = [];
+    const chips: Array<{ id: string; label: string }> = [];
     if (candidate.optimizedPages) {
-        chips.push(t('optimizePdf.ready.pagesOptimized', { count: candidate.optimizedPages }));
+        chips.push({ id: 'pagesOptimized', label: t('optimizePdf.ready.pagesOptimized', { count: candidate.optimizedPages }) });
+    }
+    if (pdfaLevel.value !== null) {
+        chips.push({ id: 'pdfaRemoved', label: t('optimizePdf.ready.pdfaRemoved') });
     }
     if (!diagnostics) {
         return chips;
     }
     const lossless = diagnostics.losslessJpegStripped + diagnostics.losslessBilevelReencoded;
     if (diagnostics.recompressedImages > 0) {
-        chips.push(t('optimizePdf.ready.imagesRecompressed', { count: diagnostics.recompressedImages }));
+        chips.push({
+            id: 'imagesRecompressed',
+            label: t('optimizePdf.ready.imagesRecompressed', { count: diagnostics.recompressedImages }),
+        });
     }
     if (diagnostics.flateConvertedImages > 0) {
-        chips.push(t('optimizePdf.ready.flateConverted', { count: diagnostics.flateConvertedImages }));
+        chips.push({ id: 'flateConverted', label: t('optimizePdf.ready.flateConverted', { count: diagnostics.flateConvertedImages }) });
     }
     if (lossless > 0) {
-        chips.push(t('optimizePdf.ready.losslessOptimized', { count: lossless }));
+        chips.push({ id: 'losslessOptimized', label: t('optimizePdf.ready.losslessOptimized', { count: lossless }) });
     }
     if (diagnostics.thumbnailsStripped > 0) {
-        chips.push(t('optimizePdf.ready.thumbnailsRemoved', { count: diagnostics.thumbnailsStripped }));
+        chips.push({ id: 'thumbnailsRemoved', label: t('optimizePdf.ready.thumbnailsRemoved', { count: diagnostics.thumbnailsStripped }) });
     }
     if (diagnostics.linearizeRequested) {
-        chips.push(t('optimizePdf.ready.linearized'));
+        chips.push({ id: 'linearized', label: t('optimizePdf.ready.linearized') });
     }
     return chips;
 });
@@ -1223,6 +1264,7 @@ watch(
     () => session,
     () => {
         userSelectedPreset = false;
+        allowRemovePdfa.value = false;
         presetResults.value = {};
         applyPreset(recommendedPreset.value ?? 'lossless');
         customOpen.value = false;
@@ -1288,7 +1330,7 @@ const progressAnnouncement = computed(() => {
 });
 
 function handleSubmit() {
-    if (isRunning || isIneligible.value) {
+    if (isRunning || isIneligible.value || needsPdfaConsent.value) {
         return;
     }
     draftRequested.value = false;
@@ -1357,6 +1399,16 @@ function handleSaveCopy() {
     display: flex;
     align-items: center;
     gap: var(--app-space-sm);
+    margin: 0;
+}
+
+.optimize-pdfa-description {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+}
+
+.optimize-pdfa-copy {
     margin: 0;
 }
 

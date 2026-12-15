@@ -1578,8 +1578,13 @@ export default {
             title: 'This PDF cannot be optimized',
             signed: 'It is digitally signed. Rewriting it would invalidate the signature.',
             encrypted: 'It is encrypted. Rewriting it would remove its protection.',
-            pdfa: 'It is a PDF/A archive. Rewriting it would break its conformance.',
             xfa: 'It contains an XFA form, which a rewrite would break.',
+        },
+        pdfa: {
+            title: '{level} conformance will be removed',
+            description:
+                'Optimizing rewrites this PDF and removes its {level} conformance from the copy. The original file stays unchanged.',
+            acceptLabel: 'Remove PDF/A conformance from the optimized copy',
         },
         progress: {
             preparing: 'Preparing...',
@@ -1668,6 +1673,7 @@ export default {
                 other: '{count} thumbnails removed',
             }),
             linearized: 'Linearized',
+            pdfaRemoved: 'PDF/A removed',
             inspectSample: 'Inspect sample page',
             comparePresets: 'Compare presets',
             minimalLossyTitle: 'No images were recompressed',

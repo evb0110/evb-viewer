@@ -244,12 +244,13 @@ export async function inspectPdfForOptimization(
         path,
         async (physicalPath) => {
             // A document Optimize refuses says so here, before the reader picks a preset.
-            await assertPdfOptimizationEligible(physicalPath, undefined);
+            // PDF/A is inspected normally and returned so the dialog can ask for consent to remove it.
+            const conformance = await assertPdfOptimizationEligible(physicalPath, undefined, { allowRemovePdfa: true });
             const [{ size }, report] = await Promise.all([stat(physicalPath), inspectPdfOptimize(physicalPath, {})]);
             if (expected !== null) {
                 await assertWorkingCopyRevisionCurrent(path, expected, context.senderId);
             }
-            return { ...omit(report, ['format']), fileBytes: size };
+            return { ...omit(report, ['format']), fileBytes: size, pdfaLevel: conformance.pdfaLevel };
         },
         { ownerWebContentsId: context.senderId },
     );

@@ -1593,8 +1593,13 @@ export default {
             title: 'Este PDF no se puede optimizar',
             signed: 'Tiene firma digital. Reescribirlo invalidaría la firma.',
             encrypted: 'Está cifrado. Reescribirlo eliminaría su protección.',
-            pdfa: 'Es un archivo PDF/A. Reescribirlo rompería su conformidad.',
             xfa: 'Contiene un formulario XFA, que una reescritura dañaría.',
+        },
+        pdfa: {
+            title: 'Se eliminará la conformidad {level}',
+            description:
+                'Al optimizar se reescribe este PDF y se elimina su conformidad {level} en la copia. El archivo original permanece sin cambios.',
+            acceptLabel: 'Eliminar la conformidad PDF/A de la copia optimizada',
         },
         progress: {
             preparing: 'Preparando...',
@@ -1683,6 +1688,7 @@ export default {
                 other: '{count} miniaturas eliminadas',
             }),
             linearized: 'Linealizado',
+            pdfaRemoved: 'PDF/A eliminado',
             inspectSample: 'Inspeccionar página de muestra',
             comparePresets: 'Comparar preajustes',
             minimalLossyTitle: 'No se recomprimieron imágenes',

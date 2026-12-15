@@ -75,7 +75,7 @@ import {
     type IResolvedPdfOptimizeSettings,
     type TRasterPageEncoding,
 } from '@pdf-core/pdfOptimization';
-import { getPdfLosslessOptimizationSkipReason } from '@pdf-core/pdfConformanceHelpers';
+import { getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
 import {
     isFinitePositivePdfBox,
     isPdfRasterWithinLimits,
@@ -184,6 +184,7 @@ function requireDocumentRef(value: unknown) {
 const PDF_OPTIMIZE_OPTIONS_SCHEMA = v.object({
     preset: PDF_OPTIMIZE_PRESET_SCHEMA,
     settings: v.optional(PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA),
+    removePdfa: v.optional(v.boolean()),
 });
 
 /**
@@ -196,8 +197,12 @@ export function normalizePdfOptimizeOptions(value: unknown): IPdfOptimizeOptions
     if (!parsed.success) {
         throw new Error('Invalid PDF optimize options');
     }
-    const { preset, settings } = parsed.output;
-    return settings === undefined ? { preset } : { preset, settings };
+    const { preset, settings, removePdfa } = parsed.output;
+    return {
+        preset,
+        ...(settings !== undefined ? { settings } : {}),
+        ...(removePdfa === true ? { removePdfa: true } : {}),
+    };
 }
 
 export function* createPageRanges(pageCount: number, chunkPages = PDF_OPTIMIZE_RENDER_CHUNK_PAGES): Generator<IPdfOptimizePageRange> {
@@ -1067,6 +1072,7 @@ async function runOptimizePasses(
     resolved: IResolvedPdfOptimizeSettings,
     context: IOptimizeProgressContext,
     chain: OptimizeAppendChain | null,
+    stripPdfa: boolean,
 ): Promise<IOptimizePassesResult> {
     const cancellation = signalOptions(context);
     const tally: IOptimizeTally = {
@@ -1091,13 +1097,14 @@ async function runOptimizePasses(
     };
 
     if (resolved.mode === 'lossless') {
-        if (resolved.losslessImageOptimization || resolved.stripThumbnails) {
+        if (resolved.losslessImageOptimization || resolved.stripThumbnails || stripPdfa) {
             emitProgress(context, 'compressingImages', pageCount, pageCount);
             await runRecompressPass('lossless-images.pdf', {
                 maxByteRatio: LOSSLESS_MAX_BYTE_RATIO,
                 losslessOnly: true,
                 stripThumbnails: resolved.stripThumbnails,
-                // Thumbnails alone: every page's images stay as they are.
+                ...(stripPdfa ? { stripPdfa: true } : {}),
+                // Thumbnails or PDF/A metadata alone: every page's images stay as they are.
                 ...(resolved.losslessImageOptimization ? {} : { skipPages: Array.from({ length: pageCount }, (_, index) => index + 1) }),
             });
         }
@@ -1131,6 +1138,7 @@ async function runOptimizePasses(
             recompressFlateImages: resolved.recompressFlateImages,
             ...(resolved.imageScale < 1 ? { imageScale: resolved.imageScale } : {}),
             stripThumbnails: resolved.stripThumbnails,
+            ...(stripPdfa ? { stripPdfa: true } : {}),
         });
         if (resolved.losslessImageOptimization) {
             await runRecompressPass('lossless-images.pdf', {
@@ -1161,15 +1169,22 @@ async function runOptimizePasses(
 }
 
 /**
- * Rewriting a signed, encrypted, PDF/A or XFA document breaks what makes it
- * one, so Optimize refuses it before any work, as Save As skips it. A failed
- * analysis proves nothing and refuses too.
+ * Rewriting a signed, encrypted, or XFA document breaks what makes it one, so
+ * Optimize refuses it before any work. A PDF/A document is also refused unless
+ * the caller explicitly accepted removing its PDF/A conformance from the copy.
+ * A failed analysis proves nothing and refuses too.
  */
-export async function assertPdfOptimizationEligible(inputPath: string, signal: AbortSignal | undefined) {
-    const skipReason = getPdfLosslessOptimizationSkipReason(await analyzePdfConformanceFile(inputPath, signal ? { signal } : {}));
+export async function assertPdfOptimizationEligible(
+    inputPath: string,
+    signal: AbortSignal | undefined,
+    options?: { allowRemovePdfa?: boolean },
+) {
+    const conformance = await analyzePdfConformanceFile(inputPath, signal ? { signal } : {});
+    const skipReason = getPdfOptimizeRefusalReason(conformance, options);
     if (skipReason) {
         throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
     }
+    return conformance;
 }
 
 /** An optimized copy written beside the caller's target, and what it saves. */
@@ -1199,7 +1214,8 @@ export async function optimizePdfCandidateFile(
     optimizeOptions: IOptimizePdfToFileOptions,
     publish?: (assertSourceCurrent: () => Promise<void>) => Promise<void>,
 ): Promise<IPdfOptimizeCandidateFile> {
-    const resolved = resolvePdfOptimizeSettings(normalizePdfOptimizeOptions(options));
+    const normalized = normalizePdfOptimizeOptions(options);
+    const resolved = resolvePdfOptimizeSettings(normalized);
     const context: IOptimizeProgressContext = {
         ...(optimizeOptions.cancelGroup ? { cancelGroup: optimizeOptions.cancelGroup } : {}),
         requestId: optimizeOptions.requestId,
@@ -1218,7 +1234,9 @@ export async function optimizePdfCandidateFile(
     let ownsCandidate = chain === null;
     try {
         const originalBytes = (await stat(inputPath)).size;
-        await assertPdfOptimizationEligible(inputPath, optimizeOptions.signal);
+        const allowRemovePdfa = normalized.removePdfa === true;
+        const conformance = await assertPdfOptimizationEligible(inputPath, optimizeOptions.signal, { allowRemovePdfa });
+        const stripPdfa = conformance.pdfaLevel !== null && allowRemovePdfa;
         emitProgress(context, 'preparing', 0, 1);
         const pageCount = await getPdfPageCount(inputPath, signalOptions(context));
         const assertSourceCurrent = async () => {
@@ -1227,7 +1245,7 @@ export async function optimizePdfCandidateFile(
         };
         const { passes, optimizedBytes } = await usingManagedScratchScope('pdfExport-scope-', scratchRoot, async (tempDir) => {
             const validationPath = chain ? join(tempDir, 'optimized.pdf') : candidatePath;
-            const passes = await runOptimizePasses(inputPath, validationPath, tempDir, pageCount, resolved, context, chain);
+            const passes = await runOptimizePasses(inputPath, validationPath, tempDir, pageCount, resolved, context, chain, stripPdfa);
             if (!passes.validation.isValid) {
                 return { passes, optimizedBytes: null };
             }

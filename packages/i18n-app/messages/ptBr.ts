@@ -1600,8 +1600,12 @@ export default {
             title: 'Este PDF não pode ser otimizado',
             signed: 'Ele tem assinatura digital. Reescrevê-lo invalidaria a assinatura.',
             encrypted: 'Ele está criptografado. Reescrevê-lo removeria sua proteção.',
-            pdfa: 'Ele é um arquivo PDF/A. Reescrevê-lo quebraria sua conformidade.',
             xfa: 'Ele contém um formulário XFA, que uma reescrita danificaria.',
+        },
+        pdfa: {
+            title: 'A conformidade {level} será removida',
+            description: 'Otimizar reescreve este PDF e remove a conformidade {level} da cópia. O arquivo original permanece inalterado.',
+            acceptLabel: 'Remover a conformidade PDF/A da cópia otimizada',
         },
         progress: {
             preparing: 'Preparando...',
@@ -1690,6 +1694,7 @@ export default {
                 other: '{count} miniaturas removidas',
             }),
             linearized: 'Linearizado',
+            pdfaRemoved: 'PDF/A removido',
             inspectSample: 'Inspecionar página de exemplo',
             comparePresets: 'Comparar predefinições',
             minimalLossyTitle: 'Nenhuma imagem foi recomprimida',
