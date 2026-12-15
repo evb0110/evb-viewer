@@ -12,6 +12,7 @@ import {
     pruneLocalCacheDirectory,
     readLocalCacheFile,
     resolveLocalArtifactCacheDir,
+    touchLocalCacheFile,
     writeLocalCacheFileAtomic,
 } from './lib/local-artifact-cache.mjs';
 import { countWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
@@ -384,12 +385,15 @@ export function restoreCachedWasmArtifact({ artifact, cacheDir, cacheKey, root }
     }
     try {
         writeWasmFileAtomic(path.join(root, artifact.publicRelativePath), bytes);
+        touchLocalCacheFile(cachedPath);
         return sha256;
     } catch (error) {
         console.warn(`Ignoring unusable cached ${artifact.label}: ${getCliErrorMessage(error)}`);
         return null;
     }
 }
+
+export const WASM_LOCAL_CACHE_KEEP_COUNT = 8;
 
 /**
  * Stores the artifact and its staged digest in the user-level cache.
@@ -400,7 +404,7 @@ export function storeCachedWasmArtifact({ artifact, bytes, cacheDir, cacheKey, s
     const cacheBase = path.join(artifactCacheDir, cacheKey);
     if (writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes) && writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`)) {
         pruneLocalCacheDirectory(artifactCacheDir, {
-            keepCount: 3,
+            keepCount: WASM_LOCAL_CACHE_KEEP_COUNT,
             relatedExtensions: ['.sha256'],
             suffix: '.wasm',
         });

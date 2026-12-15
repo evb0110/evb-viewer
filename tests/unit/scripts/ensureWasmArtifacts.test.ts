@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stageWasmArtifact } from '@scripts/build-wasm-tool.mjs';
 import { readDesktopWasmPins } from '@scripts/desktopWasmManifest.mjs';
@@ -14,6 +15,7 @@ import {
     partitionWasmBuildLanes,
     restoreCachedWasmArtifact,
     storeCachedWasmArtifact,
+    WASM_LOCAL_CACHE_KEEP_COUNT,
 } from '@scripts/ensure-wasm-artifacts.mjs';
 import { VERIFIED_WASM_RECEIPT } from '@scripts/wasm-transfer.mjs';
 
@@ -346,5 +348,118 @@ describe('ensure-wasm-artifacts build lanes', () => {
         expect(() => partitionWasmBuildLanes([entry('scan-cleanup')], { defaultTargetDirectory: null, root: '/repo' })).toThrow(
             'No Cargo target directory for Scan cleanup WASM',
         );
+    });
+});
+
+describe('local WASM cache retention and worktree:ready policy', () => {
+    it('refreshes cached WASM mtime on restore so active entries survive pruning up to keepCount', () => {
+        const sharedCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-lru-wasm-cache-'));
+        const root = mkdtempSync(path.join(tmpdir(), 'evb-lru-wasm-root-'));
+        tempRoots.push(sharedCacheDir, root);
+
+        const minimalWasm = Uint8Array.from([
+            0x00,
+            0x61,
+            0x73,
+            0x6d,
+            0x01,
+            0x00,
+            0x00,
+            0x00,
+            1,
+            5,
+            1,
+            0x60,
+            1,
+            0x7f,
+            0,
+            3,
+            2,
+            1,
+            0,
+            5,
+            3,
+            1,
+            0,
+            1,
+            7,
+            17,
+            2,
+            4,
+            ...Buffer.from('ping'),
+            0,
+            0,
+            6,
+            ...Buffer.from('memory'),
+            2,
+            0,
+            10,
+            4,
+            1,
+            2,
+            0,
+            0x0b,
+        ]);
+        const sha256 = createHash('sha256').update(minimalWasm).digest('hex');
+        const artifact: IWasmArtifact = {
+            abi: {
+                exports: { memory: { kind: 'memory' }, ping: { kind: 'func', params: ['i32'], results: [] } },
+                imports: [],
+                memory: { direction: 'defined', shared: false, memory64: false },
+            },
+            builtFileName: 'demo.wasm',
+            crateName: 'demo',
+            id: 'demo-lru-wasm',
+            label: 'Demo LRU WASM',
+            lowerBulkMemory: false,
+            manifestPath: 'native/demo/Cargo.toml',
+            packageName: 'demo',
+            publicRelativePath: 'public/wasm/demo.wasm',
+            requiredExports: ['memory', 'ping'],
+            rustTarget: 'wasm32-unknown-unknown',
+            rustflags: [],
+        };
+        writeFixtureFile(root, artifact.manifestPath, '[package]\nname = "demo"\n');
+
+        const artifactDir = path.join(sharedCacheDir, 'wasm', 'built', artifact.id);
+        const totalInitial = WASM_LOCAL_CACHE_KEEP_COUNT;
+        const baseTimeSec = Math.floor(Date.now() / 1000) - 3600;
+        for (let index = 0; index < totalInitial; index += 1) {
+            const key = `key-${index}`;
+            storeCachedWasmArtifact({
+                artifact,
+                bytes: minimalWasm,
+                cacheDir: sharedCacheDir,
+                cacheKey: key,
+                sha256,
+            });
+            const mtime = new Date((baseTimeSec + index * 10) * 1000);
+            utimesSync(path.join(artifactDir, `${key}.wasm`), mtime, mtime);
+        }
+
+        // Restoring the oldest entry (`key-0`, e.g. `main`) refreshes its mtime so it survives eviction.
+        expect(restoreCachedWasmArtifact({ artifact, cacheDir: sharedCacheDir, cacheKey: 'key-0', root })).toBe(sha256);
+
+        // Storing one more entry evicts the least-recently-used (`key-1`), not `key-0`.
+        storeCachedWasmArtifact({
+            artifact,
+            bytes: minimalWasm,
+            cacheDir: sharedCacheDir,
+            cacheKey: 'key-new',
+            sha256,
+        });
+        expect(existsSync(path.join(artifactDir, 'key-0.wasm'))).toBe(true);
+        expect(existsSync(path.join(artifactDir, 'key-1.wasm'))).toBe(false);
+        expect(existsSync(path.join(artifactDir, 'key-new.wasm'))).toBe(true);
+    });
+
+    it('lets worktree:ready build missing WASM artifacts on cache miss instead of failing --restore-only', () => {
+        const pkgSchema = v.object({
+            scripts: v.record(v.string(), v.string()),
+        });
+        const pkg = v.parse(pkgSchema, JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')));
+        const worktreeReady = pkg.scripts['worktree:ready'] ?? '';
+        expect(worktreeReady).toContain('node scripts/ensure-wasm-artifacts.mjs');
+        expect(worktreeReady).not.toContain('ensure-wasm-artifacts.mjs --restore-only');
     });
 });
