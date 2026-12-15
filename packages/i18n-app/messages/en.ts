@@ -1286,6 +1286,7 @@ export default {
         close: 'Close',
         hide: 'Hide',
         dismiss: 'Dismiss',
+        dismissAll: 'Dismiss all',
         back: 'Back',
         convert: 'Convert',
         unitDpi: 'DPI',

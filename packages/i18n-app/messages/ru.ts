@@ -1314,6 +1314,7 @@ export default {
         close: 'Закрыть',
         hide: 'Скрыть',
         dismiss: 'Убрать',
+        dismissAll: 'Убрать все',
         back: 'Назад',
         convert: 'Конвертировать',
         unitDpi: 'DPI',

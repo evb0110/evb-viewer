@@ -16,12 +16,15 @@ export interface IFailureToastAction {
 }
 
 export interface IFailurePresentation extends IPresentedFailureCapture {
+    /** Optional stable toast key so repeat failures for the same target update one toast instead of stacking. */
+    id?: string;
     title: string;
     description?: string;
     technicalDetails?: string;
     actions?: IFailureToastAction[];
     /** Stays until dismissed, for failures reported while the user may not be looking. */
     persistent?: boolean;
+    onDismiss?: () => void;
 }
 
 /**
@@ -52,6 +55,27 @@ interface IToastOptions {
 export interface IFailureToastTarget {
     add: (options: IToastOptions) => unknown;
     update?: (id: string | number, options: Partial<IToastOptions>) => void;
+    remove?: (id: string | number) => void;
+}
+
+export interface IToastStackEntry {
+    id: string | number;
+    open?: boolean;
+    close?: boolean | object;
+    'onUpdate:open'?: (open: boolean) => void;
+}
+
+export function getDismissibleToasts<T extends IToastStackEntry>(toasts: readonly T[]): T[] {
+    return toasts.filter((entry) => entry.open !== false && entry.close !== false);
+}
+
+export function dismissAllToasts(toast: { toasts: { value: readonly IToastStackEntry[] }; remove: (id: string | number) => void }) {
+    for (const entry of getDismissibleToasts(toast.toasts.value)) {
+        // Controlled `open = false` inside `remove()` does not fire Reka UI's
+        // `update:open` callback, so invoke `onDismiss` explicitly once.
+        entry['onUpdate:open']?.(false);
+        toast.remove(entry.id);
+    }
 }
 
 const FAILURE_ERROR_ID_SHORT_LENGTH = 8;
@@ -137,6 +161,9 @@ export function isFailurePresentation(value: unknown): value is IFailurePresenta
     if (!isRecord(value)) {
         return false;
     }
+    if (value.id !== undefined && typeof value.id !== 'string') {
+        return false;
+    }
     if (typeof value.title !== 'string') {
         return false;
     }
@@ -150,6 +177,9 @@ export function isFailurePresentation(value: unknown): value is IFailurePresenta
         return false;
     }
     if (value.persistent !== undefined && typeof value.persistent !== 'boolean') {
+        return false;
+    }
+    if (value.onDismiss !== undefined && typeof value.onDismiss !== 'function') {
         return false;
     }
     return isFailureReceiptShape(value.failure);
@@ -166,10 +196,11 @@ export function createFailureToastPresenter(
     t: TTranslateFn,
 ) {
     return function presentFailureToast(presentation: IFailurePresentation) {
-        // The receipt names the toast, so a failure that more than one path
-        // reports stays one toast; the toaster pulses it instead of stacking.
-        const toastId = presentation.failure.eventId;
+        // The caller's key or the receipt names the toast, so a repeat failure
+        // updates one toast in place instead of stacking duplicate cards.
+        const toastId = presentation.id ?? presentation.failure.eventId;
         const duration = presentation.persistent ? Number.POSITIVE_INFINITY : FAILURE_TOAST_DURATION_MS;
+        const onDismiss = presentation.onDismiss;
         const actions = (copied: boolean): IFailureToastAction[] => [
             ...(presentation.actions ?? []),
             {
@@ -206,7 +237,9 @@ export function createFailureToastPresenter(
             actions: actions(false),
             duration,
             ...(presentation.persistent ? { progress: false } : {}),
+            ...(onDismiss ? { 'onUpdate:open': (open: boolean) => open || onDismiss() } : {}),
         });
+        return toastId;
     };
 }
 

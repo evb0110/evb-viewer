@@ -1307,6 +1307,7 @@ export default {
         close: 'Fechar',
         hide: 'Ocultar',
         dismiss: 'Dispensar',
+        dismissAll: 'Dispensar tudo',
         back: 'Voltar',
         convert: 'Converter',
         unitDpi: 'DPI',

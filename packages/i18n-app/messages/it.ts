@@ -1302,6 +1302,7 @@ export default {
         close: 'Chiudi',
         hide: 'Nascondi',
         dismiss: 'Ignora',
+        dismissAll: 'Chiudi tutto',
         back: 'Indietro',
         convert: 'Converti',
         unitDpi: 'DPI',
