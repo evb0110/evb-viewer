@@ -117,34 +117,40 @@ const { handleOverlayKeydown } = useOverlaySidebarDialog({
     sidebarWrapperRef,
     onDismiss: () => emit('dismiss'),
 });
+const isSliding = ref(false);
 const sidebarPresentationStyle = computed<CSSProperties>(() => {
     const { width, ...rest } = sidebarWrapperStyle ?? {};
-    return showSidebar
+    const slideWidth = width ?? `${String(sidebarContentWidth + (isOverlay ? 0 : SIDEBAR.RESIZER_WIDTH))}px`;
+    return showSidebar || isSliding.value
         ? {
               ...rest,
               ...(width !== undefined ? { width } : {}),
+              '--sidebar-slide-width': slideWidth,
           }
-        : rest;
+        : {
+              ...rest,
+              '--sidebar-slide-width': slideWidth,
+          };
 });
 /**
- * The wrapper animates its width and clips the panel, so the panel is revealed
- * and covered like a curtain. The panel itself takes its open width at once and
- * only collapses after the closing slide, so the tab bar and thumbnail rail lay
- * out once per toggle instead of on every frame, and a closed panel cannot
- * measure as visible.
+ * The wrapper slides purely on the compositor with `transform` instead of
+ * animating flex `width`, so toggling the sidebar lays out the viewer once
+ * rather than on every frame. The panel keeps its open width through the
+ * closing slide and collapses to zero once closed so it cannot measure as
+ * visible.
  */
-const sidebarContentStyle = computed<CSSProperties>(() => (showSidebar ? { width: `${String(sidebarContentWidth)}px` } : {}));
+const sidebarContentStyle = computed<CSSProperties>(() =>
+    showSidebar || isSliding.value ? { width: `${String(sidebarContentWidth)}px` } : {},
+);
 
 /**
  * A transition that never fires `transitionend` (a hidden host, a display
  * change) must still release the viewer, so the slide also ends on a timer
  * derived from the same CSS. The margin keeps the timer from winning against a
- * late `transitionend`; settling the viewer early would fix its fit scale to a
- * width the sidebar had not finished leaving.
+ * late `transitionend`.
  */
-// The sash is the visible edge of the curtain. It stays through the closing
-// slide so the panel is covered behind a border rather than cut off raw.
-const isSliding = ref(false);
+// The sash travels with the wrapper through the closing slide so the panel
+// stays framed behind its border until it leaves the viewport.
 let slideEndFallbackDelayMs = SIDEBAR_SLIDE_END_FALLBACK_MARGIN_MS;
 const { start: startSlideEndFallback, stop: stopSlideEndFallback } = useTimeoutFn(finishSlide, () => slideEndFallbackDelayMs, {
     immediate: false,
@@ -161,13 +167,13 @@ function parseCssTimeMs(value: string) {
     return 0;
 }
 
-function resolveWidthTransitionMs(style: CSSStyleDeclaration) {
+function resolveSlideTransitionMs(style: CSSStyleDeclaration) {
     const properties = style.transitionProperty.split(',').map((property) => property.trim());
     const durations = style.transitionDuration.split(',').map(parseCssTimeMs);
     const delays = style.transitionDelay.split(',').map(parseCssTimeMs);
     // Shorter transition value lists repeat cyclically over the property list.
     return properties.reduce((longest, property, index) => {
-        if (property !== 'width' && property !== 'all') {
+        if (property !== 'transform' && property !== 'width' && property !== 'all') {
             return longest;
         }
         const duration = durations[index % durations.length] ?? 0;
@@ -186,15 +192,15 @@ function finishSlide() {
 }
 
 function handleWrapperTransitionEnd(event: TransitionEvent) {
-    if (event.target === sidebarWrapperRef.value && event.propertyName === 'width') {
+    if (event.target === sidebarWrapperRef.value && (event.propertyName === 'transform' || event.propertyName === 'width')) {
         finishSlide();
     }
 }
 
-// Runs before this component re-renders, so the viewer learns it is resizing
-// before the first animated frame reaches its ResizeObserver. Applying
-// `is-sliding` before reading computed style ensures only open/close toggles
-// animate width while respecting reduced motion and pointer drags.
+// Runs before this component re-renders, so the viewer learns a toggle slide is
+// starting before the single layout resize reaches its ResizeObserver.
+// Applying `is-sliding` before reading computed style ensures only open/close
+// toggles animate while respecting reduced motion and pointer drags.
 watch(
     () => showSidebar,
     () => {
@@ -207,7 +213,7 @@ watch(
         if (wrapper && !hadSlidingClass) {
             wrapper.classList.add('is-sliding');
         }
-        const slideMs = wrapper ? resolveWidthTransitionMs(window.getComputedStyle(wrapper)) : 0;
+        const slideMs = wrapper ? resolveSlideTransitionMs(window.getComputedStyle(wrapper)) : 0;
         if (slideMs <= 0) {
             if (wrapper && !hadSlidingClass) {
                 wrapper.classList.remove('is-sliding');
@@ -288,7 +294,9 @@ watch(
 }
 
 .sidebar-wrapper.is-sliding {
-    transition: width var(--app-transition-reorder);
+    transition: transform var(--app-transition-reorder);
+    transform: translate3d(0, 0, 0);
+    will-change: transform;
 }
 
 .sidebar-wrapper__content {
@@ -296,25 +304,33 @@ watch(
     height: 100%;
     flex: 0 0 auto;
     overflow: hidden;
-    transition: width 0s;
 }
 
 .sidebar-wrapper.is-closed {
     width: 0;
     pointer-events: none;
+    transform: translate3d(calc(-1 * var(--sidebar-slide-width, 0px)), 0, 0);
 }
 
-.sidebar-wrapper.is-closed .sidebar-wrapper__content {
+:dir(rtl) .sidebar-wrapper.is-closed {
+    transform: translate3d(var(--sidebar-slide-width, 0), 0, 0);
+}
+
+.sidebar-wrapper.is-closed.is-sliding {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: var(--app-z-workspace-overlay);
+}
+
+.sidebar-wrapper.is-closed:not(.is-sliding) .sidebar-wrapper__content {
     width: 0;
-}
-
-.sidebar-wrapper.is-closed.is-sliding .sidebar-wrapper__content {
-    transition: width 0s var(--app-transition-reorder-duration);
 }
 
 .sidebar-wrapper.is-resizing,
 .sidebar-wrapper.is-resizing .sidebar-wrapper__content {
     transition: none;
+    will-change: auto;
 }
 
 .sidebar-resizer {
@@ -365,9 +381,9 @@ watch(
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .sidebar-wrapper.is-sliding,
-    .sidebar-wrapper.is-closed.is-sliding .sidebar-wrapper__content {
+    .sidebar-wrapper.is-sliding {
         transition: none;
+        will-change: auto;
     }
 }
 

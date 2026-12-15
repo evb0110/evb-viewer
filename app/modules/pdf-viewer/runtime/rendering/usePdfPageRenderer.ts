@@ -28,6 +28,7 @@ import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-re
 import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
 import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import { syncTextLayerSelectionHost } from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
+import { syncPdfTextLayerTransformFromPageContainer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { createPdfRenderSupervisor } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 import type {
     IPdfLayerRenderResult,
@@ -451,9 +452,12 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                         textLayerRenderer.cleanupTextLayerDom(outgoingText);
                     }
                     syncTextLayerSelectionHost(incomingText);
+                    syncPdfTextLayerTransformFromPageContainer(container, incomingText);
                     container
                         .querySelector('.page_canvas__render-layer, .page_canvas')
                         ?.append(...textHost.querySelectorAll('.structTree'));
+                } else if (incomingText) {
+                    syncPdfTextLayerTransformFromPageContainer(container, incomingText);
                 }
                 options.onRenderedPageStateChanged?.(pageNumber);
                 return true;

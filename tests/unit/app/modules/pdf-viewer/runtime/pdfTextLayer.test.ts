@@ -9,7 +9,12 @@ import {
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import { buildTextLineBoxesFromTextContent } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
-import { createPdfTextLayer, type ICreatePdfTextLayerOptions } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
+import {
+    createPdfTextLayer,
+    syncPdfTextLayerTransform,
+    syncPdfTextLayerTransformFromPageContainer,
+    type ICreatePdfTextLayerOptions,
+} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { isAbortError } from '@contracts/isAbortError';
 
 function createViewport(
@@ -374,8 +379,13 @@ describe('createPdfTextLayer', () => {
         });
         await inheritedLayer.render();
 
-        // Inherited container must not receive inline scale variables owned by .page_container.
+        // Inherited container must not receive inline scale variables owned by .page_container,
+        // and uses transform-based scaling from base unrotated PDF dimensions across all rotations.
         expect(inheritedContainer.style.getPropertyValue('--total-scale-factor')).toBe('');
+        expect(inheritedContainer.dataset.textLayerTransformScale).toBe('true');
+        expect(inheritedContainer.style.width).toBe('612px');
+        expect(inheritedContainer.style.height).toBe('792px');
+        expect(inheritedContainer.style.transform).toBe('scale(1.5, 1.5)');
         const originalSpan = inheritedLayer.textDivs[0]!;
         const textNode = originalSpan.firstChild!;
         const range = document.createRange();
@@ -389,8 +399,20 @@ describe('createPdfTextLayer', () => {
         });
         expect(onBefore).toHaveBeenCalledTimes(1);
         expect(inheritedContainer.getAttribute('data-main-rotation')).toBe('90');
+        expect(inheritedContainer.style.transform).toBe('scale(2.5, 2.5) rotate(90deg) translateY(-100%)');
         expect(inheritedLayer.textDivs[0]).toBe(originalSpan);
         expect(range.toString()).toBe('Stable');
+
+        inheritedContainer.setAttribute('data-main-rotation', '180');
+        expect(syncPdfTextLayerTransform(inheritedContainer, 1224, 1584)).toBe(true);
+        expect(inheritedContainer.style.transform).toBe('scale(2, 2) rotate(180deg) translate(-100%, -100%)');
+
+        inheritedContainer.setAttribute('data-main-rotation', '270');
+        const inheritedHost = inheritedContainer.parentElement!;
+        inheritedHost.style.width = '1584px';
+        inheritedHost.style.height = '1224px';
+        expect(syncPdfTextLayerTransformFromPageContainer(inheritedHost, inheritedContainer)).toBe(true);
+        expect(inheritedContainer.style.transform).toBe('scale(2, 2) rotate(270deg) translateX(-100%)');
 
         // Standalone container owns and updates its own scale variables.
         const standaloneLayer = createPdfTextLayer({

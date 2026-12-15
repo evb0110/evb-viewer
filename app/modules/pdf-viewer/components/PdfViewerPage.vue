@@ -73,6 +73,7 @@ import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app
 import type { TPageNumber } from '@contracts/pageNumbers';
 import type { TDocumentLivePagePaintMode } from '@app/modules/document-viewer/public';
 import { buildPdfPageScaleStyle, type IPdfPageScale } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import { syncPdfTextLayerTransformFromPageContainer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 
 interface IProps {
@@ -132,6 +133,17 @@ const pageScaleStyle = computed(() => {
     const resolved = getPageScale(page);
     return resolved ? buildPdfPageScaleStyle(resolved) : undefined;
 });
+
+watch(
+    () => [placeholderStyle.value?.width, placeholderStyle.value?.height] as const,
+    () => {
+        const container = pageContainer.value;
+        if (container) {
+            syncPdfTextLayerTransformFromPageContainer(container);
+        }
+    },
+    { flush: 'post' },
+);
 
 const { scaledSkeletonPadding, scaledPageHeight, resolvePageSkeletonMetrics } = usePdfSkeletonContext();
 const pageSkeletonMetrics = computed(() => resolvePageSkeletonMetrics(page));

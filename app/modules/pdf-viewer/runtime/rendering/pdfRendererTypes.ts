@@ -75,6 +75,7 @@ export interface IPdfLayerRenderResult {
     };
     userUnit: number;
     totalScaleFactor: number;
+    hasNoZoomAnnotations?: boolean | undefined;
     annotationInput?: IPdfAnnotationRenderInput | undefined;
     annotationOutput?:
         | Readonly<{

@@ -49,6 +49,7 @@ import { usePdfViewerRenderStallRecovery } from '@app/modules/pdf-viewer/runtime
 import { createPdfInitialVisualCommit } from '@app/modules/pdf-viewer/runtime/lifecycle/createPdfInitialVisualCommit';
 import { createPdfRasterQualityRefineGate } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRasterQualityRefineGate';
 import { createPdfDetailRaster } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
+import { resolvePdfPagePixelGrid } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import { getParsedPageAnnotations } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import type { IPdfPage } from '@app/types/pdfDocument';
 import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
@@ -70,6 +71,10 @@ interface IPreparedViewportRaster {
     availableBytesBeforeRender?: number | undefined;
 }
 const PDF_RASTER_SCALE_RELATIVE_TOLERANCE = 0.000_1;
+// Reuse a full-resolution committed raster when the target display shrinks
+// modestly (e.g. toggling the docked sidebar in Fit Width) so the canvas stays
+// at or above 100% native device-pixel density without re-rasterizing.
+const PDF_RASTER_SUPERSAMPLE_REUSE_MAX_RATIO = 1.35;
 const PDF_ANNOTATION_FLAG_NO_ZOOM = 0x08;
 // Chromium hibernates 2D canvases shortly after a tab hides and can discard
 // their backing store on backgrounded/mobile tabs without firing `contextlost`.
@@ -349,6 +354,41 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     isRasterScaleCurrent(geometry.height * shown.targetScale, layout.height)))
         );
     }
+    function isCommittedRasterSupersampledForTarget(
+        shown: NonNullable<ReturnType<typeof pageResources.get>['shown']>,
+        pageNumber: TPageNumber,
+    ) {
+        const currentScale = viewport.getPageRenderScale(pageNumber);
+        if (
+            shown.targetViewRotation !== (options.viewRotation?.value ?? 0) ||
+            !isRasterScaleCurrent(shown.targetOutputScale, options.outputScale.value) ||
+            shown.quality.intent !== 'settled' ||
+            shown.quality.wasClamped ||
+            !shown.quality.paintsAnnotations ||
+            shown.render.hasNoZoomAnnotations !== false ||
+            shown.render.annotationOutput?.ownCanvases.length !== 0 ||
+            Boolean(shown.render.annotationInput?.nativeAnnotationAppearance) ||
+            rotationPreviewCanvases.has(pageNumber) ||
+            isAwaitingRotationRevision(pageNumber)
+        ) {
+            return false;
+        }
+        if (
+            !Number.isFinite(currentScale) ||
+            currentScale <= 0 ||
+            shown.targetScale < currentScale * (1 - PDF_RASTER_SCALE_RELATIVE_TOLERANCE) ||
+            shown.targetScale > currentScale * PDF_RASTER_SUPERSAMPLE_REUSE_MAX_RATIO
+        ) {
+            return false;
+        }
+        const metric = documentSession.pageMetrics.value[pageNumber - 1];
+        const geometry = metric && projectPdfPageMetricForView(metric, options.viewRotation?.value ?? 0);
+        const estimated = geometry
+            ? { width: geometry.width * currentScale, height: geometry.height * currentScale }
+            : viewport.getPageEstimatedCssDimensions(pageNumber);
+        const targetGrid = resolvePdfPagePixelGrid(estimated.width, estimated.height, options.outputScale.value);
+        return shown.render.canvas.width >= targetGrid.pixelWidth && shown.render.canvas.height >= targetGrid.pixelHeight;
+    }
     function isCommittedVisual(pageNumber: TPageNumber) {
         const shown = pageResources.get(pageNumber).shown;
         return (
@@ -357,7 +397,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pageRenderer.isAnnotationInputCurrent(pageNumber, shown.render.annotationInput) &&
             shown.documentToken === getRenderDocumentToken() &&
             shown.version === renderVersion &&
-            isRasterTargetCurrent(shown, pageNumber)
+            (isRasterTargetCurrent(shown, pageNumber) || isCommittedRasterSupersampledForTarget(shown, pageNumber))
         );
     }
     // A committed raster that a raster of the same page at another zoom may
@@ -577,6 +617,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 return null;
             }
             render.layoutViewport = layoutViewport;
+            if (render.hasNoZoomAnnotations === undefined) {
+                const parsedAnnotations = await getParsedPageAnnotations(page).catch(() => null);
+                render.hasNoZoomAnnotations =
+                    parsedAnnotations === null
+                        ? undefined
+                        : parsedAnnotations.some((annotation) => ((annotation.annotationFlags ?? 0) & PDF_ANNOTATION_FLAG_NO_ZOOM) !== 0);
+            }
             return {
                 job,
                 ...target,
@@ -858,7 +905,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             const demand: IPdfRasterDemand = {
                 consumerGeneration: renderVersion,
                 documentFence: scheduler.documentFence,
-                estimatedPixels: boundedDimensions.pixels,
+                estimatedPixels: retainedJob?.demand.estimatedPixels ?? retainedShown?.demand.estimatedPixels ?? boundedDimensions.pixels,
                 lane,
                 ordinal: visible ? pageNumber - range.start : distance,
                 pageNumber,

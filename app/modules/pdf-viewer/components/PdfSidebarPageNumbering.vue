@@ -551,6 +551,12 @@ function clearAll() {
     gap: var(--app-sidebar-row-gap);
 }
 
+/* Prevent a closed collapsible from re-triggering its exit animation and
+   forcing synchronous layout when the parent sidebar toggles display. */
+.pdf-sidebar-pages-collapsible :deep([data-state='closed']) {
+    animation: none;
+}
+
 .pdf-sidebar-pages-disclosure {
     width: 100%;
     display: flex;

@@ -12,6 +12,12 @@
     --scale-round-x: 1px;
     --scale-round-y: 1px;
 
+    /* Block track-level scroll-extent custom properties from cascading into
+       page containers and thousands of text-layer spans on viewport resize. */
+    --pdf-scroll-extent: 0px;
+    --pdf-virtual-scroll-width: 0px;
+    --pdf-virtual-scroll-height: 0px;
+
     canvas {
         background: transparent;
         box-shadow: none;
@@ -122,7 +128,10 @@
 
 // The page layers rotate after layout. Use the snapped page box in
 // unrotated coordinates so CSS round(down) cannot drop another grid step.
-.pdfViewer :is(.text-layer, .annotation-layer) {
+// Transform-scaled text layers stay laid out at unscaled PDF page size and
+// block inherited page custom properties so zoom/resize updates never trigger
+// style recalculation or font re-shaping across thousands of text spans.
+.pdfViewer :is(.annotation-layer, .text-layer:not([data-text-layer-transform-scale='true'])) {
     /* stylelint-disable declaration-no-important -- css-important-allow: Override inline dimensions and scale after partial rerenders. */
     width: var(--pdf-page-width, 100%) !important;
     height: var(--pdf-page-height, 100%) !important;
@@ -137,6 +146,19 @@
         height: var(--pdf-page-width, 100%) !important;
     }
     /* stylelint-enable declaration-no-important */
+}
+
+.pdfViewer .text-layer[data-text-layer-transform-scale='true'] {
+    /* stylelint-disable declaration-no-important -- css-important-allow: Concrete custom-property barrier isolates thousands of text spans from page scale inheritance. */
+    --scale-factor: 1 !important;
+    --user-unit: 1 !important;
+    --total-scale-factor: 1 !important;
+    --scale-round-x: 1px !important;
+    --scale-round-y: 1px !important;
+    --pdf-page-width: 0px !important;
+    --pdf-page-height: 0px !important;
+    /* stylelint-enable declaration-no-important */
+    contain: layout style paint;
 }
 
 .pdfViewer .text-layer {
@@ -765,6 +787,7 @@
     left: 0;
     margin: 0;
     visibility: hidden;
+    content-visibility: hidden;
     pointer-events: none;
     transform: translateX(calc(-100% - 100vw));
 }

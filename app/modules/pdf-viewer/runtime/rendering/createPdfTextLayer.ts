@@ -244,10 +244,15 @@ function formatCssNumber(value: number, decimals: number): string {
     return fixed.replace(/\.?0+$/u, '') || '0';
 }
 
+const cachedBrowserMinFontSizeByDoc = new WeakMap<Document, number>();
+
 function hasInheritedTotalScale(container: HTMLElement): boolean {
     const parent = container.parentElement;
     if (!parent) {
         return false;
+    }
+    if (parent.style.getPropertyValue('--total-scale-factor').trim().length > 0) {
+        return true;
     }
     const view = container.ownerDocument?.defaultView;
     if (!view || typeof view.getComputedStyle !== 'function') {
@@ -258,21 +263,96 @@ function hasInheritedTotalScale(container: HTMLElement): boolean {
 }
 
 function detectBrowserMinFontSize(container: HTMLElement): number {
+    const doc = container.ownerDocument;
+    if (!doc) {
+        return 0;
+    }
+    const cached = cachedBrowserMinFontSizeByDoc.get(doc);
+    if (cached !== undefined) {
+        return cached;
+    }
     if (!container.isConnected) {
         return 0;
     }
-    const doc = container.ownerDocument;
-    const view = doc?.defaultView;
+    const view = doc.defaultView;
     if (!view || typeof view.getComputedStyle !== 'function') {
         return 0;
     }
+    const probeHost = doc.body ?? container;
     const probe = doc.createElement('span');
-    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;font-size:1px;';
+    probe.style.cssText = 'position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;font-size:1px;';
     probe.textContent = 'x';
-    container.appendChild(probe);
+    probeHost.appendChild(probe);
     const computed = Number.parseFloat(view.getComputedStyle(probe).fontSize);
     probe.remove();
-    return isFiniteNumber(computed) && computed > 1 ? computed : 0;
+    const resolved = isFiniteNumber(computed) && computed > 1 ? computed : 0;
+    cachedBrowserMinFontSizeByDoc.set(doc, resolved);
+    return resolved;
+}
+
+function parsePositivePx(raw: string | null | undefined): number | null {
+    if (!raw) {
+        return null;
+    }
+    const parsed = Number.parseFloat(raw);
+    return isFiniteNumber(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function syncPdfTextLayerTransform(textLayer: HTMLElement, displayWidth: number, displayHeight: number): boolean {
+    if (textLayer.dataset.textLayerTransformScale !== 'true') {
+        return false;
+    }
+    const baseWidth = Number.parseFloat(textLayer.dataset.textLayerBaseWidth ?? '');
+    const baseHeight = Number.parseFloat(textLayer.dataset.textLayerBaseHeight ?? '');
+    if (
+        !isFiniteNumber(baseWidth) ||
+        !isFiniteNumber(baseHeight) ||
+        baseWidth <= 0 ||
+        baseHeight <= 0 ||
+        !isFiniteNumber(displayWidth) ||
+        !isFiniteNumber(displayHeight) ||
+        displayWidth <= 0 ||
+        displayHeight <= 0
+    ) {
+        return false;
+    }
+    const rotation = normalizeQuarterRotation(Number(textLayer.getAttribute('data-main-rotation') ?? 0));
+    let transform: string;
+    if (rotation === 90) {
+        transform = `scale(${String(displayWidth / baseHeight)}, ${String(displayHeight / baseWidth)}) rotate(90deg) translateY(-100%)`;
+    } else if (rotation === 180) {
+        transform = `scale(${String(displayWidth / baseWidth)}, ${String(displayHeight / baseHeight)}) rotate(180deg) translate(-100%, -100%)`;
+    } else if (rotation === 270) {
+        transform = `scale(${String(displayWidth / baseHeight)}, ${String(displayHeight / baseWidth)}) rotate(270deg) translateX(-100%)`;
+    } else {
+        transform = `scale(${String(displayWidth / baseWidth)}, ${String(displayHeight / baseHeight)})`;
+    }
+    if (textLayer.style.transform !== transform) {
+        textLayer.style.transform = transform;
+    }
+    return true;
+}
+
+export function syncPdfTextLayerTransformFromPageContainer(pageContainer: HTMLElement, textLayer?: HTMLElement | null): boolean {
+    const target = textLayer ?? pageContainer.querySelector<HTMLElement>('.text-layer');
+    if (!target || target.dataset.textLayerTransformScale !== 'true') {
+        return false;
+    }
+    const width = parsePositivePx(pageContainer.style.width);
+    const height = parsePositivePx(pageContainer.style.height);
+    if (width === null || height === null) {
+        return false;
+    }
+    return syncPdfTextLayerTransform(target, width, height);
+}
+
+export function clearPdfTextLayerTransformScale(textLayer: HTMLElement): void {
+    delete textLayer.dataset.textLayerTransformScale;
+    delete textLayer.dataset.textLayerBaseWidth;
+    delete textLayer.dataset.textLayerBaseHeight;
+    textLayer.style.width = '';
+    textLayer.style.height = '';
+    textLayer.style.transform = '';
 }
 
 function extractValidTransform(transform: readonly number[] | undefined): TMatrix | null {
@@ -327,10 +407,24 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         }
 
         if (ownsScaleCssVars) {
+            clearPdfTextLayerTransformScale(container);
             const { scaleFactor, userUnit, totalScaleFactor } = resolveTotalScale(viewport);
             container.style.setProperty('--scale-factor', String(scaleFactor));
             container.style.setProperty('--user-unit', String(userUnit));
             container.style.setProperty('--total-scale-factor', String(totalScaleFactor));
+        } else {
+            const bounds = resolvePageBounds(viewport);
+            if (isFiniteNumber(bounds.pageWidth) && isFiniteNumber(bounds.pageHeight) && bounds.pageWidth > 0 && bounds.pageHeight > 0) {
+                container.dataset.textLayerTransformScale = 'true';
+                container.dataset.textLayerBaseWidth = String(bounds.pageWidth);
+                container.dataset.textLayerBaseHeight = String(bounds.pageHeight);
+                container.style.width = `${String(bounds.pageWidth)}px`;
+                container.style.height = `${String(bounds.pageHeight)}px`;
+                const parent = container.parentElement;
+                const displayWidth = parsePositivePx(parent?.style.width) ?? viewport.width;
+                const displayHeight = parsePositivePx(parent?.style.height) ?? viewport.height;
+                syncPdfTextLayerTransform(container, displayWidth, displayHeight);
+            }
         }
 
         syncMinFontSizeVar(viewport);
@@ -346,8 +440,8 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
             container.style.removeProperty('--min-font-size');
             return;
         }
-        const { totalScaleFactor } = resolveTotalScale(viewport);
-        const smallestRenderedPx = minFontHeight * totalScaleFactor;
+        const effectiveScale = container.dataset.textLayerTransformScale === 'true' ? 1 : resolveTotalScale(viewport).totalScaleFactor;
+        const smallestRenderedPx = minFontHeight * effectiveScale;
         if (smallestRenderedPx > 0 && smallestRenderedPx < browserMinFontSize) {
             const factor = Math.ceil((browserMinFontSize / smallestRenderedPx) * 100) / 100;
             container.style.setProperty('--min-font-size', String(Math.max(1, factor)));
