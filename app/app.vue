@@ -1,5 +1,8 @@
 <template>
-    <UApp :toaster="toasterOptions">
+    <UApp
+        :toaster="toasterOptions"
+        :locale="uiLocales[locale]"
+    >
         <AppFatalRuntimeDialog
             :open="Boolean(fatalRuntimeError)"
             :title="fatalRuntimeTitle"
@@ -31,7 +34,12 @@
 </template>
 
 <script lang="ts">
+import { de, en, es, fr, it, nl, pt, pt_br as ptBr, ru } from '@nuxt/ui/locale';
 import { defineAsyncComponent } from 'vue';
+import type { TLocale } from '@i18n-core';
+
+// Nuxt UI supplies labels for controls such as the modal close button.
+const uiLocales = { en, ru, fr, de, es, it, pt, 'pt-BR': ptBr, nl } as const satisfies Readonly<Record<TLocale, typeof en>>;
 
 // The <DevOnly> template block is stripped from production builds, but a static
 // import would still pull agentation-vue3 into the production entry chunk.

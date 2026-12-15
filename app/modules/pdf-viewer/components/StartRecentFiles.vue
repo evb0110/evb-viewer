@@ -19,7 +19,7 @@
                     size="sm"
                     type="search"
                     icon="i-ph-magnifying-glass"
-                    :placeholder="t('emptyState.searchPlaceholder')"
+                    :placeholder="t('search.placeholder')"
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
                 <UButton
