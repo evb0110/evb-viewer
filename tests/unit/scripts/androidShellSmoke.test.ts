@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { waitForMountedShellPage } from '../../integration/android/shellSmoke.mjs';
 
 interface IFakePage {
@@ -14,30 +14,54 @@ interface IFakeContext {
     pages: () => IFakePage[];
     waitForEvent: (event: string, options: { timeout: number }) => Promise<IFakePage>;
     addPage: (page: IFakePage) => void;
+    dispose: () => void;
 }
+
+const activeContexts: IFakeContext[] = [];
+
+afterEach(() => {
+    for (const context of activeContexts.splice(0)) {
+        context.dispose();
+    }
+});
 
 function createFakeContext(): IFakeContext {
     const emitter = new EventEmitter();
     const list: IFakePage[] = [];
-    return {
+    const cleanups = new Set<() => void>();
+    const context: IFakeContext = {
         pages: () => [...list],
         waitForEvent: (event, { timeout }) =>
             new Promise<IFakePage>((resolve, reject) => {
-                const timer = setTimeout(() => {
+                const cleanup = () => {
+                    clearTimeout(timer);
                     emitter.off(event, onEvent);
+                    cleanups.delete(cleanup);
+                };
+                const timer = setTimeout(() => {
+                    cleanup();
                     reject(new Error(`Timed out waiting for ${event}`));
                 }, timeout);
                 const onEvent = (page: IFakePage) => {
-                    clearTimeout(timer);
+                    cleanup();
                     resolve(page);
                 };
+                cleanups.add(cleanup);
                 emitter.once(event, onEvent);
             }),
         addPage: (page) => {
             list.push(page);
             emitter.emit('page', page);
         },
+        dispose: () => {
+            for (const cleanup of [...cleanups]) {
+                cleanup();
+            }
+            emitter.removeAllListeners();
+        },
     };
+    activeContexts.push(context);
+    return context;
 }
 
 function createFakePage(context: IFakeContext, id: string, waitBehavior: (page: IFakePage) => Promise<void>): IFakePage {

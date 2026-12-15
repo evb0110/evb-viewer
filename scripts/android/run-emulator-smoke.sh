@@ -124,15 +124,24 @@ adb -s "$serial" install "$test_apk"
 # broadcasting CONFIG_ASSETS_PATHS and relaunching any running Activity (destroying
 # its WebView mid-smoke). Wait for those overlays before launching MainActivity.
 overlay_deadline=$((SECONDS + 30))
+overlays_ready=0
+overlays=""
 while (( SECONDS < overlay_deadline )); do
-  overlays="$(adb -s "$serial" shell cmd overlay list android 2>/dev/null | tr -d '\r' || true)"
-  if grep -Eq '^[[:space:]]*\[x\] com\.android\.systemui:neutral$' <<< "$overlays" \
+  if overlays="$(adb -s "$serial" shell cmd overlay list android 2>&1 | tr -d '\r')" \
+    && grep -Eq '^[[:space:]]*\[x\] com\.android\.systemui:neutral$' <<< "$overlays" \
     && grep -Eq '^[[:space:]]*\[x\] com\.android\.systemui:accent$' <<< "$overlays" \
     && grep -Eq '^[[:space:]]*\[x\] com\.android\.systemui:dynamic$' <<< "$overlays"; then
+    overlays_ready=1
     break
   fi
   sleep 1
 done
+if (( ! overlays_ready )); then
+  adb -s "$serial" logcat -d > .tmp/android-e2e/logcat.txt
+  echo "Timed out waiting for cold-boot SystemUI theme overlays" >&2
+  printf '%s\n' "$overlays" >&2
+  exit 1
+fi
 adb -s "$serial" shell am start -W -n com.evbviewer.app/.MainActivity
 EVB_ANDROID_SERIAL=$serial node tests/integration/android/shellSmoke.mjs || {
   adb -s "$serial" logcat -d > .tmp/android-e2e/logcat.txt
