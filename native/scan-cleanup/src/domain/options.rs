@@ -649,6 +649,12 @@ pub struct CleanupOptions {
     pub prefer_soft_alpha_foreground: Option<bool>,
     #[serde(default, skip_serializing_if = "ResolvedTextToneDiagnostics::is_empty")]
     pub resolved_text_tone_diagnostics: ResolvedTextToneDiagnostics,
+    /// Internal detail-tile replay. The full leaf owns capture-quality
+    /// decisions; tile histograms can contain only a few letters or margin.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    #[doc(hidden)]
+    pub capture_detail_replay: Option<bool>,
     #[serde(default)]
     pub ocr_mode: bool,
     /// OCR-only raster preparation: detect light text on a dark page and
@@ -719,6 +725,9 @@ pub struct CleanupOptions {
     #[serde(rename = "maxDimensionPx")]
     #[serde(default = "default_max_dimension")]
     pub max_dimension: u32,
+    // Original explicit monochrome selection; not a resolved Auto leaf.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicitly_requested_bw: bool,
     /// Scan pixels per inch for each placement pixel per inch: above 1 only
     /// after `at_scan_resolution` recognized a placeholder placement. Runtime
     /// state, never caller-authored manifest input.
@@ -772,6 +781,8 @@ impl Default for CleanupOptions {
             output_mode: OutputMode::Bw,
             prefer_soft_alpha_foreground: None,
             resolved_text_tone_diagnostics: ResolvedTextToneDiagnostics::default(),
+            explicitly_requested_bw: false,
+            capture_detail_replay: None,
             ocr_mode: false,
             ocr_polarity_only: false,
             layout: LayoutMode::Auto,

@@ -164,6 +164,14 @@ pub(crate) fn render_detail_page(
     tile_options.automatic_skew_degrees = Default::default();
     tile_options.automatic_content_boxes = Default::default();
     tile_options.manual_zones = Default::default();
+    // The tile has already replayed illumination above. Preserve the base
+    // leaf's optional B&W contrast decision without normalizing again or
+    // classifying a detail crop whose histogram omits the rest of the page.
+    tile_options.capture_detail_replay = Some(
+        base_metadata
+            .binarization_diagnostics
+            .is_some_and(|diagnostics| diagnostics.capture_detail_applied),
+    );
     tile_options.normalize_illumination = false;
     tile_options.crop_content = false;
     tile_options.match_page_size = false;
@@ -3826,6 +3834,54 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     }
 }
 
+fn process_fresh_bilevel_with_capture_conservation(
+    input: BilevelProcessingInput<'_>,
+) -> BilevelProcessingOutput {
+    if input.options.ocr_mode
+        || !input
+            .options
+            .capture_detail_replay
+            .unwrap_or(input.options.explicitly_requested_bw)
+        || input.spread_plan.is_some()
+    {
+        return process_fresh_bilevel_output(input);
+    }
+    let routing = resolve_binarization_diagnostics(input.canonical_routing_sample, input.options);
+    if !crate::bw::soft_capture_detail_enabled(
+        input.options,
+        &routing,
+        &input.rendered_source_gray,
+        input.spread_plan,
+    ) {
+        return process_fresh_bilevel_output(input);
+    }
+    // Evaluate both tonal cuts on this same rendered leaf. Placement, paper
+    // ownership and the source raster stay fixed; there is no second PDF
+    // render or any additional lossy encoding. The reference still passes
+    // through all final noise/fold/marginalia guards before supplying pixels.
+    let mut reference_options = input.options.clone();
+    reference_options.capture_detail_replay = Some(false);
+    let reference = process_fresh_bilevel_output(BilevelProcessingInput {
+        rendered_gray: input.rendered_gray.clone(),
+        rendered_source_gray: input.rendered_source_gray.clone(),
+        options: &reference_options,
+        timings: &mut *input.timings,
+        ..input
+    });
+    let Some(reference_ink) = reference.image.bilevel() else {
+        return reference;
+    };
+    let mut candidate = process_fresh_bilevel_output(input);
+    let CleanupRaster::Bilevel(candidate_ink) = candidate.image else {
+        return reference;
+    };
+    candidate.image = CleanupRaster::Bilevel(crate::bw::conserve_soft_capture_marks(
+        &candidate_ink,
+        reference_ink,
+    ));
+    candidate
+}
+
 fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessingOutput {
     if let Some(trusted_foreground) = input.rendered_trusted_foreground_mask.filter(|_| {
         input.options.source_has_bilevel_layer && !input.options.trusted_selection_incomplete
@@ -3885,7 +3941,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
             normalized_height,
         })
     } else {
-        process_fresh_bilevel_output(input)
+        process_fresh_bilevel_with_capture_conservation(input)
     }
 }
 

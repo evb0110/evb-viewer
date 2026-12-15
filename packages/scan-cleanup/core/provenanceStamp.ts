@@ -55,6 +55,7 @@ export interface IScanCleanupStampEffectiveOptions {
     despeckle: boolean;
     despeckleLevel: 'off' | 'cautious' | 'normal' | 'aggressive';
     outputMode: TScanCleanupOutputModeSetting;
+    explicitlyRequestedBw?: true;
     preferSoftAlphaForeground: boolean | null;
     resolvedTextToneDiagnostics: TTextToneDiagnostics | null;
     ocrMode: boolean;
@@ -337,6 +338,7 @@ export function materializeScanCleanupStampOptions({
         despeckle: despeckleLevel !== 'off',
         despeckleLevel,
         outputMode,
+        ...(nativeOptions.explicitlyRequestedBw === true ? { explicitlyRequestedBw: true } : {}),
         preferSoftAlphaForeground: nativeOptions.preferSoftAlphaForeground ?? null,
         resolvedTextToneDiagnostics: nativeOptions.resolvedTextToneDiagnostics ?? null,
         ocrMode: nativeOptions.ocrMode ?? false,
