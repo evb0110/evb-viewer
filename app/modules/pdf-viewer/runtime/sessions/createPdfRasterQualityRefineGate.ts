@@ -1,12 +1,16 @@
 import type { TPdfClampedVisibleRefineMode } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 const QUALITY_REFINE_INPUT_IDLE_MS = 160;
+// Interrupting an expensive drawing can discard its prepared geometry. Let
+// short pauses between wheel bursts pass before starting the detail paint.
+const SLOW_PAGE_INPUT_IDLE_MS = 320;
 const FAST_SCROLL_REFINE_RETRY_MS = 120;
 
 export interface ICreatePdfRasterQualityRefineGateOptions {
     getClampedVisibleRefineMode: () => TPdfClampedVisibleRefineMode | undefined;
     /** The view write port's physical-interaction epoch. */
     getInteractionEpoch: () => number;
+    isZoomGestureActive?: () => boolean;
     /** Whether a viewport transaction is live; its end republishes the demand. */
     hasActiveTransaction: () => boolean;
     /** Whether active scroll motion is currently suppressing quality refines. */
@@ -20,7 +24,7 @@ export interface IPdfRasterQualityRefineGate {
      * now. Under the constrained policy the refine waits for the viewport to
      * stay quiet, so a scroll or zoom is never competing with a repaint.
      */
-    canRefineVisibleRaster: () => boolean;
+    canRefineVisibleRaster: (waitForInputIdle?: boolean) => boolean;
     clearIdleTimer: () => void;
     /**
      * Restarts the idle window whenever the viewport interaction epoch moves.
@@ -44,7 +48,9 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
 
     function synchronizeViewportInteractionEpoch() {
         const epoch = options.getInteractionEpoch();
-        if (epoch !== observedInteractionEpoch) {
+        // A pinch keeps the same epoch to preserve its anchor. Its later
+        // frames still move the view and must postpone expensive detail.
+        if (epoch !== observedInteractionEpoch || options.isZoomGestureActive?.()) {
             observedInteractionEpoch = epoch;
             lastInteractionAtMs = Date.now();
             clearIdleTimer();
@@ -52,7 +58,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
     }
 
     return {
-        canRefineVisibleRaster() {
+        canRefineVisibleRaster(waitForInputIdle = false) {
             if (options.isScrollMotionActive?.() === true) {
                 idleTimer ??= window.setTimeout(() => {
                     idleTimer = null;
@@ -60,11 +66,12 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
                 }, FAST_SCROLL_REFINE_RETRY_MS);
                 return false;
             }
-            if ((options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
+            if (!waitForInputIdle && (options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
                 return true;
             }
             synchronizeViewportInteractionEpoch();
-            const remainingIdleMs = QUALITY_REFINE_INPUT_IDLE_MS - (Date.now() - lastInteractionAtMs);
+            const idleMs = waitForInputIdle ? SLOW_PAGE_INPUT_IDLE_MS : QUALITY_REFINE_INPUT_IDLE_MS;
+            const remainingIdleMs = idleMs - (Date.now() - lastInteractionAtMs);
             const scheduling =
                 typeof navigator === 'undefined'
                     ? undefined
@@ -83,7 +90,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
                     idleTimer = null;
                     options.requestReconcileFrame();
                 },
-                remainingIdleMs > 0 ? remainingIdleMs : QUALITY_REFINE_INPUT_IDLE_MS,
+                remainingIdleMs > 0 ? remainingIdleMs : idleMs,
             );
             return false;
         },

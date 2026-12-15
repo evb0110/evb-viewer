@@ -1,3 +1,4 @@
+import { BROWSER_QPDF_ENGINE_WASM_SHA256 } from '@contracts/browserQpdfEngine';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { fsyncFile } from '@electron/utils/fsyncPath';
 import {
@@ -355,7 +356,9 @@ function getStandaloneQpdfWasm() {
             return Promise.reject(new Error('evb-qpdf.wasm was not found'));
         }
         const mjsPath = resolveDesktopQpdfMjsPath(wasmPath);
-        const pending = loadQpdfWasmModule(wasmPath).then((wasmModule) => ({ wasmModule, mjsPath }));
+        // The standalone CLI has no bundled desktop digest manifest. Both
+        // targets use the same pinned qpdf module.
+        const pending = loadQpdfWasmModule(wasmPath, BROWSER_QPDF_ENGINE_WASM_SHA256).then((wasmModule) => ({ wasmModule, mjsPath }));
         standaloneQpdfWasmPromise = pending;
         void pending.catch(() => {
             if (standaloneQpdfWasmPromise === pending) {

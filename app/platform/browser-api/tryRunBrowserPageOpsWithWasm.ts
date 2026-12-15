@@ -59,12 +59,15 @@ import {
     type IPageStructureFiles,
     type IPdfPageOpsWasmExports,
 } from '@app/platform/browser/pdfPageEngine';
+import { wasmMemoryHighWaterBytes } from '@app/platform/browser/loadWasmWithDeadline';
 import { loadPdfTileWasm } from '@app/platform/browser-api/loadPdfTileWasm';
 import { runBrowserDecryptFileWasm } from '@app/platform/browser-api/runBrowserDecryptFileWasm';
 import { isWasmRuntimeError } from '@wasm-runtime/nativeWasmTool';
 import {
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
+    hasLargeTilePreparation,
+    MAX_RETAINED_TILE_OPTIONS,
     renderPdfPageTile,
     openPdfPageTileSession,
     type IPdfPageTileSession,
@@ -618,19 +621,49 @@ async function runExtractMrcDecodedFile(tool: IPdfPageOpsWasmExports, payload: I
 
 const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
 
-// A worker owns at most one prepared page. The id belongs to a single
-// immutable render, so only its transfer dimensions and matrix can vary.
+// A worker owns one page. A multi-region render has its own immutable id.
+// Independent zooms may share expensive geometry only for the same Blob,
+// page and slice options. The worker's idle timeout bounds its lifetime.
 interface ITileRender {
-    id: number;
+    readonly id: number | undefined;
+    readonly viewerSourceId: number | undefined;
+    readonly pageNumber: number;
+    readonly options: Uint8Array | undefined;
     session?: IPdfPageTileSession;
 }
 let activeTileRender: ITileRender | undefined;
+
+export function isTileRenderSource(viewerSourceId: number | undefined) {
+    return viewerSourceId !== undefined && activeTileRender?.viewerSourceId === viewerSourceId;
+}
 
 export function releaseTileRender(id?: number) {
     if (id === undefined || id === activeTileRender?.id) {
         activeTileRender?.session?.close();
         activeTileRender = undefined;
     }
+}
+
+function selectTileRender(
+    request: TPdfPageTileRequest,
+    id: number | undefined,
+    viewerSourceId: number | undefined,
+): ITileRender | undefined {
+    if (id === undefined && (viewerSourceId === undefined || request.intent !== 'display')) {
+        return undefined;
+    }
+    const options = id === undefined ? encodePdfViewerSliceOptions(request) : undefined;
+    const last = activeTileRender;
+    if (last && last.id === id && last.viewerSourceId === viewerSourceId && last.pageNumber === request.pageNumber) {
+        const prior = last.options;
+        if (
+            id !== undefined ||
+            (options && prior && options.length === prior.length && options.every((byte, index) => byte === prior[index]))
+        ) {
+            return last;
+        }
+    }
+    return { id, viewerSourceId, pageNumber: request.pageNumber, options };
 }
 
 /**
@@ -651,7 +684,7 @@ async function runRenderPageTileFile(
     }
     let tail: Uint8Array;
     try {
-        tail = encodePdfViewerSliceOptions(request);
+        tail = render?.options ?? encodePdfViewerSliceOptions(request);
     } catch (error) {
         return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request');
     }
@@ -701,9 +734,24 @@ async function runRenderPageTileFile(
         if (!render || activeTileRender !== render) {
             return renderPdfPageTile(tileModule, slice, request);
         }
-        render.session = openPdfPageTileSession(tileModule, slice);
-        return render.session.render(request);
+        const session = openPdfPageTileSession(tileModule, slice);
+        render.session = session;
+        return paintPreparedTile(session, request, slice.byteLength);
     });
+}
+
+function paintPreparedTile(session: IPdfPageTileSession, request: TPdfPageTileRequest, openingSliceBytes?: number) {
+    const wasExpensive = openingSliceBytes === undefined || hasLargeTilePreparation(session, openingSliceBytes);
+    const pixels = session.render(request);
+    // As on desktop, allow an active drawing twice the normal idle heap.
+    // Larger pages can finish, but the next zoom must reopen them.
+    if (
+        activeTileRender?.id === undefined &&
+        (!wasExpensive || (session.memory?.buffer.byteLength ?? Infinity) > 2 * wasmMemoryHighWaterBytes())
+    ) {
+        releaseTileRender();
+    }
+    return pixels;
 }
 
 function paintRegion(request: TPdfPageTileRequest, paint: () => Uint8Array<ArrayBuffer>) {
@@ -743,17 +791,27 @@ async function runDecodePageImageFile(
         return createWasmFailure('invalid-request', 'Invalid decodePageImage request');
     }
     const request = parsedRequest.output;
-    const session = activeTileRender?.session;
-    if (session && renderId === activeTileRender?.id && !beforeRun && !observeIdentity && !('resource' in request)) {
-        const result = paintRegion(request, () => session.render(request));
+    let render: ITileRender | undefined;
+    if (!('resource' in request) && !beforeRun && !observeIdentity) {
+        try {
+            render = selectTileRender(request, renderId, viewerSourceId);
+        } catch (error) {
+            return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request');
+        }
+    }
+    const session = render?.session;
+    if (session && !('resource' in request)) {
+        const result = paintRegion(request, () => paintPreparedTile(session, request));
         if (isBrowserPageOpsWasmFailure(result)) {
             releaseTileRender();
         }
         return result;
     }
     releaseTileRender();
-    const render = renderId === undefined || 'resource' in request ? undefined : { id: renderId };
-    activeTileRender = render;
+    // Keep large edit payloads only for the duration of this call.
+    if (!render?.options || render.options.length <= MAX_RETAINED_TILE_OPTIONS) {
+        activeTileRender = render;
+    }
     let tool: IPdfPageOpsWasmExports;
     try {
         tool = await loadPdfPageOpsWasm(observeIdentity);

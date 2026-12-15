@@ -79,6 +79,7 @@ function createHarness(
     return {
         committed,
         discarded,
+        pages,
         released,
         scheduler,
         started,
@@ -130,6 +131,43 @@ describe('PdfPageRasterScheduler', () => {
             await harness.scheduler.dispose();
         }
     });
+
+    it.each([
+        { largeContentSpan: false, elapsed: 15_001, status: 'failed' },
+        { largeContentSpan: true, elapsed: 20_000, status: 'committed' },
+        { largeContentSpan: true, elapsed: 60_001, status: 'failed' },
+    ])(
+        'settles a single worker paint after $elapsed ms with largeContentSpan=$largeContentSpan',
+        async ({ largeContentSpan, elapsed, status }) => {
+            vi.useFakeTimers();
+            const harness = createHarness();
+            harness.pages.set(1, cast<IPdfPage>({ pageNumber: 1, largeContentSpan }));
+            const paint = Promise.withResolvers<undefined>();
+            const cancel = vi.fn(() => paint.resolve(undefined));
+            harness.target.start = () => ({ ...createTask(paint.promise), cancel });
+            const requested = harness.scheduler.request({
+                sourceId: 'drawing',
+                demand: createDemand(1, 'viewport-visible'),
+                target: harness.target,
+            });
+            try {
+                await vi.advanceTimersByTimeAsync(elapsed);
+                paint.resolve(undefined);
+                const result = await requested;
+                expect(result.status).toBe(status);
+                if (status === 'failed') {
+                    expect(result).toMatchObject({ error: { name: 'PdfPageRenderTimeoutError', stage: 'canvas-render' } });
+                    expect(cancel).toHaveBeenCalledOnce();
+                } else {
+                    expect(harness.committed).toEqual([1]);
+                    expect(cancel).not.toHaveBeenCalled();
+                }
+            } finally {
+                paint.resolve(undefined);
+                await harness.scheduler.dispose();
+            }
+        },
+    );
 
     it('orders navigation and viewport demand ahead of thumbnails and prefetch', async () => {
         const harness = createHarness();

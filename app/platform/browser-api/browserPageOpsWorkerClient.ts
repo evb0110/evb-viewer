@@ -10,6 +10,7 @@ import type {
 import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 import { isMatchingPdfViewerDataResult, type TPdfViewerData } from '@contracts/pdfViewerData';
 import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { WASM_MEMORY_HIGH_WATER_HIGH_BYTES, wasmMemoryHighWaterBytes } from '@app/platform/browser/loadWasmWithDeadline';
 import { PDF_PAGE_OPS_WASM_PATH } from '@app/platform/browser/pdfPageEngine';
 import { stopPrefetchingBrowserPdfOpenEngines } from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
 import { settleBrowserWorkerResult } from '@app/platform/browser-api/settleBrowserWorkerResult';
@@ -54,6 +55,12 @@ interface IBuildWorkerRequestWithTransfersOptions {
 // can identify the exact immutable source. The pool's request IDs never repeat.
 const viewerSourceIds = new WeakMap<Blob, number>();
 
+function getViewerSourceId(source: Blob) {
+    const id = viewerSourceIds.get(source) ?? pageOpsWorkerOwner.createRequestId();
+    viewerSourceIds.set(source, id);
+    return id;
+}
+
 async function buildWorkerRequestWithTransfers(
     request: TBrowserPageOpsWorkerRequest,
     options: IBuildWorkerRequestWithTransfersOptions = {},
@@ -74,10 +81,7 @@ async function buildWorkerRequestWithTransfers(
     };
     const transfer: Transferable[] = [];
     if (request.type === 'readViewerData' || request.type === 'readPageDisplayList' || request.type === 'decodePageImage') {
-        const { source } = request.payload;
-        const viewerSourceId = viewerSourceIds.get(source) ?? request.id;
-        viewerSourceIds.set(source, viewerSourceId);
-        return { request: { ...request, viewerSourceId }, transfer };
+        return { request: { ...request, viewerSourceId: getViewerSourceId(request.payload.source) }, transfer };
     }
     // Blobs are posted by reference; the engine reads them by range.
     if (
@@ -675,10 +679,19 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                 const holders = scanCleanupSessionHolders.get(openSessionKey);
                 return holders !== undefined && holders.has(worker);
             };
+    const isViewerRead = type === 'readViewerData' || type === 'readPageDisplayList' || type === 'decodePageImage';
+    // Prefer a warm worker across tab switches without waiting behind it.
+    // Small devices continue to favor one worker for sequential requests.
+    const affinityKey =
+        isViewerRead &&
+        'source' in payload &&
+        payload.source instanceof Blob &&
+        wasmMemoryHighWaterBytes() === WASM_MEMORY_HIGH_WATER_HIGH_BYTES
+            ? `viewer:${getViewerSourceId(payload.source)}`
+            : openSessionKey;
     return runAdmittedPageOperation(
         signal,
         async (client, requestId, yieldAdmitted) => {
-            const isViewerRead = type === 'readViewerData' || type === 'readPageDisplayList' || type === 'decodePageImage';
             if (isCpuPageOperation(type)) {
                 // Worker startup and the ownership-preserving copy must not extend
                 // the input event's task. Viewer reads pass a lightweight Blob
@@ -712,7 +725,7 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                 preserveInputOwnership: !options.transferInput,
             });
         },
-        openSessionKey,
+        affinityKey,
         options.admissionPriority ?? 'interactive',
         preferWorker,
     );

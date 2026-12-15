@@ -1015,24 +1015,20 @@ export async function saveOpenDocument(
         saveAs?: string;
     } = {},
 ): Promise<TSaveResult> {
-    const previous = documentRevisionToken(entry);
-    try {
-        const outcome = await entry.session.save(token, {
-            ...(options.commit ? { commitReplacement: options.commit } : {}),
-            ...(options.saveAs === undefined ? {} : { saveAs: options.saveAs }),
-            beforeSave: () => clearNextRevision(entry),
-        });
-        if (outcome.status !== 'result') {
-            return { status: 'stale-revision', current: entry.doc.state().current ?? null };
-        }
-        // The document now answers for the file it was saved as, which its manifest names.
-        if (outcome.result.status === 'saved' && options.saveAs !== undefined) {
-            entry.role = 'current';
-        }
-        return outcome.result;
-    } finally {
-        notifyRevisionChanged(entry, previous, 'save-sync');
+    const outcome = await entry.session.save(token, {
+        ...(options.commit ? { commitReplacement: options.commit } : {}),
+        ...(options.saveAs === undefined ? {} : { saveAs: options.saveAs }),
+        beforeSave: () => clearNextRevision(entry),
+        onRevisionChange: (previous) => notifyRevisionChanged(entry, requireDocumentRevisionToken(previous), 'save-sync'),
+    });
+    if (outcome.status !== 'result') {
+        return { status: 'stale-revision', current: entry.doc.state().current ?? null };
     }
+    // The document now answers for the file it was saved as, which its manifest names.
+    if (outcome.result.status === 'saved' && options.saveAs !== undefined) {
+        entry.role = 'current';
+    }
+    return outcome.result;
 }
 
 /** The bytes a pin names until it is copied: the destination as admitted, or the first `length` bytes of a revision file. */
