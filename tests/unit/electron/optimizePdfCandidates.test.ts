@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decode as decodePng } from 'fast-png';
 import type { IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
 import { createRequestId } from '@contracts/shared';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
@@ -333,17 +334,50 @@ describe('desktop Optimize candidates', () => {
         );
         expect(state.rasterOpens).toHaveLength(0);
 
-        await expect(capturePdfOptimizeDraftSample(context(), DOC, 2, request, revision)).resolves.toMatchObject({
+        const draft = await capturePdfOptimizeDraftSample(context(), DOC, 2, request, revision);
+        expect(draft).toMatchObject({
             pageNumber: 2,
             width: 594,
             height: 768,
         });
+        const decodedDraft = decodePng(draft!.png);
+        expect([decodedDraft.width, decodedDraft.height, decodedDraft.channels, decodedDraft.depth]).toEqual([594, 768, 3, 8]);
+        expect(decodedDraft.data[0]).toBe(230);
+        expect(decodedDraft.data.at(-1)).toBe(230);
         expect(state.rasterOpens).toHaveLength(1);
         expect(state.renderRequests).toMatchObject([{ page: 2, annotations: 'disable' }]);
         expect(state.pins.size).toBe(0);
         expect(await readdir(state.tempRoot)).toEqual(['source.pdf']);
         expect(state.optimizeCalls).toHaveLength(0);
         expect(state.dialogCalls).toBe(0);
+    });
+
+    it('encodes preview pairs as lossless RGB PNGs and downscales noisy pairs over the byte cap', async () => {
+        const ready = await prepareReady();
+        const pair = await renderOptimizedPdfPreviewPair(context(), DOC, ready.candidateId, 1);
+        expect(pair).not.toBeNull();
+        expect([pair!.width, pair!.height]).toEqual([928, 1200]);
+        const originalDecoded = decodePng(pair!.originalPng);
+        const optimizedDecoded = decodePng(pair!.optimizedPng);
+        expect([originalDecoded.width, originalDecoded.height, originalDecoded.channels, originalDecoded.depth]).toEqual([928, 1200, 3, 8]);
+        expect([optimizedDecoded.width, optimizedDecoded.height, optimizedDecoded.channels, optimizedDecoded.depth]).toEqual([
+            928, 1200, 3, 8,
+        ]);
+        expect(originalDecoded.data[0]).toBe(230);
+        expect(optimizedDecoded.data.at(-1)).toBe(230);
+
+        state.noisyRender = true;
+        const noisyPair = await renderOptimizedPdfPreviewPair(context(), DOC, ready.candidateId, 1);
+        expect(noisyPair).not.toBeNull();
+        expect(noisyPair!.height).toBeLessThan(1200);
+        expect(noisyPair!.originalPng.byteLength + noisyPair!.optimizedPng.byteLength).toBeLessThanOrEqual(4 * 1024 * 1024);
+        const noisyDecoded = decodePng(noisyPair!.originalPng);
+        expect([noisyDecoded.width, noisyDecoded.height, noisyDecoded.channels, noisyDecoded.depth]).toEqual([
+            noisyPair!.width,
+            noisyPair!.height,
+            3,
+            8,
+        ]);
     });
 
     it.each(['request', 'document', 'sender'])(

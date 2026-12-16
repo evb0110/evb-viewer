@@ -1,9 +1,9 @@
 import { randomUUID } from 'crypto';
 import { constants } from 'fs';
-import { copyFile, readFile, rm, stat } from 'fs/promises';
+import { copyFile, rm, stat } from 'fs/promises';
 import { join } from 'path';
 import { omit } from 'es-toolkit';
-import { encode as encodePng } from 'fast-png';
+import { encodePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfOptimizeCandidateResult,
@@ -26,7 +26,6 @@ import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import type { IPdfRasterBox, TPdfRasterQuarterRotation } from '@contracts/pdfRasterJob';
 import { createRequestId, parseRequestId, type TRequestId } from '@contracts/shared';
-import { parsePnmHeader } from '@ocr-core/ppmRaster';
 import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 import {
     assertWorkingCopyRevisionCurrent,
@@ -83,6 +82,8 @@ const CANDIDATE_SCRATCH_PREFIX = 'pdfExport-';
 const CANDIDATE_FILE_NAME = 'candidate.pdf';
 /** A preview never renders finer than this, however small the page. */
 const PREVIEW_MAX_DPI = 300;
+/** Level 6 keeps scanned preview pair bytes within a few percent of the former encoder, so the 4 MiB cap trips as often as before. */
+const PREVIEW_PNG_DEFLATE_LEVEL = 6;
 const PREVIEW_RENDER_TIMEOUT_MS = 2 * 60 * 1000;
 /** Host refusals after which the preview has nothing to show, rather than failing. */
 const PREVIEW_SKIPPABLE_HOST_CODES = new Set(['PAGE_OUT_OF_RANGE', 'RASTER_TOO_LARGE', 'DIMENSION_MISMATCH']);
@@ -607,19 +608,13 @@ async function renderPreviewRaster(job: IPdfRasterJob, pageNumber: number, geome
         timeoutMs: PREVIEW_RENDER_TIMEOUT_MS,
         signal,
     });
-    const bytes = new Uint8Array(await readFile(rendered.outputPath));
-    const header = parsePnmHeader(bytes);
-    if (header === null || header.channels !== 3 || bytes.byteLength < header.expectedTotalBytes) {
-        throw new Error('Optimize preview render is not an RGB Netpbm image');
-    }
-    const png = encodePng({
-        width: header.width,
-        height: header.height,
-        channels: 3,
-        depth: 8,
-        data: bytes.subarray(header.headerBytes, header.expectedTotalBytes),
+    const { bytes, width, height } = await encodePngFromPpm(rendered.outputPath, {
+        maxDimensionPx: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
+        maxPixels: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION * PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
+        deflateLevel: PREVIEW_PNG_DEFLATE_LEVEL,
+        signal,
     });
-    return { width: header.width, height: header.height, png };
+    return { width, height, png: bytes };
 }
 
 async function probePreviewGeometry(job: IPdfRasterJob, pageNumber: number, signal: AbortSignal): Promise<IPreviewGeometry | null> {
