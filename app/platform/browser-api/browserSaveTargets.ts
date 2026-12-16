@@ -38,6 +38,7 @@ import { runBrowserQpdfCommand } from '@app/platform/browser-api/browserQpdfEngi
 import { sha256PdfSourceFile } from '@app/platform/browser-api/browserPageOpsCore';
 import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
 import { getBrowserProtectedSignedOriginal } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
+import { isStaleFileBlobError } from '@app/platform/browser-api/browserPdfRevision';
 import {
     analyzeBrowserPdfConformanceData,
     validateBrowserPdfData,
@@ -398,15 +399,6 @@ export interface IBrowserFinalizedPublication {
     signal: AbortSignal;
 }
 
-function isNotReadableError(error: unknown) {
-    if (!(error instanceof Error)) {
-        return isRecord(error) && (error.name === 'NotReadableError' || error.code === 'NotReadableError');
-    }
-    return (
-        error.name === 'NotReadableError' || Reflect.get(error, 'code') === 'NotReadableError' || error.message.includes('NotReadableError')
-    );
-}
-
 function isQuotaExceededError(error: unknown): boolean {
     if (error instanceof Error) {
         return error.name === 'QuotaExceededError';
@@ -443,7 +435,7 @@ async function ensureReadableBlobForSameHandleOverwrite(
         await blob.slice(0, Math.min(1, blob.size)).arrayBuffer();
         return blob;
     } catch (error) {
-        if (!isNotReadableError(error)) {
+        if (!isStaleFileBlobError(error)) {
             throw error;
         }
         const refreshed = await handle.getFile();
@@ -548,6 +540,45 @@ export async function savePdfAsFromWorkingCopy(
         ? { allowStagedBase: false, expectedInstance: workingCopyRevision.instance }
         : revisionCheckOptions;
     let published: Uint8Array | Blob = input;
+    const canRefreshWorkingCopyBlob = Boolean(workingCopyRevision && !overwritesBackingHandle);
+    const refreshWorkingCopyBlob = async (): Promise<Blob> => {
+        if (!workingCopyRevision || overwritesBackingHandle) {
+            throw new DOMException('Working copy blob cannot be refreshed', 'NotReadableError');
+        }
+        await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, workingCopyRevision.token, publishRevisionCheckOptions);
+        const refreshed = await browserDocumentStore.readableRevision(workingCopyPath, { token: workingCopyRevision.token });
+        if (
+            refreshed.instance !== workingCopyRevision.instance ||
+            (workingCopyRevision.byteRevision !== undefined && refreshed.byteRevision !== workingCopyRevision.byteRevision) ||
+            refreshed.blob.size !== workingCopyRevision.blob.size
+        ) {
+            await browserDocumentStore.assertDocumentRevisionCurrent(
+                workingCopyPath,
+                workingCopyRevision.token,
+                publishRevisionCheckOptions,
+            );
+            throw new Error('Browser PDF revision changed during Save As');
+        }
+        const wasInput = published === input;
+        input = refreshed.blob;
+        if (wasInput) {
+            published = refreshed.blob;
+        }
+        return refreshed.blob;
+    };
+    const withFreshWorkingCopyBlob = async <T>(run: (blob: Blob) => Promise<T>): Promise<T> => {
+        const initial = input;
+        try {
+            return await run(initial);
+        } catch (error) {
+            if (signal?.aborted || !canRefreshWorkingCopyBlob || !isStaleFileBlobError(error)) {
+                throw error;
+            }
+            const refreshed = initial === input ? await refreshWorkingCopyBlob() : input;
+            signal?.throwIfAborted();
+            return run(refreshed);
+        }
+    };
     if (!publication) {
         const size = input.size;
         const withinQpdfLimit = size <= BROWSER_QPDF_MAX_INPUT_BYTES;
@@ -555,14 +586,18 @@ export async function savePdfAsFromWorkingCopy(
         // buffers; a larger native edit was checked by the engine that appended it, and a larger
         // working copy is checked by the viewer reader.
         let validation = withinQpdfLimit
-            ? await validateBrowserPdfFile(input, { fileName: saveTarget.saveName, ...(signal ? { signal } : {}) })
+            ? await withFreshWorkingCopyBlob((blob) =>
+                  validateBrowserPdfFile(blob, { fileName: saveTarget.saveName, ...(signal ? { signal } : {}) }),
+              )
             : !appendedContent
-              ? await validateBrowserPdfLoadability(input)
+              ? await withFreshWorkingCopyBlob((blob) => validateBrowserPdfLoadability(blob))
               : null;
         // Damage the file already had is repaired once, by the qpdf rewrite a page edit's recovery uses.
-        let optimizationSource: Uint8Array | Blob | null = withinQpdfLimit ? input : null;
         const repaired =
-            withinQpdfLimit && validation?.isValid === false ? await repairBrowserPdfBytes(input, signal).catch(() => null) : null;
+            withinQpdfLimit && validation?.isValid === false
+                ? await withFreshWorkingCopyBlob((blob) => repairBrowserPdfBytes(blob, signal)).catch(() => null)
+                : null;
+        let optimizationSource: Uint8Array | Blob | null = withinQpdfLimit ? input : null;
         if (repaired) {
             optimizationSource = repaired;
             published = repaired;
@@ -610,7 +645,7 @@ export async function savePdfAsFromWorkingCopy(
             // The picked file may be one another document saves to; its write waits for that Save's check and hash. An
             // edit that lands while it waits is not in this frontier either.
             const { handle } = saveResult;
-            const bytes = published;
+            const writesOriginalInputBlob = published === input && canRefreshWorkingCopyBlob;
             await runBrowserPublishLock(async () => {
                 await browserDocumentStore.assertDocumentRevisionCurrent(
                     workingCopyPath,
@@ -623,12 +658,30 @@ export async function savePdfAsFromWorkingCopy(
                         throw new BrowserDocumentSourceChangedError(previousSourceRef);
                     }
                 }
-                await writeBytesToHandle(handle, bytes, signal);
+                if (writesOriginalInputBlob) {
+                    try {
+                        await writeBytesToHandle(handle, published, signal);
+                    } catch (error) {
+                        if (signal?.aborted || error instanceof BrowserFileWriteOutcomeError || !isStaleFileBlobError(error)) {
+                            throw error;
+                        }
+                        const refreshed = await refreshWorkingCopyBlob();
+                        signal?.throwIfAborted();
+                        await writeBytesToHandle(handle, refreshed, signal);
+                    }
+                } else {
+                    await writeBytesToHandle(handle, published, signal);
+                }
             }, signal);
         } else {
             // The browser reads a download after it is dispatched, and a staged candidate's store file is removed once
             // the saved copy is adopted, so the download takes its own copy.
-            const download = published instanceof Blob ? await snapshotBlob(published, 'application/pdf') : published;
+            const download =
+                published instanceof Blob
+                    ? published === input && canRefreshWorkingCopyBlob
+                        ? await withFreshWorkingCopyBlob((blob) => snapshotBlob(blob, 'application/pdf'))
+                        : await snapshotBlob(published, 'application/pdf')
+                    : published;
             signal?.throwIfAborted();
             await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, publishRevisionToken, publishRevisionCheckOptions);
             // A host can present its own Save a copy picker at publication time.

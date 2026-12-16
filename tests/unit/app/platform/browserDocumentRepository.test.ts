@@ -748,3 +748,11 @@ it('releases a memory-only source and its stored bytes on last close while keepi
     await expect(durableRepo.cleanupDetachedDocument(durableSource)).resolves.toBe(false);
     expect(decode(await durableRepo.read(durableSource))).toBe('durable-doc');
 });
+
+it('rejects a truncated stored revision snapshot in readableBlob with NotReadableError instead of returning a short Blob', async () => {
+    const { repo, store } = await repository();
+    const { ref } = await workingDocument(repo, '%PDF-1.7\ncomplete body\n%%EOF\n');
+    vi.spyOn(store.port, 'read').mockResolvedValueOnce(encode('%PDF'));
+
+    await expect(repo.readableBlob(ref)).rejects.toMatchObject({ name: 'NotReadableError' });
+});

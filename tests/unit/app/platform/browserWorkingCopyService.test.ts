@@ -241,6 +241,46 @@ describe('browser working-copy decryption', () => {
         expect(await collect(edited.doc.id)).toMatchObject({ removed: [], unsaved: [edited.doc.id], unreadable: [] });
     });
 
+    it('marks unsaved Scan Cleanup output working copies dirty for workspace recovery without keeping the transient output orphan', async () => {
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
+        const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'working-copy-generated-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const durable = { port: createNodeStorePort(root), publication: browserPublication };
+        const stores = { durable, memory: { port: createMemoryStorePort(), publication: browserPublication } };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue(stores);
+        vi.spyOn(windowDocumentStore, 'stores').mockResolvedValue(stores);
+        const windowId = 'generated-output-window';
+        browserDocumentStore.onDirectoryEdited = (id) => nameBrowserWorkspaceDirectory(windowId, id);
+
+        const outputRef = await browserDocumentStore.createStoredDocument('scan_cleaned.pdf', DECRYPTED_PDF, {
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+            kind: 'output',
+            retention: 'transient',
+        });
+        const outputDirId = (await browserDocumentStore.requireEntry(outputRef)).doc!.id;
+        const opened = await openDocumentPaths([outputRef]);
+        if (opened?.kind !== 'pdf') {
+            throw new Error('Expected an opened generated PDF');
+        }
+        expect(opened.isGenerated).toBe(true);
+        const workingDoc = (await browserDocumentStore.requireEntry(opened.workingPath)).doc!;
+        expect(workingDoc.state()).toMatchObject({ dirty: true, baseline: null, destination: null });
+
+        const checkpoints = await readWorkspaceCheckpoints(durable.port);
+        const namedDirectories = Object.values(checkpoints.get(windowId)?.tabs ?? {}).map((tab) => tab.directory);
+        expect(namedDirectories).toContain(workingDoc.id);
+        expect(namedDirectories).not.toContain(outputDirId);
+
+        // Simulate Chrome discarding the tab and reopening: collection must keep the unsaved working copy and drop the clean transient output.
+        await browserDocumentStore.release(opened.workingPath);
+        const collected = await collectDocuments(durable, async () => () => {});
+        expect(collected.unsaved).toEqual([workingDoc.id]);
+        expect(collected.removed).toContain(outputDirId);
+        expect(collected.removed).not.toContain(workingDoc.id);
+        await expect(browserDocumentStore.read(opened.workingPath)).resolves.toEqual(DECRYPTED_PDF);
+    });
+
     it('returns a typed wrong-password result without changing the encrypted working copy', async () => {
         const { browserDocumentStore, decryptBrowserWorkingCopy } = await loadService();
         const workingPath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, {

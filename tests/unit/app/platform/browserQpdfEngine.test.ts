@@ -436,7 +436,7 @@ describe('browser qpdf engine worker', () => {
         expect(reply, reply.error).toMatchObject({ ok: true, data: { exitCode: 2 } });
     });
 
-    it('delivers a failed cache fill as guest EIO and can read the Blob on the next request', async () => {
+    it('delivers a failed cache fill as guest EIO, reports an unreadable input instead of PDF damage, and can read the Blob on the next request', async () => {
         const input = new SyncReadableBlob(await createMarkedPdf('P', 2));
         const slice = vi.spyOn(input, 'slice').mockImplementationOnce(() => {
             throw new DOMException('Blob became unreadable', 'NotReadableError');
@@ -457,7 +457,10 @@ describe('browser qpdf engine worker', () => {
                 },
             };
         });
-        expect(await run({ command: 'page-count', input })).toMatchObject({ ok: true, data: { exitCode: 2 } });
+        expect(await run({ command: 'page-count', input })).toMatchObject({
+            ok: false,
+            errorEnvelope: { code: 'qpdf-input-unreadable', message: 'Blob became unreadable' },
+        });
         expect(guestErrno).toBe(29);
         expect(await run({ command: 'page-count', input })).toMatchObject({ ok: true, data: { exitCode: 0, stdout: '2\n' } });
     });
@@ -610,6 +613,19 @@ describe('browser qpdf engine worker', () => {
                 client.runBrowserQpdfCommand('rewrite', primary.slice(), { outputFile: 'scratch/full.pdf' }),
             ).rejects.toMatchObject({
                 name: 'QuotaExceededError',
+            });
+        });
+
+        it('rejects an unreadable mounted Blob as NotReadableError instead of a corrupt-PDF exit', async () => {
+            const input = new SyncReadableBlob(await createMarkedPdf('P', 1));
+            vi.spyOn(input, 'slice').mockImplementation(() => {
+                throw new DOMException('Stale OPFS File snapshot', 'NotReadableError');
+            });
+            const { client } = await startClient();
+
+            await expect(client.runBrowserQpdfCommand('page-count', input)).rejects.toMatchObject({
+                name: 'NotReadableError',
+                message: 'Stale OPFS File snapshot',
             });
         });
 

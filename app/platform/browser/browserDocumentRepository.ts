@@ -462,7 +462,13 @@ export class BrowserDocumentStore {
         }
     }
 
-    public async cloneAsWorkingCopy(sourceRef: string, fileName?: string, ref?: TDocumentRef, data?: Uint8Array | Blob) {
+    public async cloneAsWorkingCopy(
+        sourceRef: string,
+        fileName?: string,
+        ref?: TDocumentRef,
+        data?: Uint8Array | Blob,
+        options?: { unsaved?: boolean },
+    ) {
         return this.withPendingOpen([sourceRef], async () => {
             const source = await this.requireEntry(sourceRef);
             const name = fileName ?? source.fileName;
@@ -488,7 +494,13 @@ export class BrowserDocumentStore {
                 try {
                     const forked = this.docEntry(
                         workingRef,
-                        await forkDocument(store, source.doc.id, id, managedPdfSource(source.ref) ?? undefined),
+                        await forkDocument(
+                            store,
+                            source.doc.id,
+                            id,
+                            managedPdfSource(source.ref) ?? undefined,
+                            options?.unsaved ? { unsaved: true } : undefined,
+                        ),
                         store,
                         release,
                         meta,
@@ -506,11 +518,15 @@ export class BrowserDocumentStore {
                         throw error;
                     }
                     // Ordinary browser sessions can still opt into a memory copy.
-                    entry = await this.createEntry(workingRef, { source: await this.readableBlob(source.ref), imported: true }, meta);
+                    entry = await this.createEntry(
+                        workingRef,
+                        { source: await this.readableBlob(source.ref), imported: !options?.unsaved },
+                        meta,
+                    );
                 }
                 entry.file = source.doc.state().current ? null : source.file;
             } else {
-                entry = await this.createEntry(workingRef, { source: await this.fileOf(source), imported: true }, meta);
+                entry = await this.createEntry(workingRef, { source: await this.fileOf(source), imported: !options?.unsaved }, meta);
             }
             if (data) {
                 await this.mutate(entry, this.tokenOf(entry), { kind: 'rewrite', source: bytesBlob(data), drafts: 'clear' }, 'write');
@@ -640,7 +656,13 @@ export class BrowserDocumentStore {
                 kind: 'rewrite',
                 source: bytesBlob(data),
                 drafts: 'clear',
-                ...(options.opened ? (entry.doc?.state().destination ? { openOnly: true } : { imported: true }) : {}),
+                ...(options.opened
+                    ? entry.doc?.state().destination
+                        ? { openOnly: true }
+                        : entry.doc?.state().dirty && !entry.doc?.state().baseline
+                          ? {}
+                          : { imported: true }
+                    : {}),
             },
             options.opened ? 'open' : 'write',
             options,
@@ -704,7 +726,11 @@ export class BrowserDocumentStore {
         if (!entry.doc || !current) {
             return this.fileOf(entry);
         }
-        return (await storeFileBlob(entry.store!.port, entry.doc.path(current.file))).slice(0, current.length);
+        const blob = await storeFileBlob(entry.store!.port, entry.doc.path(current.file));
+        if (blob.size < current.length) {
+            throw new DOMException(`Stored revision ${current.file} holds ${blob.size} of ${current.length} bytes`, 'NotReadableError');
+        }
+        return blob.slice(0, current.length);
     }
 
     /** Pairs `readableBlob` with its revision token, refusing as stale if the bytes changed meanwhile. */
