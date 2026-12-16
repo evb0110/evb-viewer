@@ -504,13 +504,13 @@ export default defineNuxtConfig({
 
     i18n: {
         restructureDir: 'app',
-        locales: LOCALE_DEFINITIONS.map((locale) => ({
-            ...locale,
-            file: 'loadLocale.ts',
+        locales: LOCALE_DEFINITIONS.map(({ code, name, language }) => ({
+            code,
+            name,
+            language,
         })),
         defaultLocale: DEFAULT_LOCALE,
         baseUrl: buildEnv.NUXT_PUBLIC_SITE_URL || 'https://web.evb-viewer.com',
-        langDir: 'i18n/runtime-locales/',
         strategy: 'no_prefix',
         detectBrowserLanguage: false,
     },

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildStaticBootScriptTag, buildStaticRouteHeadTags, normalizeStaticDocumentPathname } from '@server/utils/staticDocumentHead';
+import {
+    buildStaticBootScriptTag,
+    buildStaticRouteHeadTags,
+    markEntryModuleScriptTagRenderBlocking,
+    normalizeStaticDocumentPathname,
+} from '@server/utils/staticDocumentHead';
 
 describe('staticDocumentHead', () => {
     it('normalizes query strings, index.html suffixes, and trailing slashes', () => {
@@ -67,5 +72,22 @@ describe('staticDocumentHead', () => {
         expect(privacyTags).toContain('<link rel="canonical" href="https://evb-viewer.com/privacy">');
         expect(aboutTags).toContain('content="noindex, nofollow"');
         expect(electronTags).toContain('content="noindex, nofollow"');
+    });
+
+    it('marks external entry module scripts render-blocking without touching inline scripts or import maps', () => {
+        const headFragment = [
+            '<script type="importmap">{"imports":{"#entry":"/_nuxt/entry.js"}}</script>',
+            '<script>window.__boot=1;</script>',
+            '<script type="module" src="/_nuxt/entry.js" crossorigin></script>',
+            '<script type="application/ld+json">{"@type":"WebSite"}</script>',
+        ].join('');
+
+        const rewritten = markEntryModuleScriptTagRenderBlocking(headFragment);
+
+        expect(rewritten).toContain('<script blocking="render" type="module" src="/_nuxt/entry.js" crossorigin></script>');
+        expect(rewritten).toContain('<script type="importmap">{"imports":{"#entry":"/_nuxt/entry.js"}}</script>');
+        expect(rewritten).toContain('<script>window.__boot=1;</script>');
+        expect(rewritten).toContain('<script type="application/ld+json">{"@type":"WebSite"}</script>');
+        expect(markEntryModuleScriptTagRenderBlocking(rewritten)).toBe(rewritten);
     });
 });
