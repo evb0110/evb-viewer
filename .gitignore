@@ -54,6 +54,10 @@ GEMINI.md
 # it from history if someone deliberately tracks one.
 MEMORIES.md
 
+# Retention marker that `pnpm run release` writes into its persistent release
+# worktree; the web deploy and extension builds require a clean tree.
+/.keep
+
 # Local env files
 .env
 .env.*
