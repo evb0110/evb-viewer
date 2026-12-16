@@ -128,6 +128,12 @@ function buildCumulativeAdvanceWeights(text: string, spaceWeight: number): { cum
     let index = 0;
     while (index < text.length) {
         cumulative[index] = weight;
+        const unit = text.charCodeAt(index);
+        if (unit < 0x80) {
+            weight += unit === 0x20 || unit === 0x09 || unit === 0x0a || unit === 0x0d || unit === 0x0c || unit === 0x0b ? spaceWeight : 1;
+            index += 1;
+            continue;
+        }
         const codePoint = text.codePointAt(index)!;
         const step = codePoint > 0xffff ? 2 : 1;
         const char = text.slice(index, index + step);

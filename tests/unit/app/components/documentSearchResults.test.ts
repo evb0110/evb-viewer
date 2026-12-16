@@ -18,6 +18,7 @@ const Stub = defineComponent({ setup: () => () => h('i') });
 interface ISearchResultsHarnessState {
     results: IDocumentSearchMatch[];
     coverage?: ISearchIndexCoverage;
+    isActive?: boolean;
     isSearching?: boolean;
     currentResultIndex: number;
     currentResultNavigationId: number;
@@ -55,6 +56,7 @@ async function mountResults(state: ISearchResultsHarnessState) {
         defineComponent({
             setup: () => () =>
                 h(DocumentSearchResults, {
+                    isActive: state.isActive,
                     results: state.results,
                     currentResultIndex: state.currentResultIndex,
                     currentResultNavigationId: state.currentResultNavigationId,
@@ -125,5 +127,22 @@ describe('DocumentSearchResults', () => {
         await nextTick();
         expect(host.textContent).toContain('searchResults.noResults:');
         expect(host.textContent).not.toContain('searchResults.incompleteCoverage');
+    });
+
+    it('skips virtual row rendering while inactive and hydrates once activated', async () => {
+        const state = reactive<ISearchResultsHarnessState>({
+            isActive: false,
+            results: [match(0, 0), match(1, 1)],
+            isSearching: true,
+            currentResultIndex: 0,
+            currentResultNavigationId: 1,
+        });
+        const { host } = await mountResults(state);
+        await nextTick();
+        expect(host.querySelectorAll('.document-search-results-group-toggle')).toHaveLength(0);
+
+        state.isActive = true;
+        await nextTick();
+        expect(host.querySelectorAll('.document-search-results-group-toggle')).toHaveLength(2);
     });
 });

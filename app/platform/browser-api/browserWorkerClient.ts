@@ -736,6 +736,26 @@ export class BrowserWorkerRequestOwner<
         }
     }
 
+    /** Spawns and preloads one worker ahead of the first request if none is already live. */
+    public warmWorker(affinityKey?: string) {
+        if (this.clients.some((client) => client.getCurrentWorker() !== null)) {
+            return;
+        }
+        const idle = this.clients.find((client) => client.idle);
+        if (!idle) {
+            return;
+        }
+        try {
+            idle.getWorker();
+            if (affinityKey !== undefined) {
+                idle.affinityKey = affinityKey;
+            }
+            idle.scheduleIdleWorkerTermination();
+        } catch {
+            // Best-effort preload; the actual request surfaces startup errors.
+        }
+    }
+
     /** Ends the workers of the clients that run nothing now; busy ones keep theirs until replaced. */
     public resetIdleWorkers() {
         for (const client of this.clients) {

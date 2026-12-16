@@ -183,6 +183,17 @@ export function isMobileBrowserUserAgent(userAgent: string | undefined, maxTouch
     return /Android|iPhone|iPad|iPod|Mobi/u.test(userAgent) || (/Macintosh/u.test(userAgent) && maxTouchPoints > 1);
 }
 
+let cachedNavigatorMemoryEnv:
+    | {
+          readonly userAgent: string | undefined;
+          readonly hasMaxTouchPoints: boolean;
+          readonly maxTouchPoints: number;
+          readonly deviceMemory: number | undefined;
+          readonly hardwareConcurrency: number | undefined;
+          readonly environment: IBrowserMemoryEnvironment;
+      }
+    | undefined;
+
 export function readNavigatorBrowserMemoryEnvironment(): IBrowserMemoryEnvironment {
     if (typeof navigator === 'undefined') {
         return {};
@@ -190,19 +201,35 @@ export function readNavigatorBrowserMemoryEnvironment(): IBrowserMemoryEnvironme
     const runtimeNavigator = navigator as IPerformanceProfileNavigator;
     const userAgent = typeof runtimeNavigator.userAgent === 'string' ? runtimeNavigator.userAgent : undefined;
     const hasMaxTouchPoints = typeof runtimeNavigator.maxTouchPoints === 'number';
-    const maxTouchPoints = hasMaxTouchPoints ? runtimeNavigator.maxTouchPoints : 0;
+    const maxTouchPoints = hasMaxTouchPoints ? runtimeNavigator.maxTouchPoints! : 0;
+    const deviceMemory = typeof runtimeNavigator.deviceMemory === 'number' ? runtimeNavigator.deviceMemory : undefined;
+    const hardwareConcurrency = typeof runtimeNavigator.hardwareConcurrency === 'number' ? runtimeNavigator.hardwareConcurrency : undefined;
+    if (
+        cachedNavigatorMemoryEnv !== undefined &&
+        cachedNavigatorMemoryEnv.userAgent === userAgent &&
+        cachedNavigatorMemoryEnv.hasMaxTouchPoints === hasMaxTouchPoints &&
+        cachedNavigatorMemoryEnv.maxTouchPoints === maxTouchPoints &&
+        cachedNavigatorMemoryEnv.deviceMemory === deviceMemory &&
+        cachedNavigatorMemoryEnv.hardwareConcurrency === hardwareConcurrency
+    ) {
+        return cachedNavigatorMemoryEnv.environment;
+    }
     const mobile = isMobileBrowserUserAgent(userAgent, maxTouchPoints);
     const environment: IBrowserMemoryEnvironment = {
         ...(hasMaxTouchPoints || mobile ? { mobile } : {}),
         ...(hasMaxTouchPoints ? { maxTouchPoints } : {}),
         ...(userAgent === undefined ? {} : { userAgent }),
+        ...(deviceMemory === undefined ? {} : { deviceMemory }),
+        ...(hardwareConcurrency === undefined ? {} : { hardwareConcurrency }),
     };
-    if (typeof runtimeNavigator.deviceMemory === 'number') {
-        environment.deviceMemory = runtimeNavigator.deviceMemory;
-    }
-    if (typeof runtimeNavigator.hardwareConcurrency === 'number') {
-        environment.hardwareConcurrency = runtimeNavigator.hardwareConcurrency;
-    }
+    cachedNavigatorMemoryEnv = {
+        userAgent,
+        hasMaxTouchPoints,
+        maxTouchPoints,
+        deviceMemory,
+        hardwareConcurrency,
+        environment,
+    };
     return environment;
 }
 

@@ -398,7 +398,9 @@ export interface IPdfAppendResult {
 
 const SYNC_SOURCE_BLOCK_BYTES = 64 * 1024;
 const SYNC_SOURCE_CACHED_BLOCKS = 16;
-const SYNC_SOURCE_UNCACHED_READ_BYTES = 256 * 1024;
+const VIEWER_SYNC_SOURCE_BLOCK_BYTES = 256 * 1024;
+const VIEWER_SYNC_SOURCE_CACHED_BLOCKS = 32;
+const SYNC_SOURCE_UNCACHED_READ_BYTES = 512 * 1024;
 
 interface ISyncBlobReader {
     readAsArrayBuffer(blob: Blob): ArrayBuffer;
@@ -410,11 +412,16 @@ interface IBoundedBlockBacking {
 }
 
 /**
- * Synchronous range reader backed by a bounded 1 MiB LRU block cache so
- * repeated small xref and page-tree reads do not issue one host syscall per
- * parse while never loading large PDFs into JS heap.
+ * Synchronous range reader backed by a bounded LRU block cache so repeated
+ * small xref and page-tree reads do not issue one host syscall per parse while
+ * never loading large PDFs into JS heap.
  */
-function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
+function createBoundedBlockReader(
+    size: number,
+    backing: IBoundedBlockBacking,
+    blockBytes = SYNC_SOURCE_BLOCK_BYTES,
+    maxCachedBlocks = SYNC_SOURCE_CACHED_BLOCKS,
+) {
     const blocks = new Map<number, Uint8Array>();
     /** `demandStart`/`demandEnd` bound what the read asked of this block; the rest of a fill is read-ahead. */
     const readBlock = (index: number, demandStart: number, demandEnd: number) => {
@@ -422,14 +429,14 @@ function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
         if (bytes) {
             blocks.delete(index);
         } else {
-            const start = index * SYNC_SOURCE_BLOCK_BYTES;
-            const length = Math.min(size, start + SYNC_SOURCE_BLOCK_BYTES) - start;
+            const start = index * blockBytes;
+            const length = Math.min(size, start + blockBytes) - start;
             bytes = backing.readBlock(start, length);
             if (bytes.byteLength !== length) {
                 throw new Error('The document ended before its cross-reference said');
             }
             requestTelemetry()?.readAhead(length - Math.max(0, Math.min(length, demandEnd) - demandStart));
-            if (blocks.size >= SYNC_SOURCE_CACHED_BLOCKS) {
+            if (blocks.size >= maxCachedBlocks) {
                 blocks.delete(blocks.keys().next().value!);
             }
         }
@@ -453,8 +460,8 @@ function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
             let done = 0;
             while (done < length) {
                 const offset = at + done;
-                const from = offset % SYNC_SOURCE_BLOCK_BYTES;
-                const block = readBlock(Math.floor(offset / SYNC_SOURCE_BLOCK_BYTES), from, from + length - done);
+                const from = offset % blockBytes;
+                const block = readBlock(Math.floor(offset / blockBytes), from, from + length - done);
                 const count = Math.min(length - done, block.byteLength - from);
                 if (count <= 0) {
                     throw new Error('The document ended before its cross-reference said');
@@ -470,14 +477,24 @@ const SYNC_SOURCE_DIRECT_SLICE_BYTES = 1024 * 1024;
 
 /**
  * Synchronous range reader over a Blob in a worker, backed by a bounded 1 MiB
- * LRU block cache so repeated small xref and page-tree reads do not issue one
- * slice syscall per parse while never loading large PDFs into JS heap.
+ * LRU block cache (16 × 64 KiB) so repeated xref and page-tree reads do not
+ * issue one slice IPC per call while keeping one-shot reads bounded to 64 KiB.
  */
 export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
+    return createMutableSyncBlobSource(blob, reader).source;
+}
+
+function createMutableSyncBlobSource(
+    initialBlob: Blob,
+    reader: ISyncBlobReader,
+    blockBytes = SYNC_SOURCE_BLOCK_BYTES,
+    maxCachedBlocks = SYNC_SOURCE_CACHED_BLOCKS,
+) {
+    let activeBlob = initialBlob;
     const readRange = (at: number, length: number) => {
         let raw: ArrayBuffer | null = null;
         try {
-            raw = reader.readAsArrayBuffer(blob.slice(at, at + length));
+            raw = reader.readAsArrayBuffer(activeBlob.slice(at, at + length));
         } finally {
             countPdfPageOpsPhysicalRead(raw?.byteLength ?? 0);
         }
@@ -486,25 +503,90 @@ export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
         }
         return new Uint8Array(raw);
     };
-    return createBoundedBlockReader(blob.size, {
-        readBlock: readRange,
-        readDirect(into, at) {
-            for (let done = 0; done < into.byteLength; done += SYNC_SOURCE_DIRECT_SLICE_BYTES) {
-                const count = Math.min(SYNC_SOURCE_DIRECT_SLICE_BYTES, into.byteLength - done);
-                into.set(readRange(at + done, count), done);
-            }
+    const source = createBoundedBlockReader(
+        initialBlob.size,
+        {
+            readBlock: readRange,
+            readDirect(into, at) {
+                for (let done = 0; done < into.byteLength; done += SYNC_SOURCE_DIRECT_SLICE_BYTES) {
+                    const count = Math.min(SYNC_SOURCE_DIRECT_SLICE_BYTES, into.byteLength - done);
+                    into.set(readRange(at + done, count), done);
+                }
+            },
         },
-    });
+        blockBytes,
+        maxCachedBlocks,
+    );
+    return {
+        source,
+        setBlob(nextBlob: Blob) {
+            activeBlob = nextBlob;
+        },
+    };
+}
+
+let cachedViewerSyncBlobSource:
+    | {
+          readonly viewerSourceId: number;
+          readonly size: number;
+          readonly readerCtor: new () => ISyncBlobReader;
+          readonly setBlob: (nextBlob: Blob) => void;
+          readonly source: ReturnType<typeof createBoundedBlockReader>;
+      }
+    | undefined;
+
+export function clearViewerSyncBlobSourceCache() {
+    cachedViewerSyncBlobSource = undefined;
+}
+
+/**
+ * Reuses one bounded 8 MiB block cache (32 × 256 KiB) across consecutive viewer
+ * reads of the same immutable Blob (`viewerSourceId`) on this worker.
+ * Structured clone gives each message a new Blob wrapper, so `setBlob` swaps in
+ * the active handle while preserving already-read blocks.
+ */
+export function getViewerSyncBlobSource(blob: Blob, viewerSourceId?: number) {
+    const { FileReaderSync } = globalThis as { FileReaderSync?: new () => ISyncBlobReader };
+    if (!FileReaderSync) {
+        return null;
+    }
+    if (viewerSourceId === undefined) {
+        return createSyncBlobSource(blob, new FileReaderSync());
+    }
+    const existing = cachedViewerSyncBlobSource;
+    if (
+        existing !== undefined &&
+        existing.viewerSourceId === viewerSourceId &&
+        existing.size === blob.size &&
+        existing.readerCtor === FileReaderSync
+    ) {
+        existing.setBlob(blob);
+        return existing.source;
+    }
+    const created = createMutableSyncBlobSource(
+        blob,
+        new FileReaderSync(),
+        VIEWER_SYNC_SOURCE_BLOCK_BYTES,
+        VIEWER_SYNC_SOURCE_CACHED_BLOCKS,
+    );
+    cachedViewerSyncBlobSource = {
+        viewerSourceId,
+        size: blob.size,
+        readerCtor: FileReaderSync,
+        setBlob: created.setBlob,
+        source: created.source,
+    };
+    return created.source;
 }
 
 /** A Blob read by range: synchronous slices in a worker, its bytes in a window, which has no synchronous reader. */
-export async function blobSource(blob: Blob) {
-    const { FileReaderSync } = globalThis as { FileReaderSync?: new () => ISyncBlobReader };
-    if (!FileReaderSync) {
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        return { size: bytes.byteLength, read: (into: Uint8Array, at: number) => into.set(bytes.subarray(at, at + into.byteLength)) };
+export async function blobSource(blob: Blob, viewerSourceId?: number) {
+    const syncSource = getViewerSyncBlobSource(blob, viewerSourceId);
+    if (syncSource !== null) {
+        return syncSource;
     }
-    return createSyncBlobSource(blob, new FileReaderSync());
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return { size: bytes.byteLength, read: (into: Uint8Array, at: number) => into.set(bytes.subarray(at, at + into.byteLength)) };
 }
 
 /** Bytes in hand read as a source. */

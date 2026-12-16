@@ -1249,6 +1249,276 @@ pub(crate) fn evb_ocr_strip_increment_json_from_source<S: ByteSource>(
     Ok(serde_json::to_vec(&report)?)
 }
 
+const EVB_OCR_PREFIX_PROBE_BYTES: usize = 128;
+const EVB_OCR_FLATE_PREFIX_PROBE_BYTES: usize = 512;
+
+fn uncompressed_prefix_cannot_be_evb_ocr_layer(prefix: &[u8]) -> bool {
+    let trimmed = prefix.trim_ascii_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !trimmed.starts_with(b"%") {
+        return true;
+    }
+    let Some(line_end) = trimmed
+        .iter()
+        .position(|byte| matches!(byte, b'\n' | b'\r'))
+    else {
+        return false;
+    };
+    trimmed[1..line_end].trim_ascii() != b"EVB_VIEWER_OCR_LAYER_BEGIN"
+}
+
+fn flate_prefix_cannot_be_evb_ocr_layer(compressed_prefix: &[u8]) -> bool {
+    use std::io::Read;
+    let mut decoder = flate2::read::ZlibDecoder::new(compressed_prefix);
+    let mut buf = [0u8; EVB_OCR_PREFIX_PROBE_BYTES];
+    let mut total = 0;
+    while total < buf.len() {
+        match decoder.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => break,
+        }
+    }
+    uncompressed_prefix_cannot_be_evb_ocr_layer(&buf[..total])
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvbProbeFilterKind {
+    Uncompressed,
+    PlainFlate,
+    Other,
+}
+
+fn has_non_empty_decode_parms(document: &Document, dict: &Dictionary) -> bool {
+    let Ok(raw) = dict.get(b"DecodeParms") else {
+        return false;
+    };
+    let Ok(resolved) = document.dereference(raw) else {
+        return true;
+    };
+    match resolved.1 {
+        Object::Null => false,
+        Object::Dictionary(d) => !d.is_empty(),
+        Object::Array(items) => items.iter().any(|item| match document.dereference(item) {
+            Ok((_, Object::Null)) => false,
+            Ok((_, Object::Dictionary(d))) => !d.is_empty(),
+            _ => true,
+        }),
+        _ => true,
+    }
+}
+
+fn classify_evb_probe_filter(document: &Document, dict: &Dictionary) -> EvbProbeFilterKind {
+    let Ok(raw_filter) = dict.get(b"Filter") else {
+        return EvbProbeFilterKind::Uncompressed;
+    };
+    let Ok((_, resolved)) = document.dereference(raw_filter) else {
+        return EvbProbeFilterKind::Other;
+    };
+    let single_name = match resolved {
+        Object::Null => return EvbProbeFilterKind::Uncompressed,
+        Object::Name(name) => Some(name.as_slice()),
+        Object::Array(items) if items.is_empty() => return EvbProbeFilterKind::Uncompressed,
+        Object::Array(items) if items.len() == 1 => match document.dereference(&items[0]) {
+            Ok((_, Object::Name(name))) => Some(name.as_slice()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if matches!(single_name, Some(b"FlateDecode" | b"Fl"))
+        && !has_non_empty_decode_parms(document, dict)
+    {
+        EvbProbeFilterKind::PlainFlate
+    } else {
+        EvbProbeFilterKind::Other
+    }
+}
+
+fn ensure_stream_decode_metadata<S: ByteSource>(
+    target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
+    stream_id: ObjectId,
+) -> Result<()> {
+    let Some(Object::Stream(stream)) = target.document.objects.get(&stream_id) else {
+        return Ok(());
+    };
+    let filter = stream.dict.get(b"Filter").ok().cloned();
+    let decode_parms = stream.dict.get(b"DecodeParms").ok().cloned();
+    for raw in [filter, decode_parms].into_iter().flatten() {
+        let resolved = target.ensure_resolved_object(raw)?;
+        if let Object::Array(items) = resolved {
+            for item in items {
+                let _ = target.ensure_resolved_object(item)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_page_content_stream_ids<S: ByteSource>(
+    target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
+    page_id: ObjectId,
+) -> Result<Vec<ObjectId>> {
+    target.ensure_object(page_id)?;
+    let Some(Object::Dictionary(page_dict)) = target.document.objects.get(&page_id) else {
+        return Ok(Vec::new());
+    };
+    let Ok(raw_contents) = page_dict.get(b"Contents").cloned() else {
+        return Ok(Vec::new());
+    };
+    let mut stream_ids = Vec::new();
+    match raw_contents {
+        Object::Reference(id) => {
+            let resolved_id = target.resolve_object_id(id)?;
+            match target.document.objects.get(&resolved_id).cloned() {
+                Some(Object::Stream(_)) => {
+                    ensure_stream_decode_metadata(target, resolved_id)?;
+                    stream_ids.push(resolved_id);
+                }
+                Some(Object::Array(items)) => {
+                    for item in items {
+                        if let Ok(item_id) = item.as_reference() {
+                            let final_id = target.resolve_object_id(item_id)?;
+                            if matches!(
+                                target.document.objects.get(&final_id),
+                                Some(Object::Stream(_))
+                            ) {
+                                ensure_stream_decode_metadata(target, final_id)?;
+                                stream_ids.push(final_id);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Object::Array(items) => {
+            for item in items {
+                if let Ok(item_id) = item.as_reference() {
+                    let final_id = target.resolve_object_id(item_id)?;
+                    if matches!(
+                        target.document.objects.get(&final_id),
+                        Some(Object::Stream(_))
+                    ) {
+                        ensure_stream_decode_metadata(target, final_id)?;
+                        stream_ids.push(final_id);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(stream_ids)
+}
+
+fn stream_is_evb_ocr_layer_candidate<S: ByteSource>(
+    pdf: &SourcePdf<S>,
+    stream_id: ObjectId,
+) -> Result<bool> {
+    let Ok(Object::Stream(stream)) = pdf.document.get_object(stream_id) else {
+        return Ok(false);
+    };
+    match classify_evb_probe_filter(&pdf.document, &stream.dict) {
+        EvbProbeFilterKind::Uncompressed => {
+            if pdf.raw_stream_range(stream_id).is_some() {
+                let prefix = pdf.raw_stream_prefix(stream_id, EVB_OCR_PREFIX_PROBE_BYTES)?;
+                if uncompressed_prefix_cannot_be_evb_ocr_layer(&prefix) {
+                    return Ok(false);
+                }
+                let raw = pdf.raw_stream(stream_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
+                return Ok(is_evb_ocr_layer_stream(&raw));
+            }
+            return Ok(is_evb_ocr_layer_stream(&stream.content));
+        }
+        EvbProbeFilterKind::PlainFlate => {
+            if pdf.raw_stream_range(stream_id).is_some() {
+                let prefix = pdf.raw_stream_prefix(stream_id, EVB_OCR_FLATE_PREFIX_PROBE_BYTES)?;
+                if flate_prefix_cannot_be_evb_ocr_layer(&prefix) {
+                    return Ok(false);
+                }
+            } else {
+                let prefix_len = stream.content.len().min(EVB_OCR_FLATE_PREFIX_PROBE_BYTES);
+                if flate_prefix_cannot_be_evb_ocr_layer(&stream.content[..prefix_len]) {
+                    return Ok(false);
+                }
+            }
+        }
+        EvbProbeFilterKind::Other => {}
+    }
+    let bytes = if pdf.raw_stream_range(stream_id).is_some() {
+        let mut transient = stream.clone();
+        transient.set_content(pdf.raw_stream(stream_id, MAX_OCR_CONTENT_STREAM_BYTES)?);
+        crate::load_policy::decompressed_stream_with_limit_in_document(
+            &pdf.document,
+            &transient,
+            MAX_OCR_CONTENT_STREAM_BYTES,
+        )
+        .ok()
+    } else {
+        crate::load_policy::decompressed_stream_with_limit_in_document(
+            &pdf.document,
+            stream,
+            MAX_OCR_CONTENT_STREAM_BYTES,
+        )
+        .ok()
+    };
+    Ok(bytes.is_some_and(|decoded| is_evb_ocr_layer_stream(&decoded)))
+}
+
+/// Fast path for search's EVB OCR layer lookup: loads only the page tree and
+/// `/Contents` streams to identify pages that actually carry an EVB OCR stream,
+/// avoiding full object-graph parsing, content-stream operator decoding, and
+/// XObject inspection on ordinary non-EVB PDFs. Pages that do carry an EVB OCR
+/// stream still run through full `OcrTextVisibilitySession` inspection so pure
+/// EVB visibility proof and line decoding stay identical.
+pub(crate) fn evb_ocr_text_only_json_from_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    page_numbers: &[u32],
+) -> Result<Vec<u8>> {
+    let (parts, page_streams) = {
+        let (reader, index) = crate::pdf_source::open_append_base_index(&source, len)
+            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+        let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
+        assert_plaintext_base(
+            &target.document,
+            "Encrypted PDFs are not supported by native page ops",
+        )?;
+        target.load_page_tree_all(false)?;
+        let resolver = target.validate_full_page_tree()?;
+        let mut page_streams = Vec::with_capacity(page_numbers.len());
+        for &page_number in page_numbers {
+            let page_id = resolver.page_id(&target.document, page_number)?;
+            let stream_ids = load_page_content_stream_ids(&mut target, page_id)?;
+            page_streams.push((page_number, stream_ids));
+        }
+        (target.into_parts(), page_streams)
+    };
+    let pdf = SourcePdf::from_targeted_parts_pub(parts, &source, len);
+    let mut candidate_pages = Vec::new();
+    for (page_number, stream_ids) in page_streams {
+        for stream_id in stream_ids {
+            if stream_is_evb_ocr_layer_candidate(&pdf, stream_id)? {
+                candidate_pages.push(page_number);
+                break;
+            }
+        }
+    }
+    drop(pdf);
+    if candidate_pages.is_empty() {
+        let report = OcrTextVisibilityReport {
+            format: OCR_TEXT_VISIBILITY_FORMAT.to_string(),
+            schema_version: OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
+            pages: Vec::new(),
+            strip_increment_base64: None,
+        };
+        return Ok(serde_json::to_vec(&report)?);
+    }
+    let mut session = OcrTextVisibilitySession::open(source, len)?;
+    session.inspect_pages_json(&candidate_pages, true)
+}
+
 pub(crate) fn dispatch_ocr_text_visibility_with_cache<S: ByteSource>(
     source: S,
     len: u64,
@@ -1267,12 +1537,15 @@ pub(crate) fn dispatch_ocr_text_visibility_with_cache<S: ByteSource>(
     if tail == b"strip-evb-ocr-increment" {
         return evb_ocr_strip_increment_json_from_source(source, len, pages);
     }
+    if tail == b"evb-ocr-text-only" {
+        return evb_ocr_text_only_json_from_source(source, len, pages);
+    }
     let with_evb_ocr_text = match tail {
         b"" => false,
         b"with-evb-ocr-text" => true,
         _ => {
             return Err(
-                "OCR text visibility takes no option but with-evb-ocr-text or strip-evb-ocr-increment"
+                "OCR text visibility takes no option but with-evb-ocr-text, evb-ocr-text-only or strip-evb-ocr-increment"
                     .into(),
             );
         }
@@ -2255,5 +2528,213 @@ mod tests {
         )
         .unwrap();
         assert!(vis_bad_tr.pages[0].uncertain.is_some());
+    }
+
+    #[test]
+    fn evb_ocr_text_only_skips_non_evb_flate_streams_and_matches_full_inspection_on_evb_pages() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct CountingSource<'a> {
+            bytes: &'a [u8],
+            read_bytes: AtomicU64,
+        }
+        impl ByteSource for &CountingSource<'_> {
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+                self.read_bytes
+                    .fetch_add(buf.len() as u64, Ordering::Relaxed);
+                let start = offset as usize;
+                let end = start + buf.len();
+                buf.copy_from_slice(&self.bytes[start..end]);
+                Ok(())
+            }
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                dest: &mut impl std::io::Write,
+            ) -> std::io::Result<()> {
+                self.read_bytes.fetch_add(len, Ordering::Relaxed);
+                let start = offset as usize;
+                let end = start + len as usize;
+                dest.write_all(&self.bytes[start..end])
+            }
+        }
+
+        let compress = |raw: &[u8]| {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(raw).unwrap();
+            encoder.finish().unwrap()
+        };
+
+        // Build a large non-EVB FlateDecode content stream (> 16 KiB compressed) so we can verify
+        // the prefix probe rejects it without reading the entire stream.
+        let mut huge_non_evb = Vec::new();
+        for i in 0..4000u32 {
+            huge_non_evb.extend_from_slice(
+                format!(
+                    "BT /F1 10 Tf 1 0 0 1 {} {} Tm (Line {i} non-evb text) Tj ET\n",
+                    i % 500,
+                    i % 700
+                )
+                .as_bytes(),
+            );
+        }
+        let huge_compressed = compress(&huge_non_evb);
+        assert!(huge_compressed.len() > 8192);
+
+        let evb_stream_bytes = b"% EVB_VIEWER_OCR_LAYER_BEGIN\nq\n1 0 0 1 0 0 cm\nBT\n3 Tr\n/F1 12 Tf\n1 0 0 1 10 380 Tm\n(Hello EVB) Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER_END\n";
+        let evb_compressed = compress(evb_stream_bytes);
+
+        let build_doc = |include_evb: bool| {
+            let mut doc = Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let mut kids = Vec::new();
+
+            // Page 1: large FlateDecode non-EVB stream.
+            let p1_content = doc.add_object(Stream::new(
+                dictionary! { "Filter" => "FlateDecode" },
+                huge_compressed.clone(),
+            ));
+            let p1 = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                "Contents" => p1_content,
+            });
+            kids.push(p1.into());
+
+            // Page 2: plain uncompressed non-EVB stream.
+            let p2_content = doc.add_object(Stream::new(
+                Dictionary::new(),
+                b"BT /F1 10 Tf 10 700 Td (Ordinary page) Tj ET".to_vec(),
+            ));
+            let p2 = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                "Contents" => p2_content,
+            });
+            kids.push(p2.into());
+
+            if include_evb {
+                // Page 3: FlateDecode EVB OCR stream.
+                let p3_content = doc.add_object(Stream::new(
+                    dictionary! { "Filter" => "FlateDecode" },
+                    evb_compressed.clone(),
+                ));
+                let p3 = doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                    "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                    "Contents" => p3_content,
+                });
+                kids.push(p3.into());
+
+                // Page 4: indirect /Contents array combining painted text and compressed EVB OCR.
+                let p4_painted = doc.add_object(Stream::new(
+                    Dictionary::new(),
+                    b"BT /F1 10 Tf 10 700 Td (Painted) Tj ET".to_vec(),
+                ));
+                let p4_evb = doc.add_object(Stream::new(
+                    dictionary! { "Filter" => "FlateDecode" },
+                    evb_compressed.clone(),
+                ));
+                let p4_contents_array = doc.add_object(Object::Array(vec![
+                    Object::Reference(p4_painted),
+                    Object::Reference(p4_evb),
+                ]));
+                let p4 = doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                    "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                    "Contents" => p4_contents_array,
+                });
+                kids.push(p4.into());
+            }
+
+            let count = kids.len() as i64;
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => kids,
+                    "Count" => count,
+                }),
+            );
+            let catalog_id = doc.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            doc.trailer.set("Root", catalog_id);
+            let mut out = Vec::new();
+            doc.save_to(&mut out).unwrap();
+            out
+        };
+
+        // 1. Non-EVB PDF returns empty pages and reads far less than the huge FlateDecode stream.
+        let non_evb_pdf = build_doc(false);
+        let counting = CountingSource {
+            bytes: &non_evb_pdf,
+            read_bytes: AtomicU64::new(0),
+        };
+        let sessions = std::cell::RefCell::new(Vec::new());
+        let fast_json = dispatch_ocr_text_visibility_with_cache(
+            &counting,
+            non_evb_pdf.len() as u64,
+            0,
+            &[1, 2],
+            b"evb-ocr-text-only",
+            &sessions,
+            4,
+        )
+        .unwrap();
+        let fast_report: OcrTextVisibilityReport = serde_json::from_slice(&fast_json).unwrap();
+        assert!(fast_report.pages.is_empty());
+        assert!(
+            counting.read_bytes.load(Ordering::Relaxed) < huge_compressed.len() as u64,
+            "prefix probe should avoid reading the full {}B compressed stream, read {}B",
+            huge_compressed.len(),
+            counting.read_bytes.load(Ordering::Relaxed)
+        );
+
+        // 2. Mixed PDF returns exact matching visibility for EVB pages (including indirect /Contents array).
+        let mixed_pdf = build_doc(true);
+        let full_json = ocr_text_visibility_from_source(
+            mixed_pdf.as_slice(),
+            mixed_pdf.len() as u64,
+            &[3, 4],
+            true,
+        )
+        .unwrap();
+        let full_report: OcrTextVisibilityReport = serde_json::from_slice(&full_json).unwrap();
+        let mixed_fast_json = evb_ocr_text_only_json_from_source(
+            mixed_pdf.as_slice(),
+            mixed_pdf.len() as u64,
+            &[1, 2, 3, 4],
+        )
+        .unwrap();
+        let mixed_fast_report: OcrTextVisibilityReport =
+            serde_json::from_slice(&mixed_fast_json).unwrap();
+        assert_eq!(mixed_fast_report.pages.len(), 2);
+        assert_eq!(mixed_fast_report.pages[0].page_number, 3);
+        assert_eq!(mixed_fast_report.pages[1].page_number, 4);
+        assert!(mixed_fast_report.pages[0].evb_ocr_layer);
+        assert!(mixed_fast_report.pages[1].evb_ocr_layer);
+        assert!(mixed_fast_report.pages[1].painted_text);
+        assert_eq!(
+            serde_json::to_value(&mixed_fast_report.pages).unwrap(),
+            serde_json::to_value(&full_report.pages).unwrap()
+        );
     }
 }

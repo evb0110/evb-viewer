@@ -13,6 +13,7 @@
             />
         </div>
         <DocumentSearchResults
+            :is-active="isActive"
             :results="results"
             :current-result-index="currentResultIndex"
             :current-result-navigation-id="currentResultNavigationId"

@@ -897,18 +897,19 @@ function visibleSearchItemIntersects(
     visibleBox: IPdfPageViewBox | undefined,
     styles: Readonly<Record<string, IPdfRawTextStyle>>,
 ): boolean {
-    if (visibleBox === undefined || item.transform === undefined || item.width === undefined || item.height === undefined) {
+    if (
+        visibleBox === undefined ||
+        item.str.length === 1 ||
+        item.transform === undefined ||
+        item.width === undefined ||
+        item.height === undefined
+    ) {
         return true;
     }
     const rawStyle = styles[item.fontName ?? ''];
-    const normalizedStyle =
-        rawStyle === undefined
-            ? undefined
-            : {
-                  ...(rawStyle.vertical === undefined ? {} : { vertical: rawStyle.vertical }),
-                  ...(rawStyle.ascent === undefined ? {} : { ascent: rawStyle.ascent }),
-                  ...(rawStyle.descent === undefined ? {} : { descent: rawStyle.descent }),
-              };
+    if (rawStyle === undefined || typeof rawStyle.vertical !== 'boolean') {
+        return true;
+    }
     return pdfTextItemIntersectsBox(
         visibleBox,
         {
@@ -917,7 +918,7 @@ function visibleSearchItemIntersects(
             width: item.width,
             height: item.height,
         },
-        normalizedStyle,
+        rawStyle,
     );
 }
 
