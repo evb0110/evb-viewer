@@ -1,11 +1,18 @@
 import { startBrowserExtensionLaunch } from '@app/platform/browserExtensionLaunch';
+import { browserPlatformApi, openBrowserExtensionLaunchDocument, warmBrowserPdfOpenEngines } from '@app/platform/browserPlatformApi';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
-import { loadBrowserPlatformApi, notifyBrowserWorkspaceMounted, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import {
+    isInstalledAndroidApp,
+    loadBrowserPlatformApi,
+    notifyBrowserWorkspaceMounted,
+    setBrowserPlatformApi,
+    shouldPreferDesktopPlatform,
+} from '@app/utils/platform';
 import { scheduleIdleWork } from '@app/utils/scheduleIdleWork';
 
-// The hosted build loads its platform implementation once, before any page
-// mounts, so every caller reads one plain object.
+// The hosted build binds its platform implementation once, before any page
+// mounts, so every caller reads one plain object without a post-entry chunk hop.
 export default defineNuxtPlugin({
     name: 'browser-platform',
     parallel: false,
@@ -16,7 +23,11 @@ export default defineNuxtPlugin({
             // browser platform shell and mounting the workspace.
             const extensionLaunch = routePath === '/' ? startBrowserExtensionLaunch() : undefined;
             try {
-                await loadBrowserPlatformApi();
+                if (isInstalledAndroidApp()) {
+                    await loadBrowserPlatformApi();
+                } else {
+                    setBrowserPlatformApi(browserPlatformApi);
+                }
             } catch (error) {
                 extensionLaunch?.abort();
                 throw error;
@@ -29,21 +40,17 @@ export default defineNuxtPlugin({
                 });
                 scheduleIdleWork(
                     () =>
-                        import('@app/platform/browserPlatformApi')
-                            .then((platform) => platform.warmBrowserPdfOpenEngines())
-                            .catch((error: unknown) =>
-                                BrowserLogger.warn('browser-platform', 'The PDF engines could not be prefetched', error),
-                            ),
+                        warmBrowserPdfOpenEngines().catch((error: unknown) =>
+                            BrowserLogger.warn('browser-platform', 'The PDF engines could not be prefetched', error),
+                        ),
                     { timeoutMs: 2_000 },
                 );
             }
             if (extensionLaunch && isBrowserExtensionPage()) {
-                void import('@app/platform/browserPlatformApi')
-                    .then((platform) => platform.openBrowserExtensionLaunchDocument(extensionLaunch))
-                    .catch((error: unknown) => {
-                        extensionLaunch.fail(error);
-                        BrowserLogger.warn('browser-platform', 'The extension could not open its document', error);
-                    });
+                void openBrowserExtensionLaunchDocument(extensionLaunch).catch((error: unknown) => {
+                    extensionLaunch.fail(error);
+                    BrowserLogger.warn('browser-platform', 'The extension could not open its document', error);
+                });
             }
         }
     },

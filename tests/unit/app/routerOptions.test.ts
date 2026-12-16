@@ -2,23 +2,39 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRouter } from 'vue-router';
+
+vi.mock('@app/pages/index.vue', () => ({ default: { name: 'MockIndexPage', template: '<div />' } }));
+vi.mock('@app/pages/electron.vue', () => ({ default: { name: 'MockElectronPage', template: '<div />' } }));
+
+import ElectronPage from '@app/pages/electron.vue';
+import IndexPage from '@app/pages/index.vue';
 import { resolveAppRouterOptions } from '@app/router.options';
+
+const LAZY_INDEX_COMPONENT = () => Promise.resolve({ template: '<div />' });
+const LAZY_ELECTRON_COMPONENT = () => Promise.resolve({ template: '<div />' });
+const LAZY_ABOUT_COMPONENT = () => Promise.resolve({ template: '<div />' });
+const LAZY_PRIVACY_COMPONENT = () => Promise.resolve({ template: '<div />' });
 
 const TEST_ROUTES = [
     {
         name: 'index',
         path: '/',
-        component: { template: '<div />' },
+        component: LAZY_INDEX_COMPONENT,
+    },
+    {
+        name: 'electron',
+        path: '/electron',
+        component: LAZY_ELECTRON_COMPONENT,
     },
     {
         name: 'about',
         path: '/about',
-        component: { template: '<div />' },
+        component: LAZY_ABOUT_COMPONENT,
     },
     {
         name: 'privacy',
         path: '/privacy',
-        component: { template: '<div />' },
+        component: LAZY_PRIVACY_COMPONENT,
     },
 ];
 
@@ -58,9 +74,17 @@ describe('resolveAppRouterOptions', () => {
         setHappyDomUrl('about:blank');
     });
 
-    it('leaves default Nuxt router history and routes untouched outside the Chrome extension', () => {
+    it('keeps default Nuxt router history outside the Chrome extension while eagerly binding workspace routes', async () => {
         setHappyDomUrl('https://web.evb-viewer.com/');
-        expect(resolveAppRouterOptions()).toEqual({});
+        const options = resolveAppRouterOptions();
+        expect(options.history).toBeUndefined();
+        expect(typeof options.routes).toBe('function');
+
+        const resolvedRoutes = await options.routes!(TEST_ROUTES);
+        expect(resolvedRoutes.find((route) => route.path === '/')?.component).toBe(IndexPage);
+        expect(resolvedRoutes.find((route) => route.path === '/electron')?.component).toBe(ElectronPage);
+        expect(resolvedRoutes.find((route) => route.path === '/about')?.component).toBe(LAZY_ABOUT_COMPONENT);
+        expect(resolvedRoutes.find((route) => route.path === '/privacy')?.component).toBe(LAZY_PRIVACY_COMPONENT);
     });
 
     it('uses browser-backed history with hash-free viewer URLs, index.html#/ secondary links, preserved query/state, and working Back', async () => {

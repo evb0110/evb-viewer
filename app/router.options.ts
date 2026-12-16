@@ -1,6 +1,8 @@
 import type { RouterConfig } from '@nuxt/schema';
-import type { HistoryState, RouterHistory } from 'vue-router';
+import type { HistoryState, RouteRecordRaw, RouterHistory } from 'vue-router';
 import { BROWSER_EXTENSION_VIEWER_PAGE } from '@contracts/browserExtensionLaunch';
+import ElectronPage from '@app/pages/electron.vue';
+import IndexPage from '@app/pages/index.vue';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 
 const EXTENSION_VIEWER_PATH = `/${BROWSER_EXTENSION_VIEWER_PAGE}`;
@@ -289,19 +291,47 @@ function createBrowserExtensionHistory(base = '/'): RouterHistory {
 }
 
 /**
+ * Eagerly bind the primary workspace routes so Vue Router resolves `/` and
+ * `/electron` synchronously in microtasks without a post-entry lazy chunk fetch.
+ * Secondary routes (`/about`, `/privacy`, `/workspace`) stay code-split.
+ */
+function inlineInitialWorkspaceRoutes(scannedRoutes: Readonly<RouteRecordRaw[]>): RouteRecordRaw[] {
+    return scannedRoutes.map((route) => {
+        if (!('component' in route) || route.component === undefined) {
+            return route;
+        }
+        if (route.path === '/') {
+            return {
+                ...route,
+                component: IndexPage,
+            };
+        }
+        if (route.path === '/electron') {
+            return {
+                ...route,
+                component: ElectronPage,
+            };
+        }
+        return route;
+    });
+}
+
+/**
  * The Chrome extension loads the workspace from `/index.html?file=<url>` and
  * keeps that URL readable and hash-free in the address bar while routing
  * secondary pages (`/about`, `/privacy`) through browser-backed `#/` fragments.
  */
 export function resolveAppRouterOptions(): RouterConfig {
     if (!isBrowserExtensionPage()) {
-        return {};
+        return {
+            routes: (scannedRoutes) => inlineInitialWorkspaceRoutes(scannedRoutes),
+        };
     }
 
     return {
         history: (base) => createBrowserExtensionHistory(base),
         routes: (scannedRoutes) => [
-            ...scannedRoutes,
+            ...inlineInitialWorkspaceRoutes(scannedRoutes),
             {
                 path: EXTENSION_VIEWER_PATH,
                 redirect: (to) => parseExtensionFragmentRedirect(window.location.hash.startsWith('#/') ? window.location.hash : to.hash),
