@@ -98,7 +98,7 @@ import {
     unlinkSync,
     writeSync,
 } from 'node:fs';
-import { totalmem } from 'node:os';
+import { resolveEffectiveHostTotalRamBytes } from './resolveEffectiveHostTotalRamBytes';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
     BYTES_HEADER,
@@ -164,7 +164,7 @@ const textDecoder = new TextDecoder();
 const requestMagicBytes = textEncoder.encode(REQUEST_MAGIC);
 
 export function defaultDesktopPageOpsWasmHighWaterBytes() {
-    return totalmem() > FOUR_GIB ? 256 * MIB : 128 * MIB;
+    return resolveEffectiveHostTotalRamBytes() > FOUR_GIB ? 256 * MIB : 128 * MIB;
 }
 
 interface IHostSourceEntry {

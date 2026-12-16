@@ -12,8 +12,13 @@ import { getErrorMessage } from '@electron/utils/error';
 const log = createLogger('kept-original-notices');
 let pendingUpdate: Promise<unknown> = Promise.resolve();
 let noticesGeneration = 0;
-let inFlightNoticesRead: { generation: number; promise: Promise<Map<string, string>> } | null = null;
-const readBatchStorage = new AsyncLocalStorage<{ generation: number; promise: Promise<Map<string, string>> | null }>();
+let cachedNotices: { path: string; generation: number; map: ReadonlyMap<string, string> } | null = null;
+let inFlightNoticesRead: { path: string; generation: number; promise: Promise<ReadonlyMap<string, string>> } | null = null;
+const readBatchStorage = new AsyncLocalStorage<{
+    path: string | null;
+    generation: number;
+    promise: Promise<ReadonlyMap<string, string>> | null;
+}>();
 
 function getNoticesPath() {
     return join(app.getPath('userData'), 'kept-original-notices.json');
@@ -39,28 +44,48 @@ async function readNotices() {
     return new Map(isRecord(value) ? Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string') : []);
 }
 
-function readNoticesCoalesced() {
+function readNoticesCoalesced(): Promise<ReadonlyMap<string, string>> {
+    const storagePath = getNoticesPath();
+    if (cachedNotices !== null && cachedNotices.path === storagePath && cachedNotices.generation === noticesGeneration) {
+        return Promise.resolve(cachedNotices.map);
+    }
+
     const batch = readBatchStorage.getStore();
     if (batch) {
-        if (batch.promise && batch.generation === noticesGeneration) {
+        if (batch.promise && batch.path === storagePath && batch.generation === noticesGeneration) {
             return batch.promise;
         }
-        batch.generation = noticesGeneration;
-        batch.promise = readNotices();
+        const generation = noticesGeneration;
+        batch.path = storagePath;
+        batch.generation = generation;
+        batch.promise = readNotices().then((map) => {
+            if (noticesGeneration === generation && getNoticesPath() === storagePath) {
+                cachedNotices = { path: storagePath, generation, map };
+            }
+            return map;
+        });
         return batch.promise;
     }
 
-    if (inFlightNoticesRead && inFlightNoticesRead.generation === noticesGeneration) {
+    if (inFlightNoticesRead && inFlightNoticesRead.path === storagePath && inFlightNoticesRead.generation === noticesGeneration) {
         return inFlightNoticesRead.promise;
     }
 
     const generation = noticesGeneration;
-    const promise = readNotices().finally(() => {
-        if (inFlightNoticesRead?.promise === promise) {
-            inFlightNoticesRead = null;
-        }
-    });
+    const promise = readNotices()
+        .then((map) => {
+            if (noticesGeneration === generation && getNoticesPath() === storagePath) {
+                cachedNotices = { path: storagePath, generation, map };
+            }
+            return map;
+        })
+        .finally(() => {
+            if (inFlightNoticesRead?.promise === promise) {
+                inFlightNoticesRead = null;
+            }
+        });
     inFlightNoticesRead = {
+        path: storagePath,
         generation,
         promise,
     };
@@ -71,6 +96,7 @@ function readNoticesCoalesced() {
 export function withKeptOriginalReadBatch<T>(action: () => Promise<T>) {
     return readBatchStorage.run(
         {
+            path: null,
             generation: noticesGeneration,
             promise: null,
         },
@@ -81,10 +107,16 @@ export function withKeptOriginalReadBatch<T>(action: () => Promise<T>) {
 // One change at a time, so a later write never drops an earlier notice.
 function updateNotices<T>(update: (notices: Map<string, string>) => T) {
     const next = pendingUpdate.then(async () => {
+        const storagePath = getNoticesPath();
         const notices = await readNotices();
         const result = update(notices);
-        await writeJsonAtomic(getNoticesPath(), Object.fromEntries(notices), { markMutationCommitStarted: false });
+        await writeJsonAtomic(storagePath, Object.fromEntries(notices), { markMutationCommitStarted: false });
         noticesGeneration += 1;
+        cachedNotices = {
+            path: storagePath,
+            generation: noticesGeneration,
+            map: new Map(notices),
+        };
         inFlightNoticesRead = null;
         return result;
     });

@@ -46,7 +46,8 @@ import {
     unlinkSync,
 } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { availableParallelism, totalmem } from 'node:os';
+import { availableParallelism } from 'node:os';
+import { resolveEffectiveHostTotalRamBytes } from './resolveEffectiveHostTotalRamBytes';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, type WorkerOptions } from 'node:worker_threads';
@@ -114,7 +115,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 export function defaultDesktopImageCombineWasmHighWaterBytes() {
-    return totalmem() > FOUR_GIB ? 256 * MIB : 128 * MIB;
+    return resolveEffectiveHostTotalRamBytes() > FOUR_GIB ? 256 * MIB : 128 * MIB;
 }
 
 export type IHostSparseFillerOptions = HostSparseFiller;

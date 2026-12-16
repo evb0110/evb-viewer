@@ -1,5 +1,5 @@
+import { resolveEffectiveHostTotalRamBytes } from '@node-runtime/resolveEffectiveHostTotalRamBytes';
 import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
-import { totalmem } from 'node:os';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import {
     PDF_SEARCH_WASM_EXPORT_PREFIX,
@@ -30,7 +30,7 @@ const PDF_SEARCH_WASM_TOOL = {
 };
 
 export function defaultDesktopWasmHighWaterBytes() {
-    return totalmem() > FOUR_GIB ? 256 * MIB : 128 * MIB;
+    return resolveEffectiveHostTotalRamBytes() > FOUR_GIB ? 256 * MIB : 128 * MIB;
 }
 
 /**

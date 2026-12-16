@@ -850,10 +850,15 @@ void runInitSequence({
     initializeResourceRuntime: async () => {
         const settings = await loadSettings();
         setMainDiagnosticsPreference(settings.clientDiagnosticsPreference);
+        const automationTotalRamBytes =
+            automationUserDataDir && runtimeConfig.test.hostRamMb !== undefined ? runtimeConfig.test.hostRamMb * 1024 * 1024 : undefined;
+        const automationLogicalCpus = automationUserDataDir ? runtimeConfig.test.hostCpus : undefined;
         const resourceProfile =
             (initializeHostResourceProfile({
                 app,
                 performanceMode: readLaunchPerformanceMode(settings),
+                ...(automationTotalRamBytes !== undefined ? { totalmem: () => automationTotalRamBytes } : {}),
+                ...(automationLogicalCpus !== undefined ? { availableParallelism: () => automationLogicalCpus } : {}),
             }),
             await awaitInitialHostGpuStatus(app)) ??
             (() => {
