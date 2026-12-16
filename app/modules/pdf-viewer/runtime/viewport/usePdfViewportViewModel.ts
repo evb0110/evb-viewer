@@ -483,7 +483,10 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         return shouldLock;
     }
 
-    function resolveContinuousVisibleHorizontalScrollClamp(container: HTMLElement) {
+    function resolveContinuousVisibleHorizontalScrollClamp(
+        container: HTMLElement,
+        liveViewport = readLiveContinuousViewportSnapshot(container),
+    ) {
         if (!options.continuousScroll.value || !virtualization.pageLayout.value) {
             return null;
         }
@@ -492,7 +495,6 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             fitWidthHorizontalScrollLocked.value = false;
             return null;
         }
-        const liveViewport = readLiveContinuousViewportSnapshot(container);
         const visibleBounds = resolveVisibleContinuousSpreadBounds(container, currentPage, {
             viewportWidth: liveViewport.viewportWidth,
             liveSlice: liveViewport,
@@ -522,10 +524,10 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         };
     }
 
-    function resolveHorizontalScrollClampForActiveSpread() {
+    function resolveHorizontalScrollClampForActiveSpread(prefetchedViewport?: ILiveContinuousViewportSnapshot | null) {
         const container = options.viewerContainer.value;
         const currentPage = parsePageNumber(options.currentPage.value, options.numPages.value);
-        const liveViewport = container ? readLiveContinuousViewportSnapshot(container) : null;
+        const liveViewport = container ? (prefetchedViewport ?? readLiveContinuousViewportSnapshot(container)) : null;
         // A narrow indicator row cannot lock pan while a wider row is visible.
         if (
             !container ||
@@ -631,7 +633,8 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             return false;
         }
 
-        const continuousClamp = resolveContinuousVisibleHorizontalScrollClamp(container);
+        const liveViewport = readLiveContinuousViewportSnapshot(container);
+        const continuousClamp = resolveContinuousVisibleHorizontalScrollClamp(container, liveViewport);
         if (continuousClamp) {
             const scrollDelta = Math.abs(container.scrollLeft - continuousClamp.scrollLeft);
             if (scrollDelta > HORIZONTAL_SCROLL_CLAMP_EPSILON_PX) {
@@ -640,7 +643,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             return continuousClamp.shouldLock;
         }
 
-        const scrollClamp = resolveHorizontalScrollClampForActiveSpread();
+        const scrollClamp = resolveHorizontalScrollClampForActiveSpread(liveViewport);
         if (scrollClamp) {
             const scrollDelta = Math.abs(container.scrollLeft - scrollClamp.scrollLeft);
             if (scrollDelta > HORIZONTAL_SCROLL_CLAMP_EPSILON_PX) {

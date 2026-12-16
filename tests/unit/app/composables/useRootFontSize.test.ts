@@ -134,4 +134,27 @@ describe('useRootFontSize', () => {
 
         expect(captured.rootFontSizePx?.value).toBe(20);
     });
+
+    it('measures once on mount and ignores unrelated html inline style mutations', async () => {
+        const getComputedStyleSpy = vi.spyOn(globalThis, 'getComputedStyle');
+        setRootFontSize('16px');
+        const { rootFontSizePx } = mountWithRootFontSize();
+        expect(rootFontSizePx.value).toBe(16);
+        expect(getComputedStyleSpy).toHaveBeenCalledTimes(1);
+
+        document.documentElement.style.setProperty('--app-text-zoom', '1.2');
+        document.documentElement.style.setProperty('--app-bottom-lane-inset', '48px');
+        await nextTick();
+        await Promise.resolve();
+        expect(getComputedStyleSpy).toHaveBeenCalledTimes(1);
+
+        document.documentElement.style.setProperty('--app-ui-scale', '1.1');
+        await nextTick();
+        await Promise.resolve();
+        expect(getComputedStyleSpy).toHaveBeenCalledTimes(2);
+
+        document.documentElement.style.removeProperty('--app-text-zoom');
+        document.documentElement.style.removeProperty('--app-bottom-lane-inset');
+        document.documentElement.style.removeProperty('--app-ui-scale');
+    });
 });

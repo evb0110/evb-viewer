@@ -189,6 +189,12 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         readonly uiScale: string;
     }
 
+    interface IThumbnailViewportSnapshot {
+        readonly scrollTop: number;
+        readonly clientHeight: number;
+        readonly segmentIndex: number;
+    }
+
     let scheduledFrame: number | null = null;
     let followSyncFrame: number | null = null;
     let scrollSettleWaitController: AbortController | null = null;
@@ -209,11 +215,27 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         clientHeight: number;
         segmentIndex: number;
     } | null = null;
+    let viewportSnapshot: IThumbnailViewportSnapshot | null = null;
     const activeScrollSegmentIndex = ref(0);
     let lastObservedScrollTop = 0;
     let cachedViewportHeight = 0;
     let pendingPlacementCount = 0;
     let mounted = false;
+
+    function recordViewportSnapshot(scrollTop: number, clientHeight: number, segmentIndex = activeScrollSegmentIndex.value) {
+        viewportSnapshot =
+            clientHeight > 0
+                ? {
+                      scrollTop,
+                      clientHeight,
+                      segmentIndex,
+                  }
+                : null;
+    }
+
+    function clearViewportSnapshot() {
+        viewportSnapshot = null;
+    }
 
     function setActiveScrollSegment(index: number) {
         const segmentCount = layout.getScrollSegmentCount();
@@ -221,6 +243,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         if (nextIndex === activeScrollSegmentIndex.value) {
             return false;
         }
+        clearViewportSnapshot();
         activeScrollSegmentIndex.value = nextIndex;
         viewportRevision.value += 1;
         return true;
@@ -348,6 +371,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         const clientHeight = root.clientHeight;
         lastObservedScrollTop = scrollTop;
         cachedViewportHeight = clientHeight;
+        recordViewportSnapshot(scrollTop, clientHeight);
         // A rail at its top stays there when rows above the centre change height.
         if (scrollTop < 1 && activeScrollSegmentIndex.value === 0) {
             lastKnownAnchor = {
@@ -448,6 +472,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             if (appliedClientHeight > 0) {
                 cachedViewportHeight = appliedClientHeight;
             }
+            recordViewportSnapshot(appliedScrollTop, appliedClientHeight);
             if ('revealPage' in target) {
                 lastKnownAnchor =
                     resolveModelAnchorAtOffset(appliedScrollTop, appliedClientHeight, activeScrollSegmentIndex.value, rootPaddingTop) ??
@@ -644,6 +669,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         if (!nextVisible && !options.isActive.value && options.source.value?.kind !== 'djvu') {
             return;
         }
+        const wasVisible = isVisible.value;
         isVisible.value = nextVisible;
         outputScale.value = resolveThumbnailOutputScale(window.devicePixelRatio);
         let geometryChanged = false;
@@ -659,6 +685,9 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                     options.isResizing.value ? dragResizeAnchor : undefined,
                 );
             }
+        }
+        if (!nextVisible || nextVisible !== wasVisible || geometryChanged) {
+            clearViewportSnapshot();
         }
         if (!options.isResizing.value && !geometryChanged) {
             readCurrentAnchor();
@@ -685,16 +714,17 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         if (!source?.thumbnailProvider || !root || !isVisible.value || !options.isActive.value) {
             return [];
         }
-        const viewportSnapshot = {
+        const demandViewportSnapshot = {
             scrollTop: root.scrollTop,
             clientHeight: root.clientHeight,
         };
-        lastObservedScrollTop = viewportSnapshot.scrollTop;
-        if (viewportSnapshot.clientHeight > 0) {
-            cachedViewportHeight = viewportSnapshot.clientHeight;
+        lastObservedScrollTop = demandViewportSnapshot.scrollTop;
+        if (demandViewportSnapshot.clientHeight > 0) {
+            cachedViewportHeight = demandViewportSnapshot.clientHeight;
         }
-        const visibleRange = resolveRange(0, viewportSnapshot);
-        const retainedRange = resolveRange(resolveOverscan().renderOverscanPx, viewportSnapshot);
+        recordViewportSnapshot(demandViewportSnapshot.scrollTop, demandViewportSnapshot.clientHeight);
+        const visibleRange = resolveRange(0, demandViewportSnapshot);
+        const retainedRange = resolveRange(resolveOverscan().renderOverscanPx, demandViewportSnapshot);
         const visiblePages = new Set<number>();
         const retainedPages = new Set<number>();
         addRange(visiblePages, visibleRange, source.pageCount);
@@ -830,6 +860,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             if (currentClientHeight > 0) {
                 cachedViewportHeight = currentClientHeight;
             }
+            recordViewportSnapshot(currentScrollTop, currentClientHeight);
             if (!options.isResizing.value) {
                 pendingScrollAnchorState =
                     currentClientHeight > 0
@@ -917,6 +948,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         const root = options.scrollRoot.value;
         const intent = viewportWritePort.beginIntent('thumbnail-press');
         if (root) {
+            clearViewportSnapshot();
             viewportWritePort.apply(root, {
                 intent,
                 reason: 'thumbnail-press',
@@ -958,6 +990,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             return;
         }
         markManualInteraction();
+        clearViewportSnapshot();
         viewportWritePort.apply(root, {
             intent: viewportWritePort.beginIntent('thumbnail-drag-scroll'),
             reason: 'thumbnail-drag-scroll',
@@ -1054,7 +1087,9 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             return [];
         }
         const pages = new Set<number>();
-        addRange(pages, resolveRange(resolveOverscan().virtualOverscanPx), source.pageCount);
+        const rangeSnapshot =
+            viewportSnapshot !== null && viewportSnapshot.segmentIndex === activeScrollSegmentIndex.value ? viewportSnapshot : undefined;
+        addRange(pages, resolveRange(resolveOverscan().virtualOverscanPx, rangeSnapshot), source.pageCount);
         const currentPage = Math.min(source.pageCount, Math.max(1, options.currentPage.value));
         for (
             let page = Math.max(getActiveScrollSegment().startPage, currentPage - CURRENT_NEIGHBOR_COUNT);
@@ -1188,6 +1223,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 ? layout.getScrollSegmentIndexForPage(keptAnchor?.page ?? options.currentPage.value)
                 : 0;
             lastObservedScrollTop = 0;
+            clearViewportSnapshot();
             layoutRevision.value += 1;
             await nextTick();
             if (cancelled || !mounted) {
@@ -1276,6 +1312,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     watch(
         options.scrollRoot,
         (root, previous) => {
+            clearViewportSnapshot();
             if (previous) {
                 railAnchorPlacements.delete(previous);
             }

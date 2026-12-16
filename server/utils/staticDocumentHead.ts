@@ -48,8 +48,40 @@ export function normalizeStaticDocumentPathname(rawPath: string) {
     return strippedIndex;
 }
 
-function isElectronPathname(pathname: string) {
+export function isElectronPathname(pathname: string) {
     return pathname === '/electron' || pathname.startsWith('/electron/');
+}
+
+function readLinkAttribute(tag: string, name: string) {
+    const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'iu').exec(tag);
+    return match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
+}
+
+function isPrefetchLinkTag(tag: string) {
+    const rel = readLinkAttribute(tag, 'rel');
+    return rel !== null && rel.split(/\s+/u).some((token) => token.toLowerCase() === 'prefetch');
+}
+
+/**
+ * Strips `<link rel="prefetch">` hints from Electron renderer HTML while keeping
+ * `<link rel="modulepreload">` and `<link rel="preload">` intact. Desktop serves
+ * local ASAR assets over `evb-viewer://app/` without an HTTP cache layer, so
+ * speculative startup prefetches waste disk reads (including browser-only workers
+ * and error pages) without speeding up later dynamic imports.
+ */
+export function stripElectronPrefetchLinks(headFragments: readonly string[], pathname: string): string[] {
+    if (!isElectronPathname(normalizeStaticDocumentPathname(pathname))) {
+        return [...headFragments];
+    }
+
+    const stripped: string[] = [];
+    for (const fragment of headFragments) {
+        const next = fragment.replace(/<link\b[^>]*>/giu, (tag) => (isPrefetchLinkTag(tag) ? '' : tag));
+        if (next.length > 0) {
+            stripped.push(next);
+        }
+    }
+    return stripped;
 }
 
 function normalizeLandingOrigin(landingUrl: string | undefined) {

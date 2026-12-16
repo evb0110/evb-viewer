@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildStaticBootScriptTag, buildStaticRouteHeadTags, normalizeStaticDocumentPathname } from '@server/utils/staticDocumentHead';
+import {
+    buildStaticBootScriptTag,
+    buildStaticRouteHeadTags,
+    normalizeStaticDocumentPathname,
+    stripElectronPrefetchLinks,
+} from '@server/utils/staticDocumentHead';
 
 describe('staticDocumentHead', () => {
     it('normalizes query strings, index.html suffixes, and trailing slashes', () => {
@@ -67,5 +72,26 @@ describe('staticDocumentHead', () => {
         expect(privacyTags).toContain('<link rel="canonical" href="https://evb-viewer.com/privacy">');
         expect(aboutTags).toContain('content="noindex, nofollow"');
         expect(electronTags).toContain('content="noindex, nofollow"');
+    });
+
+    it('strips prefetch links on /electron while preserving modulepreload, preload, and web routes', () => {
+        const headFragments = [
+            '<link rel="stylesheet" href="/_nuxt/entry.css">' +
+                '<link rel="preload" as="font" href="/fonts/noto.woff2">' +
+                '<link rel="modulepreload" as="script" href="/_nuxt/entry.js">' +
+                '<link rel="prefetch" as="script" href="/_nuxt/browserPageOps.worker-123.js">' +
+                '<link rel="prefetch" as="style" href="/_nuxt/error-404.css">',
+            '<link rel="prefetch" href="/_nuxt/browserPlatformApi.js">',
+        ];
+
+        const electronHead = stripElectronPrefetchLinks(headFragments, '/electron/index.html');
+        expect(electronHead).toEqual([
+            '<link rel="stylesheet" href="/_nuxt/entry.css">' +
+                '<link rel="preload" as="font" href="/fonts/noto.woff2">' +
+                '<link rel="modulepreload" as="script" href="/_nuxt/entry.js">',
+        ]);
+
+        const webHead = stripElectronPrefetchLinks(headFragments, '/');
+        expect(webHead).toEqual(headFragments);
     });
 });
