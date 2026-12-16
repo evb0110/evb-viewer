@@ -190,8 +190,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     // What each page of this view wants and shows; the scheduler owns the work.
     const pageResources = createPdfPageResources();
     const snapshotCache = createPdfPageRasterSnapshotCache();
-    const fastScrollPreviewJobs = new WeakSet<IPdfRasterJob>();
-    let fastScrollRefineWaitPending = false;
     let hadSearchHighlights = false;
     let pointerInteractedPage: TPageNumber | null = null;
     const jobEqualizePageWidths = new WeakMap<IPdfRasterJob, boolean>();
@@ -363,31 +361,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 pageRenderer.releasePageTextLayer(pageNumber);
             }
         }
-    }
-    function isFastScrollPreviewActive() {
-        return options.outputScale.value > 1 && pdfViewportScrollActivity.isMotionActive(options.viewerContainer.value);
-    }
-    function scheduleFastScrollRefineOnSettle() {
-        if (disposed || fastScrollRefineWaitPending) {
-            return;
-        }
-        const container = options.viewerContainer.value;
-        if (!pdfViewportScrollActivity.isMotionActive(container)) {
-            queueFrame();
-            return;
-        }
-        fastScrollRefineWaitPending = true;
-        void pdfViewportScrollActivity.waitUntilSettled(container).then(
-            () => {
-                fastScrollRefineWaitPending = false;
-                if (!disposed) {
-                    queueFrame();
-                }
-            },
-            () => {
-                fastScrollRefineWaitPending = false;
-            },
-        );
     }
     function applySearchHighlightsIfNeeded() {
         const hasMatches = options.searchPageMatches.value.size > 0;
@@ -866,13 +839,12 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     delete prepared.job.renderOptions.annotationCommit;
                 }
                 const isBudgetDowngradedReplacement = prepared.budgetDowngraded === true && prepared.render.wasClamped;
-                const isFastScrollPreview = fastScrollPreviewJobs.has(prepared.job) && prepared.render.wasClamped;
                 if (
                     !pageResources.publish(pageNumber, prepared.job, {
                         render: prepared.render,
                         quality: resolvePdfCommittedRasterQuality(
                             prepared.render,
-                            isBudgetDowngradedReplacement || isFastScrollPreview ? 'budget-limited' : 'settled',
+                            isBudgetDowngradedReplacement ? 'budget-limited' : 'settled',
                         ),
                         container: prepared.container,
                         documentToken: getRenderDocumentToken(),
@@ -905,9 +877,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 } else {
                     budgetDowngradedWatermarkByPage.delete(pageNumber);
                 }
-                if (isFastScrollPreview) {
-                    scheduleFastScrollRefineOnSettle();
-                } else if (prepared.job.renderOptions.contentIntent === 'canvas-only-refine') {
+                if (prepared.job.renderOptions.contentIntent === 'canvas-only-refine') {
                     queueFrame();
                 }
                 clearPageRotationPreview(pageNumber, false);
@@ -1021,7 +991,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 !renderOptions.annotationCommit &&
                 renderOptions.contentIntent === undefined &&
                 !isPageInTextHydrationScope(pageNumber, range);
-            const basePageRenderOptions =
+            const pageRenderOptions =
                 lane === 'viewport-nearby' || lane === 'prefetch' || deferOverviewTextLayer
                     ? {
                           ...renderOptions,
@@ -1032,27 +1002,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                         isRasterTargetCurrent(wantedJob, pageNumber)
                       ? wantedJob.renderOptions
                       : renderOptions;
-            const useCompactPreview =
-                (isFastScrollPreviewActive() || (options.outputScale.value > 1 && lane === 'prefetch')) &&
-                !isPagePainted(pageNumber) &&
-                lane !== 'navigation-target' &&
-                basePageRenderOptions.authoritativeRaster !== true &&
-                basePageRenderOptions.forceRerender !== true &&
-                !basePageRenderOptions.annotationCommit &&
-                basePageRenderOptions.contentIntent !== 'canvas-only-refine';
-            const fastScrollMaxPixels = useCompactPreview
-                ? Math.max(1, Math.ceil(estimatedCssDimensions.width) * Math.ceil(estimatedCssDimensions.height))
-                : undefined;
-            const pageRenderOptions =
-                fastScrollMaxPixels === undefined
-                    ? basePageRenderOptions
-                    : {
-                          ...basePageRenderOptions,
-                          maxCanvasPixels:
-                              basePageRenderOptions.maxCanvasPixels === undefined
-                                  ? fastScrollMaxPixels
-                                  : Math.min(basePageRenderOptions.maxCanvasPixels, fastScrollMaxPixels),
-                      };
             const committedRasterState = getPageRasterState(pageNumber);
             // A forced rerender replaces current pixels after content changes; it and a
             // deliberate navigation target also retry a page whose earlier raster failed.
@@ -1131,9 +1080,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             };
             if (!existing) {
                 jobEqualizePageWidths.set(job, options.equalizePageWidths?.value === true);
-            }
-            if (useCompactPreview) {
-                fastScrollPreviewJobs.add(job);
             }
             Object.assign(job.demand, demand);
             job.renderOptions = pageRenderOptions;
@@ -1748,6 +1694,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         isZoomGestureActive: () => viewport.isZoomGestureActive?.value === true,
         hasActiveTransaction: () => viewport.viewportWork.activeWorkKind.value !== null,
         isScrollMotionActive: () => pdfViewportScrollActivity.isMotionActive(options.viewerContainer.value),
+        waitForScrollSettle: (signal) => pdfViewportScrollActivity.waitUntilSettled(options.viewerContainer.value, signal),
         requestReconcileFrame: () => queueFrame(),
     });
     // Deep zoom clamps the whole-page canvas; this adds full-resolution pixels
@@ -2054,7 +2001,14 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             !requiredStates.includes('absent') &&
             !requiredStates.some((state) => state === 'in-flight' || state === 'failed');
         if (allRequiredSettled) {
-            const refinePage = requiredPages.find((page) => {
+            const currentPageNumber = demand.currentPage;
+            const refineCandidates =
+                requiredPages.length > 1
+                    ? [...requiredPages].sort(
+                          (left, right) => Math.abs(left - currentPageNumber) - Math.abs(right - currentPageNumber) || left - right,
+                      )
+                    : requiredPages;
+            const refinePage = refineCandidates.find((page) => {
                 const resource = pageResources.get(page);
                 if (
                     resource.job?.rasterState === 'in-flight' ||

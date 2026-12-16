@@ -4,7 +4,7 @@ const QUALITY_REFINE_INPUT_IDLE_MS = 160;
 // Interrupting an expensive drawing can discard its prepared geometry. Let
 // short pauses between wheel bursts pass before starting the detail paint.
 const SLOW_PAGE_INPUT_IDLE_MS = 320;
-const FAST_SCROLL_REFINE_RETRY_MS = 120;
+const SCROLL_MOTION_FALLBACK_RETRY_MS = 120;
 
 export interface ICreatePdfRasterQualityRefineGateOptions {
     getClampedVisibleRefineMode: () => TPdfClampedVisibleRefineMode | undefined;
@@ -15,6 +15,8 @@ export interface ICreatePdfRasterQualityRefineGateOptions {
     hasActiveTransaction: () => boolean;
     /** Whether active scroll motion is currently suppressing quality refines. */
     isScrollMotionActive?: () => boolean;
+    /** Resolves once the active scroll settles, avoiding fixed polling intervals. */
+    waitForScrollSettle?: (signal: AbortSignal) => Promise<void>;
     requestReconcileFrame: () => void;
 }
 
@@ -36,14 +38,27 @@ export interface IPdfRasterQualityRefineGate {
 
 export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualityRefineGateOptions): IPdfRasterQualityRefineGate {
     let idleTimer: number | null = null;
+    let scrollSettleController: AbortController | null = null;
     let observedInteractionEpoch = options.getInteractionEpoch();
     let lastInteractionAtMs = Date.now();
 
-    function clearIdleTimer() {
+    function clearEpochIdleTimer() {
         if (idleTimer !== null) {
             window.clearTimeout(idleTimer);
             idleTimer = null;
         }
+    }
+
+    function clearScrollSettleWait() {
+        if (scrollSettleController !== null) {
+            scrollSettleController.abort();
+            scrollSettleController = null;
+        }
+    }
+
+    function clearIdleTimer() {
+        clearEpochIdleTimer();
+        clearScrollSettleWait();
     }
 
     function synchronizeViewportInteractionEpoch() {
@@ -53,19 +68,41 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
         if (epoch !== observedInteractionEpoch || options.isZoomGestureActive?.()) {
             observedInteractionEpoch = epoch;
             lastInteractionAtMs = Date.now();
-            clearIdleTimer();
+            clearEpochIdleTimer();
         }
     }
 
     return {
         canRefineVisibleRaster(waitForInputIdle = false) {
             if (options.isScrollMotionActive?.() === true) {
+                if (options.waitForScrollSettle) {
+                    if (scrollSettleController === null) {
+                        const controller = new AbortController();
+                        scrollSettleController = controller;
+                        void options.waitForScrollSettle(controller.signal).then(
+                            () => {
+                                if (scrollSettleController !== controller) {
+                                    return;
+                                }
+                                scrollSettleController = null;
+                                options.requestReconcileFrame();
+                            },
+                            () => {
+                                if (scrollSettleController === controller) {
+                                    scrollSettleController = null;
+                                }
+                            },
+                        );
+                    }
+                    return false;
+                }
                 idleTimer ??= window.setTimeout(() => {
                     idleTimer = null;
                     options.requestReconcileFrame();
-                }, FAST_SCROLL_REFINE_RETRY_MS);
+                }, SCROLL_MOTION_FALLBACK_RETRY_MS);
                 return false;
             }
+            clearScrollSettleWait();
             if (!waitForInputIdle && (options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
                 return true;
             }

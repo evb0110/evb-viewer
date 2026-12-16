@@ -18,6 +18,7 @@ import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/compo
 import { createPdfRenderingSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
 import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import * as performanceProfileModule from '@app/utils/performanceProfile';
 import {
     createDocumentOpenSurfaceSession,
     type IDocumentOpenSurfaceSession,
@@ -3634,7 +3635,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
-    it('renders newly entering pages at 1x DPR during active scroll motion and refines to Retina after settle', async () => {
+    it('renders newly entering pages directly at full Retina resolution during active scroll motion without a 1x preview pass', async () => {
         const renderedSizes: Array<{ page: number; width: number; height: number }> = [];
         const outputScale = ref(2);
         const demand = ref<IPdfViewportDemand>({
@@ -3705,23 +3706,353 @@ describe('PdfViewportSession layout placement receipt', () => {
             page1.append(canvasHost1);
             fixture.container.append(page1);
 
-            // Simulate active fast-scroll motion on a 2x Retina display.
+            // Simulate active scroll motion on a 2x Retina display.
             pdfViewportScrollActivity.markMotion(fixture.container);
             demand.value = { ...demand.value, revision: 2 };
 
-            await expect.poll(() => renderedSizes.length, { timeout: 2_000 }).toBeGreaterThanOrEqual(1);
-            // First commit during active scroll is 1x preview (400x500 instead of 800x1000).
-            expect(renderedSizes[0]).toEqual({ page: 1, width: 400, height: 500 });
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
+            expect(renderedSizes).toEqual([{ page: 1, width: 800, height: 1000 }]);
 
-            // Once scroll settles, the page automatically refines to full 2x Retina (800x1000).
+            // Settling scroll must not trigger a second refine pass because page 1 is already full 2x Retina.
             pdfViewportScrollActivity.flushSettled(fixture.container);
+            await yieldToBrowser();
+            expect(renderedSizes).toEqual([{ page: 1, width: 800, height: 1000 }]);
+        } finally {
+            pdfViewportScrollActivity.reset();
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+        }
+    });
+
+    it('prefetches buffer pages at full Retina resolution and reuses them without re-rendering when scrolled into view', async () => {
+        const renderedSizes: Array<{ page: number; width: number; height: number }> = [];
+        const outputScale = ref(2);
+        const demand = ref<IPdfViewportDemand>({
+            revision: 1,
+            visibleRange: { start: 1, end: 1 },
+            requiredPages: [1],
+            nearbyPages: [2, 3, 4, 5],
+            residentPages: [1, 2, 3, 4, 5],
+            mountedPages: [1, 2, 3, 4, 5],
+            currentPage: 1,
+            destinationPage: null,
+            operational: true,
+            mandatoryRaster: null,
+        });
+        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-prefetch-full-res' },
+            surfaceBudget: budget,
+            leasePage: async (pageNumber) => ({
+                page: cast<IPdfPage>({
+                    pageNumber,
+                    rotate: 0,
+                    getViewport: ({ scale }: { scale: number }) =>
+                        cast({
+                            width: 400 * scale,
+                            height: 500 * scale,
+                            scale,
+                            userUnit: 1,
+                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
+                            rawDims: { pageWidth: 400, pageHeight: 500 },
+                        }),
+                    getAnnotations: async () => [],
+                    getTextContent: async () => ({ items: [] }),
+                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
+                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
+                        if (canvas) {
+                            renderedSizes.push({ page: pageNumber, width: canvas.width, height: canvas.height });
+                        }
+                        return { cancel() {}, promise: Promise.resolve() };
+                    },
+                }),
+                release() {},
+            }),
+        });
+        const fixture = createViewportFixture({
+            pageCount: 5,
+            pageMetrics: Array.from({ length: 5 }, () => ({ width: 400, height: 500 })),
+            zoomMode: 'custom',
+            zoom: ref(1),
+            outputScale,
+            rasterScheduler: scheduler,
+            rasterDemand: demand,
+            settledMaxCanvasPixels: 16_000_000,
+        });
+        const context = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
+        document.body.append(fixture.container);
+        try {
+            for (let page = 1; page <= 5; page += 1) {
+                const container = document.createElement('div');
+                container.className = 'page_container';
+                container.dataset.page = String(page);
+                const canvasHost = document.createElement('div');
+                canvasHost.className = 'page_canvas__render-layer';
+                container.append(canvasHost);
+                fixture.container.append(container);
+            }
+
+            demand.value = { ...demand.value, revision: 2 };
             await expect
-                .poll(() => renderedSizes.some((entry) => entry.page === 1 && entry.width === 800 && entry.height === 1000), {
+                .poll(() => [1, 2, 3, 4, 5].every((page) => fixture.rendering!.isPagePainted(requirePageNumber(page))), {
                     timeout: 2_000,
                 })
                 .toBe(true);
+
+            // Every resident page (visible, nearby, and prefetch) renders once at full 2x Retina.
+            expect(renderedSizes).toHaveLength(5);
+            for (const entry of renderedSizes) {
+                expect({ width: entry.width, height: entry.height }).toEqual({ width: 800, height: 1000 });
+            }
+
+            // Scrolling a prefetched page (page 4) into view reuses its crisp 2x canvas without re-rendering.
+            pdfViewportScrollActivity.markMotion(fixture.container);
+            demand.value = {
+                ...demand.value,
+                revision: 3,
+                visibleRange: { start: 4, end: 4 },
+                requiredPages: [4],
+                nearbyPages: [2, 3, 5],
+                residentPages: [2, 3, 4, 5],
+                currentPage: 4,
+            };
+            await yieldToBrowser();
+            pdfViewportScrollActivity.flushSettled(fixture.container);
+            await yieldToBrowser();
+
+            expect(renderedSizes).toHaveLength(5);
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(4))).toBe(true);
         } finally {
             pdfViewportScrollActivity.reset();
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+        }
+    });
+
+    it('does not cancel or restart an in-flight Retina render when scroll motion starts or settles', async () => {
+        const renderedSizes: Array<{ page: number; width: number; height: number }> = [];
+        const holdPage2Render = Promise.withResolvers<void>();
+        const outputScale = ref(2);
+        const demand = ref<IPdfViewportDemand>({
+            revision: 1,
+            visibleRange: { start: 1, end: 1 },
+            requiredPages: [1],
+            nearbyPages: [2],
+            residentPages: [1, 2],
+            mountedPages: [1, 2],
+            currentPage: 1,
+            destinationPage: null,
+            operational: true,
+            mandatoryRaster: null,
+        });
+        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-no-motion-restart' },
+            surfaceBudget: budget,
+            leasePage: async (pageNumber) => ({
+                page: cast<IPdfPage>({
+                    pageNumber,
+                    rotate: 0,
+                    getViewport: ({ scale }: { scale: number }) =>
+                        cast({
+                            width: 400 * scale,
+                            height: 500 * scale,
+                            scale,
+                            userUnit: 1,
+                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
+                            rawDims: { pageWidth: 400, pageHeight: 500 },
+                        }),
+                    getAnnotations: async () => [],
+                    getTextContent: async () => ({ items: [] }),
+                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
+                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
+                        if (canvas) {
+                            renderedSizes.push({ page: pageNumber, width: canvas.width, height: canvas.height });
+                        }
+                        return {
+                            cancel() {},
+                            promise: pageNumber === 2 ? holdPage2Render.promise : Promise.resolve(),
+                        };
+                    },
+                }),
+                release() {},
+            }),
+        });
+        const fixture = createViewportFixture({
+            pageCount: 2,
+            pageMetrics: [
+                { width: 400, height: 500 },
+                { width: 400, height: 500 },
+            ],
+            zoomMode: 'custom',
+            zoom: ref(1),
+            outputScale,
+            rasterScheduler: scheduler,
+            rasterDemand: demand,
+            settledMaxCanvasPixels: 16_000_000,
+        });
+        const context = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
+        document.body.append(fixture.container);
+        try {
+            for (const page of [1, 2]) {
+                const container = document.createElement('div');
+                container.className = 'page_container';
+                container.dataset.page = String(page);
+                const canvasHost = document.createElement('div');
+                canvasHost.className = 'page_canvas__render-layer';
+                container.append(canvasHost);
+                fixture.container.append(container);
+            }
+
+            demand.value = { ...demand.value, revision: 2 };
+            await expect.poll(() => renderedSizes.some((entry) => entry.page === 2), { timeout: 2_000 }).toBe(true);
+
+            // Toggle scroll motion on and off while page 2's 2x render is still in flight.
+            pdfViewportScrollActivity.markMotion(fixture.container);
+            demand.value = { ...demand.value, revision: 3 };
+            await yieldToBrowser();
+            pdfViewportScrollActivity.flushSettled(fixture.container);
+            demand.value = { ...demand.value, revision: 4 };
+            await yieldToBrowser();
+
+            holdPage2Render.resolve();
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(2)), { timeout: 2_000 }).toBe(true);
+
+            expect(renderedSizes.filter((entry) => entry.page === 2)).toEqual([{ page: 2, width: 800, height: 1000 }]);
+        } finally {
+            holdPage2Render.resolve();
+            pdfViewportScrollActivity.reset();
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+        }
+    });
+
+    it('prioritizes currentPage when refining multiple visible budget-limited rasters', async () => {
+        const lowTierProfile = {
+            ...performanceProfileModule.getPerformanceProfile(),
+            tier: 'low' as const,
+            lowMemory: true,
+            lowCpu: true,
+            softwareGpu: false,
+            settledMaxCanvasPixels: 16_000_000,
+            settledMaxCanvasDimension: 4_096,
+        };
+        const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(lowTierProfile);
+        const renders: Array<{ page: number; width: number; height: number }> = [];
+        const outputScale = ref(2);
+        const demand = ref<IPdfViewportDemand>({
+            revision: 1,
+            visibleRange: { start: 1, end: 2 },
+            requiredPages: [1, 2],
+            nearbyPages: [],
+            residentPages: [1, 2],
+            mountedPages: [1, 2],
+            currentPage: 2,
+            destinationPage: null,
+            operational: true,
+            mandatoryRaster: null,
+        });
+        // Full 2x page is 800x1000 = 3.2 MiB. Reserve a tight budget first so both visible pages
+        // commit as budget-limited, then release the external lease to leave room for both full 2x pages.
+        const budget = createWorkspaceSurfaceBudgetController(10 * 1024 * 1024);
+        const blockerLease = budget.reserve({
+            scopeId: 'external-pressure',
+            category: 'pdf-page-canvas',
+            bytes: 8 * 1024 * 1024,
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-refine-order' },
+            surfaceBudget: budget,
+            maxConcurrency: 1,
+            leasePage: async (pageNumber) => ({
+                page: cast<IPdfPage>({
+                    pageNumber,
+                    rotate: 0,
+                    getViewport: ({ scale }: { scale: number }) =>
+                        cast({
+                            width: 400 * scale,
+                            height: 500 * scale,
+                            scale,
+                            userUnit: 1,
+                            transform: [scale, 0, 0, -scale, 0, 500 * scale],
+                            rawDims: { pageWidth: 400, pageHeight: 500 },
+                        }),
+                    getAnnotations: async () => [],
+                    getTextContent: async () => ({ items: [] }),
+                    render: (renderOptions: { canvas?: HTMLCanvasElement; canvasContext?: { canvas: HTMLCanvasElement } }) => {
+                        const canvas = renderOptions.canvasContext?.canvas ?? renderOptions.canvas;
+                        if (canvas) {
+                            renders.push({ page: pageNumber, width: canvas.width, height: canvas.height });
+                        }
+                        return { cancel() {}, promise: Promise.resolve() };
+                    },
+                }),
+                release() {},
+            }),
+        });
+        const fixture = createViewportFixture({
+            pageCount: 2,
+            pageMetrics: [
+                { width: 400, height: 500 },
+                { width: 400, height: 500 },
+            ],
+            zoomMode: 'custom',
+            zoom: ref(1),
+            outputScale,
+            rasterScheduler: scheduler,
+            rasterDemand: demand,
+            settledMaxCanvasPixels: 16_000_000,
+        });
+        const context = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockImplementation(() => cast<CanvasRenderingContext2D>({ drawImage: vi.fn(), isContextLost: () => false }));
+        document.body.append(fixture.container);
+        try {
+            for (const page of [1, 2]) {
+                const container = document.createElement('div');
+                container.className = 'page_container';
+                container.dataset.page = String(page);
+                const canvasHost = document.createElement('div');
+                canvasHost.className = 'page_canvas__render-layer';
+                container.append(canvasHost);
+                fixture.container.append(container);
+            }
+
+            demand.value = { ...demand.value, revision: 2 };
+            await expect
+                .poll(
+                    () => fixture.rendering!.isPagePainted(requirePageNumber(1)) && fixture.rendering!.isPagePainted(requirePageNumber(2)),
+                    {
+                        timeout: 2_000,
+                    },
+                )
+                .toBe(true);
+            const initialRenders = [...renders];
+            expect(initialRenders.every((entry) => entry.width < 800)).toBe(true);
+
+            // Free surface headroom so both visible budget-limited pages refine; currentPage (2) must refine first.
+            blockerLease.release();
+            await expect
+                .poll(() => renders.filter((entry) => entry.width === 800 && entry.height === 1000).length, {
+                    timeout: 2_000,
+                })
+                .toBe(2);
+
+            const refinedOrder = renders.filter((entry) => entry.width === 800 && entry.height === 1000).map((entry) => entry.page);
+            expect(refinedOrder).toEqual([2, 1]);
+        } finally {
+            blockerLease.release();
+            profileSpy.mockRestore();
             await fixture.dispose();
             await scheduler.dispose();
             fixture.container.remove();

@@ -1,8 +1,7 @@
 import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
 
-import { resolveBoundedRasterDimensions, type IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
-import { resolvePdfRasterSourceMaxPixels } from '@app/types/pdfRasterDisplayProfile';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 import { summarizeViewerMetrics } from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
@@ -260,63 +259,11 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         emitShapeContextMenu: (payload) => emit('shape-context-menu', payload),
     });
     annotationSessionRef.value = annotationSession;
-    async function settleVisibleRastersForCapture() {
-        const container = viewerContainer.value;
-        if (!container || outputScale.value <= 1) {
-            return;
-        }
-        const candidates = viewportSession.demand.value.requiredPages.filter((page) => {
-            const pageNumber = parsePageNumber(page, documentSession.numPages.value);
-            if (pageNumber === null) {
-                return false;
-            }
-            const canvas = container.querySelector<HTMLCanvasElement>(
-                `.page_container[data-page="${String(pageNumber)}"] .page_canvas__render-layer > canvas`,
-            );
-            if (!canvas || canvas.width <= 0 || canvas.height <= 0) {
-                return false;
-            }
-            const estimatedCss = viewportSession.getPageEstimatedCssDimensions(pageNumber);
-            const cssPixels = Math.max(1, Math.ceil(estimatedCss.width) * Math.ceil(estimatedCss.height));
-            const canvasPixels = canvas.width * canvas.height;
-            if (canvasPixels > cssPixels * 1.05) {
-                return false;
-            }
-            const sourceMaxPixels = resolvePdfRasterSourceMaxPixels(rasterDisplayProfile.value, pageNumber);
-            const effectiveMaxPixels =
-                sourceMaxPixels === null
-                    ? performanceProfile.settledMaxCanvasPixels
-                    : Math.min(performanceProfile.settledMaxCanvasPixels, sourceMaxPixels);
-            const target = resolveBoundedRasterDimensions({
-                width: estimatedCss.width * outputScale.value,
-                height: estimatedCss.height * outputScale.value,
-                maxPixels: effectiveMaxPixels,
-                maxDimension: performanceProfile.settledMaxCanvasDimension,
-            });
-            return target.pixels > canvasPixels * 1.2;
-        });
-        if (candidates.length === 0) {
-            return;
-        }
-        await renderingSession.renderVisiblePages(
-            {
-                start: Math.min(...candidates),
-                end: Math.max(...candidates),
-            },
-            {
-                bufferOverride: 0,
-                contentIntent: 'canvas-only-refine',
-                forceRerender: true,
-                rasterDemandPages: candidates,
-            },
-        );
-    }
 
     const regionSnip = usePdfRegionSnip({
         viewerContainer,
         document: documentSession,
         prepare: annotationSession.commitPdfEditorsForSave,
-        settleSelection: settleVisibleRastersForCapture,
         viewState: props,
     });
 

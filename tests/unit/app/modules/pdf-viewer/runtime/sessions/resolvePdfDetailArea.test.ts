@@ -101,6 +101,71 @@ describe('resolvePdfDetailArea', () => {
         }
     });
 
+    it('blocks refines during active scroll motion and reconciles immediately on scroll settle without polling delay', async () => {
+        let motionActive = true;
+        const settle = Promise.withResolvers<void>();
+        const waitForScrollSettle = vi.fn((signal: AbortSignal) => {
+            if (signal.aborted) {
+                return Promise.reject(new DOMException('Aborted', 'AbortError'));
+            }
+            return new Promise<void>((resolve, reject) => {
+                signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                void settle.promise.then(resolve, reject);
+            });
+        });
+        const reconcile = vi.fn();
+        const gate = createPdfRasterQualityRefineGate({
+            getInteractionEpoch: () => 1,
+            getClampedVisibleRefineMode: () => 'immediate',
+            hasActiveTransaction: () => false,
+            isScrollMotionActive: () => motionActive,
+            waitForScrollSettle,
+            requestReconcileFrame: reconcile,
+        });
+        try {
+            expect(gate.canRefineVisibleRaster()).toBe(false);
+            expect(gate.canRefineVisibleRaster(true)).toBe(false);
+            // Only one settle waiter is subscribed while scroll remains active.
+            expect(waitForScrollSettle).toHaveBeenCalledOnce();
+            expect(reconcile).not.toHaveBeenCalled();
+
+            motionActive = false;
+            settle.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(reconcile).toHaveBeenCalledOnce();
+            expect(gate.canRefineVisibleRaster()).toBe(true);
+        } finally {
+            gate.clearIdleTimer();
+        }
+    });
+
+    it('aborts a pending scroll-settle refine subscription on clearIdleTimer', async () => {
+        const capturedSignals: AbortSignal[] = [];
+        const reconcile = vi.fn();
+        const gate = createPdfRasterQualityRefineGate({
+            getInteractionEpoch: () => 1,
+            getClampedVisibleRefineMode: () => 'immediate',
+            hasActiveTransaction: () => false,
+            isScrollMotionActive: () => true,
+            waitForScrollSettle: (signal) => {
+                capturedSignals.push(signal);
+                return new Promise<void>((_resolve, reject) => {
+                    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                });
+            },
+            requestReconcileFrame: reconcile,
+        });
+        expect(gate.canRefineVisibleRaster()).toBe(false);
+        expect(capturedSignals).toHaveLength(1);
+        expect(capturedSignals[0]?.aborted).toBe(false);
+        gate.clearIdleTimer();
+        expect(capturedSignals[0]?.aborted).toBe(true);
+        await Promise.resolve();
+        expect(reconcile).not.toHaveBeenCalled();
+    });
+
     it('adds a margin of half the visible size around a small visible part', () => {
         const area = resolvePdfDetailArea({
             ...page,

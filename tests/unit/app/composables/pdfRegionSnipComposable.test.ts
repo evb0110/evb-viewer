@@ -61,7 +61,7 @@ function createPayload(clientX: number, clientY: number): ISnipPointerPayload {
         },
     };
 }
-function mountSnip(options?: { prepare?: () => void | Promise<void>; settleSelection?: () => void | Promise<void> }) {
+function mountSnip(options?: { prepare?: () => void | Promise<void> }) {
     let snip!: ReturnType<typeof usePdfRegionSnip>;
     const viewerContainer = document.createElement('div');
     document.body.append(viewerContainer);
@@ -110,7 +110,6 @@ function mountSnip(options?: { prepare?: () => void | Promise<void>; settleSelec
                         registerDisposable: () => {},
                     },
                     prepare: options?.prepare ?? (async () => {}),
-                    ...(options?.settleSelection ? { settleSelection: options.settleSelection } : {}),
                     viewState,
                 });
                 return () => h(view);
@@ -198,7 +197,7 @@ describe('usePdfRegionSnip', () => {
         app.unmount();
     });
 
-    it('freezes page canvases after settleSelection replaces a preview canvas in place', async () => {
+    it('freezes page canvases after preparation replaces a canvas in place', async () => {
         const renderLayer = document.createElement('div');
         renderLayer.className = 'page_canvas__render-layer';
         let activeCanvas = document.createElement('canvas');
@@ -209,7 +208,7 @@ describe('usePdfRegionSnip', () => {
 
         const settle = createDeferred<void>();
         const { app, snip, viewerContainer } = mountSnip({
-            settleSelection: async () => {
+            prepare: async () => {
                 await settle.promise;
                 activeCanvas.width = 0;
                 activeCanvas.height = 0;
@@ -364,10 +363,10 @@ describe('usePdfRegionSnip', () => {
         }
     });
 
-    it('aborts capture if the viewer scrolls while settleSelection is running', async () => {
+    it('aborts capture if the viewer scrolls while preparation is running', async () => {
         const settle = createDeferred<void>();
         const { app, snip, viewerContainer } = mountSnip({
-            settleSelection: () => settle.promise,
+            prepare: () => settle.promise,
         });
         viewerContainer.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
         vi.mocked(freezePdfRegionCapture).mockImplementation(() => ({
