@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { crc32 as zlibCrc32, inflateRawSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+    crc32,
     createDocxFromTextChunks,
+    encodeUtf8,
     resolveDocxParagraphDirection,
     DOCX_MAX_TEXT_RUN_CHARACTERS,
     DOCX_STREAM_CHUNK_BYTES,
@@ -234,6 +236,10 @@ const LAYOUT_PATHS: Record<string, (lines: IPdfOcrLayerLine[]) => Promise<AsyncI
 };
 
 describe('createDocxFromTextChunks', () => {
+    it('computes the standard IEEE 802.3 CRC-32 check value', () => {
+        expect(crc32(encodeUtf8('123456789'))).toBe(0xcbf43926);
+    });
+
     it('gives every central directory entry the general-purpose flags of its local header', async () => {
         const entries = readZipEntries(await collectDocxBytes(['preface', 'appendix']));
 
