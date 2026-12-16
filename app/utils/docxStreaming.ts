@@ -77,8 +77,8 @@ export function encodeUtf8(value: string) {
 
 function updateCrc32(crc: number, data: Uint8Array) {
     let next = crc;
-    for (const byte of data) {
-        next = (CRC_TABLE[(next ^ byte) & 0xff] ?? 0) ^ (next >>> 8);
+    for (let index = 0; index < data.byteLength; index += 1) {
+        next = (CRC_TABLE[(next ^ (data[index] ?? 0)) & 0xff] ?? 0) ^ (next >>> 8);
     }
     return next;
 }
@@ -983,12 +983,13 @@ export async function* createDocxFromTextChunks(
         const data = entry.data ?? new Uint8Array();
         const name = encodeUtf8(entry.name);
         const entryOffset = archiveOffset;
-        const header = makeLocalHeader(name, crc32(data), data.byteLength);
+        const crc = crc32(data);
+        const header = makeLocalHeader(name, crc, data.byteLength);
         yield* emit(header);
         yield* emit(data);
         centralDirectory.push({
             name,
-            crc: crc32(data),
+            crc,
             size: data.byteLength,
             offset: entryOffset,
             usesDataDescriptor: false,

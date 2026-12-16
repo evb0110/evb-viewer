@@ -370,6 +370,9 @@ export default defineNuxtConfig({
         // Client shells send no web analytics; exclude the client plugin and omit
         // the analytics endpoint and website ID from their runtime config.
         ...(isClientShellBuild ? ['**/plugins/webAnalytics.client.ts'] : []),
+        // Desktop-only builds bind the Electron preload bridge and never need
+        // the static browser platform implementation or browserDocumentStore.
+        ...(isDesktopOnlyBuild ? ['**/plugins/browserPlatform.ts'] : []),
     ],
 
     colorMode: {

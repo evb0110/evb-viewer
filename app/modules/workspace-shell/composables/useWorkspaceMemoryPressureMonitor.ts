@@ -4,10 +4,12 @@ import type { IHostRasterBudgetSnapshot } from '@contracts/hostPlatformFeature';
 import {
     createMemoryPressureHysteresis,
     resolveConstrainedHostPressureReserveBytes,
+    resolveHostPressureReserveBytes,
     type IMemoryPressureHysteresis,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
 import { guardAsync } from '@app/utils/asyncGuard';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { getHostCapability } from '@app/utils/getHostCapability';
 import { getSystemCapability } from '@app/utils/getSystemCapability';
 import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public';
@@ -20,10 +22,12 @@ const MEMORY_SAMPLE_INTERVAL_MS = 2_000;
 export const useWorkspaceMemoryPressureMonitor = () => {
     const performanceProfile = resolvePerformanceProfile();
     const constrainedMemoryClass = performanceProfile.physicalMemoryClass ?? 'standard';
-    const constrainedReserveBytes = resolveConstrainedHostPressureReserveBytes(constrainedMemoryClass);
-    const isConstrainedDesktopHost = constrainedReserveBytes !== null;
+    const hostTotalRamBytes = getRawElectronPlatformApi()?.host.getResourceProfile()?.totalRamBytes ?? 0;
+    const monitoredReserveBytes =
+        resolveHostPressureReserveBytes(hostTotalRamBytes) ?? resolveConstrainedHostPressureReserveBytes(constrainedMemoryClass);
+    const isHostPressureMonitored = monitoredReserveBytes !== null;
     const localHysteresis: IMemoryPressureHysteresis | null =
-        constrainedReserveBytes === null ? null : createMemoryPressureHysteresis({ moderateThresholdBytes: constrainedReserveBytes });
+        monitoredReserveBytes === null ? null : createMemoryPressureHysteresis({ moderateThresholdBytes: monitoredReserveBytes });
 
     const currentBudget = shallowRef(resolveWorkspaceMemoryBudget({ performanceProfile }));
     let hostRasterSurfaceBytes: number | undefined;
@@ -62,7 +66,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             hostRasterSurfaceBytes,
         });
         const pressureLevel: THostMemoryPressureLevel =
-            isConstrainedDesktopHost && hostMemoryPressureLevel !== null
+            isHostPressureMonitored && hostMemoryPressureLevel !== null
                 ? hostMemoryPressureLevel
                 : localHysteresis !== null
                   ? memoryInfo === null
@@ -79,7 +83,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
 
     const interval = useIntervalFn(
         () => {
-            if (!disposed && !isDocumentHidden() && !(isConstrainedDesktopHost && hostMemoryPressureLevel !== null)) {
+            if (!disposed && !isDocumentHidden() && !(isHostPressureMonitored && hostMemoryPressureLevel !== null)) {
                 sample();
             }
         },
@@ -103,7 +107,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
     };
 
     const applyHostMemoryPressure = (level: THostMemoryPressureLevel | null) => {
-        if (disposed || !isConstrainedDesktopHost || level === null) {
+        if (disposed || !isHostPressureMonitored || level === null) {
             return false;
         }
         const changed = hostMemoryPressureLevel !== level;
@@ -124,7 +128,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             receivedLiveRasterBudgetEvent = true;
         }
     });
-    const unsubscribeMemoryPressure = isConstrainedDesktopHost
+    const unsubscribeMemoryPressure = isHostPressureMonitored
         ? host.onMemoryPressureChange((level) => {
               if (applyHostMemoryPressure(level)) {
                   receivedLivePressureEvent = true;
@@ -144,7 +148,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             message: 'Failed to read host raster budget',
         },
     );
-    if (isConstrainedDesktopHost) {
+    if (isHostPressureMonitored) {
         guardAsync(
             host.getMemoryPressure().then((level) => {
                 if (!receivedLivePressureEvent) {
@@ -163,7 +167,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
         if (disposed) {
             return;
         }
-        if (isConstrainedDesktopHost && hostMemoryPressureLevel !== null) {
+        if (isHostPressureMonitored && hostMemoryPressureLevel !== null) {
             // Main pushes pressure updates directly regardless of visibility.
             return;
         }

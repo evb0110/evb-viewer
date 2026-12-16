@@ -366,6 +366,7 @@ dependencies = [
  "evb-image-codecs",
  "evb-native-support",
  "evb-pdf-reader",
+ "flate2",
  "getrandom",
  "harfrust",
  "hayro-ccitt",

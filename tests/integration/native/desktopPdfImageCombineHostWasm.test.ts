@@ -14,7 +14,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import UTIF from 'utif';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hasDjvuCompactForegroundColor } from '@contracts/djvuConversionPolicy';
 import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
+import { analyzeForegroundColorRaster, encodePpmP6 } from '@djvu-core/djvuPnm';
 import {
     createPdfImageCombineHostWasmRunner,
     PdfImageCombineHostNativeError,
@@ -471,6 +473,18 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         expect(p6Stats.height).toBe(12);
         expect(p6Stats.colorRatio).toBeCloseTo(1.0, 4);
         expect(p6Stats.dominantColor).toEqual([220, 40, 20]);
+
+        const boundaryRgb = new Uint8Array([80, 55, 55, 80, 55, 55, 79, 55, 55]);
+        const boundaryPath = join(workDir, 'dominant-rounding-boundary.ppm');
+        writeFileSync(boundaryPath, encodePpmP6(3, 1, boundaryRgb));
+        const rustBoundary = runner.probeNetpbmFile({ inputPath: boundaryPath });
+        const tsBoundary = analyzeForegroundColorRaster(boundaryRgb, 3, 1);
+        expect(tsBoundary).not.toBeNull();
+        expect(rustBoundary.dominantColor).toEqual(tsBoundary!.dominantColor);
+        expect(rustBoundary.dominantColor).toEqual([80, 55, 55]);
+        expect(hasDjvuCompactForegroundColor(rustBoundary)).toBe(true);
+        expect(hasDjvuCompactForegroundColor(tsBoundary!)).toBe(true);
+
         expect(listStagedTempFiles(workDir)).toEqual([]);
     });
 });

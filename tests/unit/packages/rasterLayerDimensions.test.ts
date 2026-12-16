@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { decode } from 'fast-png';
-import { readPpmDimensions, readPpmRaster, writePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { encodePngFromPpm, readPpmDimensions, readPpmRaster, writePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 
 const temporaryDirectories: string[] = [];
 
@@ -77,5 +77,39 @@ describe('rasterLayerDimensions PPM reads', () => {
         const image = decode(await readFile(pngPath));
         expect([image.width, image.height, image.channels, image.depth]).toEqual([width, height, 3, 8]);
         expect(Buffer.from(image.data).equals(pixels)).toBe(true);
+    });
+
+    it('supports a caller-selected deflateLevel in encodePngFromPpm without altering pixels', async () => {
+        const width = 400;
+        const height = 300;
+        const pixels = Buffer.alloc(width * height * 3);
+        for (let y = 0; y < height; y += 1) {
+            const fill = y % 12 < 3 ? 32 : 244;
+            pixels.fill(fill, y * width * 3, (y + 1) * width * 3);
+        }
+        const path = await createPpm(Buffer.concat([Buffer.from(`P6\n${String(width)} ${String(height)}\n255\n`, 'ascii'), pixels]));
+
+        const fast = await encodePngFromPpm(path, {
+            maxDimensionPx: 1_000,
+            maxPixels: 1_000_000,
+        });
+        const balanced = await encodePngFromPpm(path, {
+            maxDimensionPx: 1_000,
+            maxPixels: 1_000_000,
+            deflateLevel: 6,
+        });
+
+        expect([balanced.width, balanced.height]).toEqual([width, height]);
+        expect(balanced.bytes.byteLength).toBeLessThanOrEqual(fast.bytes.byteLength);
+        const decodedFast = decode(fast.bytes);
+        const decodedBalanced = decode(balanced.bytes);
+        expect([decodedBalanced.width, decodedBalanced.height, decodedBalanced.channels, decodedBalanced.depth]).toEqual([
+            width,
+            height,
+            3,
+            8,
+        ]);
+        expect(Buffer.from(decodedBalanced.data).equals(pixels)).toBe(true);
+        expect(Buffer.from(decodedBalanced.data).equals(Buffer.from(decodedFast.data))).toBe(true);
     });
 });

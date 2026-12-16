@@ -29,7 +29,7 @@ const MIB = 1024 ** 2;
 
 interface IWorkspaceMemoryBudgetBase {
     maxWarmViewers: number;
-    maxEstimatedWorkspaceBytes: number;
+    fallbackRasterPoolBytes: number;
     reclaimTargetBytes: number;
 }
 
@@ -49,8 +49,6 @@ export interface IWorkspaceMemoryBudget {
     pressureLevel: TMemoryPressureLevel;
     maxWarmViewers: number;
     targetWarmViewers: number;
-    maxCachedPdfPagesPerViewer: number;
-    maxEstimatedWorkspaceBytes: number;
     maxRasterSurfaceBytes: number;
     systemFreeReserveBytes: number;
     reclaimTargetBytes: number;
@@ -59,17 +57,17 @@ export interface IWorkspaceMemoryBudget {
 const BASE_BUDGETS: Record<THostResourceTier, IWorkspaceMemoryBudgetBase> = {
     low: {
         maxWarmViewers: 2,
-        maxEstimatedWorkspaceBytes: 768 * MIB,
+        fallbackRasterPoolBytes: 768 * MIB,
         reclaimTargetBytes: 128 * MIB,
     },
     medium: {
         maxWarmViewers: 3,
-        maxEstimatedWorkspaceBytes: 1536 * MIB,
+        fallbackRasterPoolBytes: 1536 * MIB,
         reclaimTargetBytes: 256 * MIB,
     },
     high: {
         maxWarmViewers: 5,
-        maxEstimatedWorkspaceBytes: 3072 * MIB,
+        fallbackRasterPoolBytes: HOST_RASTER_POOL_MAX_BYTES,
         reclaimTargetBytes: 512 * MIB,
     },
 };
@@ -138,7 +136,7 @@ export function resolveWorkspaceMemoryBudget(options: IResolveWorkspaceMemoryBud
     const fallbackRasterPoolBytes =
         resolveConstrainedHostRasterPoolBytes(physicalMemoryClass) ??
         resolveDesktopWebConstrainedRasterBytes(reportedDeviceMemoryGiB, performanceProfile.mobile) ??
-        Math.min(base.maxEstimatedWorkspaceBytes, HOST_RASTER_POOL_MAX_BYTES);
+        Math.min(base.fallbackRasterPoolBytes, HOST_RASTER_POOL_MAX_BYTES);
     const maxRasterSurfaceBytes =
         hostRasterSurfaceBytes ??
         (totalMemoryBytes === null ? fallbackRasterPoolBytes : (resolveHostRasterPoolBytes(totalMemoryBytes) ?? fallbackRasterPoolBytes));
@@ -158,8 +156,6 @@ export function resolveWorkspaceMemoryBudget(options: IResolveWorkspaceMemoryBud
         pressureLevel,
         maxWarmViewers,
         targetWarmViewers: maxWarmViewers,
-        maxCachedPdfPagesPerViewer: performanceProfile.maxCachedPdfPages,
-        maxEstimatedWorkspaceBytes: base.maxEstimatedWorkspaceBytes,
         maxRasterSurfaceBytes: performanceProfile.softwareGpu
             ? Math.min(clampedRasterSurfaceBytes, SOFTWARE_GPU_RASTER_BUDGET_MAX_BYTES)
             : clampedRasterSurfaceBytes,

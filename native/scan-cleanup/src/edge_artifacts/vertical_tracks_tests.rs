@@ -712,3 +712,136 @@ fn a_glyph_protruding_beside_a_creased_pale_binding_shadow_stays_protected() {
         "real 6x11 glyph beside creased pale shadow was owned"
     );
 }
+
+#[test]
+fn warm_aged_paper_gutter_rail_is_owned_while_red_and_blue_rules_stay_protected() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 175);
+    let mut color = scan_primitives::RgbImage::new(WIDTH, HEIGHT, [202, 177, 140]);
+    for row in 0..24 {
+        let y = 80 + row * 26;
+        for glyph in 0..32 {
+            for dy in 0..11 {
+                for dx in 0..6 {
+                    let x = 100 + glyph * 11 + dx;
+                    image.set(x, y + dy, 48);
+                    color.set(x, y + dy, [58, 45, 25]);
+                }
+            }
+        }
+    }
+    // Warm brown outer-right gutter crease on aged parchment (same warm hue as paper).
+    for y in 4..HEIGHT - 4 {
+        for dx in 0..5 {
+            let x = WIDTH - 20 + dx;
+            image.set(x, y, 108);
+            color.set(x, y, [156, 109, 50]);
+        }
+    }
+    // Red rubric rule on the left outer corridor must stay protected.
+    for y in 20..HEIGHT - 20 {
+        for dx in 0..4 {
+            let x = 14 + dx;
+            image.set(x, y, 78);
+            color.set(x, y, [180, 35, 35]);
+        }
+    }
+    // Blue rule along the centre binding corridor must stay protected.
+    for y in 20..HEIGHT - 20 {
+        for dx in 0..4 {
+            let x = 600 + dx;
+            image.set(x, y, 64);
+            color.set(x, y, [30, 50, 170]);
+        }
+    }
+    let ink = local_ink(&image, DPI);
+    let search = TrackSearch {
+        raw: &image,
+        color: Some(&color),
+        ink: &ink,
+        dpi: DPI,
+        binding_hints: &[600.0],
+        seam_supported: true,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(11.0),
+    };
+    let ownership = detect_vertical_tracks(&search);
+    let mask = ownership.mask(WIDTH, HEIGHT);
+    assert!(
+        mask.get(WIDTH - 18, HEIGHT / 2),
+        "warm brown outer rail on aged parchment must be owned"
+    );
+    assert!(
+        !covers_any(&mask, 14, 20, 4, HEIGHT - 40),
+        "red rubric rule on aged parchment must stay protected"
+    );
+    assert!(
+        !covers_any(&mask, 600, 20, 4, HEIGHT - 40),
+        "blue binding rule on aged parchment must stay protected"
+    );
+}
+
+#[test]
+fn pale_paper_shading_beside_outer_rail_neither_vetoes_junction_nor_splits_ribbon() {
+    // Aged paper (182) with a dark outer-right gutter rail (72) and a pale
+    // GROW_CONTRAST paper-shading bulge (160, only 22 levels below paper).
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 182);
+    for row in 0..24 {
+        let y = 80 + row * 26;
+        for glyph in 0..32 {
+            for dy in 0..11 {
+                for dx in 0..6 {
+                    image.set(100 + glyph * 11 + dx, y + dy, 40);
+                }
+            }
+        }
+    }
+    for y in 4..HEIGHT - 4 {
+        for x in WIDTH - 20..WIDTH - 14 {
+            image.set(x, y, 72);
+        }
+        // Soft paper penumbra beside the rail.
+        for x in WIDTH - 25..WIDTH - 20 {
+            image.set(x, y, 162);
+        }
+    }
+    // 2-row pale shading bulge (160) extending 14 px inboard: must not trigger
+    // `has_junction_rule` (which requires seed-level ink in a crossing rule).
+    for y in 600..602 {
+        for x in WIDTH - 39..WIDTH - 25 {
+            image.set(x, y, 160);
+        }
+    }
+    // 20-row pale shading swell (158) extending 8 px inboard: must not split
+    // the rail ribbon as a joined glyph.
+    for y in 340..360 {
+        for x in WIDTH - 33..WIDTH - 25 {
+            image.set(x, y, 158);
+        }
+    }
+    let ink = local_ink(&image, DPI);
+    let search = TrackSearch {
+        raw: &image,
+        color: None,
+        ink: &ink,
+        dpi: DPI,
+        binding_hints: &[],
+        seam_supported: false,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(11.0),
+    };
+    let ownership = detect_vertical_tracks(&search);
+    let mask = ownership.mask(WIDTH, HEIGHT);
+    assert_eq!(
+        ownership.ribbons.len(),
+        1,
+        "outer rail should remain one continuous ribbon"
+    );
+    for y in [100, 350, 601, 700] {
+        assert!(
+            mask.get(WIDTH - 17, y),
+            "outer rail was left unowned at row {y}"
+        );
+    }
+}

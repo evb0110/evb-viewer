@@ -80,7 +80,12 @@ async function buildWorkerRequestWithTransfers(
         return copy;
     };
     const transfer: Transferable[] = [];
-    if (request.type === 'readViewerData' || request.type === 'readPageDisplayList' || request.type === 'decodePageImage') {
+    if (
+        request.type === 'readViewerData' ||
+        request.type === 'readPageDisplayList' ||
+        request.type === 'decodePageImage' ||
+        request.type === 'ocrTextVisibility'
+    ) {
         return { request: { ...request, viewerSourceId: getViewerSourceId(request.payload.source) }, transfer };
     }
     // Blobs are posted by reference; the engine reads them by range.
@@ -679,7 +684,11 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                 const holders = scanCleanupSessionHolders.get(openSessionKey);
                 return holders !== undefined && holders.has(worker);
             };
-    const isViewerRead = type === 'readViewerData' || type === 'readPageDisplayList' || type === 'decodePageImage';
+    const isViewerRead =
+        type === 'readViewerData' ||
+        type === 'readPageDisplayList' ||
+        type === 'decodePageImage' ||
+        (type === 'ocrTextVisibility' && (payload as IBrowserPageOpsWorkerRequestMap['ocrTextVisibility']).evbOcrTextOnly === true);
     // Prefer a warm worker across tab switches without waiting behind it.
     // Small devices continue to favor one worker for sequential requests.
     const affinityKey =

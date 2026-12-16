@@ -7,7 +7,12 @@ import {
     resolveAllowedReadPath,
     getManagedTempPathAccessDecision,
 } from '@electron/utils/pathValidator';
-import { findWorkingCopyPathByOriginalPath, getOpenDocument, getWorkingCopyBackingEntry } from '@electron/file-access/documentStore';
+import {
+    findWorkingCopyPathByOriginalPath,
+    getOpenDocument,
+    getWorkingCopyBackingEntry,
+    type IOpenDocument,
+} from '@electron/file-access/documentStore';
 import { isAllowedDjvuViewingPath } from '@electron/features/djvu/public';
 import { requireOpenPath } from '@electron/file-access/openPathCapabilities';
 
@@ -78,25 +83,56 @@ function isReadablePathAllowedForSender(path: string, senderId?: number) {
     return getOpenDocument(path) === null || getOpenDocument(path, senderId) !== null;
 }
 
-async function resolveReadablePath(normalizedPath: string, extension: string, senderId?: number) {
+export interface IResolvedReadableTarget {
+    readonly path: string;
+    readonly entry: IOpenDocument | null;
+}
+
+async function resolveReadableTarget(
+    normalizedPath: string,
+    extension: string,
+    senderId?: number,
+): Promise<IResolvedReadableTarget | null> {
+    // An exact managed document ref is a logical store key (nothing is stored
+    // under it on disk) and is never inside the reserved pinned-revisions dir.
+    // Resolving it first avoids dozens of synchronous realpath/lstat syscalls
+    // per IPC range read on the main thread.
+    const directEntry = getWorkingCopyBackingEntry(normalizedPath, senderId);
+    if (directEntry !== null) {
+        return {
+            path: directEntry.ref,
+            entry: directEntry,
+        };
+    }
+
     if (isReservedTempPath(normalizedPath) || !isReadablePathAllowedForSender(normalizedPath, senderId)) {
         return null;
-    }
-    if (isManagedRef(normalizedPath, senderId)) {
-        return normalizedPath;
     }
     // The renderer may still name the original of an open document.
     const mappedWorkingCopyPath = findWorkingCopyPathByOriginalPath(normalizedPath, senderId);
     if (mappedWorkingCopyPath) {
-        return mappedWorkingCopyPath;
+        return {
+            path: mappedWorkingCopyPath,
+            entry: getWorkingCopyBackingEntry(mappedWorkingCopyPath, senderId),
+        };
     }
 
     const directResolvedPath = await resolveAllowedReadPath(normalizedPath);
     if (directResolvedPath && isReadablePathAllowedForSender(directResolvedPath, senderId)) {
-        return directResolvedPath;
+        return {
+            path: directResolvedPath,
+            entry: getWorkingCopyBackingEntry(directResolvedPath, senderId),
+        };
     }
 
-    return resolveGrantedReadablePathSync(normalizedPath, senderId) ?? resolveDirectSourceReadPath(normalizedPath, extension, senderId);
+    const fallbackPath =
+        resolveGrantedReadablePathSync(normalizedPath, senderId) ?? resolveDirectSourceReadPath(normalizedPath, extension, senderId);
+    return fallbackPath === null
+        ? null
+        : {
+              path: fallbackPath,
+              entry: getWorkingCopyBackingEntry(fallbackPath, senderId),
+          };
 }
 
 function resolveGrantedReadablePathSync(normalizedPath: string, senderId?: number) {
@@ -137,27 +173,39 @@ export async function resolveExistingReadableBinaryPath(filePath: unknown, sende
     return resolveExistingReadablePath(normalizedPath, extension, senderId);
 }
 
-export async function resolveExistingReadableDocumentOrImagePath(filePath: unknown, senderId?: number) {
+export async function resolveExistingReadableDocumentOrImageTarget(filePath: unknown, senderId?: number): Promise<IResolvedReadableTarget> {
     const normalizedPath = normalizeNonEmptyPath(filePath);
     const extension = getInputFileExtension(normalizedPath);
     if (!isAllowedBinaryReadExtension(extension)) {
         throw new Error('Invalid file type: only supported document and image files are allowed');
     }
 
-    return resolveExistingReadablePath(normalizedPath, extension, senderId);
+    return resolveExistingReadableTarget(normalizedPath, extension, senderId);
 }
 
-async function resolveExistingReadablePath(normalizedPath: string, extension: string, senderId?: number) {
-    const resolvedPath = await resolveReadablePath(normalizedPath, extension, senderId);
-    if (!resolvedPath) {
+export async function resolveExistingReadableDocumentOrImagePath(filePath: unknown, senderId?: number) {
+    return (await resolveExistingReadableDocumentOrImageTarget(filePath, senderId)).path;
+}
+
+async function resolveExistingReadableTarget(
+    normalizedPath: string,
+    extension: string,
+    senderId?: number,
+): Promise<IResolvedReadableTarget> {
+    const target = await resolveReadableTarget(normalizedPath, extension, senderId);
+    if (!target) {
         throw new Error(describeRejectedReadPath(normalizedPath, senderId));
     }
 
-    if (!isManagedRef(resolvedPath, senderId) && !pathExists(resolvedPath)) {
+    if (target.entry === null && !pathExists(target.path)) {
         throw new Error(`File not found: ${normalizedPath}`);
     }
 
-    return resolvedPath;
+    return target;
+}
+
+async function resolveExistingReadablePath(normalizedPath: string, extension: string, senderId?: number) {
+    return (await resolveExistingReadableTarget(normalizedPath, extension, senderId)).path;
 }
 
 export async function resolveExistingReadablePdfPath(filePath: unknown, senderId?: number) {
@@ -167,16 +215,7 @@ export async function resolveExistingReadablePdfPath(filePath: unknown, senderId
         throw new Error('Invalid file type: only PDF files are allowed');
     }
 
-    const resolvedPath = await resolveReadablePath(normalizedPath, extension, senderId);
-    if (!resolvedPath) {
-        throw new Error(describeRejectedReadPath(normalizedPath, senderId));
-    }
-
-    if (!isManagedRef(resolvedPath, senderId) && !pathExists(resolvedPath)) {
-        throw new Error(`File not found: ${normalizedPath}`);
-    }
-
-    return resolvedPath;
+    return resolveExistingReadablePath(normalizedPath, extension, senderId);
 }
 
 export function assertWithinIpcReadBudget(resolvedPath: string, knownSize?: number) {

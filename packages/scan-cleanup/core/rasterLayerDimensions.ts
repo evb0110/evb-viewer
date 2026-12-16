@@ -282,6 +282,7 @@ async function streamPngFromPpm(
         write: (chunk: Uint8Array) => Promise<void> | void;
         close?: () => Promise<void>;
     }>,
+    deflateLevel?: number,
 ) {
     assertPpmRasterLimits(options);
     const input = await (options.open ?? defaultOpenFile)(ppmPath, 'r');
@@ -315,7 +316,7 @@ async function streamPngFromPpm(
                     }
                 },
                 createDeflate({
-                    level: zlibConstants.Z_BEST_SPEED,
+                    level: deflateLevel ?? zlibConstants.Z_BEST_SPEED,
                     chunkSize: PNG_ENCODE_BLOCK_BYTES,
                 }),
                 async (compressed: AsyncIterable<Buffer>) => {
@@ -363,22 +364,32 @@ export async function writePngFromPpm(ppmPath: string, pngPath: string, options:
 /**
  * Encodes a Poppler PPM to lossless 8-bit RGB PNG bytes through the streaming
  * zlib thread pool, rejecting mid-stream if `maxOutputBytes` is exceeded.
+ * Callers may pass `deflateLevel` to trade compression time for smaller PNG bytes
+ * (defaults to `Z_BEST_SPEED`).
  */
-export async function encodePngFromPpm(ppmPath: string, options: IReadPpmRasterOptions & { maxOutputBytes?: number }) {
+export async function encodePngFromPpm(
+    ppmPath: string,
+    options: IReadPpmRasterOptions & { maxOutputBytes?: number; deflateLevel?: number },
+) {
     if (options.maxOutputBytes !== undefined && (!Number.isSafeInteger(options.maxOutputBytes) || options.maxOutputBytes < 1)) {
         throw new TypeError('PNG output byte limit must be a positive safe integer');
     }
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
-    const dimensions = await streamPngFromPpm(ppmPath, options, async () => ({
-        write: (chunk) => {
-            totalBytes += chunk.byteLength;
-            if (options.maxOutputBytes !== undefined && totalBytes > options.maxOutputBytes) {
-                throw new RangeError(`Encoded PNG exceeds ${String(options.maxOutputBytes)} bytes`);
-            }
-            chunks.push(chunk);
-        },
-    }));
+    const dimensions = await streamPngFromPpm(
+        ppmPath,
+        options,
+        async () => ({
+            write: (chunk) => {
+                totalBytes += chunk.byteLength;
+                if (options.maxOutputBytes !== undefined && totalBytes > options.maxOutputBytes) {
+                    throw new RangeError(`Encoded PNG exceeds ${String(options.maxOutputBytes)} bytes`);
+                }
+                chunks.push(chunk);
+            },
+        }),
+        options.deflateLevel,
+    );
     return {
         ...dimensions,
         bytes: Buffer.concat(chunks, totalBytes),

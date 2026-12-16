@@ -2,7 +2,6 @@ import type { WebContents } from 'electron';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { withForegroundDocumentOpen } from '@electron/bootstrap/startupWorkProfile';
 import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
-import { existsSync } from 'fs';
 import { stat } from 'fs/promises';
 import { basename, join } from 'path';
 import {
@@ -119,16 +118,19 @@ async function openInputPathsTracked(
     options: IOpenInputPathsOptions,
     owner: WebContents,
 ): Promise<TOpenFileResult | null> {
-    const normalizedPaths = paths
-        .filter((path) => typeof path === 'string' && path.length > 0)
-        .map((path) => normalizeExistingPath(path) ?? path);
-    if (normalizedPaths.length === 0) {
+    const rawPaths = paths.filter((path) => typeof path === 'string' && path.length > 0);
+    if (rawPaths.length === 0) {
         return null;
     }
-    assertOpenInputPathCount(normalizedPaths, options.forceCombine ? MAX_COMBINE_INPUT_PATHS : undefined);
+    assertOpenInputPathCount(rawPaths, options.forceCombine ? MAX_COMBINE_INPUT_PATHS : undefined);
 
-    if (normalizedPaths.some((path) => !existsSync(path))) {
-        throw new Error(te('errors.file.invalid'));
+    const normalizedPaths: string[] = [];
+    for (const rawPath of rawPaths) {
+        const normalized = normalizeExistingPath(rawPath);
+        if (normalized === null) {
+            throw new Error(te('errors.file.invalid'));
+        }
+        normalizedPaths.push(normalized);
     }
 
     if (

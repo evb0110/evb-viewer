@@ -370,10 +370,14 @@ function findByDirectory(id: string) {
 
 /** The open document a ref, or a file inside its directory such as a staged revision, belongs to. */
 export function getOpenDocument(path: string, senderId?: number) {
-    if (openDocuments.size === 0) {
+    if (openDocuments.size === 0 || typeof path !== 'string') {
         return null;
     }
-    const parsed = typeof path === 'string' ? parseStorePath(path) : null;
+    const direct = openDocuments.get(path);
+    if (direct !== undefined) {
+        return canUse(direct, senderId) ? direct : null;
+    }
+    const parsed = parseStorePath(path);
     const entry = parsed ? findByDirectory(parsed.id) : null;
     return entry && canUse(entry, senderId) ? entry : null;
 }
@@ -388,10 +392,14 @@ export function requireOpenDocument(path: string, senderId?: number) {
 
 /** The open document `path` is the ref of; files inside its directory do not count. */
 export function getWorkingCopyBackingEntry(path: string, senderId?: number) {
-    if (openDocuments.size === 0) {
+    if (openDocuments.size === 0 || typeof path !== 'string') {
         return null;
     }
-    const parsed = typeof path === 'string' ? parseStorePath(path) : null;
+    const direct = openDocuments.get(path);
+    if (direct !== undefined) {
+        return canUse(direct, senderId) ? direct : null;
+    }
+    const parsed = parseStorePath(path);
     const entry = parsed ? findByDirectory(parsed.id) : null;
     return entry && canUse(entry, senderId) && parsed?.name === basename(entry.ref) ? entry : null;
 }
@@ -676,6 +684,18 @@ async function assertAdmission(entry: IOpenDocument, destination: string) {
     }
 }
 
+async function assertHandleAdmission(entry: IOpenDocument, handle: Awaited<ReturnType<typeof open>>) {
+    const now = await handle.stat({ bigint: true }).catch((error: unknown) => {
+        throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
+            cause: error,
+            retryable: true,
+        });
+    });
+    if (!entry.admission || !sameIdentity(now, entry.admission)) {
+        throw sourceChangedError();
+    }
+}
+
 function revisionPath(entry: IOpenDocument, revision: IRevision) {
     return absolute(entry.doc.path(revision.file));
 }
@@ -689,18 +709,24 @@ export async function readOpenDocument(entry: IOpenDocument, offset: number, len
     if (destination === null) {
         throw new WorkingCopyMissingError();
     }
-    await assertAdmission(entry, destination);
-    const handle = await open(destination, 'r');
-    let bytes: Uint8Array;
+    if (!entry.admission) {
+        throw sourceChangedError();
+    }
+    const handle = await open(destination, 'r').catch((error: unknown) => {
+        throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
+            cause: error,
+            retryable: true,
+        });
+    });
     try {
-        const buffer = new Uint8Array(Math.max(0, Math.min(length, Number(entry.admission!.size) - offset)));
+        await assertHandleAdmission(entry, handle);
+        const buffer = new Uint8Array(Math.max(0, Math.min(length, Number(entry.admission.size) - offset)));
         const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, offset);
-        bytes = buffer.subarray(0, bytesRead);
+        await assertHandleAdmission(entry, handle);
+        return buffer.subarray(0, bytesRead);
     } finally {
         await handle.close();
     }
-    await assertAdmission(entry, destination);
-    return bytes;
 }
 
 /** Size and modification time of the document's bytes. Synchronous on purpose (ADR 0001). */

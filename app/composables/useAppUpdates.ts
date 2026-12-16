@@ -185,7 +185,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     function showUpdateDialog() {
-        if (status.value.phase !== 'idle') {
+        if (status.value.phase !== 'idle' && status.value.phase !== 'no-update') {
             dialogOpen.value = true;
         }
     }
@@ -210,14 +210,15 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             activeUpdateFailure.value = null;
         }
 
-        // Manual checks, background downloads, and restarts live in the status
-        // bar and never cover the document with a modal. A manual check result
-        // opens the dialog here unless the caller says otherwise; automatic
-        // offers and ready-to-install updates stay non-blocking.
+        // Manual checks, up-to-date results, background downloads, and restarts
+        // stay non-blocking and never cover the document with a modal. A manual
+        // check result opens the dialog here unless the caller says otherwise;
+        // automatic offers and ready-to-install updates stay non-blocking.
         if (
             nextStatus.phase === 'checking' ||
             nextStatus.phase === 'downloading' ||
             nextStatus.phase === 'installing' ||
+            nextStatus.phase === 'no-update' ||
             nextStatus.reason === 'restart-held'
         ) {
             closeDialog();

@@ -369,7 +369,7 @@ pub(crate) fn probe_netpbm_reader<R: Read>(input: R, max_pixels: u64) -> Result<
     let dominant_color = if dominant_weight == 0 {
         [0, 0, 0]
     } else {
-        dominant_totals.map(|total| (total / dominant_weight) as u8)
+        dominant_totals.map(|total| ((total + dominant_weight / 2) / dominant_weight) as u8)
     };
     Ok(NetpbmProbe {
         magic: String::from_utf8(magic.to_vec())?,
@@ -786,5 +786,27 @@ mod tests {
             "expected far fewer reads than height ({height}), got {}",
             counter.read_calls
         );
+    }
+
+    #[test]
+    fn rounds_dominant_foreground_color_to_nearest_integer() {
+        use std::io::Cursor;
+
+        let cases: [(&[u8], [u8; 3]); 4] = [
+            // (80,55,55)x2 + (79,55,55) -> weighted mean 79.665 -> rounds to 80
+            (&[80, 55, 55, 80, 55, 55, 79, 55, 55], [80, 55, 55]),
+            // (100,75,75)x2 + (99,75,75) -> weighted mean 99.665 -> rounds to 100
+            (&[100, 75, 75, 100, 75, 75, 99, 75, 75], [100, 75, 75]),
+            (&[105, 75, 75, 105, 75, 75, 105, 75, 75], [105, 75, 75]),
+            // All pixels at or above 230 contribute zero weight -> [0, 0, 0]
+            (&[230, 230, 230, 250, 240, 235, 255, 255, 255], [0, 0, 0]),
+        ];
+
+        for (pixels, expected) in cases {
+            let mut ppm = Vec::from(b"P6\n3 1\n255\n".as_slice());
+            ppm.extend_from_slice(pixels);
+            let probe = probe_netpbm_reader(&mut Cursor::new(ppm), 3).expect("probe 3x1 RGB PPM");
+            assert_eq!(probe.dominant_color, expected);
+        }
     }
 }

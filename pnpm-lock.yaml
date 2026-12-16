@@ -538,9 +538,6 @@ importers:
       '@evb/contracts':
         specifier: workspace:*
         version: link:../contracts
-      fast-png:
-        specifier: ^8.0.0
-        version: 8.0.0
 
   packages/usage-analytics:
     dependencies:

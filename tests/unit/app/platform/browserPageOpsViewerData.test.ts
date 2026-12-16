@@ -236,6 +236,55 @@ describe('browserPageOps readViewerData WASM transport', () => {
         expect(JSON.parse(new TextDecoder().decode(request.subarray(FILE_REQUEST_HEADER.bytes)))).toEqual(query);
     });
 
+    it('reuses cached range blocks across consecutive viewer reads of the same viewerSourceId and resets on a new source', async () => {
+        const pdfBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+        const firstHandle = new RangeTrackingBlob(pdfBytes);
+        const secondHandle = new RangeTrackingBlob(pdfBytes);
+        const thirdHandle = new RangeTrackingBlob(pdfBytes);
+        installFakePageOpsWasm(({ host, memory }) => {
+            const scratchPtr = 32768;
+            expect(host.evb_host_source_read(0, 0, scratchPtr, 4)).toBe(0);
+            expect(new TextDecoder().decode(new Uint8Array(memory.buffer, scratchPtr, 4))).toBe('%PDF');
+            return {
+                status: 'ok',
+                output: encodeJsonResponse(JSON.stringify({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false })),
+            };
+        });
+
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        await tryRunBrowserPageOpsWithWasm(
+            'readViewerData',
+            { source: firstHandle, query: { kind: 'document' } },
+            undefined,
+            undefined,
+            undefined,
+            77,
+        );
+        expect(firstHandle.log.slices).toHaveLength(1);
+
+        // Same viewerSourceId with a fresh structured-cloned Blob wrapper hits the cached block with zero slice reads.
+        await tryRunBrowserPageOpsWithWasm(
+            'readViewerData',
+            { source: secondHandle, query: { kind: 'document' } },
+            undefined,
+            undefined,
+            undefined,
+            77,
+        );
+        expect(secondHandle.log.slices).toHaveLength(0);
+
+        // A different viewerSourceId resets the cache and reads from the new Blob.
+        await tryRunBrowserPageOpsWithWasm(
+            'readViewerData',
+            { source: thirdHandle, query: { kind: 'document' } },
+            undefined,
+            undefined,
+            undefined,
+            78,
+        );
+        expect(thirdHandle.log.slices).toHaveLength(1);
+    });
+
     it('provides no sink and refuses missing FileReaderSync without reading the Blob whole', async () => {
         const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7\n%%EOF\n'));
         let sinkWriteResult = 0;

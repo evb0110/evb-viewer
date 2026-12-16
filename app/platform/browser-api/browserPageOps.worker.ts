@@ -252,7 +252,8 @@ function handleScanCleanupPageOpsFileRequest(
 
 async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdentity?: TObserveWasmIdentity) {
     const isSameDocumentViewerRead =
-        (request.type === 'readViewerData' || request.type === 'readPageDisplayList') && isTileRenderSource(request.viewerSourceId);
+        (request.type === 'readViewerData' || request.type === 'readPageDisplayList' || request.type === 'ocrTextVisibility') &&
+        isTileRenderSource(request.viewerSourceId);
     if (request.type !== 'decodePageImage' && !isSameDocumentViewerRead) {
         releaseTileRender();
     }
@@ -302,7 +303,14 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'appendAdmission':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'ocrTextVisibility':
-            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
+            return tryRunBrowserPageOpsWithWasm(
+                request.type,
+                request.payload,
+                undefined,
+                observeIdentity,
+                undefined,
+                request.viewerSourceId,
+            );
         case 'classifyPageImages':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'inspectPdfOptimize':

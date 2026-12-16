@@ -10,17 +10,35 @@ import { BASE_ROOT_FONT_SIZE_PX, readRootFontSizePx } from '@app/utils/rootFontS
  * that has to line rem-sized layout up with pixel arithmetic reads this instead
  * of hardcoding 16.
  */
+function readRootFontStyleSignature() {
+    if (typeof document === 'undefined') {
+        return null;
+    }
+    const { style } = document.documentElement;
+    return `${style.getPropertyValue('--app-ui-scale')}\0${style.fontSize}`;
+}
+
 export const useRootFontSize = () => {
     const rootFontSizePx = ref(BASE_ROOT_FONT_SIZE_PX);
     const documentElement = computed(() => (typeof document === 'undefined' ? null : document.documentElement));
+    let lastObservedStyleSignature = readRootFontStyleSignature();
 
     function measureRootFontSize() {
+        lastObservedStyleSignature = readRootFontStyleSignature();
         rootFontSizePx.value = readRootFontSizePx();
     }
 
-    measureRootFontSize();
+    function handleRootStyleMutation() {
+        const nextStyleSignature = readRootFontStyleSignature();
+        if (nextStyleSignature === lastObservedStyleSignature) {
+            return;
+        }
+        lastObservedStyleSignature = nextStyleSignature;
+        rootFontSizePx.value = readRootFontSizePx();
+    }
+
     onMounted(measureRootFontSize);
-    useMutationObserver(documentElement, measureRootFontSize, {
+    useMutationObserver(documentElement, handleRootStyleMutation, {
         attributeFilter: ['style'],
         attributes: true,
     });

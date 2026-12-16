@@ -45,10 +45,12 @@ import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUi
 import {
     blobSource,
     callPdfPageOpsWasm,
+    clearViewerSyncBlobSourceCache,
     createSyncBlobSource,
     createWasmFailure,
     createWasmLoadFailure,
     discardPdfPageOpsWasm,
+    getViewerSyncBlobSource,
     PAGE_OPS_SLICE_RETAIN_BYTES,
     loadPdfPageOpsWasm,
     runFileRequest,
@@ -678,8 +680,8 @@ async function runRenderPageTileFile(
     render?: ITileRender,
     viewerSourceId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
-    const { FileReaderSync } = globalThis as { FileReaderSync?: new () => { readAsArrayBuffer(blob: Blob): ArrayBuffer } };
-    if (!FileReaderSync) {
+    const syncSource = getViewerSyncBlobSource(source, viewerSourceId);
+    if (syncSource === null) {
         return createWasmFailure('invalid-request', 'A range-backed page tile render requires FileReaderSync inside a worker');
     }
     let tail: Uint8Array;
@@ -689,7 +691,7 @@ async function runRenderPageTileFile(
         return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request');
     }
     const files: IPageStructureFiles = {
-        sources: [createSyncBlobSource(source, new FileReaderSync())],
+        sources: [syncSource],
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
@@ -879,23 +881,29 @@ async function runReadViewerData(
     if (!parsedQuery.success) {
         return createWasmFailure('invalid-request', 'Invalid readViewerData query');
     }
-    const { FileReaderSync } = globalThis as { FileReaderSync?: new () => { readAsArrayBuffer(blob: Blob): ArrayBuffer } };
-    if (!FileReaderSync) {
+    const syncSource = getViewerSyncBlobSource(payload.source, viewerSourceId);
+    if (syncSource === null) {
         return createWasmFailure('invalid-request', 'A range-backed viewer data read requires FileReaderSync inside a worker');
     }
     const files: IPageStructureFiles = {
-        sources: [createSyncBlobSource(payload.source, new FileReaderSync())],
+        sources: [syncSource],
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
-    const output = await withOpenFiles(files, async () =>
-        runFileRequest(tool, {
-            operation: OPERATION_CODES.readViewerData,
-            viewerSourceId,
-            sourceCount: 1,
-            payload: new TextEncoder().encode(JSON.stringify(parsedQuery.output)),
-        }),
-    );
+    let output;
+    try {
+        output = await withOpenFiles(files, async () =>
+            runFileRequest(tool, {
+                operation: OPERATION_CODES.readViewerData,
+                viewerSourceId,
+                sourceCount: 1,
+                payload: new TextEncoder().encode(JSON.stringify(parsedQuery.output)),
+            }),
+        );
+    } catch (error) {
+        clearViewerSyncBlobSourceCache();
+        throw error;
+    }
     if (isBrowserPageOpsWasmFailure(output)) {
         return output;
     }
@@ -926,21 +934,33 @@ async function runFileRead<K extends TFileReadType>(
     viewerSourceId?: number,
 ) {
     const files: IPageStructureFiles = {
-        sources: [await blobSource(payload.source)],
+        sources: [await blobSource(payload.source, viewerSourceId)],
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
     const tail = type === 'ocrTextVisibility' ? encodeOcrTextVisibilityTail(payload) : undefined;
-    const output = await withOpenFiles(files, async () =>
-        runFileRequest(tool, {
-            operation: OPERATION_CODES[type],
-            viewerSourceId,
-            sourceCount: 1,
-            ...('pages' in payload ? { pages: payload.pages } : {}),
-            ...('pageNumber' in payload ? { pages: [payload.pageNumber] } : {}),
-            ...(tail ? { payload: tail } : {}),
-        }),
-    );
+    // Only viewer-session operations (`readPageDisplayList`) bind `VIEWER_SOURCE_SESSION` in Rust;
+    // `ocrTextVisibility` uses `afterPage` for its own visibility-session cache and reuses only
+    // the JS-side bounded block cache above.
+    const wasmViewerSourceId = type === 'readPageDisplayList' ? viewerSourceId : undefined;
+    let output;
+    try {
+        output = await withOpenFiles(files, async () =>
+            runFileRequest(tool, {
+                operation: OPERATION_CODES[type],
+                viewerSourceId: wasmViewerSourceId,
+                sourceCount: 1,
+                ...('pages' in payload ? { pages: payload.pages } : {}),
+                ...('pageNumber' in payload ? { pages: [payload.pageNumber] } : {}),
+                ...(tail ? { payload: tail } : {}),
+            }),
+        );
+    } catch (error) {
+        if (viewerSourceId !== undefined) {
+            clearViewerSyncBlobSourceCache();
+        }
+        throw error;
+    }
     if (isBrowserPageOpsWasmFailure(output)) {
         return output;
     }

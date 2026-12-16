@@ -261,6 +261,7 @@ describe('browserSearchCore', () => {
                     source: pinnedBlob,
                     pages: [1],
                     withEvbOcrText: true,
+                    evbOcrTextOnly: true,
                 },
                 { signal },
             );

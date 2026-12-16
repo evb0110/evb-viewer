@@ -4,7 +4,7 @@ import type { IPdfDocument } from '@app/types/pdfDocument';
  * Decoded display-list images shared by every view of an open document, so a
  * zoom repaint or a linked view reuses them instead of decoding the resource
  * again. One budget covers all documents; the oldest image goes first. At
- * device-pixel target sizes, 24 MiB holds ~3 Retina pages or ~12 1x fast-scroll pages.
+ * device-pixel target sizes, 24 MiB holds ~3 Retina pages.
  */
 export const PDF_PAGE_IMAGE_CACHE_BYTES = 24 * 1024 * 1024;
 

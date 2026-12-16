@@ -100,6 +100,7 @@
             @update:is-edit-mode="updateBookmarkEditMode"
         />
         <DocumentSearchPanel
+            v-if="hasActivatedSearchTab"
             v-show="activeTab === 'search'"
             :session="searchSession"
             :is-active="isActive && isOpen && activeTab === 'search'"
@@ -338,6 +339,7 @@ const searchSession = createPdfDocumentSearchSession({
 const selectedThumbnailPages = computed(() => selectedThumbnailPagesProp);
 
 const isBookmarksTabActive = computed(() => isOpen && activeTab === 'bookmarks');
+const isSearchTabActive = computed(() => isOpen && activeTab === 'search');
 
 /**
  * The bookmarks panel mounts on its first activation and then stays alive
@@ -351,6 +353,20 @@ whenever(
     isBookmarksTabActive,
     () => {
         hasActivatedBookmarksTab.value = true;
+    },
+    { immediate: true },
+);
+
+/**
+ * The search sidebar panel mounts on its first activation and stays alive
+ * behind `v-show`, so compact inline search never pays for a hidden virtual
+ * results list inside a closed sidebar.
+ */
+const hasActivatedSearchTab = ref(false);
+whenever(
+    isSearchTabActive,
+    () => {
+        hasActivatedSearchTab.value = true;
     },
     { immediate: true },
 );

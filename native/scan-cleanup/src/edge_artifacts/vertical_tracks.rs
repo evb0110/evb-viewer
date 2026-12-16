@@ -234,18 +234,185 @@ pub(crate) struct TrackSearch<'a> {
     pub x_height_px: Option<f64>,
 }
 
-impl TrackSearch<'_> {
-    fn chromatic(&self, x: usize, y: usize) -> bool {
-        self.color
-            .is_some_and(|color| is_chromatic(color.get(x, y)))
+/// Page-relative chromaticity model for protecting colored rules/annotations
+/// without falsely treating warm/aged parchment paper and its gutter shadows
+/// as chromatic ink.
+pub(crate) struct PaperColorModel {
+    paper: [f64; 3],
+    direction: [f64; 3],
+    direction_len_sq: f64,
+    paper_chroma: [f64; 3],
+    paper_tint: f64,
+}
+
+impl PaperColorModel {
+    pub(crate) fn estimate(raw: &GrayImage, color: &RgbImage) -> Self {
+        let (width, height) = (
+            raw.width().min(color.width()),
+            raw.height().min(color.height()),
+        );
+        let mut luma_hist = [0u32; 256];
+        let mut total = 0u64;
+        for y in (0..height).step_by(2) {
+            let row = raw.row(y);
+            for x in (0..width).step_by(2) {
+                luma_hist[usize::from(row[x])] += 1;
+                total += 1;
+            }
+        }
+        let percentile = |hist: &[u32; 256], count: u64, num: u64, den: u64| -> u8 {
+            if count == 0 {
+                return 0;
+            }
+            let target = (count * num) / den.max(1);
+            let mut acc = 0u64;
+            for (v, &c) in hist.iter().enumerate() {
+                acc += u64::from(c);
+                if acc >= target {
+                    return v as u8;
+                }
+            }
+            255
+        };
+        let bright_cutoff = percentile(&luma_hist, total, 70, 100);
+        let dark_cutoff = percentile(&luma_hist, total, 5, 100);
+        let mut bright_ch = [[0u32; 256]; 3];
+        let mut bright_count = 0u64;
+        let mut dark_ch = [[0u32; 256]; 3];
+        let mut dark_count = 0u64;
+        let collect_dark = bright_cutoff.saturating_sub(dark_cutoff) >= 32;
+        for y in (0..height).step_by(2) {
+            let row = raw.row(y);
+            for x in (0..width).step_by(2) {
+                let luma = row[x];
+                if luma >= bright_cutoff {
+                    let [r, g, b] = color.get(x, y);
+                    bright_ch[0][usize::from(r)] += 1;
+                    bright_ch[1][usize::from(g)] += 1;
+                    bright_ch[2][usize::from(b)] += 1;
+                    bright_count += 1;
+                } else if collect_dark && luma <= dark_cutoff {
+                    let [r, g, b] = color.get(x, y);
+                    dark_ch[0][usize::from(r)] += 1;
+                    dark_ch[1][usize::from(g)] += 1;
+                    dark_ch[2][usize::from(b)] += 1;
+                    dark_count += 1;
+                }
+            }
+        }
+        let paper = if bright_count > 0 {
+            [
+                f64::from(percentile(&bright_ch[0], bright_count, 1, 2)),
+                f64::from(percentile(&bright_ch[1], bright_count, 1, 2)),
+                f64::from(percentile(&bright_ch[2], bright_count, 1, 2)),
+            ]
+        } else {
+            [255.0; 3]
+        };
+        let dark = if dark_count >= 16 {
+            [
+                f64::from(percentile(&dark_ch[0], dark_count, 1, 2)),
+                f64::from(percentile(&dark_ch[1], dark_count, 1, 2)),
+                f64::from(percentile(&dark_ch[2], dark_count, 1, 2)),
+            ]
+        } else {
+            [0.0; 3]
+        };
+        let direction = [dark[0] - paper[0], dark[1] - paper[1], dark[2] - paper[2]];
+        let direction_len_sq =
+            direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2];
+        let paper_mean = (paper[0] + paper[1] + paper[2]) / 3.0;
+        let paper_chroma = [
+            paper[0] - paper_mean,
+            paper[1] - paper_mean,
+            paper[2] - paper_mean,
+        ];
+        let paper_tint = (paper_chroma[0] * paper_chroma[0]
+            + paper_chroma[1] * paper_chroma[1]
+            + paper_chroma[2] * paper_chroma[2])
+            .sqrt();
+        Self {
+            paper,
+            direction,
+            direction_len_sq,
+            paper_chroma,
+            paper_tint,
+        }
+    }
+
+    pub(crate) fn is_chromatic(&self, pixel: [u8; 3]) -> bool {
+        if !is_raw_chromatic(pixel) {
+            return false;
+        }
+        // On white or near-neutral paper, raw chromaticity already separates
+        // colored rules from neutral shadows.
+        if self.paper_tint < 8.0 {
+            return true;
+        }
+        let p = [
+            f64::from(pixel[0]),
+            f64::from(pixel[1]),
+            f64::from(pixel[2]),
+        ];
+        if self.direction_len_sq > 1.0 {
+            let off = [
+                p[0] - self.paper[0],
+                p[1] - self.paper[1],
+                p[2] - self.paper[2],
+            ];
+            let proj = (off[0] * self.direction[0]
+                + off[1] * self.direction[1]
+                + off[2] * self.direction[2])
+                / self.direction_len_sq;
+            if (-0.15..=1.20).contains(&proj) {
+                let rx = off[0] - proj * self.direction[0];
+                let ry = off[1] - proj * self.direction[1];
+                let rz = off[2] - proj * self.direction[2];
+                if rx * rx + ry * ry + rz * rz <= 24.0 * 24.0 {
+                    return false;
+                }
+            }
+        }
+        // Aged/warm paper shadows deepen along the sheet's own paper hue while
+        // genuine colored rules (red rubrics, blue/green rules) deviate in hue
+        // or carry much stronger chroma than paper shading.
+        let mean = (p[0] + p[1] + p[2]) / 3.0;
+        let c = [p[0] - mean, p[1] - mean, p[2] - mean];
+        let tint = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        if tint > f64::EPSILON {
+            let cos = (c[0] * self.paper_chroma[0]
+                + c[1] * self.paper_chroma[1]
+                + c[2] * self.paper_chroma[2])
+                / (tint * self.paper_tint);
+            if cos >= 0.92 && tint <= self.paper_tint * 2.2 {
+                return false;
+            }
+        }
+        true
     }
 }
 
-pub(crate) fn is_chromatic([r, g, b]: [u8; 3]) -> bool {
+fn is_raw_chromatic([r, g, b]: [u8; 3]) -> bool {
     let high = r.max(g).max(b);
     let chroma = high - r.min(g).min(b);
     // Ignore small channel differences from warm paper or the scanner.
     chroma >= 24 && u16::from(chroma) * 5 >= u16::from(high)
+}
+
+fn has_seed_ink(search: &TrackSearch<'_>, y: usize, from: usize, to: usize) -> bool {
+    let row = search.raw.row(y);
+    let sheet_paper = search.ink.paper.sheet_paper;
+    let end = to.min(row.len());
+    for (x, &value) in row.iter().enumerate().take(end).skip(from.min(end)) {
+        if value <= HARD_INK_SEED {
+            return true;
+        }
+        let paper = search.ink.paper.at(x, y).min(sheet_paper);
+        if f64::from(value) <= paper - SEED_CONTRAST {
+            return true;
+        }
+    }
+    false
 }
 
 /// The ownership verdict: decoded ribbons, identical to their wire form,
@@ -402,6 +569,9 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         .collect();
     accepted.sort_by(|a, b| b.priority.total_cmp(&a.priority));
     deduplicate(&mut accepted, &scale);
+    let color_model = search
+        .color
+        .map(|color| PaperColorModel::estimate(search.raw, color));
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut track_support = Vec::new();
     for track in &accepted {
@@ -409,7 +579,14 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
             rows,
             authored,
             unambiguous,
-        } = protect_rows(search, &scale, &components, track, x_height);
+        } = protect_rows(
+            search,
+            color_model.as_ref(),
+            &scale,
+            &components,
+            track,
+            x_height,
+        );
         track_support.extend(unambiguous);
         let mut pending = split_ribbons(&rows, &scale);
         // A ribbon whose decoded envelope would touch authored ink splits
@@ -417,7 +594,13 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         let pad = x_height.ceil() as usize;
         let mut attempts = 0usize;
         while let Some(ribbon_rows) = pending.pop() {
-            match fit_knots(search, &components, &authored, &ribbon_rows) {
+            match fit_knots(
+                search,
+                color_model.as_ref(),
+                &components,
+                &authored,
+                &ribbon_rows,
+            ) {
                 Ok(knots) => ribbons.push((track.priority * ribbon_rows.len() as f64, knots)),
                 Err(row) if attempts < 64 => {
                     attempts += 1;
@@ -1015,6 +1198,15 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
     let thin = scale.mm(1.0);
     let (sheet_top, sheet_bottom) = sheet_vertical_bounds(search.raw);
     let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let branch_has_seed_ink = |y: usize, orig: RowRun, left: f64, right: f64| -> bool {
+        let env_left = left.round().max(0.0) as usize;
+        let env_right = right.round().max(0.0) as usize;
+        let left_branch =
+            left - orig.left as f64 >= branch * 0.5 && has_seed_ink(search, y, orig.left, env_left);
+        let right_branch = orig.right as f64 - right >= branch * 0.5
+            && has_seed_ink(search, y, env_right + 1, orig.right + 1);
+        left_branch || right_branch
+    };
     for pair in track.runs.windows(2) {
         // Widening inside the head or tail zone is a flare's, traced and
         // bounded separately.
@@ -1025,19 +1217,21 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
             continue;
         }
         let mut wide_rows = 0usize;
+        let mut ink_branch = false;
         for y in pair[0].y + 1..pair[1].y {
             let fraction = (y - pair[0].y) as f64 / (pair[1].y - pair[0].y) as f64;
             let interpolate = |a: usize, b: usize| a as f64 + (b as f64 - a as f64) * fraction;
             let left = interpolate(pair[0].left, pair[1].left);
             let right = interpolate(pair[0].right, pair[1].right);
             let centre = (left + right) * 0.5;
-            if run_at(ink, y, centre.round().max(0.0) as usize)
-                .is_some_and(|wide| branch_span(wide, left, right) >= branch)
+            if let Some(wide) = run_at(ink, y, centre.round().max(0.0) as usize)
+                .filter(|&wide| branch_span(wide, left, right) >= branch)
             {
                 wide_rows += 1;
+                ink_branch |= branch_has_seed_ink(y, wide, left, right);
             }
         }
-        if wide_rows > 0 && (wide_rows as f64) <= thin {
+        if wide_rows > 0 && (wide_rows as f64) <= thin && ink_branch {
             return true;
         }
     }
@@ -1046,20 +1240,26 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
     // the trunk's local envelope on the original ink.
     let envelope = trunk_envelope(track, scale);
     let mut wide = Vec::new();
+    let mut wide_ink = Vec::new();
     for (run, (left, right)) in track.runs.iter().zip(envelope) {
         if run.y <= sheet_top + zone || run.y + zone >= sheet_bottom + 1 {
             continue;
         }
         let centre = ((left + right) * 0.5).round() as usize;
-        if run_at(ink, run.y, centre)
-            .is_some_and(|original| branch_span(original, left, right) >= branch)
+        if let Some(original) = run_at(ink, run.y, centre)
+            .filter(|&original| branch_span(original, left, right) >= branch)
         {
             wide.push(run.y);
+            wide_ink.push(branch_has_seed_ink(run.y, original, left, right));
         }
     }
-    row_groups(&wide, 1)
-        .into_iter()
-        .any(|(top, bottom)| ((bottom + 1 - top) as f64) <= thin)
+    row_groups(&wide, 1).into_iter().any(|(top, bottom)| {
+        ((bottom + 1 - top) as f64) <= thin
+            && wide
+                .iter()
+                .zip(&wide_ink)
+                .any(|(&y, &has_ink)| has_ink && (top..=bottom).contains(&y))
+    })
 }
 
 fn branch_span(run: RowRun, left: f64, right: f64) -> f64 {
@@ -1398,6 +1598,7 @@ struct Protection {
 /// ambiguous components, adjacent tone and manual protection.
 fn protect_rows(
     search: &TrackSearch<'_>,
+    color_model: Option<&PaperColorModel>,
     scale: &Scale,
     components: &ComponentMap,
     owned: &OwnedTrack,
@@ -1635,7 +1836,8 @@ fn protect_rows(
         }
         median
     };
-    let track_is_tonal = trunk_median >= 160;
+    let dark_core_cutoff = ((search.ink.paper.sheet_paper - 95.0).round() as u8).clamp(80, 160);
+    let track_is_tonal = trunk_median >= dark_core_cutoff;
     let excess = joined_excess as f64;
     // A tonal binding shadow can carry a dashed hairline fold crease along its
     // outer edge (1..=joined_excess px dark core with pale paper immediately
@@ -1646,7 +1848,7 @@ fn protect_rows(
         let end = to.min(raw.width());
         let mut bounds: Option<(usize, usize)> = None;
         for (offset, &v) in raw_row[from.min(end)..end].iter().enumerate() {
-            if v <= 160 {
+            if v <= dark_core_cutoff {
                 let x = from + offset;
                 bounds = Some(bounds.map_or((x, x), |(first, _)| (first, x)));
             }
@@ -1655,9 +1857,9 @@ fn protect_rows(
             return false;
         };
         let has_inboard_gap = if gap_on_right {
-            last + 1 < end && raw_row[last + 1] > 160
+            last + 1 < end && raw_row[last + 1] > dark_core_cutoff
         } else {
-            first > from && raw_row[first - 1] > 160
+            first > from && raw_row[first - 1] > dark_core_cutoff
         };
         last + 1 - first <= joined_excess && has_inboard_gap
     };
@@ -1691,7 +1893,9 @@ fn protect_rows(
         let side_protrudes = |dist: f64, from: usize, to: usize, crease: bool, right_gap: bool| {
             dist > excess
                 && from < to
-                && raw_row[from..to.min(raw.width())].iter().any(|&v| v <= 160)
+                && raw_row[from..to.min(raw.width())]
+                    .iter()
+                    .any(|&v| v <= dark_core_cutoff)
                 && !(crease && has_edge_hairline(y, from, to, right_gap))
         };
         side_protrudes(
@@ -1707,6 +1911,25 @@ fn protect_rows(
             right_has_crease,
             false,
         )
+    };
+    // Even on a dark rail, a widening composed purely of pale GROW_CONTRAST
+    // paper shading (where the seed-ink core itself stays within typical width)
+    // is a soft gutter penumbra, not a joined printed glyph.
+    let seed_span_exceeds = |y: usize, run: RowRun| -> bool {
+        let row = raw.row(y);
+        let sheet_paper = search.ink.paper.sheet_paper;
+        let end = (run.right + 1).min(row.len());
+        let mut first = None;
+        let mut last = 0usize;
+        for (x, &value) in row.iter().enumerate().take(end).skip(run.left.min(end)) {
+            if value <= HARD_INK_SEED
+                || f64::from(value) <= search.ink.paper.at(x, y).min(sheet_paper) - SEED_CONTRAST
+            {
+                first.get_or_insert(x);
+                last = x;
+            }
+        }
+        first.is_some_and(|start| last + 1 - start > typical + joined_excess)
     };
     let mut widened: Vec<usize> = if track_is_tonal {
         owned
@@ -1724,7 +1947,11 @@ fn protect_rows(
             .track
             .runs
             .iter()
-            .filter(|run| run.width() > typical + joined_excess && !wedge.contains(&run.y))
+            .filter(|run| {
+                run.width() > typical + joined_excess
+                    && !wedge.contains(&run.y)
+                    && seed_span_exceeds(run.y, **run)
+            })
             .map(|run| run.y)
             .collect()
     };
@@ -1738,14 +1965,15 @@ fn protect_rows(
             let column = centre.round().max(0.0) as usize;
             let mut gap_runs =
                 (column.saturating_sub(1)..=column + 1).filter_map(|x| run_at(ink, y, x));
+            let (el, er) = inner_envelope_at(y).unwrap_or((
+                pair[0].left as f64 + (pair[1].left as f64 - pair[0].left as f64) * fraction,
+                pair[0].right as f64 + (pair[1].right as f64 - pair[0].right as f64) * fraction,
+            ));
             let widened_gap = if track_is_tonal {
-                let (el, er) = inner_envelope_at(y).unwrap_or((
-                    pair[0].left as f64 + (pair[1].left as f64 - pair[0].left as f64) * fraction,
-                    pair[0].right as f64 + (pair[1].right as f64 - pair[0].right as f64) * fraction,
-                ));
                 gap_runs.any(|run| tonal_dark_protrusion(y, run, el, er))
             } else {
-                gap_runs.any(|run| run.width() > typical + joined_excess)
+                gap_runs
+                    .any(|run| run.width() > typical + joined_excess && seed_span_exceeds(y, run))
             };
             if widened_gap {
                 widened.push(y);
@@ -1821,11 +2049,13 @@ fn protect_rows(
             authored[component.label as usize] = true;
         }
     }
-    for run in &runs {
-        let (left, right) = shoulder(*run);
-        if (left..right).any(|x| search.chromatic(x, run.y)) {
-            protect(run.y, run.y, halo_pad);
-            joined[run.y] = true;
+    if let (Some(color), Some(model)) = (search.color, color_model) {
+        for run in &runs {
+            let (left, right) = shoulder(*run);
+            if (left..right).any(|x| model.is_chromatic(color.get(x, run.y))) {
+                protect(run.y, run.y, halo_pad);
+                joined[run.y] = true;
+            }
         }
     }
     if let Some(manual) = search.manual_protected {
@@ -1999,6 +2229,7 @@ fn split_ribbons(rows: &[RowInterval], scale: &Scale) -> Vec<Vec<(usize, usize, 
 /// the caller splits the ribbon there.
 fn fit_knots(
     search: &TrackSearch<'_>,
+    color_model: Option<&PaperColorModel>,
     components: &ComponentMap,
     authored: &[bool],
     rows: &[(usize, usize, usize)],
@@ -2056,9 +2287,11 @@ fn fit_knots(
     for y in 0..height {
         if let Some((start, end)) = ribbon_columns_at(&knots, y, width, height) {
             for x in start..end {
-                if search.chromatic(x, y)
-                    || ink.get(x, y) && authored[components.label_at(x, y) as usize]
-                {
+                let chromatic = search
+                    .color
+                    .zip(color_model)
+                    .is_some_and(|(color, model)| model.is_chromatic(color.get(x, y)));
+                if chromatic || ink.get(x, y) && authored[components.label_at(x, y) as usize] {
                     return Err(y);
                 }
             }

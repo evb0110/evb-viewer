@@ -73,13 +73,20 @@ export const PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA = v.object({
     source: v.instance(Blob),
     pages: v.pipe(v.array(v.pipe(v.number(), v.safeInteger(), v.minValue(1))), v.minLength(1)),
     withEvbOcrText: v.boolean(),
+    evbOcrTextOnly: v.optional(v.boolean()),
     stripEvbOcrIncrement: v.optional(v.boolean()),
 });
 
 /** Encodes the optional wire tail for `OP_OCR_TEXT_VISIBILITY` requests. */
 export function encodeOcrTextVisibilityTail(options: object): Uint8Array | undefined {
-    const record = options as { withEvbOcrText?: boolean; stripEvbOcrIncrement?: boolean };
-    const flag = record.stripEvbOcrIncrement ? 'strip-evb-ocr-increment' : record.withEvbOcrText ? 'with-evb-ocr-text' : null;
+    const record = options as { withEvbOcrText?: boolean; evbOcrTextOnly?: boolean; stripEvbOcrIncrement?: boolean };
+    const flag = record.stripEvbOcrIncrement
+        ? 'strip-evb-ocr-increment'
+        : record.evbOcrTextOnly
+          ? 'evb-ocr-text-only'
+          : record.withEvbOcrText
+            ? 'with-evb-ocr-text'
+            : null;
     return flag === null ? undefined : new TextEncoder().encode(flag);
 }
 

@@ -358,6 +358,7 @@ const browserSearchWorkerClientMock = vi.hoisted(() => ({
     createBrowserSearchWorkerRequest: vi.fn(),
     cancelBrowserSearchWorkerRequest: vi.fn(async () => {}),
     evictBrowserSearchWorkerCache: vi.fn(),
+    warmBrowserSearchWorker: vi.fn(),
     BrowserSearchWorkerUnavailableError: class BrowserSearchWorkerUnavailableError extends Error {},
     BrowserSearchWorkerTimeoutError: class BrowserSearchWorkerTimeoutError extends Error {},
 }));
@@ -382,6 +383,8 @@ vi.mock('@app/platform/browser-api/browserSearchWorkerClient', () => ({
         (browserSearchWorkerClientMock.cancelBrowserSearchWorkerRequest as (nextRequestId: unknown) => unknown)(requestId),
     evictBrowserSearchWorkerCache: (documentKey?: string) =>
         (browserSearchWorkerClientMock.evictBrowserSearchWorkerCache as (nextDocumentKey?: string) => void)(documentKey),
+    warmBrowserSearchWorker: (affinityKey?: string) =>
+        (browserSearchWorkerClientMock.warmBrowserSearchWorker as (nextAffinityKey?: string) => void)(affinityKey),
     BrowserSearchWorkerUnavailableError: browserSearchWorkerClientMock.BrowserSearchWorkerUnavailableError,
     BrowserSearchWorkerTimeoutError: browserSearchWorkerClientMock.BrowserSearchWorkerTimeoutError,
 }));
@@ -425,6 +428,7 @@ describe('createBrowserSearchCapability', () => {
         browserSearchWorkerClientMock.evictBrowserSearchWorkerCache.mockImplementation((documentKey?: string) =>
             defaultTestWasmWorker.evictCache(documentKey),
         );
+        browserSearchWorkerClientMock.warmBrowserSearchWorker.mockReset();
         defaultTestWasmWorker.evictCache();
         loadBrowserPdfDocumentMock.mockReset();
     });
@@ -1217,6 +1221,35 @@ describe('createBrowserSearchCapability', () => {
             resultOffset: 'last',
         });
         expect(lastResponse.results.map((hit) => hit.matchIndex)).toEqual(Array.from({ length: pageCount }, (_, idx) => idx));
+    });
+
+    it('keeps cold literal batching intact on pages containing non-ASCII typography', async () => {
+        const pageCount = 40;
+        const pageBody = Array.from({ length: 40 }, () => 'Lorem ipsum — dolor sit amet, author’s note.').join(' ');
+        const getPage = vi.fn(async (pageNumber: number) => ({
+            view: searchPageView,
+            getTextContent: vi.fn(async () => makeTextContent(`Page ${pageNumber} Ad ${pageBody}`)),
+            cleanup: vi.fn(async () => {}),
+        }));
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 2048, modifiedAt: 100 });
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: pageCount,
+            getPage,
+            loadingTask: { destroy: vi.fn(async () => {}) },
+        });
+
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
+        const response = await capability.run('/tmp/batched-mixed-typography.pdf', 'Ad', {
+            requestId: requireRequestId('batched-mixed-typography'),
+        });
+        expect(response.truncated).toBe(false);
+        expect(response.results).toHaveLength(pageCount);
+        const matchWorkerCalls = browserSearchWorkerClientMock.createBrowserSearchWorkerRequest.mock.calls.filter(
+            ([type]) => type === 'matchPageText' || type === 'matchPageBatch',
+        );
+        expect(matchWorkerCalls.length).toBeLessThan(10);
+        expect(matchWorkerCalls.some(([type]) => type === 'matchPageBatch')).toBe(true);
     });
 
     it.each([

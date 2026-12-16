@@ -39,7 +39,6 @@ interface IUsePdfRegionSnipOptions {
     viewerContainer: Ref<HTMLElement | null>;
     document: Pick<TPdfDocumentView, 'captureFence' | 'isCurrent' | 'subscribe' | 'registerDisposable'>;
     prepare: () => void | Promise<void>;
-    settleSelection?: () => void | Promise<void>;
     viewState: Pick<
         IPdfViewerProps,
         'zoom' | 'viewRotation' | 'equalizePageWidths' | 'isInteractionActive' | 'isActive' | 'isResizing' | 'viewMode'
@@ -264,10 +263,6 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
             selectionRect.value = toLocalRect(initialPlan.outputRect, overlay);
             setState(value, 'preparing');
             await value.preparation;
-            if (!current(value)) {
-                return;
-            }
-            await options.settleSelection?.();
             if (!current(value)) {
                 return;
             }

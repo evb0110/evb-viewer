@@ -10,7 +10,6 @@
     "./adapters/*": "./adapters/*.ts"
   },
   "dependencies": {
-    "@evb/contracts": "workspace:*",
-    "fast-png": "^8.0.0"
+    "@evb/contracts": "workspace:*"
   }
 }

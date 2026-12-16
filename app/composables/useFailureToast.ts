@@ -244,14 +244,18 @@ export function createFailureToastPresenter(
 }
 
 export function createNoticeToastPresenter(toast: IFailureToastTarget) {
-    return function presentNoticeToast(notice: INoticePresentation) {
+    return function presentNoticeToast(notice: INoticePresentation): string | number | null {
         const { tone, onDismiss, ...options } = notice;
-        toast.add({
+        const added = toast.add({
             ...options,
             color: tone,
             icon: TOAST_ICONS[tone],
             ...(onDismiss ? { 'onUpdate:open': (open: boolean) => open || onDismiss() } : {}),
         });
+        if (isRecord(added) && (typeof added.id === 'string' || typeof added.id === 'number')) {
+            return added.id;
+        }
+        return null;
     };
 }
 

@@ -11,7 +11,7 @@ import {
 import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
 import {
     assertWithinIpcReadBudget,
-    resolveExistingReadableDocumentOrImagePath,
+    resolveExistingReadableDocumentOrImageTarget,
 } from '@electron/features/documents/main/documentFilePathResolution';
 import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 import { quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
@@ -87,7 +87,7 @@ const pendingRangeReads = new Map<string, Promise<Uint8Array>>();
 const rangeReadBytesByPath = new Map<string, number>();
 let rangeReadGlobalBytes = 0;
 const rangeReadBudgetWaiters: Array<{
-    path: string;
+    cacheKey: string;
     bytes: number;
     resolve: () => void;
 }> = [];
@@ -96,16 +96,14 @@ function getRangeReadCacheKey(filePath: string) {
     return normalizePathForLookup(filePath) || filePath;
 }
 
-function canReserveRangeRead(path: string, bytes: number) {
-    const cacheKey = getRangeReadCacheKey(path);
+function canReserveRangeRead(cacheKey: string, bytes: number) {
     return (
         rangeReadGlobalBytes + bytes <= RANGE_READ_GLOBAL_IN_FLIGHT_BYTES &&
         (rangeReadBytesByPath.get(cacheKey) ?? 0) + bytes <= RANGE_READ_PER_DOCUMENT_IN_FLIGHT_BYTES
     );
 }
 
-function reserveRangeRead(path: string, bytes: number) {
-    const cacheKey = getRangeReadCacheKey(path);
+function reserveRangeRead(cacheKey: string, bytes: number) {
     rangeReadGlobalBytes += bytes;
     rangeReadBytesByPath.set(cacheKey, (rangeReadBytesByPath.get(cacheKey) ?? 0) + bytes);
 }
@@ -113,18 +111,18 @@ function reserveRangeRead(path: string, bytes: number) {
 function pumpRangeReadBudgetWaiters() {
     for (let index = 0; index < rangeReadBudgetWaiters.length;) {
         const waiter = rangeReadBudgetWaiters[index]!;
-        if (!canReserveRangeRead(waiter.path, waiter.bytes)) {
+        if (!canReserveRangeRead(waiter.cacheKey, waiter.bytes)) {
             index += 1;
             continue;
         }
         rangeReadBudgetWaiters.splice(index, 1);
-        reserveRangeRead(waiter.path, waiter.bytes);
+        reserveRangeRead(waiter.cacheKey, waiter.bytes);
         waiter.resolve();
     }
 }
 
-async function acquireRangeReadBudget(path: string, bytes: number, ownerWebContentsId: number | undefined) {
-    if (!canReserveRangeRead(path, bytes)) {
+async function acquireRangeReadBudget(cacheKey: string, bytes: number, ownerWebContentsId: number | undefined) {
+    if (!canReserveRangeRead(cacheKey, bytes)) {
         if (rangeReadBudgetWaiters.length >= RANGE_READ_MAX_WAITERS) {
             throw new Error('PDF range read queue is full; retry after active reads finish');
         }
@@ -147,7 +145,7 @@ async function acquireRangeReadBudget(path: string, bytes: number, ownerWebConte
             const abort = () => drop(abortErrorFromSignal(owner.signal));
             const timer = setTimeout(() => drop(new Error('Timed out waiting for PDF range read capacity')), RANGE_READ_WAITER_TIMEOUT_MS);
             const waiter = {
-                path,
+                cacheKey,
                 bytes,
                 resolve: () => {
                     settle();
@@ -162,7 +160,7 @@ async function acquireRangeReadBudget(path: string, bytes: number, ownerWebConte
             }
         });
     } else {
-        reserveRangeRead(path, bytes);
+        reserveRangeRead(cacheKey, bytes);
     }
     let released = false;
     return () => {
@@ -171,7 +169,6 @@ async function acquireRangeReadBudget(path: string, bytes: number, ownerWebConte
         }
         released = true;
         rangeReadGlobalBytes -= bytes;
-        const cacheKey = getRangeReadCacheKey(path);
         const remaining = (rangeReadBytesByPath.get(cacheKey) ?? bytes) - bytes;
         if (remaining > 0) {
             rangeReadBytesByPath.set(cacheKey, remaining);
@@ -218,8 +215,7 @@ export function resolveDocumentReadTransport(logicalRef: string, senderId?: numb
 }
 
 export async function handleFileRead(context: IDocumentsSenderIdContext, filePath: unknown) {
-    const resolvedPath = await resolveExistingReadableDocumentOrImagePath(filePath, context.senderId);
-    const entry = getWorkingCopyBackingEntry(resolvedPath, context.senderId);
+    const { path: resolvedPath, entry } = await resolveExistingReadableDocumentOrImageTarget(filePath, context.senderId);
     if (entry) {
         const { size } = statOpenDocument(entry);
         assertWithinIpcReadBudget(resolvedPath, size);
@@ -239,8 +235,7 @@ export async function handleFileRead(context: IDocumentsSenderIdContext, filePat
 }
 
 export async function handleFileStat(context: IDocumentsSenderIdContext, filePath: unknown): Promise<IFileStatResult> {
-    const resolvedPath = await resolveExistingReadableDocumentOrImagePath(filePath, context.senderId);
-    const entry = getWorkingCopyBackingEntry(resolvedPath, context.senderId);
+    const { path: resolvedPath, entry } = await resolveExistingReadableDocumentOrImageTarget(filePath, context.senderId);
     // Sync on purpose: packaged Windows Electron mishandles fs.promises
     // metadata calls through its ASAR fs shim (issue #82).
     const s = entry ? statOpenDocument(entry) : statSync(resolvedPath);
@@ -250,8 +245,7 @@ export async function handleFileStat(context: IDocumentsSenderIdContext, filePat
     };
 }
 
-async function acquireCachedReadFileHandle(path: string): Promise<ICachedReadFileHandle> {
-    const key = getRangeReadCacheKey(path);
+async function acquireCachedReadFileHandle(path: string, key = getRangeReadCacheKey(path)): Promise<ICachedReadFileHandle> {
     const st = statSync(path);
     const existing = cachedReadFileHandles.get(key);
     if (existing && !existing.closing && existing.size === st.size && existing.mtimeMs === st.mtimeMs) {
@@ -296,8 +290,8 @@ async function acquireCachedReadFileHandle(path: string): Promise<ICachedReadFil
     return entry;
 }
 
-async function readFileRange(path: string, offset: number, length: number) {
-    const entry = await acquireCachedReadFileHandle(path);
+async function readFileRange(path: string, offset: number, length: number, cacheKey?: string) {
+    const entry = await acquireCachedReadFileHandle(path, cacheKey);
     let failed = false;
     try {
         const buf = Buffer.allocUnsafe(length);
@@ -324,8 +318,7 @@ async function readFileRange(path: string, offset: number, length: number) {
 }
 
 export async function handleFileReadRange(context: IDocumentsSenderIdContext, filePath: unknown, offset: unknown, length: unknown) {
-    const resolvedPath = await resolveExistingReadableDocumentOrImagePath(filePath, context.senderId);
-    const entry = getWorkingCopyBackingEntry(resolvedPath, context.senderId);
+    const { path: resolvedPath, entry } = await resolveExistingReadableDocumentOrImageTarget(filePath, context.senderId);
     const off = Number(offset);
     const len = Number(length);
     if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len <= 0) {
@@ -334,16 +327,17 @@ export async function handleFileReadRange(context: IDocumentsSenderIdContext, fi
 
     const want = Math.min(len, MAX_CHUNK);
     const revision = entry?.doc.state().current?.id ?? 0;
-    const readKey = `${context.senderId}\0${getRangeReadCacheKey(resolvedPath)}\0${entry?.registrationId ?? 'file'}\0${revision}\0${off}\0${want}`;
+    const cacheKey = entry !== null ? entry.ref : getRangeReadCacheKey(resolvedPath);
+    const readKey = `${context.senderId}\0${cacheKey}\0${entry?.registrationId ?? 'file'}\0${revision}\0${off}\0${want}`;
     const existingRead = pendingRangeReads.get(readKey);
     if (existingRead) {
         return existingRead;
     }
 
     const readPromise = (async () => {
-        const releaseBudget = await acquireRangeReadBudget(resolvedPath, want, context.senderId);
+        const releaseBudget = await acquireRangeReadBudget(cacheKey, want, context.senderId);
         try {
-            return entry ? await readOpenDocument(entry, off, want) : await readFileRange(resolvedPath, off, want);
+            return entry ? await readOpenDocument(entry, off, want) : await readFileRange(resolvedPath, off, want, cacheKey);
         } finally {
             releaseBudget();
         }
