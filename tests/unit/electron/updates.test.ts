@@ -1614,13 +1614,17 @@ describe('updates robustness', () => {
         return result;
     }
 
-    it('does not reopen a closed completed check when its renderer hydrates again', async () => {
+    it('does not reopen a closed completed check or replay an up-to-date notice when its renderer hydrates again', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.0.0'));
         const owner = await loadUpdatesModule();
         const [asking] = await renderers(owner, [1]);
         await asking!.checkForUpdates();
-        expect(asking!.dialog.value.open).toBe(true);
-        asking!.closeDialog();
+        expect(asking!.status.value).toMatchObject({
+            phase: 'no-update',
+            origin: 'manual',
+            requestedHere: true,
+        });
+        expect(asking!.dialog.value.open).toBe(false);
         const [reloaded] = await renderers(owner, [1]);
         expect(reloaded!.status.value).toMatchObject({
             phase: 'no-update',
@@ -1628,6 +1632,21 @@ describe('updates robustness', () => {
         });
         expect(reloaded!.status.value.requestedHere).not.toBe(true);
         expect(reloaded!.dialog.value.open).toBe(false);
+
+        mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+        });
+        await reloaded!.checkForUpdates();
+        expect(reloaded!.dialog.value.open).toBe(true);
+        reloaded!.closeDialog();
+        const [reloadedAfterOffer] = await renderers(owner, [1]);
+        expect(reloadedAfterOffer!.status.value).toMatchObject({
+            phase: 'available',
+            origin: 'manual',
+        });
+        expect(reloadedAfterOffer!.status.value.requestedHere).not.toBe(true);
+        expect(reloadedAfterOffer!.dialog.value.open).toBe(false);
     });
 
     it('keeps joined renderers non-blocking during download and surfaces its failure only to requesters', async () => {
