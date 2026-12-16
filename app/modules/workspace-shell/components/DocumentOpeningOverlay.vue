@@ -69,7 +69,7 @@ const { t } = useTypedI18n();
     display: inline-flex;
     align-items: center;
     gap: var(--app-space-3xl);
-    max-width: min(100%, var(--app-content-width-sm));
+    max-width: min(100%, var(--app-content-width-lg));
     min-width: 0;
 }
 

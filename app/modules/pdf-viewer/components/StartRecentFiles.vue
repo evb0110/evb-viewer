@@ -190,23 +190,31 @@
                             <bdi dir="ltr">{{ row.parentFolder }}</bdi>
                         </span>
                     </button>
-                    <span
+                    <AppTooltip
                         v-else
-                        class="recent-location recent-location--static"
+                        :text="t('emptyState.locationBrowser')"
+                        usefulness="overflow"
                     >
-                        <UIcon
-                            name="i-ph-globe"
-                            class="recent-location-icon"
-                            aria-hidden="true"
-                        />
-                        <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
-                    </span>
+                        <span class="recent-location recent-location--static">
+                            <UIcon
+                                name="i-ph-globe"
+                                class="recent-location-icon"
+                                aria-hidden="true"
+                            />
+                            <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
+                        </span>
+                    </AppTooltip>
                 </span>
                 <span
                     class="recent-col recent-col--time"
                     role="cell"
                 >
-                    {{ row.relativeTime }}
+                    <AppTooltip
+                        :text="row.relativeTime"
+                        usefulness="overflow"
+                    >
+                        <span class="recent-time-text">{{ row.relativeTime }}</span>
+                    </AppTooltip>
                 </span>
                 <span
                     class="recent-col recent-col--actions"
@@ -828,6 +836,12 @@ function confirmClearRecent() {
     @include app.truncate-single-line;
 }
 
+.recent-time-text {
+    display: block;
+
+    @include app.truncate-single-line;
+}
+
 .recent-row--data .recent-col--time {
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-meta);
@@ -1071,7 +1085,7 @@ html.app-low-graphics .recent-skeleton-line::after {
     }
 }
 
-@container (max-width: 640px) {
+@container (max-width: 40rem) {
     .recent-table {
         column-gap: var(--app-start-row-column-gap-compact);
     }

@@ -9,7 +9,12 @@
                 class="work-icon"
                 :class="{ 'animate-spin motion-reduce:animate-none': summary.state === 'running' }"
             />
-            <span class="work-label">{{ t(summary.labelKey) }}</span>
+            <AppTooltip
+                :text="t(summary.labelKey)"
+                usefulness="overflow"
+            >
+                <span class="work-label">{{ t(summary.labelKey) }}</span>
+            </AppTooltip>
             <span
                 v-if="summary.statusKey"
                 class="work-status"
@@ -37,7 +42,12 @@
                             class="work-icon"
                             :class="{ 'animate-spin motion-reduce:animate-none': entry.state === 'running' }"
                         />
-                        <span class="work-label">{{ t(entry.labelKey) }}</span>
+                        <AppTooltip
+                            :text="t(entry.labelKey)"
+                            usefulness="overflow"
+                        >
+                            <span class="work-label">{{ t(entry.labelKey) }}</span>
+                        </AppTooltip>
                         <span
                             v-if="entry.statusKey"
                             class="work-status"

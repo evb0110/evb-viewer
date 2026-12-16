@@ -25,7 +25,12 @@
                     class="scan-cleanup-page-findings-summary-icon"
                     aria-hidden="true"
                 />
-                <span class="scan-cleanup-page-findings-summary-text">{{ summaryTopic }}</span>
+                <AppTooltip
+                    :text="summaryTopic"
+                    usefulness="overflow"
+                >
+                    <span class="scan-cleanup-page-findings-summary-text">{{ summaryTopic }}</span>
+                </AppTooltip>
                 <span
                     v-if="attentionHints.length > 1"
                     class="scan-cleanup-page-findings-summary-count"

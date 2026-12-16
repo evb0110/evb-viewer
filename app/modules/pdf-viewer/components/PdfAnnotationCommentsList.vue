@@ -131,57 +131,70 @@
                                 :style="row.shapeFillStyle"
                                 aria-hidden="true"
                             />
-                            <span class="note-item-shape-style-text">
-                                <template
-                                    v-for="(part, index) in row.shapeStyleParts"
-                                    :key="`style-${row.comment.stableKey}-${index}`"
-                                >
-                                    <span v-if="!part.match">{{ part.text }}</span>
-                                    <mark
-                                        v-else
-                                        class="note-match"
-                                        >{{ part.text }}</mark
-                                    >
-                                </template>
-                            </span>
-                        </span>
-                        <span
-                            v-else
-                            class="note-item-text"
-                        >
-                            <span
-                                :class="row.previewClass"
-                                :style="row.previewStyle"
+                            <AppTooltip
+                                :text="row.shapeStyleText"
+                                usefulness="overflow"
                             >
-                                <template
-                                    v-for="(part, index) in row.previewParts"
-                                    :key="`text-${row.comment.stableKey}-${index}`"
-                                >
-                                    <span v-if="!part.match">{{ part.text }}</span>
-                                    <mark
-                                        v-else
-                                        class="note-match"
-                                        >{{ part.text }}</mark
+                                <span class="note-item-shape-style-text">
+                                    <template
+                                        v-for="(part, index) in row.shapeStyleParts"
+                                        :key="`style-${row.comment.stableKey}-${index}`"
                                     >
-                                </template>
-                            </span>
+                                        <span v-if="!part.match">{{ part.text }}</span>
+                                        <mark
+                                            v-else
+                                            class="note-match"
+                                            >{{ part.text }}</mark
+                                        >
+                                    </template>
+                                </span>
+                            </AppTooltip>
                         </span>
-                        <span class="note-item-meta">
-                            <span>
-                                <template
-                                    v-for="(part, index) in row.authorParts"
-                                    :key="`author-${row.comment.stableKey}-${index}`"
+                        <AppTooltip
+                            v-else
+                            :text="row.previewText"
+                            usefulness="overflow"
+                        >
+                            <span class="note-item-text">
+                                <span
+                                    :class="row.previewClass"
+                                    :style="row.previewStyle"
                                 >
-                                    <span v-if="!part.match">{{ part.text }}</span>
-                                    <mark
-                                        v-else
-                                        class="note-match"
-                                        >{{ part.text }}</mark
+                                    <template
+                                        v-for="(part, index) in row.previewParts"
+                                        :key="`text-${row.comment.stableKey}-${index}`"
                                     >
-                                </template>
+                                        <span v-if="!part.match">{{ part.text }}</span>
+                                        <mark
+                                            v-else
+                                            class="note-match"
+                                            >{{ part.text }}</mark
+                                        >
+                                    </template>
+                                </span>
                             </span>
-                            <span v-if="row.timeLabel">{{ row.timeLabel }}</span>
-                        </span>
+                        </AppTooltip>
+                        <AppTooltip
+                            :text="row.metaText"
+                            usefulness="overflow"
+                        >
+                            <span class="note-item-meta">
+                                <span>
+                                    <template
+                                        v-for="(part, index) in row.authorParts"
+                                        :key="`author-${row.comment.stableKey}-${index}`"
+                                    >
+                                        <span v-if="!part.match">{{ part.text }}</span>
+                                        <mark
+                                            v-else
+                                            class="note-match"
+                                            >{{ part.text }}</mark
+                                        >
+                                    </template>
+                                </span>
+                                <span v-if="row.timeLabel">{{ row.timeLabel }}</span>
+                            </span>
+                        </AppTooltip>
                         <span
                             v-if="row.replies.length"
                             class="note-item-replies"
@@ -193,22 +206,32 @@
                                 class="note-item-reply"
                                 data-testid="annotation-note-reply"
                             >
-                                <span class="note-item-reply-author">
-                                    {{ reply.author }}
-                                </span>
-                                <span class="note-item-reply-text">
-                                    <template
-                                        v-for="(part, index) in reply.parts"
-                                        :key="index"
-                                    >
-                                        <span v-if="!part.match">{{ part.text }}</span>
-                                        <mark
-                                            v-else
-                                            class="note-match"
-                                            >{{ part.text }}</mark
+                                <AppTooltip
+                                    :text="reply.author"
+                                    usefulness="overflow"
+                                >
+                                    <span class="note-item-reply-author">
+                                        {{ reply.author }}
+                                    </span>
+                                </AppTooltip>
+                                <AppTooltip
+                                    :text="reply.text"
+                                    usefulness="overflow"
+                                >
+                                    <span class="note-item-reply-text">
+                                        <template
+                                            v-for="(part, index) in reply.parts"
+                                            :key="index"
                                         >
-                                    </template>
-                                </span>
+                                            <span v-if="!part.match">{{ part.text }}</span>
+                                            <mark
+                                                v-else
+                                                class="note-match"
+                                                >{{ part.text }}</mark
+                                            >
+                                        </template>
+                                    </span>
+                                </AppTooltip>
                             </span>
                         </span>
                     </button>
@@ -443,15 +466,19 @@ const mountedCommentRows = computed(() =>
                       opacity: shapeOpacity(comment),
                   }
                 : undefined,
+            shapeStyleText: showShapeStyle ? shapeStyleLabel(comment) : '',
             shapeStyleParts: showShapeStyle ? highlightTextParts(shapeStyleLabel(comment)) : [],
             previewClass: !showShapeStyle && markupKind ? `note-item-text-mark note-item-text-mark--${markupKind}` : null,
             previewStyle: !showShapeStyle && markupKind ? textMarkupStyle(comment) : undefined,
+            previewText: showShapeStyle ? '' : annotationPreview(comment),
             previewParts: showShapeStyle ? [] : highlightTextParts(annotationPreview(comment)),
+            metaText: [authorLabel(comment), commentTimeLabel(comment)].filter(Boolean).join(' · '),
             authorParts: highlightTextParts(authorLabel(comment)),
             timeLabel: commentTimeLabel(comment),
             replies: (comment.replies ?? []).map((reply, replyIndex) => ({
                 key: `${comment.stableKey}-reply-${replyIndex}`,
                 author: replyAuthorLabel(reply),
+                text: replyDisplayText(reply),
                 parts: highlightTextParts(replyDisplayText(reply)),
             })),
         };

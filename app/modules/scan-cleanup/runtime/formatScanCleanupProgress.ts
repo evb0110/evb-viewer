@@ -29,13 +29,25 @@ export const formatScanCleanupEta = (etaSeconds: number, t: TTranslateFn) =>
 /** A clock reading such as 0:07 or 1:02:30; digits need no translation. */
 export const formatScanCleanupDuration = formatElapsedClock;
 
-/** The widest time text, so the time slot can reserve its box. */
-export const resolveScanCleanupTimeWidestText = (t: TTranslateFn) =>
-    [
-        `88:88 · ${t('scanCleanup.activity.etaMinutes', { minutes: 999 })}`,
+/** The widest time text for the active clock mode, so ticking never shifts the line without reserving unused ETA width. */
+export const resolveScanCleanupTimeWidestText = (
+    t: TTranslateFn,
+    options?: {
+        hasEta?: boolean | undefined;
+        etaSeconds?: number | undefined;
+    },
+) => {
+    const elapsed = t('scanCleanup.activity.elapsed', { time: '88:88' });
+    if (options?.hasEta === false) {
+        return elapsed;
+    }
+    const maxMinutes = options?.etaSeconds !== undefined && options.etaSeconds >= 60 * 100 ? 999 : 99;
+    return [
+        `88:88 · ${t('scanCleanup.activity.etaMinutes', { minutes: maxMinutes })}`,
         `88:88 · ${t('scanCleanup.activity.etaSeconds', { seconds: 55 })}`,
-        t('scanCleanup.activity.elapsed', { time: '88:88' }),
+        elapsed,
     ].reduce((widest, candidate) => (candidate.length > widest.length ? candidate : widest));
+};
 
 /** The widest live stage label across activity details and sub-page stages. */
 export const resolveScanCleanupStageWidestText = (t: TTranslateFn) =>

@@ -32,12 +32,18 @@
                 size="xs"
                 tone="muted"
             />
-            <span
-                class="document-activity-label"
-                :class="{ 'document-activity-label-only': !activity.detail }"
+            <AppTooltip
+                :text="activity.label"
+                :delay-duration="600"
+                usefulness="overflow"
             >
-                {{ activity.label }}
-            </span>
+                <span
+                    class="document-activity-label"
+                    :class="{ 'document-activity-label-only': !activity.detail }"
+                >
+                    {{ activity.label }}
+                </span>
+            </AppTooltip>
             <AppTooltip
                 :text="activity.detail ?? ''"
                 :delay-duration="600"

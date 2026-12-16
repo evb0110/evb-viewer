@@ -3,9 +3,14 @@
         v-if="selectedCount > 0"
         class="page-selection-bar"
     >
-        <span class="page-selection-bar-label">
-            {{ t('pageOps.pagesSelected', selectedCount) }}
-        </span>
+        <AppTooltip
+            :text="t('pageOps.pagesSelected', selectedCount)"
+            usefulness="overflow"
+        >
+            <span class="page-selection-bar-label">
+                {{ t('pageOps.pagesSelected', selectedCount) }}
+            </span>
+        </AppTooltip>
 
         <div class="page-selection-bar-actions">
             <AppTooltip

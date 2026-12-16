@@ -20,8 +20,18 @@
             @pointerdown="startDrag"
         >
             <div class="note-window__title-main">
-                <strong class="note-window__summary">{{ title }}</strong>
-                <span class="note-window__meta">{{ authorText }}</span>
+                <AppTooltip
+                    :text="title"
+                    usefulness="overflow"
+                >
+                    <strong class="note-window__summary">{{ title }}</strong>
+                </AppTooltip>
+                <AppTooltip
+                    :text="authorText"
+                    usefulness="overflow"
+                >
+                    <span class="note-window__meta">{{ authorText }}</span>
+                </AppTooltip>
             </div>
             <div class="note-window__title-side">
                 <div class="note-window__actions">

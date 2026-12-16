@@ -6,9 +6,14 @@
                     name="i-ph-info"
                     class="djvu-banner-icon"
                 />
-                <span class="djvu-banner-text">
-                    {{ t('djvu.bannerHint') }}
-                </span>
+                <AppTooltip
+                    :text="t('djvu.bannerHint')"
+                    usefulness="overflow"
+                >
+                    <span class="djvu-banner-text">
+                        {{ t('djvu.bannerHint') }}
+                    </span>
+                </AppTooltip>
                 <div class="djvu-banner-actions">
                     <UButton
                         :label="t('djvu.convertToPdf')"
@@ -79,7 +84,7 @@ function dismiss() {
     transform: translateX(-50%);
     container-name: djvu-banner;
     container-type: inline-size;
-    inline-size: min(90%, 40rem);
+    inline-size: min(90%, 54rem);
     pointer-events: none;
 }
 

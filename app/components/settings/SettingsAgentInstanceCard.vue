@@ -11,7 +11,12 @@
                     :badge="card.badge"
                     :accent-color="card.instance.accentColor"
                 />
-                <strong>{{ card.displayName }}</strong>
+                <AppTooltip
+                    :text="card.displayName"
+                    usefulness="overflow"
+                >
+                    <strong>{{ card.displayName }}</strong>
+                </AppTooltip>
                 <code
                     v-if="card.versionLabel"
                     class="provider-version"

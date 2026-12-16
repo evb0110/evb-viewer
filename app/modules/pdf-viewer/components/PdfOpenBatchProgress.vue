@@ -9,14 +9,22 @@
                 size="sm"
                 tone="inherit"
             />
-            <span class="batch-progress-title">{{ title }}</span>
+            <AppTooltip
+                :text="title"
+                usefulness="overflow"
+            >
+                <span class="batch-progress-title">{{ title }}</span>
+            </AppTooltip>
         </div>
-        <p
+        <AppTooltip
             v-if="subtitle"
-            class="batch-progress-subtitle"
+            :text="subtitle"
+            usefulness="overflow"
         >
-            {{ subtitle }}
-        </p>
+            <p class="batch-progress-subtitle">
+                {{ subtitle }}
+            </p>
+        </AppTooltip>
         <p
             v-if="detail"
             class="batch-progress-detail"

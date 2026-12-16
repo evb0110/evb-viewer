@@ -5,7 +5,12 @@
         v-if="hasDocument"
         class="compact-document-identity"
     >
-        <span class="compact-document-name">{{ title }}</span>
+        <AppTooltip
+            :text="title"
+            usefulness="overflow"
+        >
+            <span class="compact-document-name">{{ title }}</span>
+        </AppTooltip>
         <span
             v-if="hasSaveStatus"
             class="compact-save-status"

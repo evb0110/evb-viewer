@@ -34,9 +34,14 @@
             class="document-search-results-list-shell flex flex-1 min-h-0 flex-col"
         >
             <div class="document-search-results-header">
-                <span class="document-search-results-header-summary">
-                    {{ searchSummaryText }}
-                </span>
+                <AppTooltip
+                    :text="searchSummaryText"
+                    usefulness="overflow"
+                >
+                    <span class="document-search-results-header-summary">
+                        {{ searchSummaryText }}
+                    </span>
+                </AppTooltip>
                 <AppSpinner
                     v-if="isSearching"
                     class="document-search-results-spinner document-search-results-header-spinner shrink-0"
@@ -90,9 +95,14 @@
                                 class="document-search-results-group-chevron"
                                 :class="{ 'is-open': row.expanded }"
                             />
-                            <span class="document-search-results-group-label">
-                                {{ row.label }}
-                            </span>
+                            <AppTooltip
+                                :text="row.label"
+                                usefulness="overflow"
+                            >
+                                <span class="document-search-results-group-label">
+                                    {{ row.label }}
+                                </span>
+                            </AppTooltip>
                         </button>
 
                         <DocumentSearchResultItem
