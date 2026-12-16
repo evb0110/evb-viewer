@@ -493,7 +493,9 @@ function openFile() {
 @mixin start-single-scroll {
     .start-shell {
         @include app.compact-browser {
-            padding-block-start: var(--app-compact-topbar-inset);
+            /* Tool pages hide the shell bar, leaving its inset at 0, yet
+               still need to clear the system status bar. */
+            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
         }
 
         height: auto;
