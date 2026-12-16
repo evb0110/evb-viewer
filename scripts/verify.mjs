@@ -27,8 +27,8 @@ const OXLINT_ARGS = [
 ];
 
 const DEPCRUISE_EXT_PATTERN = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|vue)$/u;
-const STYLELINT_FILE_PATTERN = /^(?:app|landing\/app)\/.*\.(?:vue|scss|css)$/u;
-const PRETTIER_FILE_PATTERN = /\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue|css|scss|json|jsonc)$/u;
+const STYLELINT_FILE_PATTERN = /^(?:app|landing\/app)\/.*\.(?:vue|css)$/u;
+const PRETTIER_FILE_PATTERN = /\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue|css|json|jsonc)$/u;
 const UNIT_APP_FULL_TRIGGER_PATTERN = /^(?:vitest.*\.ts|tests\/setup.*\.ts|nuxt\.config\.ts|package\.json)$/u;
 const LANDING_SCOPE_PREFIXES = [
     'landing/',
@@ -241,8 +241,8 @@ export function buildVerifyPlan({
             args: [
                 'exec',
                 'stylelint',
-                'app/**/*.{vue,scss,css}',
-                'landing/app/**/*.{vue,scss,css}',
+                'app/**/*.{vue,css}',
+                'landing/app/**/*.{vue,css}',
                 '--cache',
                 '--cache-location',
                 '.devkit/cache/stylelint',

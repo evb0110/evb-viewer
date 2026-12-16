@@ -68,7 +68,7 @@ texts are included in the `licenses/` directory alongside this file.
 
 - Upstream: https://github.com/mozilla/pdf.js
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
-- Notice: Portions of `app/assets/css/pdf-layers.scss` (compiled into the
+- Notice: Portions of `app/assets/css/pdf-layers.css` (compiled into the
   application stylesheet) are adapted from Mozilla PDF.js, Copyright 2014
   Mozilla Foundation. EVB Viewer modified these layer styles for its
   independent Rust/DOM viewer and does not ship the PDF.js worker or runtime

@@ -288,7 +288,7 @@ useEventListener(resizeWindowTarget, 'pointercancel', (event: PointerEvent) => {
 onUnmounted(clearResizeListeners);
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .editor-pane-slot {
     display: flex;
     flex: 1;
@@ -343,7 +343,7 @@ onUnmounted(clearResizeListeners);
 .editor-sash {
     flex-shrink: 0;
     background: var(--app-editor-sash-bg);
-    transition: background-color $ease-quick;
+    transition: background-color var(--app-transition-quick);
 }
 
 .editor-sash:hover,
@@ -373,15 +373,14 @@ onUnmounted(clearResizeListeners);
     }
 }
 
-.editor-split-pane[data-contains-active='false'],
-.editor-split:has(> [data-contains-active]) > .editor-sash {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .editor-split-pane[data-contains-active='false'],
+    html[data-shell-runtime='browser'] .editor-split:has(> [data-contains-active]) > .editor-sash {
         display: none;
     }
-}
 
-.editor-split-pane-first[data-contains-active='true'] {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .editor-split-pane-first[data-contains-active='true'] {
         flex-grow: 1;
     }
 }

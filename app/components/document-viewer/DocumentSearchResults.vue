@@ -511,7 +511,7 @@ watch(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .document-search-results {
     display: flex;
     flex: 1 1 0;
@@ -543,8 +543,9 @@ watch(
 .document-search-results-header-summary {
     flex: 1 1 auto;
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .document-search-results-header-progress {
@@ -600,7 +601,7 @@ watch(
 }
 
 .document-search-results-group-chevron {
-    transition: transform $ease-standard;
+    transition: transform var(--app-transition-standard);
 }
 
 .document-search-results-group-chevron.is-open {
@@ -610,7 +611,8 @@ watch(
 .document-search-results-group-label {
     flex: 1 1 auto;
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 </style>

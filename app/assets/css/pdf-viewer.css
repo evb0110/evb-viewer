@@ -1,5 +1,3 @@
-@use './transitions' as *;
-
 .page_container {
     position: relative;
     margin: 0 auto;
@@ -126,11 +124,11 @@
     text-align: center;
 }
 
-// The page layers rotate after layout. Use the snapped page box in
-// unrotated coordinates so CSS round(down) cannot drop another grid step.
-// Transform-scaled text layers stay laid out at unscaled PDF page size and
-// block inherited page custom properties so zoom/resize updates never trigger
-// style recalculation or font re-shaping across thousands of text spans.
+/* The page layers rotate after layout. Use the snapped page box in
+   unrotated coordinates so CSS round(down) cannot drop another grid step.
+   Transform-scaled text layers stay laid out at unscaled PDF page size and
+   block inherited page custom properties so zoom/resize updates never trigger
+   style recalculation or font re-shaping across thousands of text spans. */
 .pdfViewer :is(.annotation-layer, .text-layer:not([data-text-layer-transform-scale='true'])) {
     /* stylelint-disable declaration-no-important -- css-important-allow: Override inline dimensions and scale after partial rerenders. */
     width: var(--pdf-page-width, 100%) !important;
@@ -245,7 +243,7 @@
     .linkAnnotation > a {
         cursor: pointer;
         background: var(--app-pdf-link-bg);
-        transition: background $ease-standard;
+        transition: background var(--app-transition-standard);
 
         &:hover {
             background: var(--app-pdf-link-hover-bg);
@@ -498,7 +496,11 @@
     transform: translate(-50%, -50%);
     touch-action: none;
 
-    @include transition-properties($ease-standard, background-color, border-color, transform, opacity);
+    transition:
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard),
+        transform var(--app-transition-standard),
+        opacity var(--app-transition-standard);
 }
 
 .pdfViewer .pdf-annotation-editor-note:hover,
@@ -705,15 +707,15 @@
     overflow-anchor: none;
     background: var(--app-pdf-viewer-bg);
 
-    // Fit-height decides admission before subtracting the scrollbar's height.
-    // Keep that gutter even when the resulting smaller spread fits, so native
-    // auto overflow cannot restart the fit/resize/render cycle indefinitely.
+    /* Fit-height decides admission before subtracting the scrollbar's height.
+       Keep that gutter even when the resulting smaller spread fits, so native
+       auto overflow cannot restart the fit/resize/render cycle indefinitely. */
     &.pdfViewer--fit-height-overflow {
         overflow-x: scroll;
     }
 
-    // A spread that fits needs no horizontal scrollbar. A transient one
-    // changes the vertical anchor by half its height and triggers a resize.
+    /* A spread that fits needs no horizontal scrollbar. A transient one
+       changes the vertical anchor by half its height and triggers a resize. */
     &.pdfViewer--active-spread-fits-width,
     &.pdfViewer--fit-width-page-fits {
         overflow-x: hidden;

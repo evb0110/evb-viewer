@@ -321,7 +321,9 @@ html.app-low-graphics .browser-install-hint {
 .tab-label {
     min-width: 0;
 
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .editor-pane {
@@ -385,5 +387,7 @@ html.app-low-graphics .browser-install-hint {
     display: block;
     min-width: 0;
 
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

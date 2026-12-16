@@ -714,7 +714,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .scan-thumbnail-rail {
     display: flex;
     min-width: 0;
@@ -755,8 +755,9 @@ function handleKeydown(event: KeyboardEvent) {
     color: var(--ui-text-toned);
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* The Needs review label gives way first, so the header never spills into
@@ -800,7 +801,13 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-needs-review:focus-visible,
 .scan-thumbnail-redetect:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .scan-thumbnail-needs-review:disabled,
@@ -810,10 +817,14 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-needs-review-text {
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
-    @include app.truncate-single-line;
-
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-thumbnail-needs-review-text {
         overflow: visible;
         white-space: normal;
         overflow-wrap: anywhere;
@@ -884,7 +895,7 @@ function handleKeydown(event: KeyboardEvent) {
     flex: none;
     opacity: var(--document-thumbnail-action-opacity, 0);
     pointer-events: auto;
-    transition: opacity $ease-fast;
+    transition: opacity var(--app-transition-fast);
 }
 
 .scan-thumbnail-exclude-toggle[aria-checked='false'],
@@ -920,7 +931,10 @@ function handleKeydown(event: KeyboardEvent) {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-3xs);
 
-    @include app.focus-ring-forced-colors(var(--app-space-3xs));
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: var(--app-space-3xs);
+    }
 }
 
 /* Every row carries the same two label lines, so a page never changes height
@@ -982,8 +996,9 @@ function handleKeydown(event: KeyboardEvent) {
     min-height: var(--scan-thumbnail-label-line-height);
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-kicker);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .scan-thumbnail-status.is-excluded {
@@ -1022,27 +1037,24 @@ function handleKeydown(event: KeyboardEvent) {
     }
 }
 
-.scan-thumbnail-rail-header :deep(button),
-.scan-thumbnail-rail :deep(.scan-thumbnail-exclude-toggle) {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-thumbnail-rail-header :deep(button),
+    html[data-shell-runtime='browser'] .scan-thumbnail-rail :deep(.scan-thumbnail-exclude-toggle) {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         height: auto;
         white-space: normal;
         line-height: var(--app-line-height-text);
     }
-}
 
-.scan-thumbnail-rail-header {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-thumbnail-rail-header {
         height: auto;
         flex: 0 0 auto;
         flex-wrap: wrap;
     }
-}
 
-.scan-thumbnail-attention {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-thumbnail-attention {
         position: absolute;
         inset-block-start: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
         inset-inline-start: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));

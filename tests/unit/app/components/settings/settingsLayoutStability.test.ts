@@ -274,7 +274,7 @@ describe('UI-69 Viewer Defaults selects share one trigger width', () => {
         const triggers = [...host.querySelectorAll('[aria-haspopup="listbox"]')];
         expect(triggers).toHaveLength(4);
         expect(triggers.every((node) => node.classList.contains('settings-select-trigger'))).toBe(true);
-        const shared = 'app/assets/css/_settings-panel-shared.scss';
+        const shared = 'app/assets/css/settings-panel-shared.css';
         const rule = cssRule(shared, '.settings-select-trigger');
         expect(rule).toContain('inline-size: var(--app-settings-select-inline-size);');
         expect(rule).toContain('max-inline-size: 100%;');
@@ -508,7 +508,7 @@ describe('Refined flat Settings layout invariants', () => {
     });
 
     it('keeps section titles sentence case and removes card-in-card framing from Settings', () => {
-        const sharedRule = cssRule('app/assets/css/_settings-panel-shared.scss', '.settings-section-title');
+        const sharedRule = cssRule('app/assets/css/settings-panel-shared.css', '.settings-section-title');
         expect(sharedRule).toContain('text-transform: none;');
         expect(sharedRule).not.toContain('text-transform: uppercase');
 

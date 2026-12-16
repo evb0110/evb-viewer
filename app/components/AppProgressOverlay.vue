@@ -289,7 +289,7 @@ const formattedPercent = computed(() =>
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .app-progress-overlay {
     position: absolute;
     inset: 0;
@@ -316,8 +316,11 @@ const formattedPercent = computed(() =>
     max-inline-size: calc(100% - (2 * var(--app-space-9xl)));
     max-block-size: 100%;
     box-sizing: border-box;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .app-progress-overlay-card {
         gap: var(--app-space-sm);
         padding: var(--app-space-md);
         inline-size: min(var(--app-content-width-xs), calc(100% - 2 * var(--app-space-md)));
@@ -338,8 +341,11 @@ const formattedPercent = computed(() =>
 
 .app-progress-overlay-cancel {
     flex-shrink: 0;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .app-progress-overlay-cancel {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         white-space: normal;
@@ -366,8 +372,12 @@ const formattedPercent = computed(() =>
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-kicker);
     text-align: center;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .app-progress-overlay-detail,
+    html[data-shell-runtime='browser'] .app-progress-overlay-sub-detail {
         overflow-wrap: anywhere;
     }
 }

@@ -162,7 +162,7 @@ function getMenuShortcut(item: unknown) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 :global(.save-split-menu) {
     min-width: min(var(--app-toolbar-save-menu-min-width), var(--app-floating-panel-viewport-width));
 }
@@ -172,8 +172,9 @@ function getMenuShortcut(item: unknown) {
     align-items: center;
     height: var(--toolbar-control-height, var(--app-toolbar-control-size));
     border-radius: var(--app-toolbar-button-radius);
-
-    @include transition-properties($ease-fast, background-color, box-shadow);
+    transition:
+        background-color var(--app-transition-fast),
+        box-shadow var(--app-transition-fast);
 }
 
 .save-split-primary,
@@ -186,8 +187,9 @@ function getMenuShortcut(item: unknown) {
     background: transparent;
     color: var(--app-toolbar-control-inactive-fg);
     cursor: pointer;
-
-    @include transition-properties($ease-fast, background-color, color);
+    transition:
+        background-color var(--app-transition-fast),
+        color var(--app-transition-fast);
 }
 
 .save-split-primary {
@@ -248,8 +250,13 @@ function getMenuShortcut(item: unknown) {
 .save-split-trigger:focus-visible {
     position: relative;
     z-index: var(--app-z-local-raised);
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
 
-    @include app.focus-ring-inset;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .save-split-primary:disabled,
@@ -272,7 +279,7 @@ function getMenuShortcut(item: unknown) {
 .save-split-chevron {
     width: var(--app-toolbar-save-chevron-size);
     height: var(--app-toolbar-save-chevron-size);
-    transition: transform $ease-standard;
+    transition: transform var(--app-transition-standard);
 }
 
 .save-split.is-open .save-split-chevron {

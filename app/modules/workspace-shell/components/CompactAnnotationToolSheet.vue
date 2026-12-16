@@ -34,7 +34,7 @@ const { t } = useTypedI18n();
 const { isCompactViewport } = useCompactViewport();
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 /* Columns are as wide as a dozen characters of the labels' own text, and ch grows
    with Android's text zoom while rem does not, so enlarged text gets fewer, wider
    columns instead of names split syllable by syllable. */
@@ -70,6 +70,12 @@ const { isCompactViewport } = useCompactViewport();
 }
 
 .compact-tool-grid button:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 </style>

@@ -95,7 +95,7 @@ function selectReviewPane(value: string) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .compact-mode-bar {
     display: flex;
     flex-wrap: wrap;
@@ -130,7 +130,13 @@ function selectReviewPane(value: string) {
 }
 
 .compact-mode-bar button:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .compact-mode-bar button:disabled {
@@ -148,8 +154,9 @@ function selectReviewPane(value: string) {
 
 .compact-current-tool {
     max-inline-size: clamp(40px, 20vw, 110px);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .compact-mode-bar :deep(.app-segmented-option) {

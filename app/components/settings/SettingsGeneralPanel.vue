@@ -176,7 +176,7 @@ function updateUiScale(value: TUiScalePreference) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .settings-choice-group {
     inline-size: 100%;
     max-inline-size: 100%;
@@ -221,10 +221,11 @@ function updateUiScale(value: TUiScalePreference) {
     line-height: var(--app-line-height-text);
 }
 
-.settings-section {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .settings-section {
         /* Stacked rows already share one border through the vertical table variant. */
-        :deep(.settings-scale-options .settings-radio-item) {
+        & :deep(.settings-scale-options .settings-radio-item) {
             min-inline-size: var(--app-compact-touch-target);
             min-block-size: var(--app-compact-touch-target);
             margin-block-start: 0;

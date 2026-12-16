@@ -186,7 +186,7 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .snip-overlay.is-clean .snip-selection {
     border-color: transparent;
     box-shadow: none;
@@ -346,8 +346,9 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 }
 
 /* On a phone the mode bar below the page carries the hint and Cancel. */
-.snip-hint {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .snip-hint {
         display: none;
     }
 }

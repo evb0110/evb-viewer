@@ -240,12 +240,8 @@ watch(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .document-activity-chip {
-    @include app.compact-browser {
-        inset-block-end: calc(var(--app-activity-chip-gutter) + var(--app-bottom-lane-inset));
-    }
-
     position: absolute;
     inset-block-end: var(--app-activity-chip-gutter);
     inset-inline-end: var(--app-activity-chip-gutter);
@@ -259,6 +255,13 @@ watch(
     border-radius: var(--app-radius-md);
     background: var(--ui-bg);
     box-shadow: var(--shadow-popup);
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .document-activity-chip {
+        inset-block-end: calc(var(--app-activity-chip-gutter) + var(--app-bottom-lane-inset));
+    }
 }
 
 .document-activity-chip[hidden] {
@@ -347,8 +350,9 @@ watch(
     font-size: var(--app-activity-detail-font-size);
 }
 
-.document-activity-chip.is-reader {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .document-activity-chip.is-reader {
         position: static;
         inline-size: 100%;
         max-block-size: 33dvh;
@@ -360,28 +364,22 @@ watch(
         margin-block-end: var(--app-bottom-lane-inset);
         box-shadow: none;
     }
-}
 
-.document-activity-chip.is-reader .document-activity-row {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-row {
         block-size: auto;
         min-block-size: var(--app-activity-row-block-size);
         grid-template-rows: auto auto;
         padding-block: var(--app-space-sm);
     }
-}
 
-.document-activity-chip.is-reader :is(.document-activity-label, .document-activity-detail) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .document-activity-chip.is-reader :is(.document-activity-label, .document-activity-detail) {
         overflow: visible;
         overflow-wrap: anywhere;
         white-space: normal;
         line-height: var(--app-line-height-text);
     }
-}
 
-.document-activity-chip.is-reader .document-activity-actions {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions {
         flex-wrap: wrap;
         align-items: stretch;
     }
@@ -391,17 +389,16 @@ watch(
     display: none;
 }
 
-.document-activity-chip.is-reader .document-activity-actions :deep(button) {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions :deep(button) {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         flex: 1 1 min-content;
         justify-content: center;
     }
-}
 
-.document-activity-chip.is-reader .document-activity-actions :deep(button .truncate) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions :deep(button .truncate) {
         overflow: visible;
         white-space: normal;
         overflow-wrap: break-word;
@@ -411,14 +408,13 @@ watch(
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 400px) {
-    .document-activity-chip.is-reader .document-activity-label-only {
-        @include app.compact-browser {
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+        html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-label-only {
             grid-row: 1 / 3;
         }
-    }
 
-    .document-activity-chip.is-reader .document-activity-row:not(.document-activity-overflow) {
-        @include app.compact-browser {
+        html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-row:not(.document-activity-overflow) {
             grid-template: 'spinner label' auto 'spinner detail' auto 'actions actions' auto / auto minmax(0, 1fr);
         }
     }

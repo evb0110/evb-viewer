@@ -57,11 +57,14 @@ const { t } = useTypedI18n();
 const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clean');
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .compact-document-identity {
     display: none;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .compact-document-identity {
         display: flex;
         flex: 1;
         container: compact-identity / inline-size;

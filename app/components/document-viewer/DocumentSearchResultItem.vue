@@ -67,7 +67,7 @@ function activate() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .document-search-result {
     width: 100%;
     border: 1px solid transparent;
@@ -76,7 +76,7 @@ function activate() {
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     cursor: pointer;
     background: transparent;
-    transition: background-color $ease-standard;
+    transition: background-color var(--app-transition-standard);
 }
 
 .document-search-result:hover {

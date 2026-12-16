@@ -793,7 +793,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .notes-list-section {
     flex: 1 1 0;
     min-height: auto;
@@ -856,8 +856,10 @@ function openComment(comment: IAnnotationCommentSummary) {
     gap: var(--app-sidebar-row-gap);
     cursor: pointer;
     width: 100%;
-
-    @include transition-properties($ease-quick, background-color, border-color, box-shadow);
+    transition:
+        background-color var(--app-transition-quick),
+        border-color var(--app-transition-quick),
+        box-shadow var(--app-transition-quick);
 
     /*
      * Height and bottom margin are applied inline from the virtualization
@@ -921,8 +923,9 @@ function openComment(comment: IAnnotationCommentSummary) {
 .note-item-type {
     min-width: 0;
     color: var(--ui-text-muted);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .note-item-delete {
@@ -943,7 +946,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     font-size: var(--app-sidebar-caption-font-size);
     cursor: pointer;
     opacity: 0;
-    transition: opacity $ease-standard;
+    transition: opacity var(--app-transition-standard);
 }
 
 .note-item-delete:hover {
@@ -1009,8 +1012,9 @@ function openComment(comment: IAnnotationCommentSummary) {
     color: var(--ui-text-highlighted);
     font-size: var(--app-sidebar-row-font-size);
     line-height: 1.35;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .note-item-shape-fill {
@@ -1082,8 +1086,9 @@ function openComment(comment: IAnnotationCommentSummary) {
 
 .note-item-meta > span {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .note-item-meta > span:first-child {

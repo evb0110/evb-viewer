@@ -14,7 +14,7 @@
   "htmlWhitespaceSensitivity": "strict",
   "overrides": [
     {
-      "files": ["**/*.{json,jsonc}", "landing/**/*.{vue,css,scss}"],
+      "files": ["**/*.{json,jsonc}", "landing/**/*.{vue,css}"],
       "options": { "tabWidth": 2 }
     }
   ]

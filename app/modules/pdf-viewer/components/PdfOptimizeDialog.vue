@@ -1345,7 +1345,7 @@ function handleSaveCopy() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .optimize-dialog-body {
     display: flex;
     flex-direction: column;

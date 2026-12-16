@@ -99,7 +99,7 @@ const entries = computed(() =>
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .work-group {
     min-width: 0;
     padding-bottom: var(--app-space-3xl);
@@ -145,8 +145,9 @@ const entries = computed(() =>
 
 .work-label {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .work-status,
@@ -158,7 +159,7 @@ const entries = computed(() =>
 .work-caret {
     flex: 0 0 auto;
     color: var(--ui-text-dimmed);
-    transition: transform $ease-standard;
+    transition: transform var(--app-transition-standard);
 }
 
 .work-group[open] > .work-summary .work-caret {

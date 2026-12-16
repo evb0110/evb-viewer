@@ -13,7 +13,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const fontRelativePaths = getNativeExternalBuildInputs('pdf-page-ops').filter((file) => file.startsWith('public/fonts/annotation/'));
 const coverageRelativePath = 'packages/contracts/annotationFontCoverage.json';
 const generatedRelativePath = 'packages/contracts/firstUnsupportedAnnotationCharacter.ts';
-const fontFacesRelativePath = 'app/assets/css/annotation-fonts.scss';
+const fontFacesRelativePath = 'app/assets/css/annotation-fonts.css';
 
 // Subtable choice mirrors skrifa's Charmap, which native/pdf-page-ops/src/text_box_font.rs
 // reads through `charmap.map`: a Windows symbol subtable beats a Unicode full-repertoire

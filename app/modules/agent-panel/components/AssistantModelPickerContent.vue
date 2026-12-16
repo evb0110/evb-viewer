@@ -514,7 +514,7 @@ useEventListener(
 defineExpose({ focusSearch });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .model-picker-content {
     display: flex;
     width: calc(var(--app-assistant-picker-rail-width) + var(--app-assistant-picker-list-width));
@@ -559,7 +559,7 @@ defineExpose({ focusSearch });
     color: var(--ui-text);
     cursor: pointer;
     font-size: var(--app-space-15xl);
-    transition: background-color $ease-quick;
+    transition: background-color var(--app-transition-quick);
 }
 
 .rail-button:disabled {
@@ -672,8 +672,9 @@ defineExpose({ focusSearch });
 
 .row-name {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .row-check {

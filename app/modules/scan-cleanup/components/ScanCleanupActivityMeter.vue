@@ -288,7 +288,7 @@ const steps = computed(() =>
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .scan-cleanup-activity {
     display: flex;
     width: 100%;
@@ -325,7 +325,13 @@ const steps = computed(() =>
 }
 
 .scan-cleanup-activity-trigger:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 /* A part that does not fit wraps onto a hidden second row as a whole, so the
@@ -486,7 +492,13 @@ const steps = computed(() =>
 }
 
 .scan-cleanup-activity-details:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .scan-cleanup-activity-details-header {

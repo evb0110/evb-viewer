@@ -1319,7 +1319,7 @@ whenever(isRunning, () => {
 });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .scan-cleanup-surface {
     grid-area: 1 / 1;
     display: flex;
@@ -1426,18 +1426,17 @@ whenever(isRunning, () => {
     overflow: hidden;
 }
 
-.scan-cleanup-workspace {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-workspace {
         grid-template: 'preview' minmax(0, 1fr) / minmax(0, 1fr);
         overflow: hidden;
     }
-}
 
-.scan-cleanup-settings-host,
-.scan-cleanup-page-list-host,
-.scan-cleanup-settings-sash,
-.scan-cleanup-page-list-sash {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-host,
+    html[data-shell-runtime='browser'] .scan-cleanup-page-list-host,
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-sash,
+    html[data-shell-runtime='browser'] .scan-cleanup-page-list-sash {
         display: none;
     }
 }
@@ -1448,8 +1447,11 @@ whenever(isRunning, () => {
 
 .compact-scan-mode-bar {
     display: none;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .compact-scan-mode-bar {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         align-items: stretch;
@@ -1459,11 +1461,9 @@ whenever(isRunning, () => {
         background: var(--app-toolbar-bg);
         border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
     }
-}
 
-.compact-scan-mode-bar :deep(button),
-.compact-scan-controls-switch :deep(button) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .compact-scan-mode-bar :deep(button),
+    html[data-shell-runtime='browser'] .compact-scan-controls-switch :deep(button) {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         max-inline-size: var(--app-context-menu-preferred-width);
@@ -1473,18 +1473,14 @@ whenever(isRunning, () => {
         white-space: normal;
         line-height: var(--app-line-height-text);
     }
-}
 
-.compact-scan-mode-bar :deep(button) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .compact-scan-mode-bar :deep(button) {
         inline-size: 100%;
         max-inline-size: none;
     }
-}
 
-.compact-scan-mode-bar :deep(button [data-slot='label']),
-.compact-scan-controls-switch :deep(button [data-slot='label']) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .compact-scan-mode-bar :deep(button [data-slot='label']),
+    html[data-shell-runtime='browser'] .compact-scan-controls-switch :deep(button [data-slot='label']) {
         overflow: visible;
         white-space: normal;
         text-overflow: clip;
@@ -1499,8 +1495,9 @@ whenever(isRunning, () => {
     margin-block-end: var(--app-space-md);
 }
 
-.compact-scan-controls-switch :deep(button) {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .compact-scan-controls-switch :deep(button) {
         transition: none;
     }
 }

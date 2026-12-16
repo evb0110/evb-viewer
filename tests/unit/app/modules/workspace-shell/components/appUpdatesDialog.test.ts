@@ -120,7 +120,9 @@ describe('AppUpdateStatusItem', () => {
         expect(blankVersion.checkButton()?.hasAttribute('aria-description')).toBe(false);
 
         const source = readFileSync('app/modules/workspace-shell/components/AppUpdateStatusItem.vue', 'utf8');
-        expect(source).toMatch(/\.update-status-control:focus-visible \{[^}]*@include app\.focus-ring-inset;/u);
+        expect(source).toMatch(
+            /\.update-status-control:focus-visible \{[^}]*box-shadow: inset 0 0 0 var\(--app-hairline-height\) var\(--app-toolbar-focus-ring\);\s*@media \(forced-colors: active\) \{\s*outline: 2px solid Highlight;/u,
+        );
         expect(source).toMatch(
             /@media \(width <= 640px\) \{[\s\S]*\.update-status-label,\s*\.update-status-version \{[^}]*display: none;/u,
         );

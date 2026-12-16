@@ -533,7 +533,7 @@ function clearAll() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 /* In a short window the panel shrinks, leaving the thumbnail rail its
    minimum height, and scrolls so Apply numbering stays in reach. */
 .pdf-sidebar-pages-panel {
@@ -658,22 +658,24 @@ function clearAll() {
     display: block;
     width: 100%;
     text-align: center;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .pdf-sidebar-pages-selection-text--error {
     color: var(--ui-error);
 }
 
-.pdf-sidebar-pages-panel {
-    @include app.touch-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .pdf-sidebar-pages-panel {
         .pdf-sidebar-pages-disclosure,
         .pdf-sidebar-pages-clear-button,
         .pdf-sidebar-pages-primary-button,
-        :deep(input[data-slot='base']),
-        :deep(button[data-slot='base']),
-        :deep([data-slot='item']) {
+        & :deep(input[data-slot='base']),
+        & :deep(button[data-slot='base']),
+        & :deep([data-slot='item']) {
             min-block-size: var(--app-compact-touch-target);
             align-items: center;
         }
@@ -687,7 +689,7 @@ function clearAll() {
         .pdf-sidebar-pages-disclosure,
         .pdf-sidebar-pages-primary-button,
         .pdf-sidebar-pages-button-label,
-        :deep([data-slot='label']) {
+        & :deep([data-slot='label']) {
             white-space: normal;
             overflow: visible;
             overflow-wrap: anywhere;
