@@ -319,6 +319,9 @@ fn apply_native_mutations_internal(
     if let Some(bookmarks) = &mutations.bookmarks {
         set_bookmarks(document, bookmarks, mutations.continuation.as_ref())?;
     }
+    if let Some(opening_page) = &mutations.opening_page {
+        set_opening_page(document, opening_page)?;
+    }
     if let Some(shapes) = &mutations.shapes {
         apply_shape_annotations(document, shapes, modified_at, &mut identity_bindings)?;
     }

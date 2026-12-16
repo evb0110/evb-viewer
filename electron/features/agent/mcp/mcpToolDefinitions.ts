@@ -444,6 +444,14 @@ export const MCP_RESOURCE_TEMPLATES = [
         description: 'Read PDF page numbering ranges and materialized page labels for an open EVB Viewer document.',
         mimeType: 'application/json',
     },
+    {
+        name: 'evb_document_opening_page',
+        title: 'EVB PDF opening page',
+        uriTemplate: 'evb://document/{tabId}/opening-page',
+        description:
+            'Read the PDF initial opening page defined by catalog /OpenAction (one-based physical page or null for default page 1) for an open EVB Viewer document.',
+        mimeType: 'application/json',
+    },
 ] as const satisfies readonly IMcpResourceTemplateDefinition[];
 
 export const MCP_PROMPTS = [

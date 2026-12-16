@@ -23,6 +23,7 @@ export interface ISerializationPageOperation {
 export interface ISerializationMetadataPlan {
     readonly pageLabels: readonly IPdfPageLabelRange[] | null;
     readonly bookmarks: readonly IPdfBookmarkEntry[] | null;
+    readonly openingPage: number | null | undefined;
 }
 
 export interface ISerializationOcrOperation {
@@ -281,6 +282,7 @@ export function buildSerializationPlan(
     const metadata = Object.freeze({
         pageLabels: inputs.metadata?.pageLabels ? Object.freeze(cloneSerializable(inputs.metadata.pageLabels)) : null,
         bookmarks: inputs.metadata?.bookmarks ? Object.freeze(cloneSerializable(inputs.metadata.bookmarks)) : null,
+        openingPage: inputs.metadata?.openingPage,
     });
     const postconditions = Object.freeze({
         expectedPageCount: inputs.postconditions?.expectedPageCount ?? null,

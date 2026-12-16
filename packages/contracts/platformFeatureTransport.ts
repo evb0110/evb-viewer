@@ -105,6 +105,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
     documentFiles: {
         readFile: 'file:read',
         readPdfPageLabelRanges: 'pdf:pageLabels:read',
+        readPdfOpeningPage: 'pdf:openingPage:read',
         statFile: 'file:stat',
         readFileRange: 'file:readRange',
         getPdfOpeningGeometry: long('pdf:openingGeometry'),

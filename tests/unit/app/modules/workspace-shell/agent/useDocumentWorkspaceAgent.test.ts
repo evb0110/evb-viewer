@@ -1792,4 +1792,62 @@ describe('createDocumentWorkspaceAgent', () => {
         await expect(agent.runAgentAction('history.undo', {})).rejects.toThrow(/did not replay/iu);
         await expect(agent.runAgentAction('history.redo', {})).rejects.toThrow(/did not replay/iu);
     });
+
+    it('reads, sets, and clears the PDF opening page via agent actions and resource', async () => {
+        const openingPage = ref<number | null>(null);
+        const openingPageDirty = ref(false);
+        const handleOpeningPageUpdate = vi.fn((page: number | null) => {
+            const next = page === 1 ? null : page;
+            if (next === openingPage.value) {
+                return false;
+            }
+            openingPage.value = next;
+            openingPageDirty.value = true;
+            return true;
+        });
+        const agent = createDocumentWorkspaceAgent(
+            createAgentOptions({
+                totalPages: ref(5),
+                pageLabels: ref(['Back Cover', 'Cover', '1', '2', '3']),
+                openingPage,
+                openingPageDirty,
+                openingPageResolved: ref(true),
+                handleOpeningPageUpdate,
+            }),
+        );
+
+        const initial = await agent.readAgentResource('evb://document/tab-1/opening-page');
+        expect(initial).toMatchObject({
+            openingPage: null,
+            effectiveOpeningPage: 1,
+            isDefault: true,
+            openingPageLabel: 'Back Cover (1)',
+            dirty: false,
+        });
+
+        const updated = await agent.runAgentAction('document.set_opening_page', { page: 2 });
+        expect(updated).toMatchObject({
+            ok: true,
+            changed: true,
+            previousOpeningPage: null,
+            previousEffectiveOpeningPage: 1,
+            openingPage: 2,
+            effectiveOpeningPage: 2,
+            isDefault: false,
+            openingPageLabel: 'Cover (2)',
+            dirty: true,
+        });
+
+        await expect(agent.runAgentAction('document.set_opening_page', { page: 99 })).rejects.toThrow(/outside 1\.\.5/iu);
+
+        const cleared = await agent.runAgentAction('document.clear_opening_page', {});
+        expect(cleared).toMatchObject({
+            ok: true,
+            changed: true,
+            previousOpeningPage: 2,
+            openingPage: null,
+            effectiveOpeningPage: 1,
+            isDefault: true,
+        });
+    });
 });

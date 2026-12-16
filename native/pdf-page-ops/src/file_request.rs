@@ -456,9 +456,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 )?,
             ),
             ReadCatalog => {
-                let source = &SourcePdf::open_for_catalog(self.source(0), len)?.document;
+                let source =
+                    &SourcePdf::open_for_catalog_with_open_action(self.source(0), len)?.document;
                 let catalog = if tail.is_empty() {
-                    read_pdf_document_catalog(source)
+                    read_pdf_document_catalog_with_opening_page(source)
                 } else {
                     let mutations: NativeMutationsFile =
                         parse_json_sidecar_bytes(tail, "native mutations")?;

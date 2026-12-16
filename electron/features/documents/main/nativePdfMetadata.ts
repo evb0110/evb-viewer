@@ -51,7 +51,11 @@ import {
     isWorkingCopyDocumentPath,
 } from '@electron/file-access/documentStore';
 import { requireEpochMs } from '@contracts/timestamps';
-import { readNativePdfCatalogPart, resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import {
+    readNativePdfCatalogPart,
+    readNativePdfOpeningPageIndex,
+    resolveNativePageOpsPath,
+} from '@electron/features/page-ops/public/nativePageOpsPath';
 import * as v from 'valibot';
 
 export { readExactPageGeometry, registerNativePdfSenderCleanup };
@@ -407,6 +411,34 @@ export async function handlePdfPageLabelRanges(context: IDocumentsSenderIdContex
                     }),
                 );
             return originalBackedRead ? originalBackedRead.read(readCatalog) : readCatalog(resolvedPath);
+        },
+    );
+}
+
+export async function handlePdfOpeningPage(context: IDocumentsSenderIdContext, filePath: unknown): Promise<number | null> {
+    const resolvedPath = await resolvePdfPath(context, filePath);
+    const originalBackedRead = resolveDocumentReadTransport(resolvedPath, context.senderId);
+    const binaryPath = resolveNativePageOpsPath();
+    if (!binaryPath) {
+        throw new Error('Native page operations are required to read PDF opening page');
+    }
+    return runNativePdfRead(
+        context,
+        resolvedPath,
+        {
+            group: 'pdf-opening-page',
+            navigation: 'Renderer navigation canceled native PDF opening-page read',
+        },
+        async (signal, cancelGroup) => {
+            const readOpeningPage = async (physicalPath: string) => {
+                const index = await readNativePdfOpeningPageIndex(binaryPath, physicalPath, {
+                    commandLabel: 'evb-pdf-page-ops(read-opening-page)',
+                    signal,
+                    cancelGroup,
+                });
+                return index !== null && index > 0 ? index + 1 : null;
+            };
+            return originalBackedRead ? originalBackedRead.read(readOpeningPage) : readOpeningPage(resolvedPath);
         },
     );
 }

@@ -67,9 +67,11 @@ export interface IWorkspaceSaveBaseline {
     annotations: unknown;
     pageLabels: unknown;
     bookmarks: unknown;
+    openingPage?: unknown;
     /** The metadata values the save writes, acknowledged once it has. */
     writtenPageLabelRanges?: IPdfPageLabelRange[] | undefined;
     writtenBookmarkItems?: IPdfBookmarkEntry[] | undefined;
+    writtenOpeningPage?: number | null | undefined;
 }
 
 export interface IWorkspaceSaveDirtyState {
@@ -77,6 +79,7 @@ export interface IWorkspaceSaveDirtyState {
     annotationChanges: boolean;
     bookmarks: boolean;
     pageLabels: boolean;
+    openingPage?: boolean;
     pendingDeletes: boolean;
     shapes: boolean;
 }
@@ -248,11 +251,15 @@ export interface IWorkspaceSaveDependencies {
         pageLabelRanges: Ref<IPdfPageLabelRange[]>;
         bookmarksDirty: Ref<boolean>;
         bookmarkItems: Ref<IPdfBookmarkEntry[]>;
+        openingPageDirty?: Ref<boolean>;
+        openingPage?: Ref<number | null>;
         untitledBookmarkLabel: string;
         markPageLabelsSaved: (written?: IPdfPageLabelRange[]) => void;
         getPageLabelsSaveStateToken?: () => unknown;
         markBookmarksSaved: (written?: IPdfBookmarkEntry[]) => void;
         getBookmarksSaveStateToken?: () => unknown;
+        markOpeningPageSaved?: (written?: number | null) => void;
+        getOpeningPageSaveStateToken?: () => unknown;
     };
     pdf: {
         document: Readonly<Ref<IPdfDocument | null>>;
@@ -354,6 +361,8 @@ export function buildSaveTransactionRequest(
         pageLabelRanges: deps.metadata.pageLabelRanges.value,
         bookmarksDirty: plan.dirtyState.bookmarks,
         bookmarkItems: deps.metadata.bookmarkItems.value,
+        openingPageDirty: plan.dirtyState.openingPage === true,
+        openingPage: deps.metadata.openingPage?.value ?? null,
         untitledBookmarkLabel: deps.metadata.untitledBookmarkLabel,
         totalPages: deps.metadata.totalPages.value > 0 ? deps.metadata.totalPages.value : (deps.pdf.document.value?.numPages ?? 0),
     };
@@ -409,6 +418,9 @@ export interface IWorkspaceSaveCompletionDependencies {
         bookmarksDirty: Readonly<Ref<boolean>>;
         markBookmarksSaved: (written?: IPdfBookmarkEntry[]) => void;
         getBookmarksSaveStateToken?: () => unknown;
+        openingPageDirty?: Readonly<Ref<boolean>>;
+        markOpeningPageSaved?: (written?: number | null) => void;
+        getOpeningPageSaveStateToken?: () => unknown;
     };
 }
 
@@ -460,6 +472,15 @@ export function completeSuccessfulSaveState(
     if (policy.markBookmarksStateSaved && (baseline.writtenBookmarkItems || bookmarksUnchanged || !deps.metadata.bookmarksDirty.value)) {
         deps.metadata.markBookmarksSaved(baseline.writtenBookmarkItems);
     }
+
+    const openingPageUnchanged =
+        !deps.metadata.getOpeningPageSaveStateToken || Object.is(deps.metadata.getOpeningPageSaveStateToken(), baseline.openingPage);
+    if (
+        policy.markOpeningPageStateSaved &&
+        (baseline.writtenOpeningPage !== undefined || openingPageUnchanged || !deps.metadata.openingPageDirty?.value)
+    ) {
+        deps.metadata.markOpeningPageSaved?.(baseline.writtenOpeningPage);
+    }
 }
 
 export function getNativeSaveTransactionOptions(deps: IWorkspaceSaveDependencies): INativePdfSaveTransactionOptions {
@@ -483,6 +504,8 @@ export function getNativeSaveTransactionOptions(deps: IWorkspaceSaveDependencies
             pageLabelRanges: deps.metadata.pageLabelRanges.value,
             bookmarksDirty: deps.metadata.bookmarksDirty.value,
             bookmarkItems: deps.metadata.bookmarkItems.value,
+            openingPageDirty: deps.metadata.openingPageDirty?.value === true,
+            openingPage: deps.metadata.openingPage?.value ?? null,
             untitledBookmarkLabel: deps.metadata.untitledBookmarkLabel,
             totalPages: deps.metadata.totalPages.value > 0 ? deps.metadata.totalPages.value : (deps.pdf.document.value?.numPages ?? 0),
         },

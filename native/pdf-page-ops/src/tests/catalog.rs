@@ -48,6 +48,7 @@ fn appends_page_labels_and_bookmarks_as_incremental_revision() {
                     items: Vec::new(),
                 }],
             }),
+            opening_page: None,
             shapes: None,
             markup: None,
             placed_images: Vec::new(),
@@ -451,6 +452,7 @@ fn continues_page_labels_after_a_first_page_with_its_own_start_number() {
                     ranges,
                 }),
                 bookmarks: None,
+                opening_page: None,
                 shapes: None,
                 markup: None,
                 placed_images: Vec::new(),
@@ -570,6 +572,7 @@ fn appends_metadata_removal_as_incremental_revision() {
                 untitled_label: "Untitled".to_string(),
                 items: Vec::new(),
             }),
+            opening_page: None,
             shapes: None,
             markup: None,
             placed_images: Vec::new(),
@@ -2327,4 +2330,184 @@ fn bookmark_dto_prunes_only_page_referencing_next_sub_actions_keeping_uri_and_na
         .clone();
     assert_eq!(named_action.get(b"S").unwrap().as_name().unwrap(), b"Named");
     assert!(named_action.get(b"Next").is_err());
+}
+
+fn create_opening_page_test_document(page_count: u32) -> Document {
+    let mut document = Document::with_version("1.4");
+    let pages_id = document.new_object_id();
+    let kids: Vec<Object> = (0..page_count)
+        .map(|_| {
+            Object::Reference(document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+            }))
+        })
+        .collect();
+    document.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => i64::from(page_count),
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        },
+    );
+    let catalog_id = document.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    document.trailer.set("Root", catalog_id);
+    document
+}
+
+#[test]
+fn appends_and_clears_opening_page_open_action_incrementally() {
+    let input_path = temp_pdf_path("opening-page-input");
+    let set_path = temp_pdf_path("opening-page-set");
+    let clear_path = temp_pdf_path("opening-page-clear");
+    let mut source = create_opening_page_test_document(3);
+    let mut original_bytes = Vec::new();
+    source.save_to(&mut original_bytes).unwrap();
+    write(&input_path, &original_bytes).unwrap();
+    write(&set_path, &original_bytes).unwrap();
+
+    // Initially no /OpenAction -> openingPageIndex is null.
+    let (file, len) = open_source_file(&input_path).unwrap();
+    let initial_source = SourcePdf::open_for_catalog_with_open_action(file, len).unwrap();
+    let initial_catalog = read_pdf_document_catalog_with_opening_page(&initial_source.document);
+    assert!(initial_catalog["openingPageIndex"].is_null());
+
+    // Set opening page to page 2 (zero-based index 1) via incremental append.
+    append_native_mutations(
+        &input_path,
+        &set_path,
+        &NativeMutationsFile {
+            opening_page: Some(OpeningPageMutation {
+                total_pages: 3,
+                page_index: Some(1),
+            }),
+            ..Default::default()
+        },
+        "D:20260609123456+03'00'",
+    )
+    .unwrap();
+
+    let set_bytes = read(&set_path).unwrap();
+    assert!(set_bytes.starts_with(&original_bytes));
+    let loaded_set = Document::load(&set_path).unwrap();
+    let page2_id = *loaded_set.get_pages().get(&2).unwrap();
+    let open_action = catalog(&loaded_set)
+        .get(b"OpenAction")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(open_action[0], Object::Reference(page2_id));
+    assert_eq!(open_action[1].as_name().unwrap(), b"XYZ");
+    assert!(open_action[2].is_null());
+    assert!(open_action[3].is_null());
+    assert!(open_action[4].is_null());
+
+    let (file, len) = open_source_file(&set_path).unwrap();
+    let set_source = SourcePdf::open_for_catalog_with_open_action(file, len).unwrap();
+    let set_catalog = read_pdf_document_catalog_with_opening_page(&set_source.document);
+    assert_eq!(set_catalog["openingPageIndex"], 1);
+
+    // Clearing via page_index: Some(0) (page 1 default) removes /OpenAction.
+    write(&clear_path, &set_bytes).unwrap();
+    append_native_mutations(
+        &set_path,
+        &clear_path,
+        &NativeMutationsFile {
+            opening_page: Some(OpeningPageMutation {
+                total_pages: 3,
+                page_index: Some(0),
+            }),
+            ..Default::default()
+        },
+        "D:20260609123457+03'00'",
+    )
+    .unwrap();
+
+    let loaded_clear = Document::load(&clear_path).unwrap();
+    assert!(catalog(&loaded_clear).get(b"OpenAction").is_err());
+    assert_eq!(read_pdf_opening_page_index(&loaded_clear).unwrap(), None);
+
+    let _ = remove_file(input_path);
+    let _ = remove_file(set_path);
+    let _ = remove_file(clear_path);
+}
+
+#[test]
+fn reads_opening_page_from_goto_actions_named_dests_and_ignores_non_goto() {
+    let mut document = create_opening_page_test_document(3);
+    let page2_id = *document.get_pages().get(&2).unwrap();
+    let page3_id = *document.get_pages().get(&3).unwrap();
+    let root_id = document.root_id().unwrap();
+
+    // Indirect /GoTo action targeting page 3.
+    let goto_id = document.add_object(dictionary! {
+        "Type" => "Action",
+        "S" => "GoTo",
+        "D" => vec![Object::Reference(page3_id), "Fit".into()],
+    });
+    document
+        .get_dictionary_mut(root_id)
+        .unwrap()
+        .set("OpenAction", goto_id);
+    assert_eq!(read_pdf_opening_page_index(&document).unwrap(), Some(2));
+
+    // Verify open_for_catalog_with_open_action loads indirect /OpenAction objects too.
+    let indirect_path = temp_pdf_path("opening-page-indirect-goto");
+    document.save(&indirect_path).unwrap();
+    let (file, len) = open_source_file(&indirect_path).unwrap();
+    let indexed = SourcePdf::open_for_catalog_with_open_action(file, len).unwrap();
+    assert_eq!(
+        read_pdf_opening_page_index(&indexed.document).unwrap(),
+        Some(2)
+    );
+    let _ = remove_file(indirect_path);
+
+    // Named destination via /Names -> /Dests targeting page 2.
+    let dests_tree = document.add_object(dictionary! {
+        "Names" => vec![
+            Object::string_literal("CoverPage"),
+            Object::Array(vec![Object::Reference(page2_id), "Fit".into()]),
+        ],
+    });
+    let names_dict = document.add_object(dictionary! { "Dests" => dests_tree });
+    {
+        let cat = document.get_dictionary_mut(root_id).unwrap();
+        cat.set("Names", names_dict);
+        cat.set("OpenAction", Object::string_literal("CoverPage"));
+    }
+    assert_eq!(read_pdf_opening_page_index(&document).unwrap(), Some(1));
+
+    // Integer page index array (permissive form).
+    document.get_dictionary_mut(root_id).unwrap().set(
+        "OpenAction",
+        Object::Array(vec![Object::Integer(2), "Fit".into()]),
+    );
+    assert_eq!(read_pdf_opening_page_index(&document).unwrap(), Some(2));
+
+    // Non-GoTo /JavaScript action returns None.
+    let js_action = document.add_object(dictionary! {
+        "S" => "JavaScript",
+        "JS" => Object::string_literal("app.alert('hi')"),
+    });
+    document
+        .get_dictionary_mut(root_id)
+        .unwrap()
+        .set("OpenAction", js_action);
+    assert_eq!(read_pdf_opening_page_index(&document).unwrap(), None);
+
+    // Out-of-bounds opening page mutation is rejected.
+    let err = set_opening_page(
+        &mut document,
+        &OpeningPageMutation {
+            total_pages: 3,
+            page_index: Some(3),
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("outside valid bounds"));
 }

@@ -327,6 +327,7 @@
             page_crop_removals: Vec::new(),
             page_labels: None,
             bookmarks: None,
+            opening_page: None,
             shapes: None,
             markup: None,
             placed_images: vec![placed_image],

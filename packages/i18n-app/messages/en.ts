@@ -1930,6 +1930,9 @@ export default {
         startAdjusted: 'Start adjusted to {value} to fit this numbering style.',
         clear: 'Clear',
         applyNumbering: 'Apply numbering',
+        openingPage: 'Opening Page',
+        resetOpeningPage: 'Reset',
+        openingPageBadge: 'Opens on this page',
         decimal: 'Decimal',
         romanLower: 'Roman (i, ii)',
         romanUpper: 'Roman (I, II)',
@@ -2031,6 +2034,8 @@ export default {
         rotateCcw: 'Rotate Counterclockwise',
         insertBefore: 'Insert Pages Before',
         insertAfter: 'Insert Pages After',
+        setOpeningPage: 'Set as Opening Page',
+        resetOpeningPage: 'Reset Opening Page',
         selectAll: 'Select All',
         invertSelection: 'Invert Selection',
         pagesSelected: plural({

@@ -356,6 +356,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
         id === 'toc.read' ||
         id === 'bookmarks.read' ||
         id === 'page_labels.read' ||
+        id === 'document.read_opening_page' ||
         id === 'annotation.list' ||
         id === 'annotation.list_notes'
     ) {
@@ -367,6 +368,8 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
             resourceKind = 'bookmarks';
         } else if (id === 'page_labels.read') {
             resourceKind = 'page-labels';
+        } else if (id === 'document.read_opening_page') {
+            resourceKind = 'opening-page';
         } else if (id === 'annotation.list') {
             resourceKind = 'annotations';
         }
@@ -566,7 +569,7 @@ function createDocumentStatusResource(tab: IAgentTabSnapshot): IMcpResourceDefin
 
 function createDocumentJsonResource(
     tab: IAgentTabSnapshot,
-    kind: 'ocr-status' | 'annotations' | 'notes' | 'toc' | 'bookmarks' | 'page-labels',
+    kind: 'ocr-status' | 'annotations' | 'notes' | 'toc' | 'bookmarks' | 'page-labels' | 'opening-page',
     titleSuffix: string,
     description: string,
 ): IMcpResourceDefinition {
@@ -613,6 +616,7 @@ function createDocumentResources(tab: IAgentTabSnapshot) {
             'page labels',
             'Page numbering ranges and materialized page labels for this EVB Viewer tab.',
         ),
+        createDocumentJsonResource(tab, 'opening-page', 'opening page', 'PDF initial opening page (/OpenAction) for this EVB Viewer tab.'),
     ];
 }
 
@@ -702,7 +706,8 @@ async function readMcpResource(params: unknown, options: IProcessMcpRequestOptio
         resourceKind === 'toc' ||
         resourceKind === 'bookmarks' ||
         resourceKind === 'page-labels' ||
-        resourceKind === 'page-numbering'
+        resourceKind === 'page-numbering' ||
+        resourceKind === 'opening-page'
     ) {
         const result = await options.runCommand(
             {

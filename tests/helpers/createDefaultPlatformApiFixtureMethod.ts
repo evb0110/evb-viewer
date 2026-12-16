@@ -48,6 +48,7 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     'agent.submitWorkspaceSnapshot': { accepted: true },
     'agent.submitCommandResponse': { accepted: true },
     // The contract's shapes, so a consumer reading them gets a list and a boolean.
+    'documentFiles.readPdfOpeningPage': null,
     'documentFiles.beginDocxFileStream': { sessionId: 'docx-stream-fixture' },
     'documentFiles.writeDocxFileStreamChunk': true,
     'documentFiles.commitDocxFileStream': true,

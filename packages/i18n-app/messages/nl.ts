@@ -1958,6 +1958,9 @@ export default {
         startAdjusted: 'De startwaarde is aangepast naar {value} voor deze nummeringsstijl.',
         clear: 'Wissen',
         applyNumbering: 'Nummering toepassen',
+        openingPage: 'Openingspagina',
+        resetOpeningPage: 'Herstellen',
+        openingPageBadge: 'Opent op deze pagina',
         decimal: 'Decimaal',
         romanLower: 'Romeins (i, ii)',
         romanUpper: 'Romeins (I, II)',
@@ -2059,6 +2062,8 @@ export default {
         rotateCcw: 'Linksom draaien',
         insertBefore: "Pagina's ervoor invoegen",
         insertAfter: "Pagina's erna invoegen",
+        setOpeningPage: 'Instellen als openingspagina',
+        resetOpeningPage: 'Openingspagina herstellen',
         selectAll: 'Alles selecteren',
         invertSelection: 'Selectie omkeren',
         pagesSelected: plural({
