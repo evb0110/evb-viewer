@@ -49,6 +49,7 @@ async function readWindowVisibility(
     revision: TBrowserPdfRevision,
     pageNumbers: number[],
     signal?: AbortSignal,
+    evbOcrTextOnly = false,
 ): Promise<Map<number, IBrowserCatalogVisibilityEntry>> {
     const entries = new Map<number, IBrowserCatalogVisibilityEntry>();
     if (pageNumbers.length === 0) {
@@ -63,6 +64,7 @@ async function readWindowVisibility(
                         source,
                         pages: pageNumbers,
                         withEvbOcrText: true,
+                        ...(evbOcrTextOnly ? { evbOcrTextOnly: true } : {}),
                     },
                     signal === undefined ? {} : { signal },
                 ),
@@ -110,7 +112,7 @@ export function createEvbLayerTextReader(revision: TBrowserPdfRevision, pageCoun
             const lastPage = Math.min(firstPage + EVB_LAYER_WINDOW_PAGES - 1, pageCount);
             current = {
                 firstPage,
-                layers: readWindowVisibility(revision, range(firstPage, lastPage + 1), signal),
+                layers: readWindowVisibility(revision, range(firstPage, lastPage + 1), signal, true),
                 signal,
             };
         }

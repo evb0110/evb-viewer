@@ -343,6 +343,14 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
     };
 }
 
+/** Pre-spawns the search worker and kicks off WASM precompilation ahead of cold page matching. */
+export function warmBrowserSearchWorker(affinityKey?: string) {
+    if (!canUseBrowserSearchWorker()) {
+        return;
+    }
+    browserSearchWorkerOwner.warmWorker(affinityKey);
+}
+
 /** Evicts cached search index bytes from live browser search workers without spawning new ones. */
 export function evictBrowserSearchWorkerCache(documentKey?: string) {
     if (documentKey === undefined) {

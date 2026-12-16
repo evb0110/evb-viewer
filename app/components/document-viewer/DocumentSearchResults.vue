@@ -154,6 +154,7 @@ interface IProps {
     currentResultIndex: number;
     currentResultNavigationId: number;
     searchQuery: string;
+    isActive?: boolean | undefined;
     pageLabels?: TDocumentPageLabelLookup | undefined;
     isSearching?: boolean | undefined;
     searchError?: string | null | undefined;
@@ -165,6 +166,7 @@ interface IProps {
 const {
     currentResultNavigationId,
     currentResultIndex,
+    isActive = true,
     isSearching = undefined,
     isTruncated: isTruncatedProp = false,
     minQueryLength: minQueryLengthProp = undefined,
@@ -205,6 +207,9 @@ const searchSummaryText = computed(() =>
 );
 
 const groupedResults = computed(() => {
+    if (!isActive || results.length === 0) {
+        return [];
+    }
     const groups = groupBy(
         results.map((match, resultIndex) => ({
             match,
@@ -412,8 +417,11 @@ async function togglePage(pageIndex: number) {
 }
 
 watch(
-    () => [submittedQuery.value, groupedResults.value] as const,
-    ([query, groups]) => {
+    () => [isActive, submittedQuery.value, groupedResults.value] as const,
+    ([active, query, groups]) => {
+        if (!active) {
+            return;
+        }
         const nextGroupPages = new Set(groups.map((group) => group.pageIndex));
 
         if (query !== previousSearchQuery) {
@@ -424,23 +432,37 @@ watch(
             return;
         }
 
-        const nextExpandedPages = new Set(Array.from(expandedPages.value).filter((pageIndex) => nextGroupPages.has(pageIndex)));
+        const currentExpanded = expandedPages.value;
+        let changed = false;
+        const nextExpandedPages = new Set<number>();
+        for (const pageIndex of currentExpanded) {
+            if (nextGroupPages.has(pageIndex)) {
+                nextExpandedPages.add(pageIndex);
+            } else {
+                changed = true;
+            }
+        }
         nextGroupPages.forEach((pageIndex) => {
             if (!knownGroupPages.has(pageIndex)) {
+                if (!nextExpandedPages.has(pageIndex)) {
+                    changed = true;
+                }
                 nextExpandedPages.add(pageIndex);
             }
         });
 
         knownGroupPages = nextGroupPages;
-        expandedPages.value = nextExpandedPages;
+        if (changed) {
+            expandedPages.value = nextExpandedPages;
+        }
     },
     { immediate: true },
 );
 
 watch(
-    () => currentResultNavigationId,
-    async (nextNavigationId, _previous, onCleanup) => {
-        if (nextNavigationId <= 0) {
+    () => [isActive, currentResultNavigationId] as const,
+    async ([active, nextNavigationId], _previous, onCleanup) => {
+        if (!active || nextNavigationId <= 0) {
             return;
         }
 

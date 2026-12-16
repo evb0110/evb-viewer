@@ -27,6 +27,7 @@ import {
     cancelBrowserSearchWorkerRequest,
     createBrowserSearchWorkerRequest,
     evictBrowserSearchWorkerCache,
+    warmBrowserSearchWorker,
 } from '@app/platform/browser-api/browserSearchWorkerClient';
 import { isCacheMissSearchIndexAnswer } from '@app/platform/browser-api/browserSearchWorker.types';
 import { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/matchBrowserSearchPageWindow';
@@ -88,7 +89,7 @@ const SEARCH_PERSISTED_CACHE_MAX_RECORDS = 16;
 const SEARCH_PERSISTED_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 const COLD_BATCH_MAX_PAGES = 16;
 const COLD_BATCH_MAX_BYTES = 256 * 1024;
-const COLD_BATCH_MAX_ELAPSED_MS = 16;
+const COLD_BATCH_MAX_ELAPSED_MS = 80;
 const MISSING_TEXT_PAGE_SAMPLE_LIMIT = 80;
 // Separate database name for the split payload/metadata schema so already-open
 // tabs running on the legacy `evb-browser-search-cache` v2 database never hit
@@ -401,12 +402,31 @@ function isAsciiOnly(value: string): boolean {
 }
 
 /**
+ * Non-ASCII punctuation and symbol blocks that can never case-fold, ligature-fold,
+ * or drop as combining marks under `evb-pdf-search` normalization, so they act
+ * as exact match barriers for any non-whitespace ASCII token.
+ */
+function isNonFoldingAsciiBarrier(code: number, allowApostrophe: boolean): boolean {
+    if (code === 0x2019) {
+        return !allowApostrophe;
+    }
+    return (code >= 0x00a0 && code <= 0x00bf) || (code >= 0x2000 && code <= 0x206f) || (code >= 0x2500 && code <= 0x27bf);
+}
+
+/**
  * Conservative, Unicode-version-independent upper bound on literal matches of
  * `query` in `pageText` (never undercounts, so batching never extracts a
  * subsequent page when already-buffered pages can fill `SEARCH_RESULT_LIMIT`
- * and prove truncation). Uses an exact ASCII scan when both query and page are
- * ASCII, and a code-point length bound for non-ASCII text so differences in
- * browser vs Rust Unicode case-folding tables can never undercount.
+ * and prove truncation).
+ *
+ * When `query` is ASCII, every pure-ASCII substring of `pageText` is scanned
+ * exactly for the longest ASCII token (length `L`), non-folding punctuation and
+ * symbol barriers (such as `—`, `•`, `■`, and `’` when the token has no `'`)
+ * contribute zero matches, and each contiguous run of `k` other non-ASCII
+ * UTF-16 code units adds `floor((4 * k + 2 * (L - 1)) / L)`: each unit expands
+ * to at most 4 code points under ligature/NFC/case-folding, and at most `L - 1`
+ * ASCII characters on either side can bridge across it. Non-ASCII queries keep
+ * the whole-page code-point length bound.
  */
 function createLiteralMatchUpperBoundEstimator(query: string) {
     const trimmed = query.trim();
@@ -417,6 +437,8 @@ function createLiteralMatchUpperBoundEstimator(query: string) {
               .split(/\s+/u)
               .reduce((best, part) => (part.length > best.length ? part : best), '')
         : '';
+    const asciiTokenLength = asciiToken.length;
+    const asciiTokenHasApostrophe = asciiToken.includes("'");
     let normalizedQuery: string;
     try {
         normalizedQuery = normalizeSearchText(query);
@@ -432,22 +454,53 @@ function createLiteralMatchUpperBoundEstimator(query: string) {
         if (trimmed.length === 0) {
             return Math.min(cap, pageText.length);
         }
-        if (asciiQuery && isAsciiOnly(pageText)) {
-            if (asciiToken.length === 0) {
+        if (asciiQuery) {
+            if (asciiTokenLength === 0) {
                 return Math.min(cap, pageText.length);
             }
-            const lowerText = pageText.toLowerCase();
+            const length = pageText.length;
             let count = 0;
-            let position = 0;
-            while (count < cap) {
-                const found = lowerText.indexOf(asciiToken, position);
-                if (found < 0) {
-                    break;
+            let index = 0;
+            while (index < length && count < cap) {
+                const code = pageText.charCodeAt(index);
+                if (code > 0x7f) {
+                    if (isNonFoldingAsciiBarrier(code, asciiTokenHasApostrophe)) {
+                        index += 1;
+                        continue;
+                    }
+                    const runStart = index;
+                    index += 1;
+                    while (index < length) {
+                        const nextCode = pageText.charCodeAt(index);
+                        if (nextCode <= 0x7f || isNonFoldingAsciiBarrier(nextCode, asciiTokenHasApostrophe)) {
+                            break;
+                        }
+                        index += 1;
+                    }
+                    const nonAsciiUnits = index - runStart;
+                    count += Math.floor((nonAsciiUnits * 4 + 2 * (asciiTokenLength - 1)) / asciiTokenLength);
+                    continue;
                 }
-                count += 1;
-                position = found + 1;
+                const runStart = index;
+                index += 1;
+                while (index < length && pageText.charCodeAt(index) <= 0x7f) {
+                    index += 1;
+                }
+                if (index - runStart < asciiTokenLength) {
+                    continue;
+                }
+                const lowerRun = (runStart === 0 && index === length ? pageText : pageText.slice(runStart, index)).toLowerCase();
+                let position = 0;
+                while (count < cap) {
+                    const found = lowerRun.indexOf(asciiToken, position);
+                    if (found < 0) {
+                        break;
+                    }
+                    count += 1;
+                    position = found + 1;
+                }
             }
-            return count;
+            return Math.min(cap, count);
         }
         // Every UTF-16 unit expands under ligature/NFC normalization to at most 4 code points,
         // and every non-overlapping literal match consumes at least `minMatchCodePoints` code points.
@@ -1105,6 +1158,9 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 // batches (bytes, elapsed work, and page count) for live progress and early
                 // truncation, requesting operator-list word boxes only for pages with hits,
                 // then build the EVBSIDX4 index and persist to IDB asynchronously.
+                if (typeof warmBrowserSearchWorker === 'function') {
+                    warmBrowserSearchWorker(pdfPath);
+                }
                 const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
                 const results: IPdfSearchResult[] = [];
                 const input = createSearchIndexInput();
