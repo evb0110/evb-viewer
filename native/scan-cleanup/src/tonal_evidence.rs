@@ -426,14 +426,141 @@ pub(crate) fn detect_bounded_tonal_plate_mask(gray: &GrayImage) -> BinaryImage {
     output
 }
 
+/// Minimum low-gradient midtone fraction strictly inside the Otsu valley
+/// `[dark_mean + 20, light_mean - 25]` (on raw or coarse-normalized gray) for
+/// a full-bleed page with no white margins to qualify as a tonal plate rather
+/// than an aged or shaded printed text sheet.
+const FULL_BLEED_VALLEY_MIN_FRACTION: f64 = 0.045;
+const FULL_BLEED_VALLEY_MIN_CELLS: usize = 6;
+
+/// Computes the binary mask of low-gradient interior pixels strictly inside
+/// the valley between the Otsu dark (ink) and light (paper) class means
+/// (`[dark_mean + 20, light_mean - 25]`).
+///
+/// Unlike `low_gradient_midtone_mask` (which anchors its ceiling at `p92 - 12`
+/// to catch bounded light-parchment plates surrounded by bright white margins),
+/// this valley band never slices into a unimodal aged or shaded paper peak.
+pub(crate) fn valley_low_gradient_midtone_mask(gray: &GrayImage) -> BinaryImage {
+    let width = gray.width();
+    let height = gray.height();
+    if width < 4 || height < 4 {
+        return BinaryImage::new(width, height);
+    }
+    let inset_x = ((width as f64 * INTERIOR_INSET_FRACTION).round() as usize)
+        .max(1)
+        .min(width / 4);
+    let inset_y = ((height as f64 * INTERIOR_INSET_FRACTION).round() as usize)
+        .max(1)
+        .min(height / 4);
+    let x_end = width.saturating_sub(inset_x);
+    let y_end = height.saturating_sub(inset_y);
+    if inset_x >= x_end || inset_y >= y_end {
+        return BinaryImage::new(width, height);
+    }
+    let mut histogram = [0u64; 256];
+    for y in inset_y..y_end {
+        for &v in &gray.row(y)[inset_x..x_end] {
+            histogram[usize::from(v)] += 1;
+        }
+    }
+    let threshold = otsu_from_histogram(&histogram);
+    let (mut dark_sum, mut dark_count, mut light_sum, mut light_count) = (0.0, 0u64, 0.0, 0u64);
+    for (level, &count) in histogram.iter().enumerate() {
+        if level < usize::from(threshold) {
+            dark_sum += level as f64 * count as f64;
+            dark_count += count;
+        } else {
+            light_sum += level as f64 * count as f64;
+            light_count += count;
+        }
+    }
+    if dark_count == 0 || light_count == 0 {
+        return BinaryImage::new(width, height);
+    }
+    let dark_mean = dark_sum / dark_count as f64;
+    let light_mean = light_sum / light_count as f64;
+    let mid_low = (dark_mean + 20.0).round().clamp(0.0, 255.0) as u8;
+    let mid_high = (light_mean - 25.0).round().clamp(0.0, 255.0) as u8;
+    if mid_low >= mid_high {
+        return BinaryImage::new(width, height);
+    }
+    BinaryImage::from_row_words(width, height, |y, row_words| {
+        if y < inset_y || y >= y_end {
+            return;
+        }
+        let curr = gray.row(y);
+        let prev = gray.row(y - 1);
+        let first_word = inset_x / 32;
+        let last_word = x_end.div_ceil(32);
+        for (word_idx, dst_word) in row_words
+            .iter_mut()
+            .enumerate()
+            .take(last_word)
+            .skip(first_word)
+        {
+            let base_x = word_idx * 32;
+            let bit_start = inset_x.saturating_sub(base_x);
+            let bit_end = (x_end - base_x).min(32);
+            let mut word = 0u32;
+            for bit in bit_start..bit_end {
+                let x = base_x + bit;
+                let value = curr[x];
+                if value >= mid_low && value <= mid_high {
+                    let dx = value.abs_diff(curr[x - 1]);
+                    let dy = value.abs_diff(prev[x]);
+                    if dx.max(dy) < LOW_GRADIENT_MIDTONE_MAX_DIFF {
+                        word |= 1u32 << (31 - bit);
+                    }
+                }
+            }
+            *dst_word = word;
+        }
+    })
+}
+
+fn interior_grid_covered_cells(mask: &BinaryImage, min_cell_percent: usize) -> usize {
+    let (width, height) = (mask.width(), mask.height());
+    let inset_x = ((width as f64 * INTERIOR_INSET_FRACTION).round() as usize)
+        .max(1)
+        .min(width / 4);
+    let inset_y = ((height as f64 * INTERIOR_INSET_FRACTION).round() as usize)
+        .max(1)
+        .min(height / 4);
+    let inner_w = width - 2 * inset_x;
+    let inner_h = height - 2 * inset_y;
+    let mut covered_cells = 0usize;
+    for gy in 0..4usize {
+        let y0 = inset_y + gy * inner_h / 4;
+        let y1 = inset_y + (gy + 1) * inner_h / 4;
+        for gx in 0..4usize {
+            let x0 = inset_x + gx * inner_w / 4;
+            let x1 = inset_x + (gx + 1) * inner_w / 4;
+            let mut hits = 0usize;
+            let mut total = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    total += 1;
+                    hits += usize::from(mask.get(x, y));
+                }
+            }
+            if total > 0 && hits * 100 >= total * min_cell_percent {
+                covered_cells += 1;
+            }
+        }
+    }
+    covered_cells
+}
+
 /// Detects full-bleed or tightly cropped tonal plates (e.g. a manuscript plate
 /// whose white book margins were trimmed away) when neither the halftone
 /// detector nor `detect_bounded_tonal_plate_mask` found a bounded region.
 ///
 /// Requires both strong low-gradient interior midtones (`>= 0.12`) and
-/// spatially coherent binarization residual (`>= 0.025`), plus broad 2D
-/// coverage across at least 10 of 16 interior grid cells so localized smears,
-/// fold shadows, or lighting ramps on text pages are never promoted.
+/// spatially coherent binarization residual (`>= 0.025`), broad 2D coverage
+/// across at least 10 of 16 interior grid cells, and genuine Otsu-valley
+/// midtone support (`>= 0.045` across at least 6 interior cells on either raw
+/// or coarse-normalized gray) so aged/mottled paper on printed text pages is
+/// never mistaken for a full-bleed tonal plate.
 pub(crate) fn detect_full_bleed_tonal_plate_mask(gray: &GrayImage) -> BinaryImage {
     let width = gray.width();
     let height = gray.height();
@@ -461,9 +588,22 @@ pub(crate) fn detect_full_bleed_tonal_plate_mask(gray: &GrayImage) -> BinaryImag
         .max(1);
     let low_gradient_midtone_fraction =
         analysis_lgm_mask.count_black() as f64 / interior_pixels as f64;
-    if low_gradient_midtone_fraction < 0.12
-        || coherent_binarization_residual(analysis) < TONAL_PRESERVATION_MIN_COHERENT_RESIDUAL
-    {
+    if low_gradient_midtone_fraction < 0.12 {
+        return BinaryImage::new(width, height);
+    }
+    let (norm, coherent_residual) = coarse_norm_and_coherent_residual(analysis);
+    if coherent_residual < TONAL_PRESERVATION_MIN_COHERENT_RESIDUAL {
+        return BinaryImage::new(width, height);
+    }
+    let raw_valley = valley_low_gradient_midtone_mask(analysis);
+    let norm_valley = valley_low_gradient_midtone_mask(&norm);
+    let raw_valley_ok = raw_valley.count_black() as f64 / interior_pixels as f64
+        >= FULL_BLEED_VALLEY_MIN_FRACTION
+        && interior_grid_covered_cells(&raw_valley, 3) >= FULL_BLEED_VALLEY_MIN_CELLS;
+    let norm_valley_ok = norm_valley.count_black() as f64 / interior_pixels as f64
+        >= FULL_BLEED_VALLEY_MIN_FRACTION
+        && interior_grid_covered_cells(&norm_valley, 3) >= FULL_BLEED_VALLEY_MIN_CELLS;
+    if !raw_valley_ok && !norm_valley_ok {
         return BinaryImage::new(width, height);
     }
     let lgm_mask = if width > 1_000 {
@@ -471,35 +611,7 @@ pub(crate) fn detect_full_bleed_tonal_plate_mask(gray: &GrayImage) -> BinaryImag
     } else {
         analysis_lgm_mask
     };
-    let inset_x = ((width as f64 * INTERIOR_INSET_FRACTION).round() as usize)
-        .max(1)
-        .min(width / 4);
-    let inset_y = ((height as f64 * INTERIOR_INSET_FRACTION).round() as usize)
-        .max(1)
-        .min(height / 4);
-    let inner_w = width - 2 * inset_x;
-    let inner_h = height - 2 * inset_y;
-    let mut covered_cells = 0usize;
-    for gy in 0..4usize {
-        let y0 = inset_y + gy * inner_h / 4;
-        let y1 = inset_y + (gy + 1) * inner_h / 4;
-        for gx in 0..4usize {
-            let x0 = inset_x + gx * inner_w / 4;
-            let x1 = inset_x + (gx + 1) * inner_w / 4;
-            let mut hits = 0usize;
-            let mut total = 0usize;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    total += 1;
-                    hits += usize::from(lgm_mask.get(x, y));
-                }
-            }
-            if total > 0 && hits * 20 >= total {
-                covered_cells += 1;
-            }
-        }
-    }
-    if covered_cells < 10 {
+    if interior_grid_covered_cells(&lgm_mask, 5) < 10 {
         return BinaryImage::new(width, height);
     }
     BinaryImage::from_fn_parallel(width, height, |_, _| true)
@@ -596,10 +708,14 @@ fn compute_sub_paper_deficit_grid(gray: &GrayImage) -> Option<(usize, BinaryImag
 }
 
 fn coherent_binarization_residual(gray: &GrayImage) -> f64 {
+    coarse_norm_and_coherent_residual(gray).1
+}
+
+fn coarse_norm_and_coherent_residual(gray: &GrayImage) -> (GrayImage, f64) {
     let width = gray.width();
     let height = gray.height();
     if width < 8 || height < 8 {
-        return 0.0;
+        return (GrayImage::new(width, height, 255), 0.0);
     }
     // Coarse paper surface estimate: downscale by 8, morphological max filter
     // (radius 3 -> 7x7), smooth with box blur (radius 5), bilinear upscale.
@@ -689,7 +805,7 @@ fn coherent_binarization_residual(gray: &GrayImage) -> f64 {
             }
         }
     }
-    coherent as f64 / total as f64
+    (norm, coherent as f64 / total as f64)
 }
 
 fn box_mean_gray(image: &GrayImage, radius: usize) -> GrayImage {
@@ -962,5 +1078,38 @@ mod tests {
         }
         let mask = detect_full_bleed_tonal_plate_mask(&page);
         assert_eq!(mask.count_black(), page.width() * page.height());
+    }
+
+    #[test]
+    fn aged_shaded_printed_book_page_is_not_mistaken_for_a_full_bleed_tonal_plate() {
+        // Aged parchment paper (150..186 smooth shading across the leaf) with
+        // crisp dark printed text (~50) has high global p92-12 LGM, but its
+        // Otsu valley [dark_mean+20, light_mean-25] is nearly empty.
+        let mut page = GrayImage::new(400, 560, 170);
+        for y in 0..560 {
+            for x in 0..400 {
+                let shade =
+                    152.0 + 34.0 * ((x as f64 / 400.0) * 0.55 + (1.0 - y as f64 / 560.0) * 0.45);
+                page.set(x, y, shade.round().clamp(148.0, 188.0) as u8);
+            }
+        }
+        for line in 0..20 {
+            let top = 32 + line * 24;
+            for glyph in 0..24 {
+                let left = 36 + glyph * 13;
+                for y in top..top + 10 {
+                    for x in left..left + 7 {
+                        if x < left + 2 || y < top + 2 || y >= top + 8 {
+                            page.set(x, y, 48);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            detect_full_bleed_tonal_plate_mask(&page).count_black(),
+            0,
+            "aged/shaded printed book page must not trigger a full-bleed tonal plate"
+        );
     }
 }

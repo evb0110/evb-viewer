@@ -1323,8 +1323,9 @@ pub(crate) fn qualify_picture_owner_with_wolf(
         let text_counts = picture_map.mask_counts_by_component(&text.or(vicinity));
         let text_page =
             text_counts.iter().skip(1).sum::<usize>().saturating_mul(2) >= candidate.count_black();
-        let lgm_mask = crate::tonal_evidence::low_gradient_midtone_mask(source);
-        let tone_interior = tone.or(&lgm_mask).subtract(text);
+        let valley_lgm = crate::tonal_evidence::valley_low_gradient_midtone_mask(source);
+        let bounded_plate = crate::tonal_evidence::detect_bounded_tonal_plate_mask(source);
+        let tone_interior = tone.or(&valley_lgm).or(&bounded_plate).subtract(text);
         (
             text_page,
             text_counts,

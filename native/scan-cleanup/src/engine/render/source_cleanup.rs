@@ -15,7 +15,7 @@ use crate::domain::source_geometry::{
     SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
 };
 use crate::edge_artifacts::vertical_tracks::{
-    detect_vertical_tracks, is_chromatic, local_ink, TrackSearch, VerticalOwnership,
+    detect_vertical_tracks, local_ink, PaperColorModel, TrackSearch, VerticalOwnership,
 };
 use crate::split::cutter_safety::{
     own_tonal_fold, scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
@@ -196,9 +196,10 @@ pub(super) fn resolve(
                         frame = frame.subtract(protected);
                     }
                     if let Some(color) = color {
+                        let color_model = PaperColorModel::estimate(rotated, color);
                         for y in 0..height {
                             for x in 0..width {
-                                if frame.get(x, y) && is_chromatic(color.get(x, y)) {
+                                if frame.get(x, y) && color_model.is_chromatic(color.get(x, y)) {
                                     frame.set(x, y, false);
                                 }
                             }
