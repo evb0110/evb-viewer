@@ -12,7 +12,12 @@
                 @click="emit('tools')"
             >
                 <UIcon :name="toolIcon" />
-                <span class="compact-current-tool">{{ toolLabel }}</span>
+                <AppTooltip
+                    :text="toolLabel"
+                    usefulness="overflow"
+                >
+                    <span class="compact-current-tool">{{ toolLabel }}</span>
+                </AppTooltip>
                 <UIcon name="i-ph-caret-down" />
             </button>
             <button

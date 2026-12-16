@@ -7,7 +7,12 @@
     >
         <div class="effort-header">
             <span>{{ t('assistant.reasoning') }}</span>
-            <span class="effort-model">{{ modelLabel }}</span>
+            <AppTooltip
+                :text="modelLabel"
+                usefulness="overflow"
+            >
+                <span class="effort-model">{{ modelLabel }}</span>
+            </AppTooltip>
         </div>
         <div
             v-if="efforts.length"

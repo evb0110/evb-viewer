@@ -17,7 +17,7 @@ export const SCAN_CLEANUP_SETTINGS_WIDTH = {
 } as const satisfies IScanCleanupPanelWidthLimits;
 
 export const SCAN_CLEANUP_PAGE_LIST_WIDTH = {
-    DEFAULT_WIDTH: 192,
+    DEFAULT_WIDTH: 224,
     MIN_WIDTH: 128,
     MAX_WIDTH: 520,
 } as const satisfies IScanCleanupPanelWidthLimits;

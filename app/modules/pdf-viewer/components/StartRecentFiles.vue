@@ -190,24 +190,32 @@
                             <bdi dir="ltr">{{ row.parentFolder }}</bdi>
                         </span>
                     </button>
-                    <span
+                    <AppTooltip
                         v-else
-                        class="recent-location recent-location--static"
+                        :text="t('emptyState.locationBrowser')"
+                        usefulness="overflow"
                     >
-                        <UIcon
-                            name="i-ph-globe"
-                            class="recent-location-icon"
-                            aria-hidden="true"
-                        />
-                        <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
-                    </span>
+                        <span class="recent-location recent-location--static">
+                            <UIcon
+                                name="i-ph-globe"
+                                class="recent-location-icon"
+                                aria-hidden="true"
+                            />
+                            <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
+                        </span>
+                    </AppTooltip>
                 </span>
-                <span
-                    class="recent-col recent-col--time"
-                    role="cell"
+                <AppTooltip
+                    :text="row.relativeTime"
+                    usefulness="overflow"
                 >
-                    {{ row.relativeTime }}
-                </span>
+                    <span
+                        class="recent-col recent-col--time"
+                        role="cell"
+                    >
+                        {{ row.relativeTime }}
+                    </span>
+                </AppTooltip>
                 <span
                     class="recent-col recent-col--actions"
                     role="cell"
@@ -1071,7 +1079,7 @@ html.app-low-graphics .recent-skeleton-line::after {
     }
 }
 
-@container (max-width: 640px) {
+@container (max-width: 40rem) {
     .recent-table {
         column-gap: var(--app-start-row-column-gap-compact);
     }

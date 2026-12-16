@@ -40,7 +40,12 @@
                     class="combine-file-icon"
                 />
                 <span class="combine-file-copy">
-                    <strong>{{ row.name }}</strong>
+                    <AppTooltip
+                        :text="row.name"
+                        usefulness="overflow"
+                    >
+                        <strong>{{ row.name }}</strong>
+                    </AppTooltip>
                     <span>{{ row.sizeLabel }}</span>
                 </span>
                 <span class="combine-row-actions">

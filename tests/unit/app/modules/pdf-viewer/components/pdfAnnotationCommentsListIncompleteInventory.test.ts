@@ -66,6 +66,16 @@ function mountCommentsList(
                 }),
         }),
     );
+    app.component(
+        'AppTooltip',
+        defineComponent({
+            inheritAttrs: false,
+            setup:
+                (_props, { slots }) =>
+                () =>
+                    slots.default?.(),
+        }),
+    );
     app.component('UButton', stubElement('button', 'data-ubutton-stub'));
     app.component('UIcon', stubElement('span', 'data-uicon-stub'));
     app.mount(host);

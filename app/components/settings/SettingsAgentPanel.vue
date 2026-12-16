@@ -84,7 +84,12 @@
                             />
                             <div class="provider-rail-copy">
                                 <div class="provider-rail-heading">
-                                    <span class="provider-rail-name">{{ card.displayName }}</span>
+                                    <AppTooltip
+                                        :text="card.displayName"
+                                        usefulness="overflow"
+                                    >
+                                        <span class="provider-rail-name">{{ card.displayName }}</span>
+                                    </AppTooltip>
                                     <code
                                         v-if="card.versionLabel"
                                         class="provider-rail-version"
@@ -97,7 +102,12 @@
                                         :class="`is-${card.statusTone}`"
                                         aria-hidden="true"
                                     />
-                                    <span class="rail-status-text">{{ card.statusHeadline }}</span>
+                                    <AppTooltip
+                                        :text="card.statusHeadline"
+                                        usefulness="overflow"
+                                    >
+                                        <span class="rail-status-text">{{ card.statusHeadline }}</span>
+                                    </AppTooltip>
                                 </div>
                             </div>
                         </div>

@@ -18,9 +18,8 @@
                     :aria-label="t('emptyState.start')"
                 >
                     <AppTooltip
-                        :text="t('combinePdf.leaveWhileRunning')"
-                        :disabled="!isCombineRunning"
-                        usefulness="always"
+                        :text="isCombineRunning ? t('combinePdf.leaveWhileRunning') : t('emptyState.recentFiles')"
+                        :usefulness="isCombineRunning ? 'always' : 'overflow'"
                     >
                         <button
                             type="button"
@@ -48,20 +47,25 @@
                     class="rail-section"
                     :aria-label="t('menu.file')"
                 >
-                    <button
+                    <AppTooltip
                         v-if="canCombineFiles"
-                        type="button"
-                        class="rail-item"
-                        :class="{ 'is-active': activeSection === 'combine' }"
-                        :aria-current="activeSection === 'combine' ? 'page' : undefined"
-                        @click="selectSection('combine')"
+                        :text="t('dialogs.combineFiles')"
+                        usefulness="overflow"
                     >
-                        <UIcon
-                            name="i-ph-stack-plus"
-                            class="rail-item-icon"
-                        />
-                        <span>{{ t('dialogs.combineFiles') }}</span>
-                    </button>
+                        <button
+                            type="button"
+                            class="rail-item"
+                            :class="{ 'is-active': activeSection === 'combine' }"
+                            :aria-current="activeSection === 'combine' ? 'page' : undefined"
+                            @click="selectSection('combine')"
+                        >
+                            <UIcon
+                                name="i-ph-stack-plus"
+                                class="rail-item-icon"
+                            />
+                            <span>{{ t('dialogs.combineFiles') }}</span>
+                        </button>
+                    </AppTooltip>
                 </nav>
 
                 <nav
@@ -69,9 +73,8 @@
                     :aria-label="t('emptyState.workspace')"
                 >
                     <AppTooltip
-                        :text="t('combinePdf.leaveWhileRunning')"
-                        :disabled="!isCombineRunning"
-                        usefulness="always"
+                        :text="isCombineRunning ? t('combinePdf.leaveWhileRunning') : t('toolbar.settings')"
+                        :usefulness="isCombineRunning ? 'always' : 'overflow'"
                     >
                         <button
                             type="button"

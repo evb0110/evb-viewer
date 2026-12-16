@@ -382,11 +382,17 @@
                                     class="scan-cleanup-placement-trigger-icon"
                                     aria-hidden="true"
                                 />
-                                <span
-                                    :id="placementValueId"
-                                    class="scan-cleanup-placement-trigger-label"
-                                    >{{ placementTriggerLabel }}</span
+                                <AppTooltip
+                                    :text="placementTriggerLabel"
+                                    usefulness="overflow"
+                                    :disabled="placementOpen"
                                 >
+                                    <span
+                                        :id="placementValueId"
+                                        class="scan-cleanup-placement-trigger-label"
+                                        >{{ placementTriggerLabel }}</span
+                                    >
+                                </AppTooltip>
                                 <UIcon
                                     name="i-ph-caret-down"
                                     class="scan-cleanup-placement-trigger-caret"

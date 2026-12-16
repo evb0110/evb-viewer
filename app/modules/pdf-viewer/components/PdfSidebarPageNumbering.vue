@@ -224,7 +224,7 @@ const scopeRadioGroupUi = {
     fieldset: 'gap-y-1',
     legend: 'pdf-sidebar-pages-label',
     item: 'min-w-0 cursor-pointer rounded-[var(--app-radius-xs)] bg-elevated px-1.5 py-1',
-    label: 'min-w-0 truncate text-xs font-normal',
+    label: 'min-w-0 whitespace-normal break-words text-xs font-normal',
 } as const;
 
 const numberingScopeOptions = computed<

@@ -157,8 +157,8 @@ function handleClick() {
 
 .toolbar-tooltip-label {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .toolbar-tooltip-shortcut {

@@ -11,137 +11,143 @@
             aria-live="polite"
             >{{ announcedSentence }}</span
         >
-        <component
-            :is="compact ? modalComponent : popoverComponent"
-            v-model:open="detailsOpen"
-            v-bind="
-                compact
-                    ? { fullscreen: true, transition: false, title: t('scanCleanup.activity.title') }
-                    : { portal: 'body', content: { side: 'bottom', align: 'center', sideOffset: 6 } }
-            "
+        <AppTooltip
+            :text="statusSentence"
+            usefulness="overflow"
+            :disabled="detailsOpen"
         >
-            <button
-                type="button"
-                class="scan-cleanup-activity-trigger"
-                :aria-label="t('scanCleanup.activity.showDetails', { status: statusSentence })"
+            <component
+                :is="compact ? modalComponent : popoverComponent"
+                v-model:open="detailsOpen"
+                v-bind="
+                    compact
+                        ? { fullscreen: true, transition: false, title: t('scanCleanup.activity.title') }
+                        : { portal: 'body', content: { side: 'bottom', align: 'center', sideOffset: 6 } }
+                "
             >
-                <span
-                    class="scan-cleanup-activity-line"
-                    :class="{ 'is-beside-notice': notice }"
+                <button
+                    type="button"
+                    class="scan-cleanup-activity-trigger"
+                    :aria-label="t('scanCleanup.activity.showDetails', { status: statusSentence })"
                 >
                     <span
-                        class="scan-cleanup-activity-detail"
-                        :class="{ 'is-notice': notice }"
-                        >{{ notice || detailText }}</span
-                    >
-                    <!-- The dot travels with what it introduces, so a part that
-                         wraps out of the line leaves nothing behind. -->
-                    <span
-                        v-if="countText && !(compact && notice)"
-                        class="scan-cleanup-activity-counter"
+                        class="scan-cleanup-activity-line"
+                        :class="{ 'is-beside-notice': notice }"
                     >
                         <span
-                            class="scan-cleanup-activity-dot"
-                            aria-hidden="true"
-                            >·</span
+                            class="scan-cleanup-activity-detail"
+                            :class="{ 'is-notice': notice }"
+                            >{{ notice || detailText }}</span
                         >
-                        <!-- The label carries the current count alone; the text also
+                        <!-- The dot travels with what it introduces, so a part that
+                         wraps out of the line leaves nothing behind. -->
+                        <span
+                            v-if="countText && !(compact && notice)"
+                            class="scan-cleanup-activity-counter"
+                        >
+                            <span
+                                class="scan-cleanup-activity-dot"
+                                aria-hidden="true"
+                                >·</span
+                            >
+                            <!-- The label carries the current count alone; the text also
                              holds the reserved widest count. -->
+                            <ScanCleanupStableWidthText
+                                class="scan-cleanup-activity-count"
+                                :class="{ [SCAN_CLEANUP_TOOLBAR_COUNT_CLASS]: !activity.run }"
+                                align="start"
+                                :aria-label="countText"
+                                :text="visibleCountText"
+                                :widest="countWidestText"
+                            />
+                        </span>
+                        <span
+                            v-if="activity.queuedRun && !notice"
+                            class="scan-cleanup-activity-queued"
+                        >
+                            <span
+                                class="scan-cleanup-activity-dot"
+                                aria-hidden="true"
+                                >·</span
+                            >
+                            <span>{{ t('scanCleanup.activity.cleanupQueued') }}</span>
+                        </span>
                         <ScanCleanupStableWidthText
-                            class="scan-cleanup-activity-count"
-                            :class="{ [SCAN_CLEANUP_TOOLBAR_COUNT_CLASS]: !activity.run }"
-                            align="start"
-                            :aria-label="countText"
-                            :text="visibleCountText"
-                            :widest="countWidestText"
+                            class="scan-cleanup-activity-time"
+                            align="end"
+                            :text="timeText"
+                            :widest="timeWidestText"
                         />
                     </span>
-                    <span
-                        v-if="activity.queuedRun && !notice"
-                        class="scan-cleanup-activity-queued"
-                    >
-                        <span
-                            class="scan-cleanup-activity-dot"
-                            aria-hidden="true"
-                            >·</span
-                        >
-                        <span>{{ t('scanCleanup.activity.cleanupQueued') }}</span>
-                    </span>
-                    <ScanCleanupStableWidthText
-                        class="scan-cleanup-activity-time"
-                        align="start"
-                        :text="timeText"
-                        :widest="timeWidestText"
+                    <UIcon
+                        name="i-ph-caret-down"
+                        class="scan-cleanup-activity-caret"
+                        :class="{ 'is-open': detailsOpen }"
+                        aria-hidden="true"
                     />
-                </span>
-                <UIcon
-                    name="i-ph-caret-down"
-                    class="scan-cleanup-activity-caret"
-                    :class="{ 'is-open': detailsOpen }"
-                    aria-hidden="true"
-                />
-            </button>
-            <template #[detailsSlot]>
-                <section
-                    class="scan-cleanup-activity-details"
-                    :class="{ 'is-compact': compact }"
-                    :aria-label="t('scanCleanup.activity.title')"
-                    :tabindex="compact ? 0 : undefined"
-                >
-                    <header class="scan-cleanup-activity-details-header">
-                        <strong>{{ t('scanCleanup.activity.title') }}</strong>
-                        <span v-if="totalElapsedText">{{ totalElapsedText }}</span>
-                    </header>
-                    <p
-                        v-if="activity.queuedRun"
-                        class="scan-cleanup-activity-queued-hint"
+                </button>
+                <template #[detailsSlot]>
+                    <section
+                        class="scan-cleanup-activity-details"
+                        :class="{ 'is-compact': compact }"
+                        :aria-label="t('scanCleanup.activity.title')"
+                        :tabindex="compact ? 0 : undefined"
                     >
-                        {{ t('scanCleanup.activity.cleanupQueuedHint') }}
-                    </p>
-                    <p
-                        v-if="compact && activity.etaSeconds !== undefined"
-                        class="scan-cleanup-activity-eta"
-                    >
-                        {{ formatScanCleanupEta(activity.etaSeconds, t) }}
-                    </p>
-                    <p
-                        v-if="activity.run && !activity.queuedRun && isInstalledAndroidApp()"
-                        class="app-inspector-note"
-                    >
-                        {{ t('androidShell.foregroundJobHint') }}
-                    </p>
-                    <ol class="scan-cleanup-activity-steps">
-                        <li
-                            v-for="step in steps"
-                            :key="step.id"
-                            class="scan-cleanup-activity-step"
-                            :data-step="step.id"
-                            :data-state="step.state"
-                            :aria-current="step.id === activity.step ? 'step' : undefined"
+                        <header class="scan-cleanup-activity-details-header">
+                            <strong>{{ t('scanCleanup.activity.title') }}</strong>
+                            <span v-if="totalElapsedText">{{ totalElapsedText }}</span>
+                        </header>
+                        <p
+                            v-if="activity.queuedRun"
+                            class="scan-cleanup-activity-queued-hint"
                         >
-                            <UIcon
-                                :name="STEP_ICONS[step.state]"
-                                class="scan-cleanup-activity-step-icon"
-                                :class="{ 'is-spinning': step.state === 'active' }"
-                                :aria-label="t(`scanCleanup.activity.stepState.${step.state}`)"
-                            />
-                            <span class="scan-cleanup-activity-step-label">{{ t(`scanCleanup.activity.step.${step.id}`) }}</span>
-                            <span
-                                v-if="!compact || step.countText"
-                                class="scan-cleanup-activity-step-count"
-                                >{{ step.countText }}</span
+                            {{ t('scanCleanup.activity.cleanupQueuedHint') }}
+                        </p>
+                        <p
+                            v-if="compact && activity.etaSeconds !== undefined"
+                            class="scan-cleanup-activity-eta"
+                        >
+                            {{ formatScanCleanupEta(activity.etaSeconds, t) }}
+                        </p>
+                        <p
+                            v-if="activity.run && !activity.queuedRun && isInstalledAndroidApp()"
+                            class="app-inspector-note"
+                        >
+                            {{ t('androidShell.foregroundJobHint') }}
+                        </p>
+                        <ol class="scan-cleanup-activity-steps">
+                            <li
+                                v-for="step in steps"
+                                :key="step.id"
+                                class="scan-cleanup-activity-step"
+                                :data-step="step.id"
+                                :data-state="step.state"
+                                :aria-current="step.id === activity.step ? 'step' : undefined"
                             >
-                            <span
-                                v-if="!compact || step.timeText"
-                                class="scan-cleanup-activity-step-time"
-                                >{{ step.timeText }}</span
-                            >
-                            <span class="scan-cleanup-activity-step-hint">{{ t(`scanCleanup.activity.stepHint.${step.id}`) }}</span>
-                        </li>
-                    </ol>
-                </section>
-            </template>
-        </component>
+                                <UIcon
+                                    :name="STEP_ICONS[step.state]"
+                                    class="scan-cleanup-activity-step-icon"
+                                    :class="{ 'is-spinning': step.state === 'active' }"
+                                    :aria-label="t(`scanCleanup.activity.stepState.${step.state}`)"
+                                />
+                                <span class="scan-cleanup-activity-step-label">{{ t(`scanCleanup.activity.step.${step.id}`) }}</span>
+                                <span
+                                    v-if="!compact || step.countText"
+                                    class="scan-cleanup-activity-step-count"
+                                    >{{ step.countText }}</span
+                                >
+                                <span
+                                    v-if="!compact || step.timeText"
+                                    class="scan-cleanup-activity-step-time"
+                                    >{{ step.timeText }}</span
+                                >
+                                <span class="scan-cleanup-activity-step-hint">{{ t(`scanCleanup.activity.stepHint.${step.id}`) }}</span>
+                            </li>
+                        </ol>
+                    </section>
+                </template>
+            </component>
+        </AppTooltip>
         <span
             class="scan-cleanup-activity-track"
             role="progressbar"
@@ -251,7 +257,12 @@ const timeText = computed(() => {
     }
     return elapsed === '' ? '' : t('scanCleanup.activity.elapsed', { time: elapsed });
 });
-const timeWidestText = computed(() => resolveScanCleanupTimeWidestText(t));
+const timeWidestText = computed(() =>
+    resolveScanCleanupTimeWidestText(t, {
+        hasEta: activity.etaSeconds !== undefined,
+        etaSeconds: activity.etaSeconds,
+    }),
+);
 // What assistive tech announces: the step, its count and a queued cleanup. The
 // clock is left out so a ticking time does not produce an announcement every
 // second.
@@ -368,6 +379,7 @@ const steps = computed(() =>
 
 .scan-cleanup-activity-time {
     margin-inline-start: auto;
+    padding-inline-start: var(--app-space-sm);
 }
 
 /* On a phone the step name shrinks first and the queued note goes. A

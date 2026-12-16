@@ -316,19 +316,26 @@
                                     :text="liveStageStatus.elapsed"
                                     widest="8:88:88"
                                 />
-                                <ScanCleanupStableWidthText
-                                    class="preview-viewport-stage-slot"
-                                    align="start"
-                                    value-class="preview-viewport-stage"
+                                <AppTooltip
                                     :text="liveStageStatus.label"
-                                    :widest="widestStageLabel"
-                                />
+                                    usefulness="overflow"
+                                >
+                                    <ScanCleanupStableWidthText
+                                        class="preview-viewport-stage-slot"
+                                        align="start"
+                                        value-class="preview-viewport-stage"
+                                        :text="liveStageStatus.label"
+                                        :widest="widestStageLabel"
+                                    />
+                                </AppTooltip>
                             </span>
-                            <span
+                            <AppTooltip
                                 v-if="canvasNotice"
-                                class="preview-viewport-notice"
-                                >{{ canvasNotice }}</span
+                                :text="canvasNotice"
+                                usefulness="overflow"
                             >
+                                <span class="preview-viewport-notice">{{ canvasNotice }}</span>
+                            </AppTooltip>
                         </template>
                         <template v-else-if="canvasNotice">
                             {{ canvasNotice }}
