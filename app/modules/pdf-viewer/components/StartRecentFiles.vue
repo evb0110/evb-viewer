@@ -205,17 +205,17 @@
                         </span>
                     </AppTooltip>
                 </span>
-                <AppTooltip
-                    :text="row.relativeTime"
-                    usefulness="overflow"
+                <span
+                    class="recent-col recent-col--time"
+                    role="cell"
                 >
-                    <span
-                        class="recent-col recent-col--time"
-                        role="cell"
+                    <AppTooltip
+                        :text="row.relativeTime"
+                        usefulness="overflow"
                     >
-                        {{ row.relativeTime }}
-                    </span>
-                </AppTooltip>
+                        <span class="recent-time-text">{{ row.relativeTime }}</span>
+                    </AppTooltip>
+                </span>
                 <span
                     class="recent-col recent-col--actions"
                     role="cell"
@@ -832,6 +832,12 @@ function confirmClearRecent() {
 
 .recent-col--time {
     text-align: end;
+
+    @include app.truncate-single-line;
+}
+
+.recent-time-text {
+    display: block;
 
     @include app.truncate-single-line;
 }

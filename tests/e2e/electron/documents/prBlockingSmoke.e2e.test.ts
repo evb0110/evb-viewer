@@ -439,12 +439,14 @@ describe('Electron E2E - PR Blocking Smoke', () => {
             await clickFoundAsUser(
                 session.page,
                 (targetSourcePath: string) =>
-                    Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data:not(.recent-row--skeleton)')).find(
-                        (candidate) =>
-                            candidate.dataset.recentOpenActionable === 'true' && candidate.dataset.recentSource === targetSourcePath,
-                    ),
+                    Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data:not(.recent-row--skeleton)'))
+                        .find(
+                            (candidate) =>
+                                candidate.dataset.recentOpenActionable === 'true' && candidate.dataset.recentSource === targetSourcePath,
+                        )
+                        ?.querySelector<HTMLButtonElement>('button.recent-open'),
                 fixturePath,
-                { description: `recent row for ${fixturePath}` },
+                { description: `recent open button for ${fixturePath}` },
             );
             await waitForActiveDocumentSource(session.page, fixturePath, PR_BLOCKING_SMOKE_TIMEOUT_MS);
             await waitForWorkspaceHistorySettled(session.page, PR_BLOCKING_SMOKE_TIMEOUT_MS);
