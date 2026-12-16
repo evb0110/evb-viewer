@@ -3,11 +3,12 @@ import { ref } from 'vue';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { createDocumentAgentBookmarks } from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:net';
 import { request as createHttpRequest } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import type { IAgentWorkspaceSnapshot, TAgentCommand } from '@contracts/agent';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -42,7 +43,14 @@ import type {
     IAgentDocumentTextOperationInput,
 } from '@electron/features/agent/documentText';
 
-const userDataPath = join(tmpdir(), 'evb-unit-mcp-userData');
+const userDataPath = mkdtempSync(join(tmpdir(), 'evb-unit-mcp-userData-'));
+
+afterAll(async () => {
+    await rm(userDataPath, {
+        recursive: true,
+        force: true,
+    });
+});
 
 vi.mock('electron', () => ({
     app: {

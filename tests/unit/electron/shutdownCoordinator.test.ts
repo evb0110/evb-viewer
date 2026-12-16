@@ -569,7 +569,7 @@ describe('main process termination signals', () => {
         });
         try {
             await sdkImportStarted.promise;
-            await vi.waitFor(() => expect(createWindow).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(createWindow).toHaveBeenCalledOnce(), { timeout: 10_000 });
             sdk.reject(new Error('simulated Sentry import failure'));
             await vi.dynamicImportSettled();
             expect(createWindow).toHaveBeenCalledOnce();

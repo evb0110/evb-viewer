@@ -1,4 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import esbuild from 'esbuild';
@@ -108,15 +109,45 @@ if (process.platform === 'darwin') {
     execFileSync('bash', ['scripts/build-macos-pdf-print-dialog.sh'], { stdio: 'inherit' });
 }
 
+const stagingDir = `dist-electron.${process.pid}.${randomUUID()}.staging`;
+const previousDir = `dist-electron.${process.pid}.${randomUUID()}.previous`;
+
+/**
+ * Rewrites esbuild metafile output keys and internal import paths from the
+ * temporary staging directory back to `dist-electron/` so downstream bundle
+ * integrity checks observe identical metadata to an in-place build.
+ */
+function rewriteStagingMetafile(metafile) {
+    const stagingPrefix = `${stagingDir}/`;
+    const normalizePath = (value) => {
+        const posix = value.replaceAll('\\', '/');
+        return posix.startsWith(stagingPrefix) ? `dist-electron/${posix.slice(stagingPrefix.length)}` : value;
+    };
+    const rewrittenOutputs = {};
+    for (const [outputPath, output] of Object.entries(metafile.outputs ?? {})) {
+        rewrittenOutputs[normalizePath(outputPath)] = {
+            ...output,
+            imports: (output.imports ?? []).map((entry) => ({
+                ...entry,
+                path: entry.external ? entry.path : normalizePath(entry.path),
+            })),
+        };
+    }
+    return {
+        ...metafile,
+        outputs: rewrittenOutputs,
+    };
+}
+
 const builds = [
     {
         entryPoints: { main: 'electron/main.ts' },
         format: 'esm',
         splitting: true,
-        outdir: 'dist-electron',
+        outdir: stagingDir,
         entryNames: '[name]',
         chunkNames: 'main-chunk-[name]-[hash]',
-        metafileOutput: 'dist-electron/main.meta.json',
+        metafileOutput: `${stagingDir}/main.meta.json`,
         external: ['electron'],
         // esbuild's ESM output shims dynamic CJS require() with a throwing
         // helper unless a real require exists in scope; Electron main runs in
@@ -131,47 +162,20 @@ const require = __evbCreateRequire(import.meta.url);`,
     {
         entryPoints: ['electron/preload.ts'],
         format: 'cjs',
-        outfile: 'dist-electron/preload.cjs',
-        metafileOutput: 'dist-electron/preload.meta.json',
+        outfile: `${stagingDir}/preload.cjs`,
+        metafileOutput: `${stagingDir}/preload.meta.json`,
         external: ['electron'],
         ...preloadBundleOptions,
     },
     ...WORKER_BUNDLES.map((bundle) => ({
-        ...workerBundleBuildOptions(bundle, 'dist-electron'),
+        ...workerBundleBuildOptions(bundle, stagingDir),
         external: ['electron'],
         ...initialBundleOptions,
-        ...(bundle.id === 'pdf-search' ? { metafileOutput: 'dist-electron/pdf-search-worker.meta.json' } : {}),
+        ...(bundle.id === 'pdf-search' ? { metafileOutput: `${stagingDir}/pdf-search-worker.meta.json` } : {}),
     })),
 ];
 
-await rm('dist-electron', {
-    recursive: true,
-    force: true,
-});
-await mkdir('dist-electron', { recursive: true });
-
-await Promise.all(
-    builds.map(async ({ metafileOutput, ...build }) => {
-        const result = await esbuild.build({
-            ...electronNodeBundleOptions,
-            ...build,
-        });
-        if (metafileOutput && result.metafile) {
-            await writeFile(metafileOutput, `${JSON.stringify(result.metafile)}\n`);
-        }
-    }),
-);
-
-// Pin dist-electron/*.js to ESM semantics regardless of loader heuristics.
-// worker_threads resolves module type from the nearest package.json; the
-// asar-unpacked copy of this directory has no other package.json above it.
-await writeFile('dist-electron/package.json', `${JSON.stringify({ type: 'module' }, null, 4)}\n`);
-
-// Build the isolated hidden-renderer assets for the bounded PDF raster host.
-// Avoid loading the workspace, Vue/Nuxt, or the general Electron preload.
-const pdfRasterOutDir = 'dist-electron/pdf-raster';
-await mkdir(pdfRasterOutDir, { recursive: true });
-
+const pdfRasterOutDir = `${stagingDir}/pdf-raster`;
 const pdfRasterBrowserPlugins = [
     {
         name: 'pdf-raster-narrow-browser-api-barrel',
@@ -212,103 +216,144 @@ const ephemeralSessionEntryPlugins = [
     },
 ];
 
-await Promise.all([
-    esbuild.build({
-        entryPoints: ['scripts/electron-run/ephemeralSessionEntry.ts'],
-        bundle: true,
-        packages: 'external',
-        platform: 'node',
-        format: 'esm',
-        target: 'node22',
-        outfile: 'dist-electron/ephemeral-session-entry.mjs',
-        tsconfig: 'tsconfig.base.json',
-        legalComments: 'none',
-        plugins: ephemeralSessionEntryPlugins,
-    }),
-    esbuild.build({
-        entryPoints: {
-            entry: 'app/platform/pdf-raster/entry.ts',
-            'rangePdf.worker': 'app/platform/browser-api/rangePdf.worker.ts',
-        },
-        bundle: true,
-        minify: true,
-        keepNames: true,
-        platform: 'browser',
-        format: 'esm',
-        target: 'es2022',
-        outdir: pdfRasterOutDir,
-        tsconfig: 'tsconfig.base.json',
-        legalComments: 'none',
-        define: {
-            'import.meta.server': 'false',
-            'import.meta.client': 'true',
-        },
-        plugins: pdfRasterBrowserPlugins,
-    }),
-    esbuild.build({
-        entryPoints: ['app/platform/pdf-raster/sink.worker.ts'],
-        bundle: true,
-        minify: true,
-        keepNames: true,
-        platform: 'browser',
-        format: 'esm',
-        target: 'es2022',
-        outfile: `${pdfRasterOutDir}/sink.worker.js`,
-        tsconfig: 'tsconfig.base.json',
-        legalComments: 'none',
-        plugins: sharedBuildPlugins,
-    }),
-    writeFile(
-        `${pdfRasterOutDir}/index.html`,
-        [
-            '<!doctype html>',
-            '<html lang="en">',
-            '<head>',
-            '<meta charset="utf-8">',
-            '<title>EVB PDF Raster Host</title>',
-            '</head>',
-            '<body>',
-            '<script type="module" src="/entry.js"></script>',
-            '</body>',
-            '</html>',
-            '',
-        ].join('\n'),
-    ),
-    writeFile(
-        `${pdfRasterOutDir}/preload.cjs`,
-        [
-            "'use strict';",
-            "const {ipcRenderer} = require('electron');",
-            "const PORT_CHANNEL = 'evb-pdf-raster:port';",
-            "const READY_TYPE = 'evb-pdf-raster:ready';",
-            'let pageReady = false;',
-            'let delivered = false;',
-            'let pending = null;',
-            'function deliver(payload, ports) {',
-            '    if (delivered || !ports || ports.length !== 1) return;',
-            '    delivered = true;',
-            '    window.postMessage(payload, window.location.origin, ports);',
-            '}',
-            "window.addEventListener('message', (event) => {",
-            '    if (event.source !== window || event.origin !== window.location.origin) return;',
-            '    if (event.data && event.data.type === READY_TYPE) {',
-            '        pageReady = true;',
-            '        if (pending) {',
-            '            const next = pending;',
-            '            pending = null;',
-            '            deliver(next.payload, next.ports);',
-            '        }',
-            '    }',
-            '});',
-            'ipcRenderer.on(PORT_CHANNEL, (event, payload) => {',
-            '    if (delivered || !event.ports || event.ports.length !== 1) return;',
-            '    if (pageReady) {',
-            '        deliver(payload, event.ports);',
-            '    } else {',
-            '        pending = {payload, ports: event.ports};',
-            '    }',
-            '});',
-            '',
-        ].join('\n'),
-    ),
-]);
+let swappedPrevious = false;
+try {
+    await mkdir(pdfRasterOutDir, { recursive: true });
+
+    await Promise.all([
+        ...builds.map(async ({ metafileOutput, ...build }) => {
+            const result = await esbuild.build({
+                ...electronNodeBundleOptions,
+                ...build,
+            });
+            if (metafileOutput && result.metafile) {
+                await writeFile(metafileOutput, `${JSON.stringify(rewriteStagingMetafile(result.metafile))}\n`);
+            }
+        }),
+        // Pin dist-electron/*.js to ESM semantics regardless of loader heuristics.
+        // worker_threads resolves module type from the nearest package.json; the
+        // asar-unpacked copy of this directory has no other package.json above it.
+        writeFile(`${stagingDir}/package.json`, `${JSON.stringify({ type: 'module' }, null, 4)}\n`),
+        esbuild.build({
+            entryPoints: ['scripts/electron-run/ephemeralSessionEntry.ts'],
+            bundle: true,
+            packages: 'external',
+            platform: 'node',
+            format: 'esm',
+            target: 'node22',
+            outfile: `${stagingDir}/ephemeral-session-entry.mjs`,
+            tsconfig: 'tsconfig.base.json',
+            legalComments: 'none',
+            plugins: ephemeralSessionEntryPlugins,
+        }),
+        esbuild.build({
+            entryPoints: {
+                entry: 'app/platform/pdf-raster/entry.ts',
+                'rangePdf.worker': 'app/platform/browser-api/rangePdf.worker.ts',
+            },
+            bundle: true,
+            minify: true,
+            keepNames: true,
+            platform: 'browser',
+            format: 'esm',
+            target: 'es2022',
+            outdir: pdfRasterOutDir,
+            tsconfig: 'tsconfig.base.json',
+            legalComments: 'none',
+            define: {
+                'import.meta.server': 'false',
+                'import.meta.client': 'true',
+            },
+            plugins: pdfRasterBrowserPlugins,
+        }),
+        esbuild.build({
+            entryPoints: ['app/platform/pdf-raster/sink.worker.ts'],
+            bundle: true,
+            minify: true,
+            keepNames: true,
+            platform: 'browser',
+            format: 'esm',
+            target: 'es2022',
+            outfile: `${pdfRasterOutDir}/sink.worker.js`,
+            tsconfig: 'tsconfig.base.json',
+            legalComments: 'none',
+            plugins: sharedBuildPlugins,
+        }),
+        writeFile(
+            `${pdfRasterOutDir}/index.html`,
+            [
+                '<!doctype html>',
+                '<html lang="en">',
+                '<head>',
+                '<meta charset="utf-8">',
+                '<title>EVB PDF Raster Host</title>',
+                '</head>',
+                '<body>',
+                '<script type="module" src="/entry.js"></script>',
+                '</body>',
+                '</html>',
+                '',
+            ].join('\n'),
+        ),
+        writeFile(
+            `${pdfRasterOutDir}/preload.cjs`,
+            [
+                "'use strict';",
+                "const {ipcRenderer} = require('electron');",
+                "const PORT_CHANNEL = 'evb-pdf-raster:port';",
+                "const READY_TYPE = 'evb-pdf-raster:ready';",
+                'let pageReady = false;',
+                'let delivered = false;',
+                'let pending = null;',
+                'function deliver(payload, ports) {',
+                '    if (delivered || !ports || ports.length !== 1) return;',
+                '    delivered = true;',
+                '    window.postMessage(payload, window.location.origin, ports);',
+                '}',
+                "window.addEventListener('message', (event) => {",
+                '    if (event.source !== window || event.origin !== window.location.origin) return;',
+                '    if (event.data && event.data.type === READY_TYPE) {',
+                '        pageReady = true;',
+                '        if (pending) {',
+                '            const next = pending;',
+                '            pending = null;',
+                '            deliver(next.payload, next.ports);',
+                '        }',
+                '    }',
+                '});',
+                'ipcRenderer.on(PORT_CHANNEL, (event, payload) => {',
+                '    if (delivered || !event.ports || event.ports.length !== 1) return;',
+                '    if (pageReady) {',
+                '        deliver(payload, event.ports);',
+                '    } else {',
+                '        pending = {payload, ports: event.ports};',
+                '    }',
+                '});',
+                '',
+            ].join('\n'),
+        ),
+    ]);
+
+    try {
+        await rename('dist-electron', previousDir);
+        swappedPrevious = true;
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            throw error;
+        }
+    }
+    try {
+        await rename(stagingDir, 'dist-electron');
+    } catch (error) {
+        if (swappedPrevious) {
+            await rename(previousDir, 'dist-electron').catch(() => undefined);
+            swappedPrevious = false;
+        }
+        throw error;
+    }
+} finally {
+    await Promise.all([
+        rm(stagingDir, { recursive: true, force: true }),
+        swappedPrevious ? rm(previousDir, { recursive: true, force: true }) : Promise.resolve(),
+    ]);
+}

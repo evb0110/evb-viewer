@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     requestShutdownSaveFlush,
@@ -74,6 +74,10 @@ describe('requestShutdownSaveFlush', () => {
         state.listener = null;
         state.senderFrame = null;
         state.workingCopyMap.clear();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
     });
 
     function trustedSender() {

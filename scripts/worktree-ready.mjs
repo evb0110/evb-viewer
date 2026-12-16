@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCliErrorMessage } from './lib/cli-error.mjs';
@@ -100,15 +100,26 @@ export function seedCachesFromPrimaryCheckout({
     const doClone =
         cloneFn ??
         ((sourcePath, destinationPath, targetPlatform) => {
-            const cmd = buildCowCloneCommand(sourcePath, destinationPath, targetPlatform);
+            const stagingPath = `${destinationPath}.${process.pid}.${randomUUID()}.staging`;
+            const cmd = buildCowCloneCommand(sourcePath, stagingPath, targetPlatform);
             if (!cmd) {
                 return false;
             }
-            const result = spawnSync(cmd.command, cmd.args, {
-                cwd: root,
-                stdio: 'pipe',
-            });
-            return result.status === 0;
+            try {
+                const result = spawnSync(cmd.command, cmd.args, {
+                    cwd: root,
+                    stdio: 'pipe',
+                });
+                if (result.status !== 0) {
+                    return false;
+                }
+                renameSync(stagingPath, destinationPath);
+                return true;
+            } catch {
+                return false;
+            } finally {
+                rmSync(stagingPath, { recursive: true, force: true });
+            }
         });
 
     for (const relPath of relativePaths) {
@@ -166,7 +177,13 @@ function writePnpmInstallStamp(root) {
     const stampPath = path.join(root, '.devkit', 'cache', 'worktree-ready-lockfile.sha256');
     mkdirSync(path.dirname(stampPath), { recursive: true });
     const hash = createHash('sha256').update(readFileSync(lockfilePath)).digest('hex');
-    writeFileSync(stampPath, `${hash}\n`, 'utf8');
+    const tempPath = `${stampPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tempPath, `${hash}\n`, 'utf8');
+        renameSync(tempPath, stampPath);
+    } finally {
+        rmSync(tempPath, { force: true });
+    }
 }
 
 /**
