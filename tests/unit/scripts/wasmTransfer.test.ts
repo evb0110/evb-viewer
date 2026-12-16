@@ -568,6 +568,23 @@ describe('WASM transfer verification', () => {
         await restore('store-later-attempt', '4');
         await expect(restore('store-earlier-attempt', '1', sharedReleaseManifestOnlyArchive)).rejects.toThrow(/producer invocation/u);
     });
+
+    it('restores archives with trailing tar zero-block padding without EPIPE', async () => {
+        const paddedArchive = path.join(scratch, 'padded-browser.tar');
+        writeFileSync(paddedArchive, Buffer.concat([readFileSync(sharedBrowserArchive), Buffer.alloc(128 * 1024)]));
+        const paddedDigest = createHash('sha256').update(readFileSync(paddedArchive)).digest('hex');
+        const root = destination('padded-browser-out');
+        await restoreWasmTransfer({
+            archive: paddedArchive,
+            destination: root,
+            expected: { ...expected, archiveSha256: paddedDigest },
+            desktop: true,
+            verify: () => {
+                throw new Error('digest mode must not verify provenance');
+            },
+        });
+        expect(() => assertTransferredWasm(root)).not.toThrow();
+    });
 });
 
 describe('Store release asset selection', () => {
