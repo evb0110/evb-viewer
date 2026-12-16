@@ -3011,5 +3011,25 @@ exit 1
             const docs = selectLocalPrelandChecks(['README.md']);
             expect(docs.fallback_reasons).toEqual([]);
         });
+
+        it('keeps dev, transfer, verify, and worktree tooling scripts scoped to BASE_JOBS without triggering Rust or Android', () => {
+            for (const file of [
+                'scripts/wasm-transfer.mjs',
+                'scripts/run-wasm-transfer.mjs',
+                'scripts/verify.mjs',
+                'scripts/worktree-ready.mjs',
+                'scripts/run-nuxt-typecheck.mjs',
+                'scripts/test-rust.mjs',
+                'scripts/visual-review/run.mjs',
+            ]) {
+                const selection = classifyChangedFiles([file], { event: 'pull_request' });
+                expect(selection.selected, file).toEqual(BASE_JOBS);
+                expect(selection.fallback_reasons, file).toEqual([]);
+                const local = selectLocalPrelandChecks([file]);
+                expect(local.needs_rust, file).toBe(false);
+                expect(local.electron_lanes, file).toEqual([]);
+                expect(local.browser_specs, file).toEqual([]);
+            }
+        });
     });
 });
