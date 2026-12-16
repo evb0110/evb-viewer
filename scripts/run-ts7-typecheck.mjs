@@ -96,10 +96,18 @@ function pruneBuildInfoCache(protectedPaths) {
     const protectedNames = new Set(protectedPaths.map((filePath) => path.basename(filePath)));
     const candidates = readdirSync(cacheDir)
         .filter((name) => name.endsWith('.tsbuildinfo') && !protectedNames.has(name))
-        .map((name) => ({
-            modifiedAtMs: statSync(path.join(cacheDir, name)).mtimeMs,
-            name,
-        }))
+        .map((name) => {
+            try {
+                return {
+                    modifiedAtMs: statSync(path.join(cacheDir, name)).mtimeMs,
+                    name,
+                };
+            } catch {
+                // Another concurrent typecheck may have pruned or removed this entry.
+                return null;
+            }
+        })
+        .filter((candidate) => candidate !== null)
         .sort((left, right) => right.modifiedAtMs - left.modifiedAtMs);
     const cutoffMs = Date.now() - 60 * 60_000;
     for (const candidate of candidates.slice(50)) {

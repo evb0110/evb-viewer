@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,7 +116,7 @@ function sha256Hex(bytes) {
 /** @param {string} filePath @param {Uint8Array | string} content */
 function writeFileAtomic(filePath, content) {
     mkdirSync(path.dirname(filePath), { recursive: true });
-    const partialPath = `${filePath}.${process.pid}.partial`;
+    const partialPath = `${filePath}.${process.pid}.${randomUUID()}.partial`;
     try {
         writeFileSync(partialPath, content);
         renameSync(partialPath, filePath);
@@ -257,12 +257,13 @@ async function restoreCachedSimdOracle(spec, { env = process.env, root = project
     const cachedPath = `${cacheBase}.wasm`;
     const digestPath = `${cacheBase}.sha256`;
     const bytes = readLocalCacheFile(cachedPath);
-    if (!bytes) {
+    const digestBytes = readLocalCacheFile(digestPath);
+    if (!bytes || !digestBytes) {
         return null;
     }
     const sha256 = sha256Hex(bytes);
     try {
-        if (sha256 !== readLocalCacheFile(digestPath)?.toString('utf8').trim()) {
+        if (sha256 !== digestBytes.toString('utf8').trim()) {
             throw new Error('cached SIMD oracle differs from its recorded digest');
         }
         assertWasmBinaryAbi(new Uint8Array(bytes), spec.abi, `${spec.label} (${spec.stagedPath})`);
@@ -378,7 +379,9 @@ async function buildSimdOracle(spec, { env = process.env, root = projectRoot } =
         const cacheIdentity = await computeSimdOracleIdentity(spec, root, env, { normalizeRoot: true });
         const oracleCacheDir = path.join(localCacheDir, 'wasm', 'simd-oracle', spec.crateName);
         const cacheBase = path.join(oracleCacheDir, cacheIdentity.buildId);
-        if (writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes) && writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`)) {
+        // Publish the digest before the payload so concurrent readers never
+        // observe a newly written `.wasm` without its companion `.sha256` file.
+        if (writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`) && writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes)) {
             pruneLocalCacheDirectory(oracleCacheDir, {
                 keepCount: 3,
                 relatedExtensions: ['.sha256'],

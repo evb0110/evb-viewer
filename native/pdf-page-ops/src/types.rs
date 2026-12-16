@@ -393,6 +393,7 @@ pub(crate) struct NativeMutationsFile {
     pub(crate) ocr_correction: Option<OcrCorrection>,
     pub(crate) page_labels: Option<PageLabelsMutation>,
     pub(crate) bookmarks: Option<BookmarksMutation>,
+    pub(crate) opening_page: Option<OpeningPageMutation>,
     pub(crate) shapes: Option<ShapesMutation>,
     pub(crate) markup: Option<MarkupMutation>,
     #[serde(default)]
@@ -485,6 +486,16 @@ pub(crate) struct BookmarksMutation {
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_bounded_bookmark_items")]
     pub(crate) items: Vec<BookmarkEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OpeningPageMutation {
+    pub(crate) total_pages: u32,
+    /// Zero-based page index (`0..total_pages`), or `None` to remove `/OpenAction`.
+    /// Index `0` (page 1) also removes `/OpenAction` because page 1 is the PDF default.
+    #[serde(default)]
+    pub(crate) page_index: Option<u32>,
 }
 
 #[derive(Deserialize)]

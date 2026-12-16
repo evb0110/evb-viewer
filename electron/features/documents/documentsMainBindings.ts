@@ -82,6 +82,7 @@ import {
     handlePdfPageDisplayList,
     handlePdfPageImage,
     handlePdfViewerData,
+    handlePdfOpeningPage,
     handlePdfPageLabelRanges,
     handlePdfNativePageSizes,
 } from '@electron/features/documents/main/nativePdfMetadata';
@@ -410,6 +411,7 @@ export const documentsMainBindings = {
     },
     readFile: (context, filePath) => handleFileRead(context, filePath),
     readPdfPageLabelRanges: (context, filePath) => handlePdfPageLabelRanges(context, filePath),
+    readPdfOpeningPage: (context, filePath) => handlePdfOpeningPage(context, filePath),
     statFile: (context, filePath) => handleFileStat(context, filePath),
     readFileRange: (context, filePath, offset, length) => handleFileReadRange(context, filePath, offset, length),
     createManagedTempFileHandle: (context, filePath) => createManagedTempFileHandle(context, filePath),

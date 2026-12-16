@@ -220,6 +220,9 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
     try {
         // Context routes also intercept the popup's initial /app request.
         await context.route(`https://${hostname}/**`, async (route) => {
+            if (closing || page.isClosed()) {
+                return;
+            }
             if (route.request().headers()['sec-purpose'] === 'prefetch') {
                 await route.abort().catch(() => {});
                 return;
@@ -234,13 +237,18 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
                     },
                     maxRedirects: 0,
                 });
+                if (closing || page.isClosed()) {
+                    return;
+                }
                 await route.fulfill({ response });
             } catch (error) {
                 if (
                     !(closing || page.isClosed()) ||
                     !(
                         error instanceof Error &&
-                        /ECONNRESET|ERR_ABORTED|Target page, context or browser has been closed/u.test(error.message)
+                        /ECONNRESET|ERR_ABORTED|Route is already handled|Target page, context or browser has been closed/u.test(
+                            error.message,
+                        )
                     )
                 ) {
                     throw error;
@@ -287,8 +295,8 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
     } finally {
         closing = true;
         try {
-            await page.unrouteAll({ behavior: 'wait' });
-            await context.unrouteAll({ behavior: 'wait' });
+            await page.unrouteAll({ behavior: 'ignoreErrors' });
+            await context.unrouteAll({ behavior: 'ignoreErrors' });
         } finally {
             await context.close();
         }
@@ -702,8 +710,8 @@ it('retains the selected interface across rotation and navigation, without loadi
 
 it('shows the original high-density page control rather than enlarging a decoded video crop', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 2 });
+    const page = await context.newPage();
     try {
-        const page = await context.newPage();
         // Nitro's local static server ignores byte ranges. Serve the real response
         // bytes using the range protocol the production CDN supports for seeks.
         await page.route('**/films/extract-pages/v3-computer.mp4', async (route) => {
@@ -747,6 +755,7 @@ it('shows the original high-density page control rather than enlarging a decoded
         await slider.fill('16');
         await closeUp.waitFor({ state: 'hidden' });
     } finally {
+        await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
         await context.close();
     }
 });

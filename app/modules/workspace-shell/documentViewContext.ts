@@ -647,6 +647,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         recoveryDirtyBaseline: file.recoveryDirtyBaseline,
         pageLabelsDirty: metadata.pageLabelState.pageLabelsDirty,
         bookmarksDirty: metadata.bookmarkState.bookmarksDirty,
+        openingPageDirty: metadata.openingPageState.openingPageDirty,
         persistAllAnnotationNotes: annotations.persistAllAnnotationNotes,
         handleSave: (holder) => saveService.handleSave(undefined, holder),
         runWithDocumentOperationLease: controller.operationLease.runExclusive,

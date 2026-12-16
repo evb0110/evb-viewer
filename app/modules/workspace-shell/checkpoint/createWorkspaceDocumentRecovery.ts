@@ -28,7 +28,8 @@ interface IWorkspaceDocumentRecoveryOptions {
         ReturnType<typeof useWorkspaceAnnotationSession>,
         'captureAnnotationNoteDrafts' | 'getAnnotationNoteDraftsChangeSignature' | 'restoreAnnotationNoteDraft'
     >;
-    metadata: Pick<ReturnType<typeof useMetadataSession>, 'bookmarkState' | 'pageLabelState' | 'captureRecovery' | 'restoreRecovery'>;
+    metadata: Pick<ReturnType<typeof useMetadataSession>, 'bookmarkState' | 'pageLabelState' | 'captureRecovery' | 'restoreRecovery'> &
+        Partial<Pick<ReturnType<typeof useMetadataSession>, 'openingPageState'>>;
     reportFailure: (cause: unknown) => void;
 }
 
@@ -55,7 +56,8 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
         const unwritten =
             !isAnnotationRecoveryWritten(recovery) ||
             recovery.metadata?.bookmarks !== undefined ||
-            recovery.metadata?.pageLabels !== undefined;
+            recovery.metadata?.pageLabels !== undefined ||
+            recovery.metadata?.openingPage !== undefined;
         return unwritten ? recovery : undefined;
     }
 
@@ -165,6 +167,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
             annotations.getAnnotationNoteDraftsChangeSignature(),
             metadata.bookmarkState.bookmarkItems.value,
             metadata.pageLabelState.pageLabelRanges.value,
+            metadata.openingPageState?.openingPage.value ?? null,
             revisionToken.value,
         ],
         markStale,

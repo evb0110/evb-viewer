@@ -47,6 +47,7 @@ import type {
 import { buildNativeMarkupMutationForSave } from '@app/modules/pdf-viewer/annotations/persistence/nativeMarkupProjection';
 import {
     buildNativeBookmarksMutationForSave,
+    buildNativeOpeningPageMutationForSave,
     buildNativePageLabelsMutationForSave,
 } from '@app/modules/pdf-viewer/runtime/save/nativeMetadataMutations';
 import {
@@ -715,8 +716,17 @@ function buildClassifiedNativeMutationProjection(
         bookmarkItems: admitted.documentStructure.bookmarkItems,
         untitledBookmarkLabel: admitted.documentStructure.untitledBookmarkLabel,
     });
-    const hasMetadataMutations = Boolean(pageLabels) || Boolean(bookmarks);
-    if ((admitted.documentStructure.pageLabelsDirty || admitted.documentStructure.bookmarksDirty) && !hasMetadataMutations) {
+    const openingPageDirty = admitted.documentStructure.openingPageDirty === true;
+    const openingPage = buildNativeOpeningPageMutationForSave({
+        openingPageDirty,
+        totalPageCount: capabilities.totalPageCount,
+        openingPage: admitted.documentStructure.openingPage ?? null,
+    });
+    const hasMetadataMutations = Boolean(pageLabels) || Boolean(bookmarks) || Boolean(openingPage);
+    if (
+        (admitted.documentStructure.pageLabelsDirty || admitted.documentStructure.bookmarksDirty || openingPageDirty) &&
+        !hasMetadataMutations
+    ) {
         return 'metadata-payload-unavailable';
     }
     if ((hasMetadataMutations || hasShapeMutations) && !admitted.nativeCapabilities.canPersistNativeMetadataMutations) {
@@ -740,6 +750,7 @@ function buildClassifiedNativeMutationProjection(
             ...(annotationDeletes.length > 0 ? { deletes: annotationDeletes } : {}),
             ...(pageLabels ? { pageLabels } : {}),
             ...(bookmarks ? { bookmarks } : {}),
+            ...(openingPage ? { openingPage } : {}),
             ...(shapes ? { shapes } : {}),
             ...(markup ? { markup } : {}),
             ...(placedImageGeometryUpdates.length > 0 ? { placedImageGeometryUpdates } : {}),

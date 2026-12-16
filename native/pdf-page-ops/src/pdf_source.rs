@@ -30,7 +30,7 @@ pub(crate) use evb_pdf_reader::pdf_source::{
     reset_source_pdf_open_count, source_pdf_loaded_object_count, source_pdf_open_count,
     validate_page_tree_source, IndirectStreamEnds, RangeCacheSource, FIRST_WINDOW_BYTES,
 };
-use lopdf::{Document, ObjectId};
+use lopdf::{Document, Object, ObjectId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(test)]
 use std::fs::File;
@@ -45,6 +45,8 @@ pub(crate) use viewer::{viewer_page_needs_appearance, ViewerSourceSession};
 /// Extension methods attaching `IncrementalDocument` and `NativeMutationsFile`
 /// loading to `evb_pdf_reader::pdf_source::SourcePdf`.
 pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
+    fn open_for_catalog_with_open_action(bytes: S, len: u64) -> Result<Self>;
+
     fn open_page_geometry_append_base(
         bytes: S,
         len: u64,
@@ -131,6 +133,40 @@ pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
 }
 
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
+    fn open_for_catalog_with_open_action(bytes: S, len: u64) -> Result<Self> {
+        let parts = {
+            let (reader, index) = open_append_base_index(&bytes, len)?;
+            let mut target = TargetedLoader::new(&reader, &index);
+            target.load_page_tree_all(true)?;
+            check_indexed_page_count(&target.document)?;
+            let mut seeds = Vec::new();
+            let mut names = None;
+            if let Ok(catalog) = target.document.catalog() {
+                for key in [
+                    b"Outlines".as_slice(),
+                    b"PageLabels",
+                    b"Dests",
+                    b"OpenAction",
+                ] {
+                    if let Ok(value) = catalog.get(key) {
+                        collect_object_references(value, &mut seeds);
+                    }
+                }
+                names = catalog.get(b"Names").ok().cloned();
+            }
+            if let Some(names) = names {
+                if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
+                    if let Ok(dests) = names.get(b"Dests") {
+                        collect_object_references(dests, &mut seeds);
+                    }
+                }
+            }
+            target.load_subgraph_stopping_at_pages(seeds)?;
+            target.into_parts()
+        };
+        Ok(SourcePdf::from_targeted_parts_pub(parts, bytes, len))
+    }
+
     fn open_page_geometry_append_base(
         bytes: S,
         len: u64,
@@ -401,6 +437,11 @@ impl<'a> MutationLoadPlan<'a> {
                 &mut touched_pages,
                 &mut has_bookmark_raw_refs,
             );
+        }
+        if let Some(opening_page) = &mutations.opening_page {
+            if let Some(page_index) = opening_page.page_index {
+                touched_pages.insert(page_index);
+            }
         }
         let mut has_shape_deletes = false;
         if let Some(shapes) = &mutations.shapes {

@@ -294,6 +294,9 @@ pub(crate) fn validate_appended_revision_postconditions_with_page_ids(
             validate_bookmarks_document_postconditions(document, bookmarks, located_pages)?;
         }
     }
+    if let Some(opening_page) = &mutations.opening_page {
+        validate_opening_page_document_postconditions(document, opening_page, located_pages)?;
+    }
     if let Some(shapes) = &mutations.shapes {
         validate_shapes_document_postconditions(document, shapes)?;
     }
@@ -1126,6 +1129,46 @@ fn validate_requested_page_label_bounds(page_labels: &PageLabelsMutation) -> Res
             )
             .into());
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_opening_page_document_postconditions(
+    document: &impl PdfObjectSource,
+    opening_page: &OpeningPageMutation,
+    located_pages: Option<&LocatedPages>,
+) -> Result<()> {
+    if opening_page.total_pages == 0 {
+        return Err("Opening-page postcondition requires a positive page count".into());
+    }
+    let catalog = document.dictionary(document.root_id()?)?;
+    let Some(page_index) = opening_page.page_index.filter(|&index| index > 0) else {
+        if catalog.get(b"OpenAction").is_ok() {
+            return Err("OpenAction should be removed for default opening page".into());
+        }
+        return Ok(());
+    };
+    if page_index >= opening_page.total_pages {
+        return Err(format!(
+            "Opening-page requested index {page_index} is outside 0..{}",
+            opening_page.total_pages
+        )
+        .into());
+    }
+    let expected_page_id =
+        PageLookup::new(document, located_pages)?.page_id(document, page_index + 1)?;
+    let open_action = document.resolved(catalog.get(b"OpenAction")?)?;
+    let items = open_action
+        .as_array()
+        .map_err(|_| "OpenAction postcondition expected destination array")?;
+    if items.len() != 5
+        || items[0] != Object::Reference(expected_page_id)
+        || items[1].as_name().ok() != Some(b"XYZ")
+        || !items[2].is_null()
+        || !items[3].is_null()
+        || !items[4].is_null()
+    {
+        return Err("OpenAction destination did not match requested opening page".into());
     }
     Ok(())
 }

@@ -65,6 +65,7 @@ import {
     printPdfPathArgs,
     printResult,
     readFileArgs,
+    pdfOpeningPageResult,
     pdfPageLabelRangesResult,
     readFileRangeArgs,
     recentFilesResult,
@@ -351,6 +352,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
             'readPdfPageLabelRanges',
             'sender',
         ),
+        readPdfOpeningPage: defineIpcMethod('readPdfOpeningPage', pathArgs('path'), pdfOpeningPageResult, 'readPdfOpeningPage', 'sender'),
         statFile: defineIpcMethod('statFile', statFileArgs, fileStatResult, 'statFile', 'sender'),
         readFileRange: defineIpcMethod('readFileRange', readFileRangeArgs, bytesResult, 'readFileRange', 'sender'),
         getPdfOpeningGeometry: {

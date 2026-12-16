@@ -20,6 +20,8 @@ export interface IDocumentTransitionDeps {
     pageLabels: Ref<string[] | null>;
     pageLabelRanges: Ref<unknown[]>;
     pageLabelsDirty: Ref<boolean>;
+    openingPage?: Ref<number | null>;
+    openingPageDirty?: Ref<boolean>;
     resetAnnotationTracking: () => void;
     resetSearchCache: () => void;
     closeSearch: () => void;
@@ -42,6 +44,8 @@ export const useDocumentTransitions = (deps: IDocumentTransitionDeps) => {
         pageLabels,
         pageLabelRanges,
         pageLabelsDirty,
+        openingPage,
+        openingPageDirty,
         resetAnnotationTracking,
         resetSearchCache,
         closeSearch,
@@ -61,6 +65,12 @@ export const useDocumentTransitions = (deps: IDocumentTransitionDeps) => {
         pageLabels.value = null;
         pageLabelRanges.value = [];
         pageLabelsDirty.value = false;
+        if (openingPage) {
+            openingPage.value = null;
+        }
+        if (openingPageDirty) {
+            openingPageDirty.value = false;
+        }
         bookmarkItems.value = [];
         bookmarksDirty.value = false;
         bookmarkEditMode.value = false;

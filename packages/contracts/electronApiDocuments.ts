@@ -513,6 +513,11 @@ export interface IPdfNativePlacedImageGeometryUpdate extends IPdfBox {
     rotationDegrees?: number | null;
 }
 
+export interface IPdfNativeOpeningPageMutation {
+    totalPages: number;
+    pageIndex: TPageIndex | null;
+}
+
 export interface IPdfNativePageRotationMutation {
     pageIndex: TPageIndex;
     angle: 90 | 180 | 270;
@@ -541,6 +546,7 @@ export interface IPdfNativeMutationSet extends IPdfNativeNoteChanges {
     pageCropRemovals?: TPageIndex[];
     pageLabels?: IPdfNativePageLabelsMutation;
     bookmarks?: IPdfNativeBookmarksMutation;
+    openingPage?: IPdfNativeOpeningPageMutation;
     shapes?: IPdfNativeShapesMutation;
     markup?: IPdfNativeMarkupMutation;
     placedImages?: IPdfNativePlacedImage[];
@@ -636,6 +642,7 @@ export interface IDocumentsFileCapability {
     saveDocxAs: (workingCopyPath: TDocumentRef) => Promise<TDocumentRef | null>;
     readFile: (path: TDocumentRef) => Promise<Uint8Array>;
     readPdfPageLabelRanges: (path: TDocumentRef) => Promise<IPdfPageLabelRange[]>;
+    readPdfOpeningPage: (path: TDocumentRef) => Promise<number | null>;
     statFile: (path: TDocumentRef) => Promise<{
         size: number;
         modifiedAt?: TEpochMs;
@@ -878,6 +885,7 @@ export interface IDocumentsReadCapability extends Pick<
     IDocumentsFileCapability,
     | 'readFile'
     | 'readPdfPageLabelRanges'
+    | 'readPdfOpeningPage'
     | 'statFile'
     | 'readFileRange'
     | 'createManagedTempFileHandle'

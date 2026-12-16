@@ -412,6 +412,7 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         const catalog = await runPageOps({ operation: OPERATION_CODES.readCatalog }, [output!], 'read');
         expect(readCatalog(catalog.response)).toEqual({
             bookmarks: bookmarks.map(({ title, page }) => expect.objectContaining({ title, pageIndex: page === null ? null : page - 1 })),
+            openingPageIndex: null,
             pageLabels: labels,
         });
     });

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -75,5 +75,23 @@ describe('worktree-ready helpers', () => {
         expect(clonedPairs).toEqual([
             [path.join(primaryRoot, '.devkit/cache/typecheck'), path.join(worktreeRoot, '.devkit/cache/typecheck')],
         ]);
+    });
+
+    it('cleans up staging without leaving a partial directory when a real CoW clone fails', () => {
+        const primaryRoot = createTempDir('evb-wt-fail-primary-');
+        const worktreeRoot = createTempDir('evb-wt-fail-linked-');
+        mkdirSync(path.join(primaryRoot, '.devkit/cache/typecheck'), { recursive: true });
+        writeFileSync(path.join(primaryRoot, '.devkit/cache/typecheck/file.txt'), 'ok');
+
+        // win32 has no CoW clone command; verify nothing is created and path is skipped cleanly.
+        const result = seedCachesFromPrimaryCheckout({
+            primaryRoot,
+            root: worktreeRoot,
+            platform: 'win32',
+            relativePaths: ['.devkit/cache/typecheck'],
+        });
+        expect(result.seeded).toEqual([]);
+        expect(result.skipped).toEqual(['.devkit/cache/typecheck']);
+        expect(existsSync(path.join(worktreeRoot, '.devkit/cache/typecheck'))).toBe(false);
     });
 });

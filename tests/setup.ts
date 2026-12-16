@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, vi } from 'vitest';
@@ -19,8 +19,12 @@ delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
 delete process.env.GIT_NAMESPACE;
 delete process.env.GIT_PREFIX;
 const emptyGitConfig = join(tmpdir(), 'evb-unit-empty.gitconfig');
-if (!existsSync(emptyGitConfig)) {
-    writeFileSync(emptyGitConfig, '');
+try {
+    writeFileSync(emptyGitConfig, '', { flag: 'wx' });
+} catch (error) {
+    if (!(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) {
+        throw error;
+    }
 }
 process.env.GIT_CONFIG_GLOBAL = emptyGitConfig;
 process.env.GIT_CONFIG_NOSYSTEM = '1';

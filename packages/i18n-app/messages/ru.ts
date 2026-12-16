@@ -1997,6 +1997,9 @@ export default {
         startAdjusted: 'Начальное значение изменено на {value} для выбранного стиля нумерации.',
         clear: 'Очистить',
         applyNumbering: 'Применить нумерацию',
+        openingPage: 'Начальная страница',
+        resetOpeningPage: 'Сбросить',
+        openingPageBadge: 'Открывается на этой странице',
         decimal: 'Десятичная',
         romanLower: 'Римская (i, ii)',
         romanUpper: 'Римская (I, II)',
@@ -2110,6 +2113,8 @@ export default {
         rotateCcw: 'Повернуть против часовой',
         insertBefore: 'Вставить страницы перед',
         insertAfter: 'Вставить страницы после',
+        setOpeningPage: 'Сделать начальной страницей',
+        resetOpeningPage: 'Сбросить начальную страницу',
         selectAll: 'Выделить все',
         invertSelection: 'Инвертировать выделение',
         pagesSelected: plural({

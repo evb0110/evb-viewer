@@ -63,6 +63,29 @@
     height: var(--app-icon-size-sm);
 }
 
+.pdf-thumbnail-opening-badge {
+    position: absolute;
+    z-index: var(--app-z-local-overlay);
+    top: var(--app-thumbnail-selection-offset);
+    right: var(--app-thumbnail-selection-offset);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--app-sidebar-action-size);
+    height: var(--app-sidebar-action-size);
+    border: 1px solid var(--ui-primary);
+    border-radius: var(--app-radius-xs);
+    background: var(--ui-primary);
+    color: var(--ui-bg);
+    box-shadow: var(--app-document-page-shadow);
+    pointer-events: auto;
+}
+
+.pdf-thumbnail-opening-icon {
+    width: var(--app-icon-size-sm);
+    height: var(--app-icon-size-sm);
+}
+
 /* The real button is the touch target; its visible box stays compact and
    anchored in the corner so the page preview remains tappable. */
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */

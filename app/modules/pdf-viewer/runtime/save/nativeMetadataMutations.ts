@@ -1,5 +1,7 @@
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfNativeOpeningPageMutation } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import { normalizePageLabelRanges } from '@app/modules/document-viewer/public';
 
 export function buildNativePageLabelsMutationForSave(opts: {
@@ -35,5 +37,31 @@ export function buildNativeBookmarksMutationForSave(opts: {
         totalPages: opts.totalPageCount,
         untitledLabel: opts.untitledBookmarkLabel,
         items: opts.bookmarkItems,
+    };
+}
+
+export function buildNativeOpeningPageMutationForSave(opts: {
+    openingPageDirty: boolean;
+    totalPageCount: number;
+    openingPage: number | null;
+}): IPdfNativeOpeningPageMutation | null {
+    if (!opts.openingPageDirty) {
+        return null;
+    }
+    if (opts.totalPageCount <= 0) {
+        return null;
+    }
+    if (opts.openingPage === null || opts.openingPage <= 1) {
+        return {
+            totalPages: opts.totalPageCount,
+            pageIndex: null,
+        };
+    }
+    if (!Number.isSafeInteger(opts.openingPage) || opts.openingPage > opts.totalPageCount) {
+        return null;
+    }
+    return {
+        totalPages: opts.totalPageCount,
+        pageIndex: requirePageIndex(opts.openingPage - 1),
     };
 }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as v from 'valibot';
@@ -17,6 +17,7 @@ import {
     storeCachedWasmArtifact,
     WASM_LOCAL_CACHE_KEEP_COUNT,
 } from '@scripts/ensure-wasm-artifacts.mjs';
+import { stageBrowserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
 import { VERIFIED_WASM_RECEIPT } from '@scripts/wasm-transfer.mjs';
 
 const { fakeBytes } = vi.hoisted(() => ({ fakeBytes: (label: string) => `fake bytes of ${label}` }));
@@ -159,6 +160,38 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(restoreCachedWasmArtifact(cacheOptions)).toBeNull();
         expect(existsSync(cachedPath)).toBe(false);
         expect(readFileSync(path.join(rootB, artifact.publicRelativePath)).equals(minimalWasm)).toBe(true);
+
+        // Missing companion `.sha256` (e.g. concurrent writer in progress) returns a miss without deleting `.wasm`.
+        const digestPath = path.join(sharedCacheDir, 'wasm', 'built', artifact.id, 'key-1.sha256');
+        writeFileSync(cachedPath, minimalWasm);
+        rmSync(digestPath, { force: true });
+        expect(restoreCachedWasmArtifact(cacheOptions)).toBeNull();
+        expect(existsSync(cachedPath)).toBe(true);
+    });
+
+    it('keeps staged browser WASM cohorts untouched on idempotent reruns', async () => {
+        const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-stage-cohorts-idempotent-'));
+        tempRoots.push(tempWorktree);
+
+        for (const file of PREBUILT_WASM_FILES) {
+            const bytes = fakeBytes(file.label);
+            for (const publicPath of getPrebuiltWasmPublicPaths(file)) {
+                writeFixtureFile(tempWorktree, publicPath, bytes);
+            }
+        }
+        for (const artifact of WASM_ARTIFACTS) {
+            writeFixtureFile(tempWorktree, artifact.publicRelativePath, `wasm-${artifact.id}`);
+        }
+
+        stageBrowserWasmCohorts(tempWorktree);
+        const byContentDir = path.join(tempWorktree, 'public', 'wasm', 'by-content');
+        const mapFile = path.join(tempWorktree, 'app', 'platform', 'browser', 'browserWasmAssets.generated.json');
+        const dirInodeBefore = statSync(byContentDir).ino;
+        const mapMtimeBefore = statSync(mapFile).mtimeMs;
+
+        stageBrowserWasmCohorts(tempWorktree);
+        expect(statSync(byContentDir).ino).toBe(dirInodeBefore);
+        expect(statSync(mapFile).mtimeMs).toBe(mapMtimeBefore);
     });
 
     it('fails fast with an actionable message in --restore-only mode when cache misses', async () => {
