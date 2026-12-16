@@ -317,7 +317,41 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/check-build-artifacts-hygiene.mjs',
     'scripts/check-dev-environment.mjs',
     'scripts/check-publication-policy.mjs',
+    'scripts/check-wasm-import-contracts.mjs',
+    'scripts/web-deploy-asset-manifest.mjs',
+    'scripts/promoteLandingVercelOutput.mjs',
+    'scripts/wasm-transfer.*',
+    'scripts/run-wasm-transfer.mjs',
+    'scripts/promote-ci-browser-wasm.*',
+    'scripts/stage-browser-wasm.*',
+    'scripts/verify.mjs',
+    'scripts/worktree-ready.mjs',
+    'scripts/test-rust.mjs',
+    'scripts/ensure-python-env.mjs',
+    'scripts/run-python.mjs',
+    'scripts/python-requirements.txt',
+    'scripts/run-nuxt-typecheck.mjs',
+    'scripts/run-ts7-typecheck.mjs',
+    'scripts/run-workspace-package-typecheck.mjs',
+    'scripts/typecheckNodeEnv.mjs',
+    'scripts/visual-review/**',
+    'scripts/benchmark-*.mjs',
+    'scripts/ocrLanguage*Benchmark.ts',
+    'scripts/usageReport.ts',
+    'scripts/runDevWithOutputTee.ts',
+    'scripts/setup-linux-dev-host.sh',
+    'scripts/createCliRetention.ts',
+    'scripts/printOcrLanguageCodes.ts',
+    'scripts/externalPdfOracle.*',
+    'scripts/verify-interop-*.mjs',
+    'scripts/generate-interop-corpus.mjs',
+    'scripts/generate-djvu-fidelity-corpus.mjs',
+    'scripts/test-ocr-language-detection-corpus.mjs',
+    'scripts/ocrWordTokens.mjs',
+    'scripts/lib/local-artifact-cache.*',
     'scripts/lib/local-artifact-policy.mjs',
+    'scripts/lib/python.mjs',
+    'scripts/lib/release-version.*',
     'scripts/lib/sha256-file.mjs',
 ]);
 
@@ -456,7 +490,7 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, ref?: string, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
-/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
+/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -1662,6 +1696,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         electron_lanes: sortedElectronLanes,
         needs_wasm: needsWasm,
         needs_rust: needsRust,
+        rust_crates: ciSelection.rust_crates,
         needs_desktop_build: needsDesktopBuild,
         needs_native_integration: needsNativeIntegration,
         needs_scan_cleanup_oracles: needsScanCleanupOracles,

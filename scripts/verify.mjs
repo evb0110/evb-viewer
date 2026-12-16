@@ -44,6 +44,7 @@ const LANDING_SCOPE_PREFIXES = [
  *   command: string,
  *   args: string[],
  *   env?: Record<string, string>,
+ *   group?: string,
  * }} IVerifyStep
  */
 
@@ -337,18 +338,21 @@ export function buildVerifyPlan({
         }
     }
 
-    // 7. Rust checks
+    // 7. Rust checks (serialized in one lane so clippy and nextest do not contend on Cargo's target lock)
     if (plan.needs_rust) {
         checks.push({
             name: 'lint:rust',
             command: 'pnpm',
             args: ['run', 'lint:rust'],
+            group: 'rust',
         });
         if (!noTests) {
+            const crateFilters = !full && plan.rust_crates.length > 0 ? plan.rust_crates.flatMap((crate) => ['-p', crate]) : [];
             checks.push({
                 name: 'test:rust',
-                command: 'pnpm',
-                args: ['run', 'test:rust'],
+                command: 'node',
+                args: ['scripts/test-rust.mjs', ...crateFilters],
+                group: 'rust',
             });
         }
     }
@@ -459,6 +463,50 @@ function runStep(step, { cwd, capture }) {
     });
 }
 
+/**
+ * Runs ungrouped checks in parallel and steps sharing a `group` sequentially
+ * within one parallel lane (preventing Cargo target-lock contention between
+ * `lint:rust` and `test:rust`), preserving original step order in the output.
+ * @template T
+ * @param {IVerifyStep[]} steps
+ * @param {(step: IVerifyStep) => Promise<T>} executor
+ * @returns {Promise<T[]>}
+ */
+export async function runChecksWithGroups(steps, executor) {
+    /** @type {Array<Array<{index: number, step: IVerifyStep}>>} */
+    const lanes = [];
+    /** @type {Map<string, Array<{index: number, step: IVerifyStep}>>} */
+    const groupedLanes = new Map();
+    for (let index = 0; index < steps.length; index += 1) {
+        const step = steps[index];
+        if (!step) {
+            continue;
+        }
+        if (step.group) {
+            let lane = groupedLanes.get(step.group);
+            if (!lane) {
+                lane = [];
+                groupedLanes.set(step.group, lane);
+                lanes.push(lane);
+            }
+            lane.push({ index, step });
+        } else {
+            lanes.push([{ index, step }]);
+        }
+    }
+
+    /** @type {T[]} */
+    const orderedResults = new Array(steps.length);
+    await Promise.all(
+        lanes.map(async (lane) => {
+            for (const { index, step } of lane) {
+                orderedResults[index] = await executor(step);
+            }
+        }),
+    );
+    return orderedResults;
+}
+
 /** @param {number} durationMs @returns {string} */
 function formatDuration(durationMs) {
     return `${(durationMs / 1000).toFixed(1)}s`;
@@ -504,7 +552,7 @@ async function main() {
         }
     }
 
-    const checkResults = await Promise.all(plan.checks.map((step) => runStep(step, { cwd, capture: parsed.json })));
+    const checkResults = await runChecksWithGroups(plan.checks, (step) => runStep(step, { cwd, capture: parsed.json }));
     const allResults = [...prereqResults, ...checkResults];
     const ok = allResults.every((result) => result.ok);
 

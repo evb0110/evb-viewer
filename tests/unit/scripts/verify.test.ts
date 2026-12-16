@@ -11,6 +11,7 @@ interface IVerifyStep {
     args: string[];
     command: string;
     env?: Record<string, string>;
+    group?: string;
     name: string;
 }
 
@@ -40,6 +41,7 @@ interface IVerifyExports {
         json: boolean;
         noTests: boolean;
     };
+    runChecksWithGroups: <T>(steps: IVerifyStep[], executor: (step: IVerifyStep) => Promise<T>) => Promise<T[]>;
 }
 
 interface INuxtTypecheckExports {
@@ -166,6 +168,45 @@ describe('verify CLI and plan selection', () => {
         expect(noTestsPlan.checks.some((step) => step.name.startsWith('vitest'))).toBe(false);
         expect(noTestsPlan.prerequisites.some((step) => step.name === 'build:electron')).toBe(false);
         expect(noTestsPlan.checks.find((step) => step.name === 'typecheck')?.env).toBeUndefined();
+    });
+
+    it('serializes lint:rust and test:rust in one group and scopes test:rust to affected crates', async () => {
+        const scopedRustPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['native/pdf-search/src/lib.rs'],
+            mergeBase: 'abc1234',
+        });
+        const lintRust = scopedRustPlan.checks.find((step) => step.name === 'lint:rust');
+        const testRust = scopedRustPlan.checks.find((step) => step.name === 'test:rust');
+        expect(lintRust?.group).toBe('rust');
+        expect(testRust?.group).toBe('rust');
+        expect(testRust?.command).toBe('node');
+        expect(testRust?.args).toEqual(['scripts/test-rust.mjs', '-p', 'evb-pdf-search']);
+
+        const workspaceRustPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['native/Cargo.toml'],
+            mergeBase: 'abc1234',
+        });
+        expect(workspaceRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(['scripts/test-rust.mjs']);
+
+        const events: string[] = [];
+        const steps: IVerifyStep[] = [
+            { name: 'js', command: 'echo', args: [] },
+            { name: 'lint:rust', command: 'echo', args: [], group: 'rust' },
+            { name: 'test:rust', command: 'echo', args: [], group: 'rust' },
+        ];
+        const results = await verifyModule.runChecksWithGroups(steps, async (step) => {
+            events.push(`start:${step.name}`);
+            await new Promise((resolve) => setTimeout(resolve, step.name === 'lint:rust' ? 25 : 5));
+            events.push(`end:${step.name}`);
+            return step.name;
+        });
+        expect(results).toEqual(['js', 'lint:rust', 'test:rust']);
+        expect(events.indexOf('end:lint:rust')).toBeLessThan(events.indexOf('start:test:rust'));
+        expect(events.indexOf('start:js')).toBeLessThan(events.indexOf('end:lint:rust'));
     });
 });
 
