@@ -58,6 +58,12 @@ files:
   - "!nuxt-output/**/*.map"
   - "!dist-electron/**/*.map"
   - "!dist-electron/**/*.meta.json"
+  # Test-only detached Electron harness entry (loaded from repo tree, never packaged ASAR).
+  - "!dist-electron/ephemeral-session-entry.mjs"
+  # Unreferenced hashed WASM copies emitted by Vite from dead upstream default URL getters;
+  # desktop and web always load verified canonical binaries under wasm/.
+  - "!nuxt-output/public/_nuxt/evb-pdf-tile.*.wasm"
+  - "!nuxt-output/public/_nuxt/evb-pdf-reader.*.wasm"
   # Desktop packages its copy of the file-backed image combiner from resources/wasm.
   - "!nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm"
   # Web-only content-addressed WASM copies. Desktop protocol resolves

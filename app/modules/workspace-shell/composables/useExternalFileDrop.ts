@@ -7,7 +7,6 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { isBrowserPlatformActive } from '@app/utils/platform';
-import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 
 interface IUseExternalFileDropOptions {
     openPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<void>;
@@ -63,6 +62,7 @@ async function getDroppedDocumentPaths(
         }>;
         try {
             if (isBrowserPlatformActive()) {
+                const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
                 const registered = await browserDocumentStore.registerFileWithOwnership(file);
                 droppedPaths = [
                     {

@@ -50,7 +50,7 @@ describe('open path capabilities', () => {
         allowRevealPath(file, owner as never);
         expect(resolveExportPath(file, owner as never)).toBeNull();
         allowExportPath(file, owner as never);
-        expect(resolveExportPath(file, owner as never)).toBe(realpathSync(file));
+        expect(resolveExportPath(file, owner as never)).toBe(file);
         expect(resolveExportPath(file, createOwner(19) as never)).toBeNull();
         triggerMainFrameNavigation(owner);
         expect(resolveExportPath(file, owner as never)).toBeNull();

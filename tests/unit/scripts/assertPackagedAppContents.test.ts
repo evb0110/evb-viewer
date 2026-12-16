@@ -157,11 +157,23 @@ describe('assert-packaged-app-contents', () => {
         );
     });
 
-    it('rejects duplicate browser wasm/by-content entries from desktop app.asar', async () => {
+    it('rejects duplicate browser wasm/by-content entries and orphaned _nuxt WASM or test harness entries from desktop app.asar', async () => {
         const { collectEntryViolations } = await loadPackagedContentsModule();
 
-        expect(collectEntryViolations([`/nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`])).toContain(
-            `forbidden entry present: /nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`,
+        expect(
+            collectEntryViolations([
+                `/nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`,
+                '/dist-electron/ephemeral-session-entry.mjs',
+                '/nuxt-output/public/_nuxt/evb-pdf-tile.C_3PdrSw.wasm',
+                '/nuxt-output/public/_nuxt/evb-pdf-reader.yAcvFO3J.wasm',
+            ]),
+        ).toEqual(
+            expect.arrayContaining([
+                `forbidden entry present: /nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`,
+                'forbidden entry present: /dist-electron/ephemeral-session-entry.mjs',
+                'forbidden entry present: /nuxt-output/public/_nuxt/evb-pdf-tile.C_3PdrSw.wasm',
+                'forbidden entry present: /nuxt-output/public/_nuxt/evb-pdf-reader.yAcvFO3J.wasm',
+            ]),
         );
     });
 
