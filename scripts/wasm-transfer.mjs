@@ -447,23 +447,28 @@ export async function restoreWasmTransfer({
         }
     }
     const attestations = pinnedDigest ? null : verify(path.resolve(archive), WORKFLOWS[expected.kind]);
-    const names = command(destination, 'tar', ['-tf', '-'], { input: archiveBytes }).split(/\r?\n/u);
-    const modes = command(destination, 'tar', ['-tvf', '-'], { input: archiveBytes }).split(/\r?\n/u);
-    if (
-        names.length !== modes.length ||
-        modes.some((line) => !line.startsWith('-')) ||
-        names.some((name) => !memberPath(name)) ||
-        new Set(names).size !== names.length ||
-        !names.includes(MANIFEST)
-    ) {
-        throw new Error('Transfer archive must contain unique regular files at safe relative paths');
-    }
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-restore-'));
     try {
-        // Extract everything first: a single-member `tar -xOf -` may exit before
-        // consuming stdin, which fails the write with EPIPE on macOS.
-        command(scratch, 'tar', ['-xf', '-', '--no-same-owner', '--no-same-permissions'], { input: archiveBytes });
-        const manifest = /** @type {ITransferManifest} */ (readJson(scratch, MANIFEST));
+        const archiveName = 'archive.tar';
+        const extracted = path.join(scratch, 'extracted');
+        mkdirSync(extracted);
+        // Stage the verified bytes into a local file instead of piping via stdin
+        // (`tar -f -`): BSD tar on macOS exits as soon as it hits the EOF zero
+        // blocks, failing Node's synchronous write of trailing padding with EPIPE.
+        writeFileSync(path.join(scratch, archiveName), archiveBytes);
+        const names = command(scratch, 'tar', ['-tf', archiveName]).split(/\r?\n/u);
+        const modes = command(scratch, 'tar', ['-tvf', archiveName]).split(/\r?\n/u);
+        if (
+            names.length !== modes.length ||
+            modes.some((line) => !line.startsWith('-')) ||
+            names.some((name) => !memberPath(name)) ||
+            new Set(names).size !== names.length ||
+            !names.includes(MANIFEST)
+        ) {
+            throw new Error('Transfer archive must contain unique regular files at safe relative paths');
+        }
+        command(scratch, 'tar', ['-xf', archiveName, '-C', 'extracted', '--no-same-owner', '--no-same-permissions']);
+        const manifest = /** @type {ITransferManifest} */ (readJson(extracted, MANIFEST));
         if (attestations) {
             assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
         }
@@ -475,16 +480,16 @@ export async function restoreWasmTransfer({
         }
 
         for (const entry of manifest.files) {
-            if (!isDeepStrictEqual(fileEntry(scratch, entry.path), entry)) {
+            if (!isDeepStrictEqual(fileEntry(extracted, entry.path), entry)) {
                 throw new Error(`Transfer member digest or size differs: ${entry.path}`);
             }
         }
-        assertWasmFiles(scratch, manifest);
+        assertWasmFiles(extracted, manifest);
         /** @param {string} relative */
         function stage(relative, targetRelative = relative) {
             const target = path.join(destination, targetRelative);
             mkdirSync(path.dirname(target), { recursive: true });
-            copyFileSync(path.join(scratch, relative), target);
+            copyFileSync(path.join(extracted, relative), target);
         }
         for (const relative of paths) {
             stage(relative);
