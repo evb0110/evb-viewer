@@ -20,6 +20,7 @@ interface ICreateDocumentAgentResourcesOptions {
         summary: unknown;
     };
     createAgentPageLabelSnapshot: () => object;
+    createAgentOpeningPageSnapshot?: () => object;
     currentPage: Ref<number>;
     hasPdf: Ref<boolean>;
     isAnySaving: Ref<boolean>;
@@ -29,6 +30,7 @@ interface ICreateDocumentAgentResourcesOptions {
     tabId: string;
     totalPages: Ref<number>;
     whenPageLabelsSettled?: (() => Promise<void>) | undefined;
+    whenOpeningPageSettled?: (() => Promise<void>) | undefined;
     workingCopyPath: Ref<TDocumentRef | null>;
 }
 
@@ -60,6 +62,7 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
         canSave,
         createAgentBookmarkSnapshot,
         createAgentPageLabelSnapshot,
+        createAgentOpeningPageSnapshot,
         currentPage,
         hasPdf,
         isAnySaving,
@@ -69,6 +72,7 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
         tabId,
         totalPages,
         whenPageLabelsSettled,
+        whenOpeningPageSettled,
         workingCopyPath,
     } = options;
 
@@ -168,6 +172,16 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
                 tabId,
                 status: 'ready',
                 ...createAgentPageLabelSnapshot(),
+            };
+        }
+
+        if (resourceKind === 'opening-page') {
+            await whenOpeningPageSettled?.();
+            return {
+                uri,
+                tabId,
+                status: 'ready',
+                ...(createAgentOpeningPageSnapshot?.() ?? {}),
             };
         }
 

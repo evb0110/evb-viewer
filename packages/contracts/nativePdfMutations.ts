@@ -18,6 +18,7 @@ import type {
     IPdfNativeMarkupMarkerRect,
     IPdfNativeMarkupSubtypeHint,
     IPdfNativeMutationSet,
+    IPdfNativeOpeningPageMutation,
     IPdfNativePageCropMutation,
     IPdfNativePageLabelRange,
     IPdfNativePageLabelsMutation,
@@ -492,6 +493,26 @@ function normalizePdfNativeNoteGeometryUpdates(
                   })()),
         };
     });
+}
+
+function normalizeOpeningPageMutation(value: unknown, label: string, options: IPdfNativeValidationOptions): IPdfNativeOpeningPageMutation {
+    if (!isRecord(value)) {
+        fail(`${label} must be an object`, options);
+    }
+    const totalPages = value.totalPages;
+    if (typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 1) {
+        fail(`${label}.totalPages must be a positive safe integer`, options);
+    }
+    const pageIndex = value.pageIndex;
+    if (pageIndex !== null) {
+        if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= totalPages) {
+            fail(`${label}.pageIndex must be null or a valid zero-based page index`, options);
+        }
+    }
+    return {
+        totalPages,
+        pageIndex: pageIndex === null ? null : requirePageIndex(pageIndex),
+    };
 }
 
 function normalizePageLabelRange(value: unknown, label: string, options: IPdfNativeValidationOptions): IPdfNativePageLabelRange {
@@ -1272,6 +1293,8 @@ export function normalizePdfNativeMutationSet(
     const pageLabels =
         value.pageLabels === undefined ? null : normalizePageLabelsMutation(value.pageLabels, `${label}.pageLabels`, options);
     const bookmarks = value.bookmarks === undefined ? null : normalizeBookmarksMutation(value.bookmarks, `${label}.bookmarks`, options);
+    const openingPage =
+        value.openingPage === undefined ? null : normalizeOpeningPageMutation(value.openingPage, `${label}.openingPage`, options);
     const shapes = value.shapes === undefined ? null : normalizeShapesMutation(value.shapes, `${label}.shapes`, options);
     const markup = value.markup === undefined ? null : normalizeMarkupMutation(value.markup, `${label}.markup`, options);
     const placedImages = normalizePlacedImages(value.placedImages, `${label}.placedImages`, options);
@@ -1293,6 +1316,7 @@ export function normalizePdfNativeMutationSet(
             0 &&
         !pageLabels &&
         !bookmarks &&
+        !openingPage &&
         !shapes &&
         !markup &&
         placedImages.length === 0 &&
@@ -1318,6 +1342,7 @@ export function normalizePdfNativeMutationSet(
         ...(pageCropRemovals.length > 0 ? { pageCropRemovals } : {}),
         ...(pageLabels ? { pageLabels } : {}),
         ...(bookmarks ? { bookmarks } : {}),
+        ...(openingPage ? { openingPage } : {}),
         ...(shapes ? { shapes } : {}),
         ...(markup ? { markup } : {}),
         ...(placedImages.length > 0 ? { placedImages } : {}),
@@ -1350,6 +1375,9 @@ function countNativeMutationItems(mutations: IPdfNativeMutationSet): number {
     add(mutations.pageCropRemovals?.length ?? 0);
     add(mutations.pageLabels?.ranges.length ?? 0);
     add(mutations.bookmarks ? countNativeBookmarkItems(mutations.bookmarks.items) : 0);
+    if (mutations.openingPage) {
+        add(1);
+    }
     if (mutations.shapes) {
         add(mutations.shapes.shapes.length);
         add(mutations.shapes.deletedAnnotationIds.length);

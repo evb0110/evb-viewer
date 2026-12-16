@@ -125,6 +125,7 @@
             :style="pageContextMenuStyle"
             :is-operation-in-progress="pageOps.isPageOperationInProgress.value"
             :is-djvu-mode="file.isDjvuMode.value"
+            :opening-page="metadata.openingPageState?.openingPage.value ?? null"
             :page-labels="metadata.pageLabelState.pageLabels.value"
             @delete-pages="pageOps.handlePageContextMenuDelete"
             @extract-pages="pageOps.handlePageContextMenuExtract"
@@ -133,6 +134,8 @@
             @rotate-ccw="pageOps.handlePageContextMenuRotateCcw"
             @insert-before="pageOps.handlePageContextMenuInsertBefore"
             @insert-after="pageOps.handlePageContextMenuInsertAfter"
+            @set-opening-page="handleSetOpeningPageFromContextMenu"
+            @clear-opening-page="handleClearOpeningPageFromContextMenu"
             @select-all="pageOps.handlePageContextMenuSelectAll"
             @invert-selection="pageOps.handlePageContextMenuInvertSelection"
         />
@@ -167,13 +170,26 @@ const {
         contextMenuAnnotationLabel,
         contextMenuDeleteActionLabel,
     },
-    pageContextMenu: { pageContextMenu, pageContextMenuStyle },
+    pageContextMenu: { pageContextMenu, pageContextMenuStyle, closePageContextMenu },
     view,
 } = useDocumentViewContext();
 const { sortedAnnotationNoteWindows, annotationNotePositions, updateAnnotationNoteText, bringAnnotationNoteToFront } = annotations;
 const annotationViewportRoot = computed(() => view.pdfViewerRef.value?.getViewerContainer?.() ?? null);
 
 const { t } = useTypedI18n();
+
+function handleSetOpeningPageFromContextMenu() {
+    const targetPage = pageContextMenu.value.clickedPage ?? pageContextMenu.value.pages[0];
+    closePageContextMenu();
+    if (typeof targetPage === 'number' && Number.isSafeInteger(targetPage) && targetPage >= 1) {
+        metadata.openingPageState?.handleOpeningPageUpdate(targetPage);
+    }
+}
+
+function handleClearOpeningPageFromContextMenu() {
+    closePageContextMenu();
+    metadata.openingPageState?.handleOpeningPageUpdate(null);
+}
 
 const {
     viewportDomSnapshot,

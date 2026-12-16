@@ -41,6 +41,7 @@ export interface IPageFileOperationsDeps {
     recoveryDirtyBaseline?: Ref<boolean>;
     pageLabelsDirty: Ref<boolean>;
     bookmarksDirty: Ref<boolean>;
+    openingPageDirty?: Ref<boolean>;
     persistAllAnnotationNotes: () => Promise<boolean>;
     /** Saves inside the lease turn its holder owns. */
     handleSave: (holder: IDocumentOperationOwnership) => Promise<unknown>;
@@ -78,6 +79,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         recoveryDirtyBaseline,
         pageLabelsDirty,
         bookmarksDirty,
+        openingPageDirty,
         persistAllAnnotationNotes,
         handleSave,
         pickFileToOpen,
@@ -138,6 +140,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             isDirty: isDirty.value,
             pageLabelsDirty: pageLabelsDirty.value,
             bookmarksDirty: bookmarksDirty.value,
+            openingPageDirty: openingPageDirty?.value ?? false,
         });
     }
 
@@ -147,6 +150,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             isDirty: isDirty.value,
             pageLabelsDirty: pageLabelsDirty.value,
             bookmarksDirty: bookmarksDirty.value,
+            openingPageDirty: openingPageDirty?.value ?? false,
         });
     }
 

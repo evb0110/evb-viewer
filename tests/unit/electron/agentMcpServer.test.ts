@@ -1859,4 +1859,107 @@ describe('bookmark and destructive writes in YOLO mode', () => {
         expect(externalUpdate?.result).not.toHaveProperty('isError', true);
         expect(bookmarkItems.value[0]?.title).toBe('External Rename');
     });
+
+    it('exposes opening-page MCP resource, capabilities, aliases, and workflow guidance', async () => {
+        const options = createOptions();
+        options.runCommand.mockImplementation(async (command: TAgentCommand) => {
+            if (command.name === 'read_resource' && command.arguments.uri.endsWith('/opening-page')) {
+                return {
+                    uri: command.arguments.uri,
+                    tabId: command.arguments.tabId,
+                    status: 'ready',
+                    schemaVersion: 1,
+                    totalPages: 25,
+                    openingPage: 2,
+                    effectiveOpeningPage: 2,
+                    isDefault: false,
+                    openingPageLabel: 'Cover',
+                    dirty: false,
+                    resolved: true,
+                };
+            }
+            if (command.name === 'run_action' && command.arguments.id === 'document.set_opening_page') {
+                return {
+                    ok: true,
+                    actionId: 'document.set_opening_page',
+                    changed: true,
+                    openingPage: command.arguments.input?.page ?? null,
+                };
+            }
+            return { ok: true };
+        });
+
+        const resourcesResponse = await processMcpRequest(
+            {
+                jsonrpc: '2.0',
+                id: 'res-list',
+                method: 'resources/list',
+            },
+            options,
+        );
+        const resources = (resourcesResponse?.result as { resources: Array<{ uri: string }> }).resources;
+        expect(resources.some((resource) => resource.uri === 'evb://document/tab-1/opening-page')).toBe(true);
+
+        const readResponse = await processMcpRequest(
+            {
+                jsonrpc: '2.0',
+                id: 'read-opening',
+                method: 'tools/call',
+                params: {
+                    name: 'evb_read_action',
+                    arguments: { id: 'opening_page.read' },
+                },
+            },
+            options,
+        );
+        expect(readResponse?.result).toMatchObject({
+            structuredContent: {
+                openingPage: 2,
+                effectiveOpeningPage: 2,
+                openingPageLabel: 'Cover',
+            },
+        });
+
+        const setResponse = await processMcpRequest(
+            {
+                jsonrpc: '2.0',
+                id: 'set-opening',
+                method: 'tools/call',
+                params: {
+                    name: 'evb_run_action',
+                    arguments: {
+                        id: 'document.set_opening_page',
+                        input: { page: 2 },
+                    },
+                },
+            },
+            options,
+        );
+        expect(setResponse?.result).not.toHaveProperty('isError', true);
+        expect(options.runCommand).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'run_action',
+                arguments: expect.objectContaining({
+                    id: 'document.set_opening_page',
+                    input: { page: 2 },
+                }),
+            }),
+            undefined,
+        );
+
+        for (const promptName of ['evb_number_pages_from_printed_pages', 'evb_rebuild_verified_bookmarks']) {
+            const promptResponse = await processMcpRequest(
+                {
+                    jsonrpc: '2.0',
+                    id: `prompt-${promptName}`,
+                    method: 'prompts/get',
+                    params: { name: promptName },
+                },
+                options,
+            );
+            const text = (promptResponse?.result as { messages: Array<{ content: { text: string } }> }).messages[0]?.content.text ?? '';
+            expect(text).toContain('document.read_opening_page');
+            expect(text).toContain('document.set_opening_page');
+        }
+    });
 });

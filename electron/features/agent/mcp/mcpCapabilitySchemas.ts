@@ -17,6 +17,21 @@ export const PAGE_INPUT_SCHEMA = v.strictObject({
     tabId: v.optional(TAB_ID_SCHEMA),
     page: v.pipe(v.number(), v.description('One-based page number.')),
 });
+export const OPENING_PAGE_SET_INPUT_SCHEMA = v.intersect([
+    v.strictObject({
+        tabId: v.optional(TAB_ID_SCHEMA),
+        page: v.optional(
+            v.pipe(
+                v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))),
+                v.description(
+                    'One-based physical PDF page to open on start (for example 2 for a cover page after a back cover), or 1 / null to reset to default page 1.',
+                ),
+            ),
+        ),
+        pageNumber: v.optional(v.pipe(v.nullable(v.pipe(v.number(), v.integer(), v.minValue(1))), v.description('Alias for page.'))),
+    }),
+    v.union([v.object({ page: v.unknown() }), v.object({ pageNumber: v.unknown() })]),
+]);
 const PAGE_NUMBER_ARRAY_SCHEMA = v.pipe(v.array(v.number()), v.minLength(1), v.description('One-based PDF page numbers.'));
 const CROP_MARGIN_SCHEMA = v.pipe(v.number(), v.minValue(0), v.description('Crop margin in PDF points.'));
 export const CROP_PAGES_INPUT_SCHEMA = v.strictObject({

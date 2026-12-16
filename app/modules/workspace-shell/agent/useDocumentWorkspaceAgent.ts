@@ -1,5 +1,6 @@
 import type { TAnnotationTool } from '@app/types/annotations';
-import { isNoteEligibleComment } from '@app/modules/pdf-viewer/public';
+import { formatPageIndicatorWithOptions } from '@app/modules/document-viewer/public';
+import { isNoteEligibleComment, normalizePdfOpeningPage } from '@app/modules/pdf-viewer/public';
 import { isRecord } from '@contracts/runtimeGuards';
 import { createAgentCommandAbortError } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import type {
@@ -62,6 +63,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         handleUndo,
         handleRedo,
         handlePageLabelRangesUpdate,
+        handleOpeningPageUpdate,
         handlePageRotate,
         handlePrint,
         handlePrintCurrentPage,
@@ -83,6 +85,10 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         pageLabels,
         pageLabelsDirty,
         whenPageLabelsSettled,
+        openingPage,
+        openingPageDirty,
+        openingPageResolved,
+        whenOpeningPageSettled,
         pageOpsDelete,
         pageOpsExtract,
         pageOpsInsert,
@@ -179,6 +185,46 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         normalizeAgentAnnotationComment,
         patchLatestAgentPointNoteMarkerRect,
     } = annotationsAgent;
+    function createAgentOpeningPageSnapshot() {
+        const count = Math.max(0, totalPages.value);
+        const explicitOpeningPage = openingPage?.value ?? null;
+        const effectiveOpeningPage = count > 0 ? (explicitOpeningPage ?? 1) : null;
+        const labelLookup = options.pageLabelModel?.value ?? pageLabels.value ?? null;
+        return {
+            schemaVersion: 1,
+            totalPages: count,
+            openingPage: explicitOpeningPage,
+            effectiveOpeningPage,
+            isDefault: explicitOpeningPage === null,
+            openingPageLabel: effectiveOpeningPage === null ? null : formatPageIndicatorWithOptions(effectiveOpeningPage, labelLookup),
+            dirty: openingPageDirty?.value === true,
+            resolved: openingPageResolved?.value !== false,
+        };
+    }
+
+    function parseAgentOpeningPageSetInput(input: Record<string, unknown>, actionId: string): number | null {
+        const hasPage = Object.prototype.hasOwnProperty.call(input, 'page');
+        const hasPageNumber = Object.prototype.hasOwnProperty.call(input, 'pageNumber');
+        const raw = hasPage ? input.page : hasPageNumber ? input.pageNumber : undefined;
+        if (raw === undefined) {
+            throw new Error(`${actionId} requires page (one-based page number, or 1 / null to reset to default page 1).`);
+        }
+        if (raw === null) {
+            return null;
+        }
+        if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1) {
+            throw new Error(`${actionId} page must be a positive integer or null.`);
+        }
+        if (totalPages.value > 0 && raw > totalPages.value) {
+            throw new Error(`${actionId} page ${raw} is outside 1..${totalPages.value}.`);
+        }
+        const normalized = normalizePdfOpeningPage(raw, totalPages.value);
+        if (normalized === undefined) {
+            throw new Error(`${actionId} page ${raw} is not valid for this document.`);
+        }
+        return normalized;
+    }
+
     const { readAgentResource: readDocumentAgentResource } = createDocumentAgentResources({
         annotationComments,
         annotationCommentsStatus,
@@ -187,6 +233,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         canSave,
         createAgentBookmarkSnapshot,
         createAgentPageLabelSnapshot,
+        createAgentOpeningPageSnapshot,
         currentPage,
         hasPdf,
         isAnySaving,
@@ -196,6 +243,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         tabId,
         totalPages,
         whenPageLabelsSettled,
+        whenOpeningPageSettled,
         workingCopyPath,
     });
     const {
@@ -409,6 +457,81 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             parse: parseAgentPageImageInput,
             run: (captureInput: Record<string, unknown>, actionId, context) =>
                 captureAgentPageImage(captureInput, actionId, () => context?.assertCurrentDocument(), context?.signal),
+        },
+        {
+            ids: ['document.read_opening_page', 'document.opening_page', 'opening_page.read'],
+            parse: parseEmptyAgentActionInput,
+            async run(_input, _actionId, context) {
+                await whenOpeningPageSettled?.();
+                context?.assertCurrentDocument();
+                return createAgentOpeningPageSnapshot();
+            },
+        },
+        {
+            ids: ['document.set_opening_page', 'opening_page.set'],
+            policy: { mutatesDocument: true },
+            parse: parseAgentOpeningPageSetInput,
+            async run(targetOpeningPage: number | null, _actionId, context) {
+                await whenOpeningPageSettled?.();
+                context?.assertCurrentDocument();
+                if (isDjvuMode.value) {
+                    return {
+                        ok: false,
+                        blocked: true,
+                        reason: 'djvu-opening-page-unsupported',
+                        requiredAction: 'page_ops.convert_to_pdf',
+                    };
+                }
+                if (isMutationLocked.value) {
+                    return documentBusyAgentResult;
+                }
+                if (!handleOpeningPageUpdate) {
+                    throw new Error('Opening page updates are unavailable for this document.');
+                }
+                const previousOpeningPage = openingPage?.value ?? null;
+                const previousEffectiveOpeningPage = totalPages.value > 0 ? (previousOpeningPage ?? 1) : null;
+                const changed = handleOpeningPageUpdate(targetOpeningPage);
+                await waitForAgentMutationStateSettled();
+                return {
+                    changed,
+                    previousOpeningPage,
+                    previousEffectiveOpeningPage,
+                    ...createAgentOpeningPageSnapshot(),
+                };
+            },
+        },
+        {
+            ids: ['document.clear_opening_page', 'document.reset_opening_page', 'opening_page.clear'],
+            policy: { mutatesDocument: true },
+            parse: parseEmptyAgentActionInput,
+            async run(_input, _actionId, context) {
+                await whenOpeningPageSettled?.();
+                context?.assertCurrentDocument();
+                if (isDjvuMode.value) {
+                    return {
+                        ok: false,
+                        blocked: true,
+                        reason: 'djvu-opening-page-unsupported',
+                        requiredAction: 'page_ops.convert_to_pdf',
+                    };
+                }
+                if (isMutationLocked.value) {
+                    return documentBusyAgentResult;
+                }
+                if (!handleOpeningPageUpdate) {
+                    throw new Error('Opening page updates are unavailable for this document.');
+                }
+                const previousOpeningPage = openingPage?.value ?? null;
+                const previousEffectiveOpeningPage = totalPages.value > 0 ? (previousOpeningPage ?? 1) : null;
+                const changed = handleOpeningPageUpdate(null);
+                await waitForAgentMutationStateSettled();
+                return {
+                    changed,
+                    previousOpeningPage,
+                    previousEffectiveOpeningPage,
+                    ...createAgentOpeningPageSnapshot(),
+                };
+            },
         },
         {
             ids: ['page_labels.read', 'page_numbering.read'],
@@ -700,6 +823,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                             annotationDirty: annotationDirty.value,
                             bookmarksDirty: bookmarksDirty.value,
                             canSave: canSave.value,
+                            openingPageDirty: openingPageDirty?.value === true,
                             pageLabelsDirty: pageLabelsDirty.value,
                         })}`,
                     );
@@ -1025,6 +1149,7 @@ export const useDocumentWorkspaceAgent = (
         ...document.annotations,
         ...document.metadata.bookmarkState,
         ...document.metadata.pageLabelState,
+        ...document.metadata.openingPageState,
         ...document.save,
         ...document.history,
         ...viewContext.view,

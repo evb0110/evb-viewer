@@ -1597,6 +1597,230 @@ pub(crate) fn set_page_labels(
     Ok(())
 }
 
+const OPEN_ACTION_REF_LIMIT: usize = 128;
+
+fn resolve_open_action_object<'a>(
+    document: &'a impl PdfObjectSource,
+    mut object: &'a Object,
+) -> Option<&'a Object> {
+    let mut seen = HashSet::new();
+    for _ in 0..OPEN_ACTION_REF_LIMIT {
+        let Ok(object_id) = object.as_reference() else {
+            return Some(object);
+        };
+        if !seen.insert(object_id) {
+            return None;
+        }
+        object = document.stored_object(object_id)?;
+    }
+    None
+}
+
+fn find_open_action_named_dest<'a>(
+    document: &'a impl PdfObjectSource,
+    catalog: &'a Dictionary,
+    target_name: &[u8],
+) -> Option<&'a Object> {
+    if let Ok(dests_obj) = catalog.get(b"Dests") {
+        if let Some(Object::Dictionary(dests)) = resolve_open_action_object(document, dests_obj) {
+            if let Ok(value) = dests.get(target_name) {
+                return Some(value);
+            }
+        }
+    }
+    let names_obj = catalog.get(b"Names").ok()?;
+    let Object::Dictionary(names_dict) = resolve_open_action_object(document, names_obj)? else {
+        return None;
+    };
+    let dests_tree = names_dict.get(b"Dests").ok()?;
+    let mut walk = CatalogWalkState::new();
+    let mut stack = vec![(dests_tree, 0usize)];
+    while let Some((node_obj, depth)) = stack.pop() {
+        if depth >= CATALOG_WALK_DEPTH_LIMIT || !walk.enter(node_obj) {
+            continue;
+        }
+        let Some(Object::Dictionary(node)) = resolve_open_action_object(document, node_obj) else {
+            continue;
+        };
+        if let Ok(names_arr_obj) = node.get(b"Names") {
+            if let Some(Object::Array(pairs)) = resolve_open_action_object(document, names_arr_obj)
+            {
+                for pair in pairs.chunks_exact(2) {
+                    if let Some(Object::String(key, _)) =
+                        resolve_open_action_object(document, &pair[0])
+                    {
+                        if key.as_slice() == target_name {
+                            return Some(&pair[1]);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(kids_obj) = node.get(b"Kids") {
+            if let Some(Object::Array(kids)) = resolve_open_action_object(document, kids_obj) {
+                for kid in kids.iter().rev() {
+                    stack.push((kid, depth + 1));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_page_object_id_index(
+    document: &impl PdfObjectSource,
+    page_id: ObjectId,
+) -> Result<Option<u32>> {
+    let indices =
+        evb_pdf_reader::outline::collect_catalog_page_indices(document, &HashSet::from([page_id]))?;
+    Ok(indices.get(&page_id).copied())
+}
+
+/// Reads the zero-based opening page index from catalog `/OpenAction`, when
+/// `/OpenAction` is a local destination or local `/GoTo` action targeting a
+/// valid page. Non-GoTo actions (for example `/JavaScript` or `/URI`) and
+/// unresolvable targets return `Ok(None)`.
+pub(crate) fn read_pdf_opening_page_index(document: &impl PdfObjectSource) -> Result<Option<u32>> {
+    let catalog = document.dictionary(document.root_id()?)?;
+    let Ok(raw_open_action) = catalog.get(b"OpenAction") else {
+        return Ok(None);
+    };
+    let page_count = PageTreeResolver::new(document)?.page_count();
+    if page_count == 0 {
+        return Ok(None);
+    }
+
+    // Bare page reference in /OpenAction (non-standard but tolerated by page_structure_edit).
+    if let Ok(page_id) = raw_open_action.as_reference() {
+        if let Some(page_index) = resolve_page_object_id_index(document, page_id)? {
+            return Ok(Some(page_index));
+        }
+    }
+
+    let Some(resolved) = resolve_open_action_object(document, raw_open_action) else {
+        return Ok(None);
+    };
+    if resolved.is_null() {
+        return Ok(None);
+    }
+
+    let dest_object: &Object = match resolved {
+        Object::Dictionary(action) => {
+            if let Ok(subtype) = action.get(b"S") {
+                match resolve_open_action_object(document, subtype) {
+                    Some(Object::Name(name)) if name.as_slice() == b"GoTo" => {}
+                    _ => return Ok(None),
+                }
+            }
+            let Ok(dest) = action.get(b"D") else {
+                return Ok(None);
+            };
+            dest
+        }
+        other => other,
+    };
+
+    let Some(mut destination) = resolve_open_action_object(document, dest_object) else {
+        return Ok(None);
+    };
+    if let Object::Name(name) | Object::String(name, _) = destination {
+        let Some(named) = find_open_action_named_dest(document, catalog, name) else {
+            return Ok(None);
+        };
+        let Some(resolved_named) = resolve_open_action_object(document, named) else {
+            return Ok(None);
+        };
+        destination = resolved_named;
+    }
+    if let Object::Dictionary(dest_dict) = destination {
+        let Ok(inner_dest) = dest_dict.get(b"D") else {
+            return Ok(None);
+        };
+        let Some(resolved_inner) = resolve_open_action_object(document, inner_dest) else {
+            return Ok(None);
+        };
+        destination = resolved_inner;
+    }
+    let Object::Array(items) = destination else {
+        return Ok(None);
+    };
+    let Some(target) = items.first() else {
+        return Ok(None);
+    };
+    match target {
+        Object::Reference(page_id) => resolve_page_object_id_index(document, *page_id),
+        Object::Integer(raw_index) if *raw_index >= 0 => {
+            let Ok(index) = u32::try_from(*raw_index) else {
+                return Ok(None);
+            };
+            Ok((index < page_count).then_some(index))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn read_pdf_document_catalog_with_opening_page(
+    document: &impl PdfObjectSource,
+) -> serde_json::Value {
+    let mut catalog = read_pdf_document_catalog(document);
+    if let Some(map) = catalog.as_object_mut() {
+        match read_pdf_opening_page_index(document) {
+            Ok(page_index) => {
+                map.insert(
+                    "openingPageIndex".to_string(),
+                    serde_json::json!(page_index),
+                );
+            }
+            Err(error) => {
+                map.insert(
+                    "openingPageIndexError".to_string(),
+                    error.to_string().into(),
+                );
+            }
+        }
+    }
+    catalog
+}
+
+/// Sets or clears the catalog `/OpenAction` explicit destination for the opening page.
+/// `None` or `Some(0)` (page 1, the PDF default) removes `/OpenAction`.
+pub(crate) fn set_opening_page(
+    document: &mut impl PdfObjectStore,
+    opening_page: &OpeningPageMutation,
+) -> Result<()> {
+    assert_mutation_page_count(document, opening_page.total_pages, "Opening-page mutation")?;
+    let total_pages = opening_page.total_pages;
+    if let Some(page_index) = opening_page.page_index {
+        if page_index >= total_pages {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                format!(
+                    "Opening-page index {page_index} is outside valid bounds for {total_pages} pages"
+                ),
+            ));
+        }
+    }
+    let catalog_id = document.root_id()?;
+    let Some(page_index) = opening_page.page_index.filter(|&index| index > 0) else {
+        document.dictionary_mut(catalog_id)?.remove(b"OpenAction");
+        return Ok(());
+    };
+    let page_resolver = PageLookup::new(document, None)?;
+    let page_id = page_resolver.page_id(document, page_index + 1)?;
+    let catalog = document.dictionary_mut(catalog_id)?;
+    catalog.set(
+        "OpenAction",
+        Object::Array(vec![
+            Object::Reference(page_id),
+            Object::Name(b"XYZ".to_vec()),
+            Object::Null,
+            Object::Null,
+            Object::Null,
+        ]),
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod optional_content_traversal_tests {
     use super::*;

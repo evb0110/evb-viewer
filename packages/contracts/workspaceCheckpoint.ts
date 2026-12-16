@@ -51,6 +51,13 @@ export const workspaceMetadataRecoverySchema = v.object({
             ),
         }),
     ),
+    openingPage: v.optional(
+        v.object({
+            revision: editRevisionSchema,
+            dirty: v.literal(true),
+            page: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
+        }),
+    ),
 });
 export type IWorkspaceMetadataRecovery = v.InferOutput<typeof workspaceMetadataRecoverySchema>;
 

@@ -78,6 +78,7 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     handleUndo: TDocumentMutation<[], unknown>;
     handleRedo: TDocumentMutation<[], unknown>;
     handlePageLabelRangesUpdate: (ranges: IPdfPageLabelRange[]) => void;
+    handleOpeningPageUpdate?: (page: number | null) => boolean;
     handlePageRotate: TDocumentMutation<[pages: number[] | TPageSelection, degrees: TWorkspaceAgentRotateAngle]>;
     handlePrint: () => void;
     handlePrintCurrentPage: () => Promise<unknown>;
@@ -98,6 +99,10 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     pageLabelModel?: Ref<IDocumentPageLabelModel | null> | undefined;
     pageLabelsResolved?: Ref<boolean> | undefined;
     whenPageLabelsSettled?: (() => Promise<void>) | undefined;
+    openingPage?: Ref<number | null> | undefined;
+    openingPageDirty?: Ref<boolean> | undefined;
+    openingPageResolved?: Ref<boolean> | undefined;
+    whenOpeningPageSettled?: (() => Promise<void>) | undefined;
     pageOpsDelete: TDocumentMutation<[pages: number[] | TPageSelection, totalPages: number]>;
     pageOpsExtract: (pages: number[] | TPageSelection) => Promise<boolean>;
     pageOpsInsert: TDocumentMutation<[totalPages: number, afterPage: number]>;

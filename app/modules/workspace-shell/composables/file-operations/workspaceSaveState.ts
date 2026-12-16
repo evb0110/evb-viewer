@@ -17,10 +17,13 @@ export interface IWorkspaceSaveStateDependencies {
     metadata: {
         pageLabelsDirty: Ref<boolean>;
         bookmarksDirty: Ref<boolean>;
+        openingPageDirty?: Ref<boolean>;
         getPageLabelsSaveStateToken?: () => unknown;
         getBookmarksSaveStateToken?: () => unknown;
+        getOpeningPageSaveStateToken?: () => unknown;
         pageLabelRanges?: Ref<IPdfPageLabelRange[]>;
         bookmarkItems?: Ref<IPdfBookmarkEntry[]>;
+        openingPage?: Ref<number | null>;
     };
     shapes: { hasChanges: () => boolean };
 }
@@ -31,6 +34,7 @@ export function collectDirtyState(deps: IWorkspaceSaveStateDependencies): IWorks
         annotationChanges: deps.annotations.hasChanges(),
         bookmarks: deps.metadata.bookmarksDirty.value,
         pageLabels: deps.metadata.pageLabelsDirty.value,
+        openingPage: deps.metadata.openingPageDirty?.value ?? false,
         pendingDeletes: deps.annotations.hasPendingDeletes?.() ?? false,
         shapes: deps.shapes.hasChanges(),
     };
@@ -41,8 +45,10 @@ export function captureBaseline(deps: IWorkspaceSaveStateDependencies): IWorkspa
         annotations: deps.annotations.getSaveStateToken?.(),
         pageLabels: deps.metadata.getPageLabelsSaveStateToken?.(),
         bookmarks: deps.metadata.getBookmarksSaveStateToken?.(),
+        openingPage: deps.metadata.getOpeningPageSaveStateToken?.(),
         writtenPageLabelRanges: deps.metadata.pageLabelRanges?.value,
         writtenBookmarkItems: deps.metadata.bookmarkItems?.value,
+        ...(deps.metadata.openingPage ? { writtenOpeningPage: deps.metadata.openingPage.value } : {}),
     };
 }
 

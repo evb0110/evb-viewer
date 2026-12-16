@@ -555,6 +555,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         const deletes = mutations.deletes ?? [];
         const hasPageLabels = mutations.pageLabels !== undefined;
         const hasBookmarks = mutations.bookmarks !== undefined;
+        const hasOpeningPage = mutations.openingPage !== undefined;
         const hasShapes = mutations.shapes !== undefined;
         const hasMarkup = mutations.markup !== undefined;
         const expectedNativeIdentityIds = collectExpectedNativeIdentityIds(mutations);
@@ -570,6 +571,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             deletes.length === 0 &&
             !hasPageLabels &&
             !hasBookmarks &&
+            !hasOpeningPage &&
             !hasShapes &&
             !hasMarkup &&
             !hasPlacedImages
@@ -636,6 +638,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                     deleteCount: deletes.length,
                     pageLabels: hasPageLabels,
                     bookmarks: hasBookmarks,
+                    openingPage: hasOpeningPage,
                     shapes: hasShapes,
                     markup: hasMarkup,
                     placedImageCount: placedImages.length,
@@ -862,6 +865,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                     deleteCount: deletes.length,
                     pageLabels: hasPageLabels,
                     bookmarks: hasBookmarks,
+                    openingPage: hasOpeningPage,
                     shapes: hasShapes,
                     markup: hasMarkup,
                     placedImageCount: placedImages.length,

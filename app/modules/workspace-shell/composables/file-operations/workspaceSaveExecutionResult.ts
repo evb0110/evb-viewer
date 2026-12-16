@@ -18,6 +18,7 @@ export interface ISaveCompletionPolicy {
     markAnnotationStateSaved: boolean;
     markBookmarksStateSaved: boolean;
     markPageLabelsStateSaved: boolean;
+    markOpeningPageStateSaved?: boolean;
 }
 
 /**
@@ -138,6 +139,7 @@ export function workingCopySaveResult(
             markAnnotationStateSaved: false,
             markBookmarksStateSaved: false,
             markPageLabelsStateSaved: false,
+            markOpeningPageStateSaved: false,
             ...completion,
         },
     };

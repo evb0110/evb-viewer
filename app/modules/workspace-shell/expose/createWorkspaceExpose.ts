@@ -81,7 +81,7 @@ export function createWorkspaceExpose(
         history,
         isOpeningDocument,
         annotations,
-        metadata: { pageLabelState, bookmarkState },
+        metadata: { pageLabelState, bookmarkState, openingPageState },
         exportWorkflow,
     } = document;
     // The document's commands as this view starts them, with its page and selection.
@@ -191,6 +191,8 @@ export function createWorkspaceExpose(
             pageLabels: pageLabelState.pageLabels.value,
             pageLabelRanges: structuredClone(pageLabelState.pageLabelRanges.value),
             pageLabelsResolved: pageLabelState.pageLabelsResolved.value,
+            openingPage: openingPageState.openingPage.value,
+            openingPageResolved: openingPageState.openingPageResolved.value,
             isPageOperationInProgress: pageOps.isPageOperationInProgress.value,
             totalPages: view.totalPages.value,
             dirtyState: {
@@ -202,6 +204,7 @@ export function createWorkspaceExpose(
                 annotationDirtyEntityCount: pdfViewer()?.getAnnotationDirtyEntityCount?.() ?? 0,
                 hasPendingUnsavedChanges: save.hasPendingUnsavedChanges.value,
                 pageLabelsDirty: pageLabelState.pageLabelsDirty.value,
+                openingPageDirty: openingPageState.openingPageDirty.value,
                 pendingEmbeddedAnnotationDeleteCount: annotations.pendingEmbeddedAnnotationDeleteCount.value,
             },
             originalPath: file.originalPath.value,

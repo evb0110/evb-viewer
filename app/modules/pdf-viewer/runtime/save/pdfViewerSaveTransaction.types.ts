@@ -106,6 +106,8 @@ export interface IPdfViewerSaveTransactionDocumentStructure {
     pageLabelRanges: IPdfPageLabelRange[];
     bookmarksDirty: boolean;
     bookmarkItems: IPdfBookmarkEntry[];
+    openingPageDirty?: boolean;
+    openingPage?: number | null;
     untitledBookmarkLabel: string;
     totalPages: number;
 }

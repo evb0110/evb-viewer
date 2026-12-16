@@ -68,6 +68,22 @@
                     </button>
                 </AppTooltip>
             </span>
+            <AppTooltip
+                v-if="openingPage !== null && openingPage === pageNumber"
+                :text="t('pageNumbering.openingPageBadge')"
+                :delay-duration="400"
+            >
+                <span
+                    class="pdf-thumbnail-opening-badge"
+                    data-opening-page="true"
+                    :aria-label="t('pageNumbering.openingPageBadge')"
+                >
+                    <UIcon
+                        name="i-ph-book-open"
+                        class="pdf-thumbnail-opening-icon"
+                    />
+                </span>
+            </AppTooltip>
         </template>
         <template #label="{ pageNumber }">{{ formatPageIndicatorWithOptions(pageNumber, pageLabels ?? null) }}</template>
     </DocumentThumbnailList>
@@ -98,6 +114,7 @@ const {
     invalidationRequest = undefined,
     isActive = true,
     isResizing = false,
+    openingPage = null,
     pageGeometry = undefined,
     pageLabels = undefined,
     selectedPages = undefined,
