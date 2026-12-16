@@ -1,4 +1,6 @@
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { TestProjectConfiguration } from 'vitest/config';
 import {
     ThreadsPoolWorker,
@@ -282,32 +284,122 @@ function createUnitAutoImportPlugin() {
     });
 }
 
-const NEEDS_ISOLATION_PATTERN = /\b(?:vi\.(?:mock|doMock|unmock|resetModules|importActual|importMock)\s*\(|process\.chdir\s*\()/u;
+const NEEDS_ISOLATION_PATTERN = /\b(?:vi\.(?:mock|doMock|unmock|doUnmock|resetModules|importActual|importMock)\s*\(|process\.chdir\s*\()/u;
+const TYPE_ONLY_IMPORT_OR_EXPORT_PATTERN = /^\s*(?:import|export)\s+type\b[\s\S]*?\bfrom\s*['"][^'"]+['"]\s*;?/gmu;
+const STATIC_OR_DYNAMIC_IMPORT_SPECIFIER_PATTERN = /(?:\bfrom\s*|\bimport\s*\(\s*)['"]([^'"]+)['"]/gu;
+const TEST_HELPER_EXTENSIONS = ['.ts', '.mts', '.js', '.mjs', '/index.ts', '/index.mts', '/index.js', '/index.mjs'] as const;
+const REPO_ROOT = dirname(fileURLToPath(import.meta.url));
+const TESTS_ROOT = resolve(REPO_ROOT, 'tests');
 const SELECTIVE_ISOLATION_POOL_NAME = 'selective-isolation-threads';
-const fileIsolationCache = new Map<string, boolean>();
 
-function fileRequiresIsolation(filepath: string | undefined): boolean {
+interface IFileIsolationMetadata {
+    readonly mtimeMs: number;
+    readonly selfIsolated: boolean;
+    readonly testImports: readonly string[];
+}
+
+const fileIsolationMetadataCache = new Map<string, IFileIsolationMetadata>();
+
+function isPathWithinDirectory(candidate: string, directory: string): boolean {
+    return candidate === directory || candidate.startsWith(`${directory}${sep}`);
+}
+
+function resolveTestImportFile(fromFilepath: string, specifier: string): string | null {
+    let basePath: string | null = null;
+    if (specifier.startsWith('@tests/')) {
+        basePath = resolve(TESTS_ROOT, specifier.slice('@tests/'.length));
+    } else if (specifier.startsWith('./') || specifier.startsWith('../')) {
+        basePath = resolve(dirname(fromFilepath), specifier);
+    } else {
+        return null;
+    }
+
+    if (!isPathWithinDirectory(basePath, TESTS_ROOT)) {
+        return null;
+    }
+
+    if (existsSync(basePath)) {
+        try {
+            if (statSync(basePath).isFile()) {
+                return basePath;
+            }
+        } catch {
+            return null;
+        }
+    }
+
+    for (const extension of TEST_HELPER_EXTENSIONS) {
+        const candidate = `${basePath}${extension}`;
+        if (existsSync(candidate)) {
+            return candidate;
+        }
+    }
+
+    return null;
+}
+
+function scanFileIsolationMetadata(filepath: string): IFileIsolationMetadata | null {
+    let mtimeMs: number;
+    try {
+        mtimeMs = statSync(filepath).mtimeMs;
+    } catch {
+        return null;
+    }
+    const cached = fileIsolationMetadataCache.get(filepath);
+    if (cached && cached.mtimeMs === mtimeMs) {
+        return cached;
+    }
+
+    let source: string;
+    try {
+        source = readFileSync(filepath, 'utf8');
+    } catch {
+        return null;
+    }
+
+    const selfIsolated = NEEDS_ISOLATION_PATTERN.test(source);
+    const testImports: string[] = [];
+    if (!selfIsolated) {
+        const runtimeSource = source.replace(TYPE_ONLY_IMPORT_OR_EXPORT_PATTERN, '');
+        for (const match of runtimeSource.matchAll(STATIC_OR_DYNAMIC_IMPORT_SPECIFIER_PATTERN)) {
+            const specifier = match[1];
+            if (!specifier) {
+                continue;
+            }
+            const resolved = resolveTestImportFile(filepath, specifier);
+            if (resolved) {
+                testImports.push(resolved);
+            }
+        }
+    }
+
+    const metadata: IFileIsolationMetadata = {
+        mtimeMs,
+        selfIsolated,
+        testImports,
+    };
+    fileIsolationMetadataCache.set(filepath, metadata);
+    return metadata;
+}
+
+export function fileRequiresIsolation(filepath: string | undefined, visited = new Set<string>()): boolean {
     if (!filepath) {
         return true;
     }
-    let cacheKey = filepath;
-    try {
-        cacheKey = `${filepath}:${String(statSync(filepath).mtimeMs)}`;
-    } catch {
+    const normalized = resolve(filepath);
+    if (visited.has(normalized)) {
+        return false;
+    }
+    visited.add(normalized);
+
+    const metadata = scanFileIsolationMetadata(normalized);
+    if (!metadata) {
         return true;
     }
-    const cached = fileIsolationCache.get(cacheKey);
-    if (cached !== undefined) {
-        return cached;
+    if (metadata.selfIsolated) {
+        return true;
     }
-    let isolated = true;
-    try {
-        isolated = NEEDS_ISOLATION_PATTERN.test(readFileSync(filepath, 'utf8'));
-    } catch {
-        isolated = true;
-    }
-    fileIsolationCache.set(cacheKey, isolated);
-    return isolated;
+    return metadata.testImports.some((importedPath) => fileRequiresIsolation(importedPath, visited));
 }
 
 function taskRequiresIsolation(files: readonly { filepath?: string }[] | undefined): boolean {

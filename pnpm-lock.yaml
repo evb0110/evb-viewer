@@ -152,7 +152,7 @@ patchedDependencies:
     hash: edec2274e8d72a90c2402db10d0470289fc43ce30e2c3936e8e70b7b40e14393
     path: patches/rimraf@2.6.3.patch
   vitest@5.0.5:
-    hash: d780cc504e77454f8364019b4f8a686223a02e022eafa03b0c04b18d5e6ffd51
+    hash: f1591ce0d9a3e60f2eafe733cb1cc5ad9b496ea6b5d29be19246a209635e2d39
     path: patches/vitest@5.0.5.patch
 
 importers:
@@ -384,7 +384,7 @@ importers:
         version: 3.1.0
       vitest:
         specifier: ^5.0.5
-        version: 5.0.5(patch_hash=d780cc504e77454f8364019b4f8a686223a02e022eafa03b0c04b18d5e6ffd51)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/coverage-v8@5.0.5)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.105.0)(sass@1.105.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.0.5(patch_hash=f1591ce0d9a3e60f2eafe733cb1cc5ad9b496ea6b5d29be19246a209635e2d39)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/coverage-v8@5.0.5)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.105.0)(sass@1.105.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
       vue-i18n:
         specifier: 11.4.22
         version: 11.4.22(vue@3.5.43(typescript@6.0.3))
@@ -14356,7 +14356,7 @@ snapshots:
       obug: 3.0.0
       std-env: 4.3.0
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=d780cc504e77454f8364019b4f8a686223a02e022eafa03b0c04b18d5e6ffd51)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/coverage-v8@5.0.5)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.105.0)(sass@1.105.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=f1591ce0d9a3e60f2eafe733cb1cc5ad9b496ea6b5d29be19246a209635e2d39)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/coverage-v8@5.0.5)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.105.0)(sass@1.105.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
 
   '@vitest/istanbul-lib-coverage@1.0.2': {}
 
@@ -19927,7 +19927,7 @@ snapshots:
       tsx: 4.23.15
       yaml: 2.9.1
 
-  vitest@5.0.5(patch_hash=d780cc504e77454f8364019b4f8a686223a02e022eafa03b0c04b18d5e6ffd51)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/coverage-v8@5.0.5)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.105.0)(sass@1.105.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1)):
+  vitest@5.0.5(patch_hash=f1591ce0d9a3e60f2eafe733cb1cc5ad9b496ea6b5d29be19246a209635e2d39)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/coverage-v8@5.0.5)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.105.0)(sass@1.105.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.0.5(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.105.0)(sass@1.105.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))

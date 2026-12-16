@@ -221,6 +221,12 @@ async function runTypecheck() {
         }
         writeFileSync(landingPrepareKeyPath, `${landingPrepareKey}\n`, 'utf8');
     }
+    if (process.argv.includes('--prepare-only')) {
+        return {
+            code: 0,
+            signal: null,
+        };
+    }
 
     // All compilers read Nuxt declarations, so start them after generation.
     const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, { ...env, NODE_ENV: env.NODE_ENV || 'production' });

@@ -98,6 +98,9 @@ describe('verify CLI and plan selection', () => {
             mergeBase: 'abc1234',
         });
 
+        const nuxtPrepare = plan.prerequisites.find((step) => step.name === 'nuxt:prepare');
+        expect(nuxtPrepare?.args).toEqual(['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped', '--prepare-only']);
+
         const typecheck = plan.checks.find((step) => step.name === 'typecheck');
         expect(typecheck?.args).toEqual(['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped']);
         expect(typecheck?.env).toEqual({ EVB_TYPECHECK_WORKERS: '3' });

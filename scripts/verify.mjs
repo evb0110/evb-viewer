@@ -181,8 +181,23 @@ export function buildVerifyPlan({
     const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
     const changedFiles = normalizedFiles ?? [];
 
+    const landingChanged =
+        full || normalizedFiles === null || changedFiles.some((file) => LANDING_SCOPE_PREFIXES.some((prefix) => file.startsWith(prefix)));
+    const typecheckBaseArgs = full
+        ? ['scripts/run-nuxt-typecheck.mjs', '--all']
+        : ['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped', ...(landingChanged ? ['--include-landing'] : [])];
+
     /** @type {IVerifyStep[]} */
-    const prerequisites = [];
+    const prerequisites = [
+        // Prepare `.nuxt/tsconfig.json` once before parallel checks (`depcruise`,
+        // `vitest`, `typecheck`) start so `nuxi prepare` cannot delete it under
+        // concurrent readers. When the prepare key is warm this exits in ~30ms.
+        {
+            name: 'nuxt:prepare',
+            command: 'node',
+            args: [...typecheckBaseArgs, '--prepare-only'],
+        },
+    ];
     if (plan.needs_wasm) {
         prerequisites.push({
             name: 'wasm',
@@ -290,11 +305,6 @@ export function buildVerifyPlan({
 
     // 5. typecheck
     const vitestWillRun = !noTests && plan.unit_projects.length > 0;
-    const landingChanged =
-        full || normalizedFiles === null || changedFiles.some((file) => LANDING_SCOPE_PREFIXES.some((prefix) => file.startsWith(prefix)));
-    const typecheckArgs = full
-        ? ['scripts/run-nuxt-typecheck.mjs', '--all']
-        : ['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped', ...(landingChanged ? ['--include-landing'] : [])];
     /** @type {Record<string, string> | undefined} */
     const typecheckEnv =
         vitestWillRun && !env.EVB_TYPECHECK_WORKERS
@@ -305,7 +315,7 @@ export function buildVerifyPlan({
     checks.push({
         name: 'typecheck',
         command: 'node',
-        args: typecheckArgs,
+        args: typecheckBaseArgs,
         ...(typecheckEnv ? { env: typecheckEnv } : {}),
     });
 
