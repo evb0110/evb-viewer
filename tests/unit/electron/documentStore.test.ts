@@ -2969,4 +2969,35 @@ describe('#2154 startup document-store single-pass settlement and off-critical-p
         const recovered = await checkpoints.claimWorkspaceCheckpoint(9);
         expect(recovered?.tabs).toMatchObject([{ workingCopyRef: unshownDirty.ref, isDirty: true }]);
     });
+
+    it('serves exact-ref range reads without path realpath/lstat churn while preserving owner isolation and replacement checks', async () => {
+        const pdf = await writeTemp('fast-range.pdf', ORIGINAL);
+        const entry = await store.openDocumentFromFile(pdf, { ownerWebContentsId: 41 });
+
+        const bytes = await handleFileReadRange({ senderId: 41 }, entry.ref, 0, ORIGINAL.byteLength);
+        expect(bytes).toEqual(ORIGINAL);
+
+        // Owner isolation still rejects a different sender for the exact store ref.
+        await expect(handleFileReadRange({ senderId: 99 }, entry.ref, 0, ORIGINAL.byteLength)).rejects.toThrow('reads only allowed');
+
+        // Replacing the file on disk invalidates the single-open handle admission check.
+        const replacement = await writeTemp('fast-range-replacement.pdf', EDITED);
+        await rename(replacement, pdf);
+        await expect(handleFileReadRange({ senderId: 41 }, entry.ref, 0, ORIGINAL.byteLength)).rejects.toThrow('original document changed');
+    });
+
+    it('caches kept-original notices across opens and invalidates on remember/forget', async () => {
+        const notices = await import('@electron/file-access/keptOriginalNotices');
+        const original = await writeTemp('cached-notice-source.pdf', ORIGINAL);
+        const kept = await writeTemp('cached-notice-source (original).pdf', ORIGINAL);
+
+        expect(await notices.findKeptOriginal(original)).toBeUndefined();
+        expect(await notices.findKeptOriginal(original)).toBeUndefined();
+
+        await notices.rememberKeptOriginal(original, kept);
+        expect(await notices.findKeptOriginal(original)).toBe(kept);
+
+        await notices.forgetKeptOriginal(original);
+        expect(await notices.findKeptOriginal(original)).toBeUndefined();
+    });
 });

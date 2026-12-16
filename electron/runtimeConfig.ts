@@ -183,6 +183,16 @@ export const runtimeConfig = {
                 // false; allow release verification to use a diagnostic native tool
                 return boolean(process.env.EVB_NATIVE_TOOL_ALLOW_PACKAGED_DIAGNOSTIC_PATHS);
             },
+            get hostCpus() {
+                // unset; override detected logical CPUs in isolated automation runs
+                const raw = process.env.EVB_TEST_HOST_CPUS;
+                return raw === undefined || raw === '' ? undefined : integer(raw, 0, 1, 256) || undefined;
+            },
+            get hostRamMb() {
+                // unset; override detected physical RAM (MiB) in isolated automation runs
+                const raw = process.env.EVB_TEST_HOST_RAM_MB;
+                return raw === undefined || raw === '' ? undefined : integer(raw, 0, 512, 1024 * 1024) || undefined;
+            },
             get performanceMode() {
                 return process.env.EVB_TEST_PERFORMANCE_MODE;
             },
