@@ -521,10 +521,7 @@ function handleToolbarCommand(command: TToolbarCommand) {
 }
 </script>
 
-<style lang="scss" scoped>
-@use 'sass:list';
-@use 'sass:map';
-
+<style scoped>
 /*
  * Toolbar layout
  * ──────────────
@@ -691,117 +688,576 @@ function handleToolbarCommand(command: TToolbarCommand) {
    the bar at once: region tools (Screenshot/Crop, 82 px) at tier 3,
    interaction tools (Note/Hand/Select, 129 px) at tier 4, Undo/Redo (82 px)
    at tier 5, Save/Print (96 px) at tier 6, and zoom steps at tier 7. */
-$toolbar-collapse-thresholds: (
-    'browser': (
-        77.125rem,
-        67.9375rem,
-        60.4375rem,
-        55.3125rem,
-        46.9375rem,
-        41.8125rem,
-        35.8125rem,
-        29.9375rem,
-    ),
-    'desktop': (
-        76.25rem,
-        68.25rem,
-        60.75rem,
-        55.625rem,
-        47.25rem,
-        42.125rem,
-        36.125rem,
-        29.75rem,
-    ),
-    'desktop-assistant': (
-        78.25rem,
-        70.75rem,
-        62.75rem,
-        57.625rem,
-        49.75rem,
-        44.625rem,
-        38.625rem,
-        32.25rem,
-    ),
-);
 
 /* Back/Forward (5.125rem) collapses first. While the document tools
-   still fit, reclaim the Text Review button's space from the two fields. */
-$toolbar-nav-history-collapse-widths: (
-    'browser': 84.625rem,
-    'desktop': 83.75rem,
-    'desktop-assistant': 85.75rem,
-);
+   still fit, reclaim the Text Review button's space from the two fields.
+   Each layout then sheds tiers 1-8 at its own widths. */
 
-@mixin toolbar-collapse($layout, $scale: 1) {
-    $widths: map.get($toolbar-collapse-thresholds, $layout);
-    $width: map.get($toolbar-nav-history-collapse-widths, $layout) * $scale;
+/* browser layout */
+@container (77.125rem < width <= 84.625rem) {
+    .toolbar[data-toolbar-layout='browser'] .toolbar-center {
+        --pdf-toolbar-page-field-width: 5.75rem;
+        --pdf-toolbar-zoom-display-width: 5.25rem;
+    }
+}
 
-    @container (#{list.nth($widths, 1) * $scale} < width <= #{$width}) {
-        .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-center {
+@container (width <= 84.625rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-nav-history-collapsed: 1;
+        }
+
+        .toolbar-nav-history {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 77.125rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 1;
+        }
+
+        [data-collapse-at='1'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 67.9375rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 2;
+        }
+
+        [data-collapse-at='2'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 60.4375rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 3;
+        }
+
+        [data-collapse-at='3'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 55.3125rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 4;
+        }
+
+        [data-collapse-at='4'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 46.9375rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 5;
+        }
+
+        [data-collapse-at='5'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 41.8125rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 6;
+        }
+
+        [data-collapse-at='6'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 35.8125rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 7;
+        }
+
+        [data-collapse-at='7'] {
+            display: none;
+        }
+
+        .toolbar-center {
+            --pdf-toolbar-zoom-step-display: none;
+            --pdf-toolbar-zoom-display-width: 4.5rem;
+            --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
+        }
+    }
+}
+
+@container (width <= 29.9375rem) {
+    .toolbar[data-toolbar-layout='browser'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 8;
+        }
+
+        [data-collapse-at='8'] {
+            display: none;
+        }
+
+        /* Menu and More tools stand alone beside the centre here. */
+        .toolbar-left,
+        .toolbar-right {
+            padding-inline: 0;
+        }
+
+        .toolbar-center {
+            flex: 1 1 auto;
+            flex-wrap: wrap;
+            justify-content: center;
+            min-width: 0;
+        }
+
+        /* A phone without a document shows no empty page and zoom
+           fields; they keep their place for the document's values. */
+        &[data-has-document='false'] .toolbar-center {
+            visibility: hidden;
+        }
+    }
+}
+
+/* desktop layout */
+@container (76.25rem < width <= 83.75rem) {
+    .toolbar[data-toolbar-layout='desktop'] .toolbar-center {
+        --pdf-toolbar-page-field-width: 5.75rem;
+        --pdf-toolbar-zoom-display-width: 5.25rem;
+    }
+}
+
+@container (width <= 83.75rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-nav-history-collapsed: 1;
+        }
+
+        .toolbar-nav-history {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 76.25rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 1;
+        }
+
+        [data-collapse-at='1'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 68.25rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 2;
+        }
+
+        [data-collapse-at='2'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 60.75rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 3;
+        }
+
+        [data-collapse-at='3'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 55.625rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 4;
+        }
+
+        [data-collapse-at='4'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 47.25rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 5;
+        }
+
+        [data-collapse-at='5'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 42.125rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 6;
+        }
+
+        [data-collapse-at='6'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 36.125rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 7;
+        }
+
+        [data-collapse-at='7'] {
+            display: none;
+        }
+
+        .toolbar-center {
+            --pdf-toolbar-zoom-step-display: none;
+            --pdf-toolbar-zoom-display-width: 4.5rem;
+            --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
+        }
+    }
+}
+
+@container (width <= 29.75rem) {
+    .toolbar[data-toolbar-layout='desktop'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 8;
+        }
+
+        [data-collapse-at='8'] {
+            display: none;
+        }
+
+        /* Menu and More tools stand alone beside the centre here. */
+        .toolbar-left,
+        .toolbar-right {
+            padding-inline: 0;
+        }
+
+        .toolbar-center {
+            flex: 1 1 auto;
+            flex-wrap: wrap;
+            justify-content: center;
+            min-width: 0;
+        }
+
+        /* A phone without a document shows no empty page and zoom
+           fields; they keep their place for the document's values. */
+        &[data-has-document='false'] .toolbar-center {
+            visibility: hidden;
+        }
+    }
+}
+
+/* desktop-assistant layout */
+@container (78.25rem < width <= 85.75rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] .toolbar-center {
+        --pdf-toolbar-page-field-width: 5.75rem;
+        --pdf-toolbar-zoom-display-width: 5.25rem;
+    }
+}
+
+@container (width <= 85.75rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-nav-history-collapsed: 1;
+        }
+
+        .toolbar-nav-history {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 78.25rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 1;
+        }
+
+        [data-collapse-at='1'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 70.75rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 2;
+        }
+
+        [data-collapse-at='2'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 62.75rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 3;
+        }
+
+        [data-collapse-at='3'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 57.625rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 4;
+        }
+
+        [data-collapse-at='4'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 49.75rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 5;
+        }
+
+        [data-collapse-at='5'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 44.625rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 6;
+        }
+
+        [data-collapse-at='6'] {
+            display: none;
+        }
+    }
+}
+
+@container (width <= 38.625rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 7;
+        }
+
+        [data-collapse-at='7'] {
+            display: none;
+        }
+
+        .toolbar-center {
+            --pdf-toolbar-zoom-step-display: none;
+            --pdf-toolbar-zoom-display-width: 4.5rem;
+            --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
+        }
+    }
+}
+
+@container (width <= 32.25rem) {
+    .toolbar[data-toolbar-layout='desktop-assistant'] {
+        .toolbar-collapse-probe {
+            --toolbar-collapse-tier: 8;
+        }
+
+        [data-collapse-at='8'] {
+            display: none;
+        }
+
+        /* Menu and More tools stand alone beside the centre here. */
+        .toolbar-left,
+        .toolbar-right {
+            padding-inline: 0;
+        }
+
+        .toolbar-center {
+            flex: 1 1 auto;
+            flex-wrap: wrap;
+            justify-content: center;
+            min-width: 0;
+        }
+
+        /* A phone without a document shows no empty page and zoom
+           fields; they keep their place for the document's values. */
+        &[data-has-document='false'] .toolbar-center {
+            visibility: hidden;
+        }
+    }
+}
+
+/* 48 px targets replace 36 px controls. Keep collapsed commands in More
+   tools using the same probe and tier definitions as the fine-pointer UI:
+   the browser thresholds above scaled by 48/36. */
+@media (pointer: coarse) and (width > 640px) and (height > 500px) {
+    @container (102.8333333333rem < width <= 112.8333333333rem) {
+        .toolbar[data-toolbar-layout='browser'] .toolbar-center {
             --pdf-toolbar-page-field-width: 5.75rem;
             --pdf-toolbar-zoom-display-width: 5.25rem;
         }
     }
 
-    @container (width <= #{$width}) {
-        .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-collapse-probe {
-            --toolbar-nav-history-collapsed: 1;
-        }
+    @container (width <= 112.8333333333rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-nav-history-collapsed: 1;
+            }
 
-        .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-nav-history {
-            display: none;
+            .toolbar-nav-history {
+                display: none;
+            }
         }
     }
 
-    @for $tier from 1 through 8 {
-        @container (width <= #{list.nth($widths, $tier) * $scale}) {
-            .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-collapse-probe {
-                --toolbar-collapse-tier: #{$tier};
+    @container (width <= 102.8333333333rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 1;
             }
 
-            .toolbar[data-toolbar-layout='#{$layout}'] [data-collapse-at='#{$tier}'] {
+            [data-collapse-at='1'] {
+                display: none;
+            }
+        }
+    }
+
+    @container (width <= 90.5833333333rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 2;
+            }
+
+            [data-collapse-at='2'] {
+                display: none;
+            }
+        }
+    }
+
+    @container (width <= 80.5833333333rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 3;
+            }
+
+            [data-collapse-at='3'] {
+                display: none;
+            }
+        }
+    }
+
+    @container (width <= 73.75rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 4;
+            }
+
+            [data-collapse-at='4'] {
+                display: none;
+            }
+        }
+    }
+
+    @container (width <= 62.5833333333rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 5;
+            }
+
+            [data-collapse-at='5'] {
+                display: none;
+            }
+        }
+    }
+
+    @container (width <= 55.75rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 6;
+            }
+
+            [data-collapse-at='6'] {
+                display: none;
+            }
+        }
+    }
+
+    @container (width <= 47.75rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 7;
+            }
+
+            [data-collapse-at='7'] {
                 display: none;
             }
 
-            @if $tier == 7 {
-                .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-center {
-                    --pdf-toolbar-zoom-step-display: none;
-                    --pdf-toolbar-zoom-display-width: 4.5rem;
-                    --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
-                }
-            }
-
-            @if $tier == 8 {
-                /* Menu and More tools stand alone beside the centre here. */
-                .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-left,
-                .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-right {
-                    padding-inline: 0;
-                }
-
-                .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-center {
-                    flex: 1 1 auto;
-                    flex-wrap: wrap;
-                    justify-content: center;
-                    min-width: 0;
-                }
-
-                /* A phone without a document shows no empty page and zoom
-                   fields; they keep their place for the document's values. */
-                .toolbar[data-toolbar-layout='#{$layout}'][data-has-document='false'] .toolbar-center {
-                    visibility: hidden;
-                }
+            .toolbar-center {
+                --pdf-toolbar-zoom-step-display: none;
+                --pdf-toolbar-zoom-display-width: 4.5rem;
+                --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
             }
         }
     }
-}
 
-@each $layout in map.keys($toolbar-collapse-thresholds) {
-    @include toolbar-collapse($layout);
-}
+    @container (width <= 39.9166666667rem) {
+        .toolbar[data-toolbar-layout='browser'] {
+            .toolbar-collapse-probe {
+                --toolbar-collapse-tier: 8;
+            }
 
-/* 48 px targets replace 36 px controls. Keep collapsed commands in More
-   tools using the same probe and tier definitions as the fine-pointer UI. */
-@media (pointer: coarse) and (width > 640px) and (height > 500px) {
-    @include toolbar-collapse('browser', calc(48 / 36));
+            [data-collapse-at='8'] {
+                display: none;
+            }
+
+            /* Menu and More tools stand alone beside the centre here. */
+            .toolbar-left,
+            .toolbar-right {
+                padding-inline: 0;
+            }
+
+            .toolbar-center {
+                flex: 1 1 auto;
+                flex-wrap: wrap;
+                justify-content: center;
+                min-width: 0;
+            }
+
+            /* A phone without a document shows no empty page and zoom
+               fields; they keep their place for the document's values. */
+            &[data-has-document='false'] .toolbar-center {
+                visibility: hidden;
+            }
+        }
+    }
 }
 </style>

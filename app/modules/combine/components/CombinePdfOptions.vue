@@ -23,7 +23,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
 const { t } = useTypedI18n();
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .combine-option {
     flex-shrink: 0;
     border-top: 1px solid var(--app-start-row-divider);
@@ -37,8 +37,9 @@ const { t } = useTypedI18n();
     line-height: var(--app-line-height-body);
 }
 
-.combine-option {
-    @include app.touch-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .combine-option {
         & :deep(label[data-slot='label']) {
             display: flex;
             min-block-size: var(--app-compact-touch-target);

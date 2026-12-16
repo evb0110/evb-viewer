@@ -148,7 +148,7 @@ function handleSwatchKeydown(event: KeyboardEvent, index: number) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .settings-swatch {
     width: var(--app-space-16xl);
     height: var(--app-space-16xl);
@@ -158,8 +158,8 @@ function handleSwatchKeydown(event: KeyboardEvent, index: number) {
     cursor: pointer;
     box-shadow: 0 0 0 0 transparent;
     transition:
-        transform $ease-quick,
-        box-shadow $ease-quick;
+        transform var(--app-transition-quick),
+        box-shadow var(--app-transition-quick);
 }
 
 .settings-swatch:hover {
@@ -182,7 +182,10 @@ function handleSwatchKeydown(event: KeyboardEvent, index: number) {
     outline: 2px solid var(--ui-primary);
     outline-offset: 2px;
 
-    @include app.focus-ring-forced-colors(2px);
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
 }
 
 .settings-swatch-track {

@@ -334,14 +334,14 @@ export default defineNuxtConfig({
     ],
 
     css: [
-        '~/assets/css/app-shell-critical.scss',
+        '~/assets/css/app-shell-critical.css',
         '~/assets/css/main.css',
-        '~/assets/css/toolbar-menu.scss',
-        '~/assets/css/annotation-fonts.scss',
+        '~/assets/css/toolbar-menu.css',
+        '~/assets/css/annotation-fonts.css',
         // Nuxt can mount an async component even when its stylesheet failed.
         // Keep page geometry, canvas sizing and layer placement in the shell.
-        '~/assets/css/pdf-layers.scss',
-        '~/assets/css/pdf-viewer.scss',
+        '~/assets/css/pdf-layers.css',
+        '~/assets/css/pdf-viewer.css',
     ],
 
     // All viewer targets (web, mirror, Electron, Android, Chrome extension) boot
@@ -733,13 +733,6 @@ export default defineNuxtConfig({
             ],
             rolldownOptions: {
                 output: { sourcemapExcludeSources: emitSourceMaps },
-            },
-        },
-        css: {
-            preprocessorOptions: {
-                scss: {
-                    additionalData: '@use "~/assets/css/transitions" as *;\n@use "~/assets/css/mixins" as app;\n',
-                },
             },
         },
         build: {

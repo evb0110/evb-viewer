@@ -186,7 +186,7 @@ import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import type { TSettingsDisclosure } from '@app/types/startSection';
 // The panels hand these classes to Nuxt UI slots through `:ui`. Slot
 // elements do not carry a panel's scope attribute, so the classes are global.
-import '@app/assets/css/_settings-panel-shared.scss';
+import '@app/assets/css/settings-panel-shared.css';
 
 const [DefineUpdates, ReuseUpdates] = createReusableTemplate();
 const systemInstaller = usesSystemUpdateInstaller();
@@ -710,7 +710,7 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .settings-state {
     display: flex;
     flex-direction: column;
@@ -791,7 +791,10 @@ onBeforeUnmount(() => {
     outline: 2px solid var(--ui-primary);
     outline-offset: 2px;
 
-    @include app.focus-ring-forced-colors(2px);
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
 }
 
 @media (pointer: coarse) {

@@ -584,7 +584,7 @@ watch(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .note-window {
     --note-accent-color: var(--annotation-note-color, var(--ui-warning));
     --note-bg: var(--app-pdf-note-bg);
@@ -659,8 +659,9 @@ watch(
 .note-window__meta {
     font-size: var(--app-pdf-note-meta-font-size);
     color: var(--note-text-secondary);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .note-window__title-side {

@@ -154,7 +154,7 @@ function step(direction: -1 | 1) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .compact-page-chip {
     display: flex;
     align-items: center;
@@ -186,7 +186,13 @@ function step(direction: -1 | 1) {
 }
 
 .compact-page-chip button:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .compact-page-chip button:disabled {

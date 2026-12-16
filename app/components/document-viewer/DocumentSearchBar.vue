@@ -158,7 +158,7 @@ function toggleOption(key: keyof IProps['options']) {
 defineExpose<IDocumentSearchBarExpose>({ focus });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .search-toggle-group {
     --search-toggle-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
 
@@ -199,8 +199,13 @@ defineExpose<IDocumentSearchBarExpose>({ focus });
 .search-toggle:focus-visible {
     position: relative;
     z-index: var(--app-z-local-raised);
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
 
-    @include app.focus-ring-inset;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .search-toggle + .search-toggle {
@@ -229,7 +234,10 @@ defineExpose<IDocumentSearchBarExpose>({ focus });
 
 .search-run-button:focus-visible,
 .document-search-bar :deep(input:focus-visible) {
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 @media (forced-colors: active) {

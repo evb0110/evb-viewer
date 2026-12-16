@@ -11,7 +11,7 @@ trim_trailing_whitespace = true
 [*.{json,jsonc}]
 indent_size = 2
 
-[landing/**/*.{vue,css,scss}]
+[landing/**/*.{vue,css}]
 indent_size = 2
 
 [*.md]

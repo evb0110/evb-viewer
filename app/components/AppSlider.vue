@@ -58,7 +58,7 @@ function setValue(value: number | number[] | undefined) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .app-slider {
     min-inline-size: 0;
     min-block-size: var(--app-control-height-xs);
@@ -91,7 +91,10 @@ function setValue(value: number | number[] | undefined) {
     outline: var(--app-drop-indicator-height) solid var(--ui-primary);
     outline-offset: var(--app-hairline-height);
 
-    @include app.focus-ring-forced-colors(var(--app-hairline-height));
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: var(--app-hairline-height);
+    }
 }
 
 .app-slider[data-disabled],

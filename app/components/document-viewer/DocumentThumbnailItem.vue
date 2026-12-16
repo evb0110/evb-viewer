@@ -46,7 +46,7 @@ const {
 }>();
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .document-thumbnail-item {
     --document-thumbnail-page-shadow: var(--app-document-page-shadow);
     --document-thumbnail-action-opacity: 0;
@@ -63,8 +63,9 @@ const {
     border-radius: var(--app-thumbnail-row-radius);
     cursor: pointer;
     contain: layout paint;
-
-    @include transition-properties($ease-standard, background-color, border-color);
+    transition:
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard);
 }
 
 .document-thumbnail-item:hover {

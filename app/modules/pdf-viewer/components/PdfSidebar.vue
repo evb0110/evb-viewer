@@ -531,12 +531,13 @@ function handleShellTabUpdate(value: string) {
 const sidebarWidth = computed(() => width ?? SIDEBAR.DEFAULT_WIDTH);
 </script>
 
-<style lang="scss" scoped>
-.pdf-sidebar-pages {
-    @include app.touch-browser {
+<style scoped>
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .pdf-sidebar-pages {
         overflow-y: auto;
 
-        :deep(.document-sidebar-pages-panel__rail) {
+        & :deep(.document-sidebar-pages-panel__rail) {
             min-block-size: var(--app-compact-touch-target);
         }
     }

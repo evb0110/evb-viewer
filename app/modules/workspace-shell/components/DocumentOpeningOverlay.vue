@@ -37,16 +37,19 @@ defineProps<{
 const { t } = useTypedI18n();
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .workspace-host__opening-progress {
-    @include app.compact-browser {
-        inset-block-start: var(--app-compact-topbar-inset);
-    }
-
     position: absolute;
     inset: 0 0 auto;
     z-index: var(--app-workspace-transition-overlay-z-index);
     pointer-events: none;
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .workspace-host__opening-progress {
+        inset-block-start: var(--app-compact-topbar-inset);
+    }
 }
 
 .workspace-host__opening-indicator {

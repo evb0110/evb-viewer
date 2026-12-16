@@ -243,7 +243,7 @@ onClickOutside(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .page-controls-display {
     display: grid;
     grid-template-columns:
@@ -263,8 +263,10 @@ onClickOutside(
     border-radius: 0;
     cursor: pointer;
     box-sizing: border-box;
-
-    @include transition-properties($ease-fast, background-color, border-color, box-shadow);
+    transition:
+        background-color var(--app-transition-fast),
+        border-color var(--app-transition-fast),
+        box-shadow var(--app-transition-fast);
 }
 
 .page-controls-display:disabled {
@@ -280,8 +282,10 @@ onClickOutside(
 
 .page-controls-skeleton {
     width: var(--app-control-height-lg);
-
-    @include app.toolbar-skeleton;
+    max-width: 100%;
+    height: var(--app-space-lg);
+    border-radius: var(--app-radius-xs);
+    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
 }
 
 .page-controls-display:focus {
@@ -290,7 +294,13 @@ onClickOutside(
 
 .page-controls-display:focus-visible,
 .page-controls-display:has(.page-controls-inline-input:focus-visible) {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .page-controls-display:not(.is-editing):hover:not(:disabled) {
