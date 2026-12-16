@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export function parseCargoToolBuildRequest(argv, usage) {
@@ -122,15 +122,25 @@ export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustT
         }),
     );
     const stampPath = path.join(profileDirectory, '.evb-wrapper-flags');
-    if (existsSync(stampPath) && readFileSync(stampPath, 'utf8') === identity) {
-        return;
+    try {
+        if (readFileSync(stampPath, 'utf8') === identity) {
+            return;
+        }
+    } catch {
+        // Missing or unreadable stamp means the profile directory must be refreshed.
     }
     rmSync(profileDirectory, {
         force: true,
         recursive: true,
     });
     mkdirSync(profileDirectory, { recursive: true });
-    writeFileSync(stampPath, identity);
+    const tempStampPath = `${stampPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tempStampPath, identity);
+        renameSync(tempStampPath, stampPath);
+    } finally {
+        rmSync(tempStampPath, { force: true });
+    }
 }
 
 function sha256(bytes) {
@@ -208,26 +218,41 @@ export async function writeCargoBuildReceipt({ artifact, binaryPath, fileCount, 
         toolchain,
     };
     await mkdir(path.dirname(receiptPath), { recursive: true });
-    const temporaryPath = `${receiptPath}.${process.pid}.tmp`;
-    await writeFile(temporaryPath, `${JSON.stringify(receipt, null, 2)}\n`);
-    await rename(temporaryPath, receiptPath);
+    const temporaryPath = `${receiptPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        await writeFile(temporaryPath, `${JSON.stringify(receipt, null, 2)}\n`);
+        await rename(temporaryPath, receiptPath);
+    } finally {
+        await rm(temporaryPath, { force: true });
+    }
     return receipt;
 }
 
-export async function copyCargoArtifactVerified(sourcePath, destinationPath) {
-    await copyFile(sourcePath, destinationPath);
-    const [sourceBytes, destinationBytes] = await Promise.all([readFile(sourcePath), readFile(destinationPath)]);
-    const sourceSha256 = sha256(sourceBytes);
-    const destinationSha256 = sha256(destinationBytes);
+export async function copyCargoArtifactVerified(sourcePath, destinationPath, { mode } = {}) {
+    await mkdir(path.dirname(destinationPath), { recursive: true });
+    const temporaryPath = `${destinationPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        await copyFile(sourcePath, temporaryPath);
+        const [sourceBytes, destinationBytes] = await Promise.all([readFile(sourcePath), readFile(temporaryPath)]);
+        const sourceSha256 = sha256(sourceBytes);
+        const destinationSha256 = sha256(destinationBytes);
 
-    if (sourceSha256 !== destinationSha256) {
-        throw new Error(`Staged Cargo artifact does not match build output: ${destinationPath}`);
+        if (sourceSha256 !== destinationSha256) {
+            throw new Error(`Staged Cargo artifact does not match build output: ${destinationPath}`);
+        }
+
+        if (mode !== undefined) {
+            await chmod(temporaryPath, mode);
+        }
+        await rename(temporaryPath, destinationPath);
+
+        return {
+            byteLength: sourceBytes.byteLength,
+            sha256: sourceSha256,
+        };
+    } finally {
+        await rm(temporaryPath, { force: true });
     }
-
-    return {
-        byteLength: sourceBytes.byteLength,
-        sha256: sourceSha256,
-    };
 }
 
 export function collectCargoSourceInputs(metadata, rootManifestPath) {

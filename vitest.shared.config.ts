@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
 import type { TestProjectConfiguration } from 'vitest/config';
 import {
     ThreadsPoolWorker,
@@ -282,31 +283,79 @@ function createUnitAutoImportPlugin() {
     });
 }
 
-const NEEDS_ISOLATION_PATTERN = /\b(?:vi\.(?:mock|doMock|unmock|resetModules|importActual|importMock)\s*\(|process\.chdir\s*\()/u;
+const NEEDS_ISOLATION_PATTERN =
+    /\b(?:vi\.(?:mock|doMock|unmock|doUnmock|resetModules|importActual|importMock|stubGlobal|stubEnv|unstubAllGlobals|unstubAllEnvs|useFakeTimers)\s*\(|process\.chdir\s*\(|Object\.defineProperty\s*\(\s*(?:globalThis|global|window|document|navigator|process)\b|process\.env\.[A-Za-z0-9_]+\s*=|\bdelete\s+process\.env\.)/u;
+const LOCAL_TEST_IMPORT_PATTERN =
+    /\b(?:import|export)\s+(?!type\b)(?:[^'"]*?\s+from\s+)?['"]((?:\.\.?\/|@tests\/)[^'"]+)['"]|\bimport\s*\(\s*['"]((?:\.\.?\/|@tests\/)[^'"]+)['"]\s*\)/gu;
+const TESTS_ROOT = path.resolve(import.meta.dirname, 'tests');
+const RESOLVE_EXTENSIONS = ['', '.ts', '.mts', '.js', '.mjs', '/index.ts', '/index.js'] as const;
 const SELECTIVE_ISOLATION_POOL_NAME = 'selective-isolation-threads';
 const fileIsolationCache = new Map<string, boolean>();
 
-function fileRequiresIsolation(filepath: string | undefined): boolean {
+function resolveLocalTestImport(importerPath: string, specifier: string): string | null {
+    const base = specifier.startsWith('@tests/')
+        ? path.resolve(TESTS_ROOT, specifier.slice('@tests/'.length))
+        : path.resolve(path.dirname(importerPath), specifier);
+    for (const ext of RESOLVE_EXTENSIONS) {
+        const candidate = `${base}${ext}`;
+        if (!existsSync(candidate)) {
+            continue;
+        }
+        try {
+            if (statSync(candidate).isFile()) {
+                return candidate;
+            }
+        } catch {
+            // Try next extension candidate.
+        }
+    }
+    return null;
+}
+
+function isUnderTestsRoot(filepath: string): boolean {
+    const relative = path.relative(TESTS_ROOT, path.resolve(filepath));
+    return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+export function fileRequiresIsolation(filepath: string | undefined, visited = new Set<string>()): boolean {
     if (!filepath) {
         return true;
     }
-    let cacheKey = filepath;
+    const resolvedPath = path.resolve(filepath);
+    if (visited.has(resolvedPath)) {
+        return false;
+    }
+    const isRoot = visited.size === 0;
+    visited.add(resolvedPath);
+    let source: string;
+    let cacheKey: string;
     try {
-        cacheKey = `${filepath}:${String(statSync(filepath).mtimeMs)}`;
+        cacheKey = `${resolvedPath}:${String(statSync(resolvedPath).mtimeMs)}`;
+        const cached = fileIsolationCache.get(cacheKey);
+        if (cached !== undefined) {
+            return cached;
+        }
+        source = readFileSync(resolvedPath, 'utf8');
     } catch {
         return true;
     }
-    const cached = fileIsolationCache.get(cacheKey);
-    if (cached !== undefined) {
-        return cached;
+    let isolated = NEEDS_ISOLATION_PATTERN.test(source);
+    if (!isolated) {
+        for (const match of source.matchAll(LOCAL_TEST_IMPORT_PATTERN)) {
+            const specifier = match[1] ?? match[2];
+            if (!specifier) {
+                continue;
+            }
+            const target = resolveLocalTestImport(resolvedPath, specifier);
+            if (target && isUnderTestsRoot(target) && fileRequiresIsolation(target, visited)) {
+                isolated = true;
+                break;
+            }
+        }
     }
-    let isolated = true;
-    try {
-        isolated = NEEDS_ISOLATION_PATTERN.test(readFileSync(filepath, 'utf8'));
-    } catch {
-        isolated = true;
+    if (isRoot) {
+        fileIsolationCache.set(cacheKey, isolated);
     }
-    fileIsolationCache.set(cacheKey, isolated);
     return isolated;
 }
 
@@ -391,7 +440,10 @@ function createUnitTestProject(
         fileParallelism !== false &&
         maxWorkers !== 1 &&
         !singleWorkerCliRequested &&
-        (name === vitestProjectNames.unitApp || name === vitestProjectNames.unitElectron || name === vitestProjectNames.unitScripts);
+        (name === vitestProjectNames.unitCore ||
+            name === vitestProjectNames.unitApp ||
+            name === vitestProjectNames.unitElectron ||
+            name === vitestProjectNames.unitScripts);
     const effectivePool = useSelectiveIsolation
         ? selectiveIsolationThreadsPool
         : (pool ?? (name.startsWith('unit-') ? ('threads' as const) : undefined));
@@ -506,9 +558,9 @@ export const vitestProjects = [
             'tests/unit/pdf-viewer/**/*.test.ts',
             'tests/unit/server/**/*.test.ts',
         ],
-        // These files change no process state (cwd, HOME, globals), so they
-        // share one module graph: about twice as fast as a fresh one per file.
-        { autoImport: true, isolate: false },
+        // Most unit-core specs are pure and share workers via selective isolation,
+        // while specs that mock modules or mutate globals run in isolated workers.
+        { autoImport: true },
     ),
     createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {
         // Default worker parallelism is safe alongside unit-electron and unit-scripts.
