@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { decode as decodePng } from 'fast-png';
+import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

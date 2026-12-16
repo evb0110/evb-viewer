@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import UTIF from 'utif';
+import { encodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { addJpegJfifDensity, readJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
 import {
     isPdfRasterWithinLimits,
@@ -315,13 +315,11 @@ describe('popplerPageGeometry', () => {
         const patchedJpeg = addJpegJfifDensity(jpeg, 144);
         expect(readJpegJfifDensity(patchedJpeg)).toEqual({ xDpi: 144, yDpi: 144 });
 
-        const leTiff = new Uint8Array(
-            UTIF.encodeImage(new Uint8Array([255, 0, 0, 255]), 1, 1, {
-                t282: [288],
-                t283: [288],
-                t296: [2],
-            }),
-        );
+        const leTiff = encodeTiff(new Uint8Array([255, 0, 0, 255]), 1, 1, {
+            dpiX: 288,
+            dpiY: 288,
+            resolutionUnit: 2,
+        });
         expect(readTiffResolutionDpi(leTiff)).toEqual({ xDpi: 288, yDpi: 288 });
         const patchedLe = rewriteTiffResolutionDpi(leTiff, 144);
         expect(patchedLe).not.toBeNull();

@@ -15,6 +15,7 @@ const WASM_BYTE_COMPILERS = new Set(['compile', 'compileStreaming', 'instantiate
 const VERIFIED_LOADER = 'packages/node-runtime/verifiedWasmLoader.ts';
 const MODULE_ONLY_INSTANTIATIONS = new Map([
     ['packages/node-runtime/qpdfWasmRunner.ts', 'wasmModule'],
+    ['packages/node-runtime/rasterIoWasm.ts', 'wasmModule'],
     ['packages/djvu-core/djvuLibreEngine.ts', 'engine.module'],
     ['packages/ocr-core/tesseractEngine.ts', 'engine.module'],
 ]);

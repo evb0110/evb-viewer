@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { decode as decodePng } from 'fast-png';
+import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { degrees, PDFDocument, PDFName, PDFNumber, rgb } from 'pdf-lib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readPngDimensions, readPpmDimensions } from '@evb/scan-cleanup/core/rasterLayerDimensions';

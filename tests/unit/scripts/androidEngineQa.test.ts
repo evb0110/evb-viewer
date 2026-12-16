@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GlobalFonts } from '@napi-rs/canvas';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import { expect, it } from 'vitest';
 import corpus from '@scripts/fixtures/ocr-quality-corpus.json';
 import { renderCorpusImage } from '@scripts/ocrLanguageQualityFixtures.mjs';

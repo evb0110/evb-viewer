@@ -9,9 +9,8 @@ import { basename, dirname, join } from 'path';
 import { existsSync, readdirSync } from 'fs';
 import { chmod, copyFile, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'fs/promises';
 import type * as FsPromises from 'fs/promises';
-import UTIF from 'utif';
+import { decodePng, decodeTiff, encodePng, encodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
-import { decode as decodePng, encode as encodePng } from 'fast-png';
 import { addPngPhysicalResolution } from '@pdf-core/addPngPhysicalResolution';
 import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
@@ -434,7 +433,7 @@ describe('image export', () => {
                         pixel[1] !== 0 || pixel[2] !== 0 || pixel[0] === 255
                             ? new Uint8Array([pixel[0], pixel[1], pixel[2], 255])
                             : new Uint8Array([pageNumber === 1 ? 255 : 0, pageNumber === 2 ? 255 : 0, 0, 255]);
-                    encoded = new Uint8Array(UTIF.encodeImage(rgba, 1, 1));
+                    encoded = encodeTiff(rgba, 1, 1);
                 } else if (options.format === 'png') {
                     const rawPng = encodePng({
                         width: 1,
@@ -823,7 +822,7 @@ describe('image export', () => {
                 mocks.renderedRasterSizes.push(rasterSize);
                 const pageBytes =
                     extension === 'tif'
-                        ? Buffer.from(UTIF.encodeImage(new Uint8Array([page === 1 ? 255 : 0, page === 2 ? 255 : 0, 0, 255]), 1, 1))
+                        ? Buffer.from(encodeTiff(new Uint8Array([page === 1 ? 255 : 0, page === 2 ? 255 : 0, 0, 255]), 1, 1))
                         : extension === 'ppm'
                           ? Buffer.concat([Buffer.from('P6\n1 1\n255\n'), Buffer.from([page, 0, 0])])
                           : Buffer.from(`page-${page}-${extension}`);
@@ -859,14 +858,11 @@ describe('image export', () => {
         expect(resultPaths).toEqual([outputPath]);
 
         const outputBytes = new Uint8Array(await readFile(outputPath));
-        const ifds = UTIF.decode(outputBytes);
+        const ifds = decodeTiff(outputBytes);
         expect(ifds.length).toBeGreaterThanOrEqual(2);
 
-        UTIF.decodeImage(outputBytes, ifds[0]!);
-        UTIF.decodeImage(outputBytes, ifds[1]!);
-
-        const firstRgba = UTIF.toRGBA8(ifds[0]!);
-        const secondRgba = UTIF.toRGBA8(ifds[1]!);
+        const firstRgba = ifds[0]!.rgba;
+        const secondRgba = ifds[1]!.rgba;
 
         expect(Array.from(firstRgba.slice(0, 4))).toEqual([255, 0, 0, 255]);
         expect(Array.from(secondRgba.slice(0, 4))).toEqual([0, 255, 0, 255]);
@@ -932,7 +928,7 @@ describe('image export', () => {
 
         await expect(exportPdfAsMultiPageTiff('/tmp/input.pdf', outputPath)).resolves.toEqual([outputPath]);
 
-        expect(UTIF.decode(new Uint8Array(await readFile(outputPath)))).toHaveLength(2);
+        expect(decodeTiff(new Uint8Array(await readFile(outputPath)))).toHaveLength(2);
         expect(readdirSync(tempDir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
     });
 

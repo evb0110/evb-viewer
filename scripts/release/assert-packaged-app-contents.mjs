@@ -264,6 +264,7 @@ export function collectUnpackedViolations(asarPath) {
         'evb-qpdf.wasm',
         'evb-scan-cleanup.wasm',
         'evb-scan-cleanup-threads.wasm',
+        'evb-raster-io.wasm',
     ]) {
         const wasmPath = path.join(unpackedWasmDir, wasmFile);
         try {

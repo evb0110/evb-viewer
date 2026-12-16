@@ -1,7 +1,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import { chromium } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { openBrowserViewer } from './browserViewer';

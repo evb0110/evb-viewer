@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encode, decode } from 'fast-png';
+import { decodePng as decode, encodePng as encode } from '@scripts/lib/raster-io-codec.mjs';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { LOCALE_CODES } from '@i18n-core';
 import { sha256 } from '@scripts/visual-review/capture';

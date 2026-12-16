@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, PDFArray, PDFName, PDFString, PDFHexString, rgb } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { LOCALE_MESSAGES } from '@i18n-app';

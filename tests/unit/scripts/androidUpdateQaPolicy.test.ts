@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { cast } from '@tests/helpers/cast';
 
@@ -19,9 +19,7 @@ interface IWorkflowJob {
     steps: IWorkflowStep[];
 }
 
-const workflow = cast<{ jobs: Record<string, IWorkflowJob> }>(
-    getStaticYAMLValue(parseYAML(readFileSync('.github/workflows/ci.yml', 'utf8'))),
-);
+const workflow = cast<{ jobs: Record<string, IWorkflowJob> }>(parseYaml(readFileSync('.github/workflows/ci.yml', 'utf8')));
 function job(name: string): IWorkflowJob {
     const entry = workflow.jobs[name];
     if (!entry) {

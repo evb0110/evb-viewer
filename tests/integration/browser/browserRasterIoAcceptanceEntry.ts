@@ -1,4 +1,4 @@
-import { encode as encodePng } from 'fast-png';
+import { encodeRgbPngFallback } from '@app/platform/browser-api/encodeRgbPngFallback';
 import { runBrowserScanCleanupWorkerRequest, warmBrowserRasterIoPngWasm } from '@app/platform/browser-api/browserScanCleanupWorkerClient';
 import { openBrowserTiffStageClient } from '@app/platform/browser-api/browserTiffExportWorkerClient';
 import { BROWSER_TIFF_STAGE_LOCK_FILE, BROWSER_TIFF_STAGE_ROOT_DIR } from '@app/platform/browser-api/browserTiffStage';
@@ -200,7 +200,7 @@ let pendingPreviewController: AbortController | null = null;
 const scenarios = {
     async startColdPreviewPngWhileWasmHeld() {
         const { ppm, rgb } = makeRgbPpm(320, 240, 11);
-        const expectedJsPng = encodePng({ width: 320, height: 240, data: rgb, channels: 3, depth: 8 }, { zlib: { level: 1 } });
+        const expectedJsPng = encodeRgbPngFallback(320, 240, rgb);
         const expectedDecoded = await decodePngToRgbaHash(expectedJsPng);
 
         pendingPreviewPpm = ppm;

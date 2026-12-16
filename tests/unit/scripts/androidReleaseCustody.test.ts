@@ -7,7 +7,7 @@ import { ANDROID_SIGNING_CERT_SHA256 } from '@contracts/androidRelease';
 import { androidReleaseConfig } from '@scripts/android/releaseConfig';
 import { cast } from '@tests/helpers/cast';
 import { describe, expect, it } from 'vitest';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 
 interface IJob {
     environment: string;
@@ -16,7 +16,7 @@ interface IJob {
 }
 
 const workflow = cast<{ env: Record<string, string>; jobs: { gate: IJob; package_android: IJob; finalize: IJob } }>(
-    getStaticYAMLValue(parseYAML(readFileSync('.github/workflows/release.yml', 'utf8'))),
+    parseYaml(readFileSync('.github/workflows/release.yml', 'utf8')),
 );
 const { gate, package_android: android, finalize } = workflow.jobs;
 const selection = gate.steps.find((step) => step.id === 'android');

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import UTIF from 'utif';
+import { decodeTiff, encodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
 import { runPdfImageCombineHostTiffInWorker } from '@node-runtime/pdfImageCombineHostWasmRunner';
@@ -27,7 +27,7 @@ function createSinglePageTiffBytes(width: number, height: number, rgbaFill: [num
         rgba[i * 4 + 2] = rgbaFill[2];
         rgba[i * 4 + 3] = rgbaFill[3];
     }
-    return new Uint8Array(UTIF.encodeImage(rgba, width, height));
+    return encodeTiff(rgba, width, height);
 }
 
 describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI absent', () => {
@@ -70,10 +70,6 @@ describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI 
     });
 
     it('host-I/O Wasm TIFF combine writes Deflate pages and labels only RGBA as unassociated alpha', async () => {
-        const readIfdValues = (ifd: unknown, tag: string): number[] | undefined => {
-            const value = (ifd as Record<string, unknown> | undefined)?.[tag];
-            return Array.isArray(value) ? value.map(Number) : undefined;
-        };
         // A partially transparent saturated page: straight samples must survive unchanged.
         const alphaPage = join(workDir, 'host-tiff-alpha.tif');
         const rgbPage = join(workDir, 'host-tiff-rgb.ppm');
@@ -90,13 +86,12 @@ describe('W04-M2a migrated desktop callers run on host-I/O Wasm with native CLI 
             dpi: 300,
         });
         const hostBytes = readFileSync(hostOut);
-        const hostIfds = UTIF.decode(hostBytes);
+        const hostIfds = decodeTiff(hostBytes);
         expect(hostIfds).toHaveLength(3);
-        expect(hostIfds.map((ifd) => readIfdValues(ifd, 't259'))).toEqual([[8], [8], [8]]);
-        expect(hostIfds.map((ifd) => readIfdValues(ifd, 't277'))).toEqual([[4], [3], [1]]);
-        expect(hostIfds.map((ifd) => readIfdValues(ifd, 't338'))).toEqual([[2], undefined, undefined]);
+        expect(hostIfds.map((ifd) => ifd.compression)).toEqual([8, 8, 8]);
+        expect(hostIfds.map((ifd) => ifd.samplesPerPixel)).toEqual([4, 3, 1]);
+        expect(hostIfds.map((ifd) => ifd.extraSamples)).toEqual([[2], [], []]);
         expect(readTiffResolutionDpi(hostBytes)).toEqual({ xDpi: 300, yDpi: 300 });
-        UTIF.decodeImage(hostBytes, hostIfds[0]!);
-        expect(Array.from(UTIF.toRGBA8(hostIfds[0]!).slice(0, 4))).toEqual([255, 0, 128, 128]);
+        expect(Array.from(hostIfds[0]!.rgba.slice(0, 4))).toEqual([255, 0, 128, 128]);
     });
 });

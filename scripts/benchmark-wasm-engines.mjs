@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { deflateSync } from 'node:zlib';
 import { build } from 'esbuild';
-import { encode } from 'fast-png';
+import { encodePng as encode } from './lib/raster-io-codec.mjs';
 import { WORKER_BUNDLES_BY_ID } from '../packages/electron-worker-bundles/electronWorkerBundles.js';
 
 const scriptUrl = new URL(import.meta.url);

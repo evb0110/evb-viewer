@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { GlobalFonts } from '@napi-rs/canvas';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '../lib/raster-io-codec.mjs';
 import { tsImport } from 'tsx/esm/api';
 import { renderCorpusImage } from '../ocrLanguageQualityFixtures.mjs';
 

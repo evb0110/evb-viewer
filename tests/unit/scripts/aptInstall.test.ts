@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
 import { describe, expect, it } from 'vitest';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 
 const repoRoot = process.cwd();
 const aptInstallPath = resolve(repoRoot, 'scripts/ci/apt-install.sh');
@@ -229,7 +229,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         const groups = runAptInstall(['--list-groups']).stdout.trim().split('\n');
         const canonicalGroupSet = new Set(groups);
 
-        const setupAction = getStaticYAMLValue(parseYAML(readFileSync(setupCiEnvPath, 'utf8'))) as unknown as {
+        const setupAction = parseYaml(readFileSync(setupCiEnvPath, 'utf8')) as unknown as {
             runs: { steps: IWorkflowStep[] };
         };
         const keyStep = setupAction.runs.steps.find(({ id }) => id === 'apt_cache_key');
@@ -264,7 +264,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         expect(cacheKey).toContain('${{ steps.apt_cache_key.outputs.group_digest }}');
         expect(cacheKey).toContain("hashFiles('scripts/ci/apt-install.sh')");
 
-        const ciWorkflow = getStaticYAMLValue(parseYAML(readFileSync(ciWorkflowPath, 'utf8'))) as unknown as {
+        const ciWorkflow = parseYaml(readFileSync(ciWorkflowPath, 'utf8')) as unknown as {
             jobs: Record<string, { steps?: IWorkflowStep[] }>;
         };
         const ciGroups = new Set<string>();
@@ -288,7 +288,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             expect(canonicalGroupSet.has(group), `ci.yml group ${group} missing from canonical manifest`).toBe(true);
         }
 
-        const nightlyWorkflow = getStaticYAMLValue(parseYAML(readFileSync(nightlyWorkflowPath, 'utf8'))) as unknown as {
+        const nightlyWorkflow = parseYaml(readFileSync(nightlyWorkflowPath, 'utf8')) as unknown as {
             jobs: Record<
                 string,
                 {

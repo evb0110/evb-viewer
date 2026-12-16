@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import UTIF from 'utif';
+import { decodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasDjvuCompactForegroundColor } from '@contracts/djvuConversionPolicy';
 import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
@@ -351,16 +351,12 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         });
         expect(tiffRes.pageCount).toBe(2);
         const tiffBytes = readFileSync(tiffOutSync);
-        const readIfdNumber = (ifd: unknown, tag: string): number | undefined => {
-            const value = (ifd as Record<string, unknown> | undefined)?.[tag];
-            return Array.isArray(value) && typeof value[0] === 'number' ? value[0] : undefined;
-        };
-        const ifds = UTIF.decode(tiffBytes);
+        const ifds = decodeTiff(tiffBytes);
         expect(ifds).toHaveLength(2);
-        expect(readIfdNumber(ifds[0], 't256')).toBe(16);
-        expect(readIfdNumber(ifds[0], 't257')).toBe(12);
-        expect(readIfdNumber(ifds[1], 't256')).toBe(12);
-        expect(readIfdNumber(ifds[1], 't257')).toBe(16);
+        expect(ifds[0]!.width).toBe(16);
+        expect(ifds[0]!.height).toBe(12);
+        expect(ifds[1]!.width).toBe(12);
+        expect(ifds[1]!.height).toBe(16);
 
         const tiffOutWorker = join(workDir, 'op-combined-worker.tif');
         const tiffWorkerRes = await runPdfImageCombineHostTiffInWorker({
@@ -410,10 +406,10 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         expect(singleTiffRes.width).toBe(12);
         expect(singleTiffRes.height).toBe(16);
         expect(singleTiffRes.channels).toBe(3);
-        const singleIfds = UTIF.decode(readFileSync(singleTiffOut));
+        const singleIfds = decodeTiff(readFileSync(singleTiffOut));
         expect(singleIfds).toHaveLength(1);
-        expect(readIfdNumber(singleIfds[0], 't256')).toBe(12);
-        expect(readIfdNumber(singleIfds[0], 't257')).toBe(16);
+        expect(singleIfds[0]!.width).toBe(12);
+        expect(singleIfds[0]!.height).toBe(16);
 
         // S8 regression: 3x2 colorful RGB PPM -> tiff-single returns exact {width: 3, height: 2, channels: 3}
         const ppm3x2Path = join(workDir, 'op-3x2-rgb.ppm');

@@ -1,4 +1,4 @@
-use hayro_jpeg2000::{DecodeSettings, Image};
+use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
 
 use crate::Result;
 
@@ -138,8 +138,12 @@ pub(crate) fn validate_jpx_codestream(bytes: &[u8], metadata: JpxMetadata) -> Re
     {
         return Err("JPEG 2000 codestream does not match its image header".into());
     }
-    image
-        .decode()
+    let mut context = DecoderContext::default();
+    let decoded = image
+        .decode(&mut context)
+        .map_err(|error| format!("JPEG 2000 payload is not decodable: {error}"))?;
+    decoded
+        .data_u8()
         .map(|_| ())
         .map_err(|error| format!("JPEG 2000 payload is not decodable: {error}").into())
 }

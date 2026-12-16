@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 import { cast } from '@tests/helpers/cast';
 import {
     assertEmbeddedWindowsPublisher,
@@ -19,7 +19,7 @@ interface IWorkflowStep {
 const workflow = cast<{
     env: Record<string, string>;
     jobs: Record<'gate' | 'package', { steps: IWorkflowStep[] }>;
-}>(getStaticYAMLValue(parseYAML(readFileSync('.github/workflows/release.yml', 'utf8'))));
+}>(parseYaml(readFileSync('.github/workflows/release.yml', 'utf8')));
 function step(job: 'gate' | 'package', name: string) {
     const found = workflow.jobs[job].steps.find((item) => item.name === name);
     if (!found) {

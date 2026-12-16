@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Page } from 'puppeteer-core';
-import * as UTIF from 'utif';
+import { decodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createRequestId } from '@contracts/shared';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
@@ -208,7 +208,7 @@ describe('DjVu conversion lifecycle', () => {
                 success: true,
                 outputPaths: [savePath],
             });
-            expect(UTIF.decode(new Uint8Array(readFileSync(savePath)))).toHaveLength(2);
+            expect(decodeTiff(new Uint8Array(readFileSync(savePath)))).toHaveLength(2);
             expect(readdirSync(destinationRoot)).toEqual(['pencil-export.tif']);
         } finally {
             rmSync(tempRoot, {

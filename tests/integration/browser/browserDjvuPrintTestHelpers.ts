@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import type { Page } from 'playwright';
 import { expect } from 'vitest';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';

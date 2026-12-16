@@ -104,6 +104,7 @@ describe('assert-packaged-app-contents', () => {
             await writeFile(join(unpackedWasmDir, 'evb-tesseract-threads.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-scan-cleanup-threads.wasm'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-raster-io.wasm'), '');
 
             expect(collectUnpackedViolations(asarPath)).toEqual(['missing unpacked file: nuxt-output/public/wasm/evb-qpdf.mjs']);
 
