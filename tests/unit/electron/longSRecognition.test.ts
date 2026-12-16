@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ import {
 } from '@ocr-core/earlyPrintReading';
 import { hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrLine, type THocrBox } from '@ocr-core/hocrReading';
 import { ocrPageLayerText, ocrPageLayerWords } from '@ocr-core/ocrPageLayer';
-import { readTraineddataWordList } from '@ocr-core/readTraineddataWordList';
+import { openTraineddataLexicon, readTraineddataWordList } from '@ocr-core/readTraineddataWordList';
 import { recognizeOcrPages, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
 import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
 import type { IOcrWordEdit } from '@ocr-core/types';
@@ -734,7 +734,29 @@ describe('early-print gating in recognizeOcrPages', () => {
     });
 });
 
+const TESSDATA = join(process.cwd(), 'resources/tesseract/tessdata');
+const hasModels = ['rus', 'eng'].every((code) => existsSync(join(TESSDATA, `${code}.traineddata`)));
+
 describe('traineddata word lists', () => {
+    it.runIf(hasModels)('looks words up in a model dictionary exactly as its word list holds them', () => {
+        for (const code of ['rus', 'eng']) {
+            const data = readFileSync(join(TESSDATA, `${code}.traineddata`));
+            const listed = readTraineddataWordList(data)!;
+            const lexicon = openTraineddataLexicon(data)!;
+            expect(listed.filter((word) => !lexicon.has(word))).toEqual([]);
+            const known = new Set(listed);
+            const probes = listed.slice(0, 20_000).flatMap((word) => [`${word}q`, word.slice(1), word.slice(0, -1), word.toUpperCase()]);
+            expect(probes.filter((probe) => lexicon.has(probe) !== known.has(probe))).toEqual([]);
+        }
+        const rus = openTraineddataLexicon(readFileSync(join(TESSDATA, 'rus.traineddata')))!;
+        const eng = openTraineddataLexicon(readFileSync(join(TESSDATA, 'eng.traineddata')))!;
+        expect([rus.has('вольт'), eng.has('bojibt'), eng.has('BOJIBT')]).toEqual([true, false, false]);
+    });
+
+    it('asks no dictionary of a handful of words', () => {
+        expect(openTraineddataLexicon(readFileSync(join(FIXTURES, 'eight-latin-words.traineddata')))).toBeNull();
+    });
+
     it('reads the dictionary Tesseract packed into a model', async () => {
         // Built with wordlist2dawg and combine_tessdata from eight words.
         expect(readTraineddataWordList(readFileSync(join(FIXTURES, 'eight-latin-words.traineddata')))?.sort()).toEqual([

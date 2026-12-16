@@ -64,7 +64,7 @@ async function take(browser, mode) {
             await action(more);
             await p.waitForTimeout(480);
         }
-        const crop = label(p, 'Crop Pages');
+        const crop = phone ? p.getByRole('menuitem', { name: 'Crop Pages', exact: true }) : label(p, 'Crop Pages');
         await snap('menu');
         if (phone) {
             for (let j = 0; j < 3 && (await crop.boundingBox()).y > viewport.height - 70; j++) {
@@ -97,7 +97,7 @@ async function take(browser, mode) {
         await action(options);
         await p.waitForTimeout(570);
 
-        const save = label(p, 'Save As...');
+        const save = phone ? p.getByRole('menuitem', { name: 'Save As...', exact: true }) : label(p, 'Save As...');
         await snap('save', save);
         const download = p.waitForEvent('download');
         await action(save);
@@ -139,7 +139,7 @@ async function take(browser, mode) {
     }
     await writeFile(dir + '/proof.json', JSON.stringify({ viewport, mode, locale: 'en', before, after, inputHash, copy }, null, 2));
 }
-const browser = await chromium.launch({ channel: 'chrome' });
+const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome', executablePath: process.env.CHROME_EXECUTABLE });
 try {
     for (const mode of process.argv.slice(2)) {
         await take(browser, mode);

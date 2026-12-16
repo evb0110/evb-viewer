@@ -56,6 +56,7 @@ export default {
         shareCurrentFailed: 'Could not share this PDF.',
     },
     androidShell: {
+        foregroundJobHint: 'Keep EVB Viewer open. Switching apps or locking the screen can interrupt this job.',
         engineChannel: 'Document processing',
         engineNotification: 'Processing document…',
         installRationale: 'Allow EVB Viewer to install updates from this source.',
@@ -1577,8 +1578,13 @@ export default {
             title: 'This PDF cannot be optimized',
             signed: 'It is digitally signed. Rewriting it would invalidate the signature.',
             encrypted: 'It is encrypted. Rewriting it would remove its protection.',
-            pdfa: 'It is a PDF/A archive. Rewriting it would break its conformance.',
             xfa: 'It contains an XFA form, which a rewrite would break.',
+        },
+        pdfa: {
+            title: '{level} conformance will be removed',
+            description:
+                'Optimizing rewrites this PDF and removes its {level} conformance from the copy. The original file stays unchanged.',
+            acceptLabel: 'Remove PDF/A conformance from the optimized copy',
         },
         progress: {
             preparing: 'Preparing...',
@@ -1667,6 +1673,7 @@ export default {
                 other: '{count} thumbnails removed',
             }),
             linearized: 'Linearized',
+            pdfaRemoved: 'PDF/A removed',
             inspectSample: 'Inspect sample page',
             comparePresets: 'Compare presets',
             minimalLossyTitle: 'No images were recompressed',
@@ -1773,6 +1780,8 @@ export default {
         minimizeNote: 'Minimize note',
     },
     mobile: {
+        searchTools: 'Search tools',
+        toolResults: 'Results: {count}',
         pagesAndBookmarks: 'Pages and bookmarks',
         cleanupControls: 'Controls',
         workspace: 'Workspace',
@@ -2186,6 +2195,7 @@ export default {
         stable: 'Stable',
         nightly: 'Nightly',
         channelHelp: 'Nightly builds include the latest changes but may be less reliable.',
+        androidChannelHelp: 'Switching channels keeps your files and settings. Nightly includes changes still being tested.',
         waitForStable: 'You’ll stay on {version} until a newer stable version is available.',
         nightlyUnavailable: 'Nightly is unavailable right now. You’re still on Stable.',
         channelSaveFailed: 'Could not save the update channel.',

@@ -458,22 +458,22 @@ export async function restoreWasmTransfer({
     ) {
         throw new Error('Transfer archive must contain unique regular files at safe relative paths');
     }
-    const manifest = /** @type {ITransferManifest} */ (
-        JSON.parse(command(destination, 'tar', ['-xOf', '-', MANIFEST], { input: archiveBytes }))
-    );
-    if (attestations) {
-        assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
-    }
-    const ocr = expected.kind === 'release' ? await bundledOcr() : null;
-    assertManifest(manifest, expected, ocr);
-    const paths = manifest.files.map((entry) => entry.path);
-    if (!isDeepStrictEqual(names.toSorted(), [...paths, MANIFEST].sort())) {
-        throw new Error('Transfer archive file set differs from its manifest');
-    }
-
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-restore-'));
     try {
+        // Extract everything first: a single-member `tar -xOf -` may exit before
+        // consuming stdin, which fails the write with EPIPE on macOS.
         command(scratch, 'tar', ['-xf', '-', '--no-same-owner', '--no-same-permissions'], { input: archiveBytes });
+        const manifest = /** @type {ITransferManifest} */ (readJson(scratch, MANIFEST));
+        if (attestations) {
+            assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
+        }
+        const ocr = expected.kind === 'release' ? await bundledOcr() : null;
+        assertManifest(manifest, expected, ocr);
+        const paths = manifest.files.map((entry) => entry.path);
+        if (!isDeepStrictEqual(names.toSorted(), [...paths, MANIFEST].sort())) {
+            throw new Error('Transfer archive file set differs from its manifest');
+        }
+
         for (const entry of manifest.files) {
             if (!isDeepStrictEqual(fileEntry(scratch, entry.path), entry)) {
                 throw new Error(`Transfer member digest or size differs: ${entry.path}`);

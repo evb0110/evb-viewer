@@ -12,19 +12,19 @@ const version = process.argv[3] ?? JSON.parse(readFileSync('package.json', 'utf8
 const files = readdirSync(artifactsDir);
 const signedMac = process.argv[4] !== 'false';
 const expected = [
-    new RegExp(`^EVB-Viewer-${version}-arm64\\.dmg$`, 'u'),
-    new RegExp(`^EVB-Viewer-${version}-arm64\\.zip$`, 'u'),
-    new RegExp(`^EVB-Viewer-${version}-x64-setup\\.exe$`, 'u'),
-    new RegExp(`^EVB-Viewer-${version}-arm64-setup\\.exe$`, 'u'),
-    new RegExp(`^EVB-Viewer-${version}-amd64\\.deb$`, 'u'),
-    new RegExp(`^EVB-Viewer-${version}-arm64\\.deb$`, 'u'),
-    ...(signedMac ? [/^latest-mac\.yml$/u] : []),
-    /^latest-win-x64\.yml$/u,
-    /^latest-win-arm64\.yml$/u,
+    `EVB-Viewer-${version}-arm64.dmg`,
+    `EVB-Viewer-${version}-arm64.zip`,
+    `EVB-Viewer-${version}-x64-setup.exe`,
+    `EVB-Viewer-${version}-arm64-setup.exe`,
+    `EVB-Viewer-${version}-amd64.deb`,
+    `EVB-Viewer-${version}-arm64.deb`,
+    ...(signedMac ? ['latest-mac.yml'] : []),
+    'latest-win-x64.yml',
+    'latest-win-arm64.yml',
 ];
-for (const pattern of expected) {
-    if (!files.some((file) => pattern.test(file))) {
-        throw new Error(`Missing final release asset matching ${pattern}`);
+for (const name of expected) {
+    if (!files.includes(name)) {
+        throw new Error(`Missing final release asset: ${name}`);
     }
 }
 assertPublishUpdaterMetadataPolicy(files, { EVB_RELEASE_HAS_MAC_SIGNING: String(signedMac) });
@@ -57,6 +57,7 @@ if (process.env.EVB_RELEASE_REQUIRE_ANDROID === 'true' || actualAndroid.length) 
     await assertAndroidReleaseAssets({
         artifactDirectory: artifactsDir,
         tag: androidTag,
+        channel: process.env.EVB_RELEASE_CHANNEL ?? 'stable',
         trustedKeys: process.env.EVB_ANDROID_TRUSTED_OTA_KEYS ?? '',
         certificate: process.env.EVB_ANDROID_SIGNING_CERT_SHA256 ?? '',
         commitSha: process.env.EVB_RELEASE_TARGET_SHA,

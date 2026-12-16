@@ -10,6 +10,14 @@ import {
     getCargoRustflags,
 } from './lib/build-environment.mjs';
 import { getCliErrorMessage } from './lib/cli-error.mjs';
+import {
+    normalizeCacheInputLabel,
+    normalizeProjectRootForCache,
+    pruneLocalCacheDirectory,
+    readLocalCacheFile,
+    resolveLocalArtifactCacheDir,
+    writeLocalCacheFileAtomic,
+} from './lib/local-artifact-cache.mjs';
 import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
 import { WASM_TARGET, WASM_TARGET_RUSTFLAGS } from './wasm-artifacts.mjs';
 
@@ -132,8 +140,9 @@ function readRustcVersion(root, env) {
  * @param {ISimdOracleSpec} spec
  * @param {string} [root]
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {{normalizeRoot?: boolean}} [options]
  */
-async function computeSimdOracleIdentity(spec, root = projectRoot, env = process.env) {
+async function computeSimdOracleIdentity(spec, root = projectRoot, env = process.env, { normalizeRoot = false } = {}) {
     const { computeNativeWasmBuildId } = /** @type {INativeBuildIdModule} */ (
         await import(new URL('./native-build-id.mjs', import.meta.url).href)
     );
@@ -147,10 +156,10 @@ async function computeSimdOracleIdentity(spec, root = projectRoot, env = process
     const fingerprintEnv = getCargoFingerprintEnvironment(env);
     const hash = createHash('sha256').update(
         JSON.stringify({
-            cargoArgs: spec.cargoArgs,
-            environment: fingerprintEnv,
+            cargoArgs: normalizeRoot ? normalizeProjectRootForCache(spec.cargoArgs, root) : spec.cargoArgs,
+            environment: normalizeRoot ? normalizeProjectRootForCache(fingerprintEnv, root) : fingerprintEnv,
             rustc,
-            rustflags,
+            rustflags: normalizeRoot ? normalizeProjectRootForCache(rustflags, root) : rustflags,
             sourceBuildId,
             target: WASM_TARGET,
         }),
@@ -168,9 +177,8 @@ async function computeSimdOracleIdentity(spec, root = projectRoot, env = process
         if (!existsSync(input)) {
             continue;
         }
-        hash.update(`${path.relative(root, input)}\0`)
-            .update(readFileSync(input))
-            .update('\0');
+        const label = normalizeRoot ? normalizeCacheInputLabel(root, input) : path.relative(root, input);
+        hash.update(`${label}\0`).update(readFileSync(input)).update('\0');
     }
     return {
         buildId: hash.digest('hex'),
@@ -227,16 +235,84 @@ async function readValidSimdOracleStage(spec, root = projectRoot, { env = proces
 }
 
 /**
- * Builds and atomically stages a test-only wasm32+simd128 oracle cdylib,
- * reusing the existing stage when identity and digest match.
+ * Restores a SIMD oracle from the user-level cross-worktree cache if present and valid.
  * @param {ISimdOracleSpec} spec
  * @param {{env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
-async function buildSimdOracle(spec, { env = process.env, root = projectRoot } = {}) {
+async function restoreCachedSimdOracle(spec, { env = process.env, root = projectRoot } = {}) {
     const existing = await readValidSimdOracleStage(spec, root, { env });
     if (existing) {
         console.log(`Reused ${spec.label}: ${spec.stagedPath} (${existing.bytes} bytes, sha256=${existing.sha256.slice(0, 12)})`);
         return existing;
+    }
+    const localCacheDir = resolveLocalArtifactCacheDir(env);
+    if (!localCacheDir) {
+        return null;
+    }
+    const [identity, cacheIdentity] = await Promise.all([
+        computeSimdOracleIdentity(spec, root, env),
+        computeSimdOracleIdentity(spec, root, env, { normalizeRoot: true }),
+    ]);
+    const cacheBase = path.join(localCacheDir, 'wasm', 'simd-oracle', spec.crateName, cacheIdentity.buildId);
+    const cachedPath = `${cacheBase}.wasm`;
+    const digestPath = `${cacheBase}.sha256`;
+    const bytes = readLocalCacheFile(cachedPath);
+    if (!bytes) {
+        return null;
+    }
+    const sha256 = sha256Hex(bytes);
+    try {
+        if (sha256 !== readLocalCacheFile(digestPath)?.toString('utf8').trim()) {
+            throw new Error('cached SIMD oracle differs from its recorded digest');
+        }
+        assertWasmBinaryAbi(new Uint8Array(bytes), spec.abi, `${spec.label} (${spec.stagedPath})`);
+    } catch (error) {
+        console.warn(`Discarding invalid cached ${spec.label}: ${getCliErrorMessage(error)}`);
+        rmSync(cachedPath, { force: true });
+        rmSync(digestPath, { force: true });
+        return null;
+    }
+    const stagedPath = path.join(root, spec.stagedPath);
+    const receiptPath = path.join(root, spec.receiptPath);
+    writeFileAtomic(stagedPath, bytes);
+    writeFileAtomic(
+        receiptPath,
+        `${JSON.stringify(
+            {
+                schemaVersion: 1,
+                buildId: identity.buildId,
+                sourceBuildId: identity.sourceBuildId,
+                rustc: identity.rustc,
+                target: identity.target,
+                rustflags: identity.rustflags,
+                cargoArgs: identity.cargoArgs,
+                bytes: bytes.byteLength,
+                sha256,
+            },
+            null,
+            2,
+        )}\n`,
+    );
+    console.log(`Restored cached ${spec.label}: ${spec.stagedPath} (${bytes.byteLength} bytes, sha256=${sha256.slice(0, 12)})`);
+    return {
+        buildId: identity.buildId,
+        bytes: bytes.byteLength,
+        path: stagedPath,
+        reused: true,
+        sha256,
+    };
+}
+
+/**
+ * Builds and atomically stages a test-only wasm32+simd128 oracle cdylib,
+ * reusing the existing stage or local cross-worktree cache when identity and digest match.
+ * @param {ISimdOracleSpec} spec
+ * @param {{env?: NodeJS.ProcessEnv, root?: string}} [options]
+ */
+async function buildSimdOracle(spec, { env = process.env, root = projectRoot } = {}) {
+    const restored = await restoreCachedSimdOracle(spec, { env, root });
+    if (restored) {
+        return restored;
     }
 
     const { discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory } =
@@ -297,6 +373,19 @@ async function buildSimdOracle(spec, { env = process.env, root = projectRoot } =
             2,
         )}\n`,
     );
+    const localCacheDir = resolveLocalArtifactCacheDir(env);
+    if (localCacheDir) {
+        const cacheIdentity = await computeSimdOracleIdentity(spec, root, env, { normalizeRoot: true });
+        const oracleCacheDir = path.join(localCacheDir, 'wasm', 'simd-oracle', spec.crateName);
+        const cacheBase = path.join(oracleCacheDir, cacheIdentity.buildId);
+        if (writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes) && writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`)) {
+            pruneLocalCacheDirectory(oracleCacheDir, {
+                keepCount: 3,
+                relatedExtensions: ['.sha256'],
+                suffix: '.wasm',
+            });
+        }
+    }
     console.log(`Staged ${spec.label}: ${spec.stagedPath} (${bytes.byteLength} bytes, sha256=${sha256.slice(0, 12)})`);
     return {
         buildId: identity.buildId,
@@ -342,6 +431,13 @@ if (isDirectRun) {
             ]);
             if (!scanValid || !mlValid) {
                 process.exitCode = 1;
+            }
+        } else if (process.argv.includes('--restore-only')) {
+            for (const spec of [SCAN_PRIMITIVES_ORACLE_SPEC, EVB_ML_ORACLE_SPEC]) {
+                const restored = await restoreCachedSimdOracle(spec);
+                if (!restored) {
+                    console.log(`Skipped ${spec.label}: not in local cache (--restore-only).`);
+                }
             }
         } else {
             await buildScanPrimitivesSimdOracle();

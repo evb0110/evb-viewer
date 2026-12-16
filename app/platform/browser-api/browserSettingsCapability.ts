@@ -15,13 +15,11 @@ import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } f
 import type { ISettingsData } from '@contracts/shared';
 import { readLocalStorageItem, safeSetLocalStorageItem, setLocalStorageItemOrThrow } from '@app/utils/localStorage';
 import {
-    BROWSER_LOCALE_COOKIE_KEY,
-    BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS,
-    BROWSER_THEME_COOKIE_KEY,
-    BROWSER_UI_SCALE_COOKIE_KEY,
+    expireLegacyBrowserBootstrapCookies,
     expireLegacyBrowserSettingsCookie,
     hasFutureLegacyBrowserSettingsCookie,
     readBrowserSettingsCookies,
+    resolveBrowserNavigatorLocale,
     assertSupportedBrowserSettingsPayload,
     isValidLegacyBrowserSettingsPayload,
     parseBrowserSettingsPayload,
@@ -138,21 +136,11 @@ function applyDiagnosticsPreferenceOverride(settings: ISettingsData) {
           };
 }
 
-function writeBrowserSettingsBootstrapCookies(nextSettings: ISettingsData, options: { expireLegacySettingsCookie?: boolean } = {}) {
-    if (typeof document === 'undefined') {
-        return;
-    }
-
+function cleanupLegacyBrowserCookies(options: { expireLegacySettingsCookie?: boolean } = {}) {
     if (options.expireLegacySettingsCookie !== false) {
         expireLegacyBrowserSettingsCookie();
     }
-    // Keep locale, theme, and UI scale mirrored in first-party cookies so Nuxt
-    // SSR renders the matching shell on the backend without a layout jump.
-    // Do not remove these cookie writes.
-    const secureAttribute = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `${BROWSER_LOCALE_COOKIE_KEY}=${encodeURIComponent(nextSettings.locale)}; Path=/; Max-Age=${BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secureAttribute}`;
-    document.cookie = `${BROWSER_THEME_COOKIE_KEY}=${encodeURIComponent(nextSettings.theme)}; Path=/; Max-Age=${BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secureAttribute}`;
-    document.cookie = `${BROWSER_UI_SCALE_COOKIE_KEY}=${encodeURIComponent(nextSettings.uiScale)}; Path=/; Max-Age=${BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secureAttribute}`;
+    expireLegacyBrowserBootstrapCookies();
 }
 
 // Every page's settings write takes one lock, so no page overwrites another's change.
@@ -164,7 +152,7 @@ async function runSerializedBrowserSettingsSave(settings: Partial<ISettingsData>
             ...settings,
         });
         writeBrowserSettingsToStorage(nextSettings);
-        writeBrowserSettingsBootstrapCookies(nextSettings);
+        cleanupLegacyBrowserCookies();
         settingsState = nextSettings;
         browserSettingsLoaded = true;
     });
@@ -332,9 +320,12 @@ export const browserSettingsCapability: ISettingsCapability = {
                     recordSettingsRecovery('unsupported');
                     unsupported = true;
                 }
-                settingsState = applyDiagnosticsPreferenceOverride(migration?.settings ?? { ...DEFAULT_SETTINGS });
+                const defaultSettings = unsupported
+                    ? { ...DEFAULT_SETTINGS }
+                    : { ...DEFAULT_SETTINGS, locale: resolveBrowserNavigatorLocale() };
+                settingsState = applyDiagnosticsPreferenceOverride(migration?.settings ?? defaultSettings);
                 if (!unsupported) {
-                    writeBrowserSettingsBootstrapCookies(settingsState, { expireLegacySettingsCookie: migration?.persisted !== false });
+                    cleanupLegacyBrowserCookies({ expireLegacySettingsCookie: migration?.persisted !== false });
                 }
                 browserSettingsLoaded = true;
             }

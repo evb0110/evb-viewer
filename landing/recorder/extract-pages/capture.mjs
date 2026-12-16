@@ -6,7 +6,7 @@ import { bounds, center, record } from '../reading/walkthrough.mjs';
 const view = process.argv[2] || 'computer';
 const lang = process.argv[3] || 'en';
 assert(['computer', 'phone'].includes(view) && ['en', 'ru'].includes(lang));
-await record('extract-pages', view, lang, async ({ page, dir, phone, sidebar, open, act, step, shot, target, wheel, swipe }) => {
+await record('extract-pages', view, lang, async ({ page, dir, phone, more, sidebar, open, act, step, shot, target, wheel, swipe }) => {
     await open(fixture);
     const rail = (n) => page.locator('[data-thumbnail-page="' + n + '"]:visible').first();
     const check = (n) => rail(n).locator('.pdf-thumbnail-selection-toggle');
@@ -15,18 +15,36 @@ await record('extract-pages', view, lang, async ({ page, dir, phone, sidebar, op
     const rowDetail = async (n) => {
         const [, top] = await bounds(rail(n));
         const [, y, , height] = await bounds(rail(n).locator('[data-document-thumbnail-label]'));
-        return [0, top, phone ? 332 : 272, y + height - top];
+        if (phone) {
+            assert(
+                top >= 116 && y + height <= 630,
+                'Thumbnail overlaps the header or selection bar: ' + n + ', ' + top + '…' + (y + height),
+            );
+        }
+        return [0, top, phone ? 390 : 272, y + height - top];
     };
     const count = page.locator('.page-selection-bar-label:visible').first();
+    const showPages = async () => {
+        if (phone) {
+            await target(more, 2.4, [242, 0, 148, 56]);
+            await act(more);
+            await sidebar.waitFor();
+            await shot(1);
+            const [, top] = await bounds(sidebar);
+            await target(sidebar, 2.6, [0, top - 48, 390, 106]);
+        } else {
+            await target(sidebar, 2, [0, 0, 272, 96]);
+        }
+        await act(sidebar);
+    };
     step('sidebar');
     await shot(1.6);
-    await target(sidebar, 2, [0, 0, 272, 96]);
-    await act(sidebar);
+    await showPages();
     await thumb(2).waitFor();
-    await shot(phone ? 1 : 1.4, { detail: [0, 64, 273, 112] }, 600);
+    await shot(phone ? 1 : 1.4, { detail: phone ? [0, 0, 390, 112] : [0, 64, 273, 112] }, 600);
     if (phone) {
         // Make room for the selection bar before showing the third thumbnail.
-        await swipe(122, 560, 108, 4);
+        await swipe(122, 560, 234, 7);
     } else {
         step('checkbox');
         const box = await bounds(thumb(2));
@@ -52,13 +70,13 @@ await record('extract-pages', view, lang, async ({ page, dir, phone, sidebar, op
     await select(2);
     await select(3);
     if (phone) {
-        await swipe(122, 655, 459);
+        await swipe(122, 606, 493, 13);
     } else {
         await wheel(148, 485, 425);
     }
     await select(5);
     const countBox = await bounds(count);
-    const actions = phone ? [0, countBox[1] - 16, 332, 82] : [0, countBox[1] - 12, 274, 75];
+    const actions = phone ? [0, countBox[1] - 9, 390, 89] : [0, countBox[1] - 12, 274, 75];
     const label = await count.innerText();
     assert.match(label, /3/);
     await shot(1.3, { detail: actions });
@@ -83,13 +101,19 @@ await record('extract-pages', view, lang, async ({ page, dir, phone, sidebar, op
     assert.equal(numbers(fixture), '123456');
     console.log('Verified', path, download.suggestedFilename(), numbers(path), fixture, numbers(fixture), label, focus);
     await page.getByText(download.suggestedFilename(), { exact: true }).first().waitFor({ state: 'attached' });
+    if (phone) {
+        await page.locator('.editor-pane.is-active .page_container[data-page="1"][data-page-visual="ready"]:visible').first().waitFor();
+    }
     await shot(1.3, {}, 800);
     step('check-copy');
-    await target(sidebar, 2, [0, 0, 273, 96]);
-    await act(sidebar);
+    await showPages();
     await thumb(3).waitFor();
-    await shot(4, { detail: phone ? [0, 0, 273, 66] : [332, 0, 269, 85] }, 750);
-    if (!phone) {
+    if (phone) {
+        await shot(3, {}, 750);
+        await swipe(122, 560, 118, 5);
+        await shot(2.5);
+    } else {
+        await shot(4, { detail: [332, 0, 269, 85] }, 750);
         step('check-original');
         const tab = page
             .locator('.tab-label:visible')

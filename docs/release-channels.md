@@ -1,0 +1,103 @@
+# Stable and Nightly releases
+
+EVB Viewer has one installation and one update preference. In Settings → Updates,
+choosing Nightly opts into a less-tested feed. It does not install anything by
+itself. If the selected build is ahead of Stable, changing back to Stable keeps
+the current build and its data until a newer Stable is available. Never uninstall,
+clear data or bypass a platform downgrade check to change tracks.
+
+- Standalone desktop builds check for an actual platform feed before saving Nightly.
+  The browser and Store builds don't use this installer switch.
+- Android keeps the same application ID, APK signing identity and OTA public
+  trust. ABI 5 installations need the first channel-aware Stable **APK**, not
+  a web update. Crossing tracks always requires an APK and Android confirmation.
+  Existing same-track OTA verification and storage compatibility still apply.
+- `/api/releases/latest` remains Stable, with its existing rollout and withdrawal
+  policy. `?channel=nightly` selects only eligible prereleases. A missing Nightly
+  is unavailable, not permission to fall back to a different feed.
+- This is a manual installer release. It does not schedule Nightlies, deploy a
+  separate website, modify the hosted viewer, or prune historical Nightlies.
+
+## First release gates
+
+Keep `NIGHTLY_RELEASE_READY` off until the protected release and return path
+have been proved. Dispatch only from protected main. Use the existing protected
+`android-release` signer for both channels, the same trusted OTA key IDs and
+certificate pin, and both `EVB_ANDROID_RELEASE_ENABLED=true` and
+`EVB_ANDROID_NIGHTLY_RELEASE_ENABLED=true` for a live Nightly. Never upload
+private signing material to a development machine or a public artifact.
+
+Keep the `android-drill` environment restricted to main and empty of production
+keys. A release drill creates a temporary identity; it is not a real update test.
+Check [the offline migration path](../scripts/android/qa/README.md#channel-switch-migration-drill-api-36)
+separately. Never distribute fixture APKs.
+
+Use a main-only `nightly` environment. Scope the dedicated
+`NIGHTLY_MIRROR_S3_*` identity to the existing bucket's `evb-viewer/nightly/`
+tree, including `drill/<run-id>/`. Outside that prefix it may only **read**
+`evb-viewer/channels/stable.json` to witness Stable isolation. Check effective
+object and list permissions before dispatch. Do not give the Nightly publisher a
+Stable write key. GitHub Latest and the Stable pointer must be unchanged after
+a drill or a publish. Public mirror routes never expose transaction objects.
+
+Require signed standalone installers and check continuity against a verified
+Stable build: macOS Developer ID, bundle ID, `EVB_MACOS_DEVELOPER_TEAM_ID`,
+notarization and signed update apply; Windows Authenticode with the same
+publisher on both tracks and a newer eligible signed Stable on return.
+
+Windows Stable remains unchanged until enrolled. To enroll, set the repository
+variable `EVB_WINDOWS_UPDATER_PUBLISHER` to the exact signing certificate common
+name (not the certificate or a fingerprint), and configure both protected
+environments to sign with that publisher. Cut a signed Stable first. Nightly's
+Windows jobs verify GitHub Latest's architecture-specific updater feed, artifact
+hashes, and Authenticode publisher before packaging. Both tracks then require
+valid signatures and embed that same publisher. Keep the pin configured in
+Stable while users may still be on Nightly, even if Nightly is paused. Do not
+enable live Nightly until a signed drill passes. Never weaken signature
+verification to unblock a platform.
+
+## Manual cut
+
+Use a clean checkout of `evb0110/evb-viewer` and the exact green main push.
+First run this read-only plan (it fetches Git refs; it does not dispatch):
+
+```sh
+pnpm run release:nightly -- --preflight --plan-json --if-changed
+```
+
+`skip: true` means the same SHA already has a completed Nightly and has not
+been overtaken by Stable. For a new cut, the tag is
+`v<next-patch>-nightly.YYYYMMDD.N`. The UTC date is not an Android counter.
+Reserve N=1…9 across **all dates** for this next patch. Count attempted live
+runs, refs, drafts, publications and withdrawals. A failed build can leave
+signed packages. Keep all tags, never move them, and never recycle a slot.
+Once nine are used, cut Stable before another Nightly.
+
+For example: Stable 0.1.606 (106060), Nightly 0.1.607-nightly.20261215.1
+(106061), the next Nightly on another day (106062), Stable 0.1.607 (106070).
+Changing Stable's code scale would break the manifest reader already installed
+on older Android devices.
+
+Only after explicit authorization:
+
+- `pnpm run release:nightly -- --dry-run` dispatches a **real isolated drill**.
+  Verify the disposable Android identity, desktop signing, unchanged Stable
+  pointer and GitHub Latest, and cleanup of this run's draft and drill objects.
+- `pnpm run release:nightly -- --if-changed` dispatches a live installer release
+  only after the gates above. Both channels share the Release workflow lock.
+  Do not start competing releases. Recheck SHA, run ID, attempt, tag and
+  producer artifact IDs. A changed main or Stable frontier requires a new plan.
+- Wait for the exact Release run. Check `pnpm run release:status -- <tag>`,
+  Nightly selection, metadata, signed installers and the unchanged Stable
+  catalog and pointer. Never report a successful install based on packaging.
+- To promote the newest completed Nightly's source, inspect
+  `pnpm run release:cut -- --from-nightly --preflight --plan-json` and then
+  use the ordinary protected Stable cut with `--from-nightly` if authorized.
+  Rebuild and verify a numeric Stable release; never relabel a Nightly artifact.
+
+For a failure, inspect the exact run. Retry failed jobs of that same run only
+when its candidate is still valid. If release bytes are already public, never
+edit or re-sign them. Close the write gate to stop future publications; also
+withdraw a bad release from selection and verify every active delivery path.
+Repair with a strictly newer signed build. A write gate alone does not remove
+a release that users can already download.

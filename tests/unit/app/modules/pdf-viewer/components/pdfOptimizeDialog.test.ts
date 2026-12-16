@@ -8,7 +8,19 @@ import { LOCALE_MESSAGES } from '@i18n-app';
 import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
 import PdfOptimizeDialog from '@app/modules/pdf-viewer/components/PdfOptimizeDialog.vue';
 import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
-import type { IPdfOptimizeCandidateResult, IPdfOptimizeInspection, IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
+import type {
+    IPdfOptimizeCandidateResult,
+    IPdfOptimizeInspection,
+    IPdfOptimizeOptions,
+    IPdfOptimizeProgress,
+} from '@contracts/electronApiDocuments';
+import { requireRequestId } from '@contracts/shared';
+
+const isAndroidAppMock = vi.hoisted(() => vi.fn(() => false));
+vi.mock('@app/utils/platform', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@app/utils/platform')>()),
+    isInstalledAndroidApp: isAndroidAppMock,
+}));
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -118,7 +130,7 @@ const AlertStub = defineComponent({
         () =>
             h('div', { 'data-testid': attrs['data-testid'], role: 'alert' }, [
                 h('strong', props.title),
-                h('p', props.description),
+                slots.description ? slots.description() : h('p', props.description),
                 slots.actions?.(),
             ]),
 });
@@ -242,9 +254,11 @@ type TDialogProps = Partial<{
     inspection: {
         status: 'idle' | 'loading' | 'ready' | 'ineligible' | 'error';
         data: IPdfOptimizeInspection | null;
-        ineligibleReason: 'signed' | 'encrypted' | 'pdfa' | 'xfa' | null;
+        ineligibleReason: 'signed' | 'encrypted' | 'xfa' | null;
+        pdfaLevel?: string | null;
     };
     isRunning: boolean;
+    progress: IPdfOptimizeProgress;
     isCancelling: boolean;
     isSaving: boolean;
     notice: {
@@ -288,7 +302,7 @@ function mountDialog(initial: TDialogProps = {}) {
                     isRunning: props.value.isRunning ?? false,
                     isCancelling: props.value.isCancelling ?? false,
                     isSaving: props.value.isSaving ?? false,
-                    progress: null,
+                    progress: props.value.progress ?? null,
                     notice: props.value.notice ?? null,
                     candidate: props.value.candidate ?? null,
                     readySizes: props.value.readySizes ?? null,
@@ -353,9 +367,57 @@ afterEach(() => {
     for (const unmount of [...activeUnmounts]) {
         unmount();
     }
+    isAndroidAppMock.mockReturnValue(false);
 });
 
 describe('PdfOptimizeDialog', () => {
+    it('announces coarse progress, canceling and a reviewable candidate without implying a save', async () => {
+        isAndroidAppMock.mockReturnValue(true);
+        const { host, props } = await openDialog();
+        const status = host.querySelector('[role="status"][aria-live="polite"]')!;
+        const hint = LOCALE_MESSAGES.en.androidShell.foregroundJobHint;
+        expect(status.textContent).toBe('');
+        expect(host.textContent).not.toContain(hint);
+
+        const progress: IPdfOptimizeProgress = {
+            requestId: requireRequestId('optimize-announcement'),
+            preset: 'balancedScanned',
+            phase: 'rendering',
+            processed: 2,
+            total: 24,
+            percent: 24,
+        };
+        props.value = { isRunning: true, progress };
+        await nextTick();
+        expect(status.textContent).toBe('Processing pages... 20%');
+        expect(host.textContent).toContain(hint);
+        expect(status.textContent).not.toContain(hint);
+
+        props.value.progress = { ...progress, phase: 'assembling', percent: 28 };
+        await nextTick();
+        expect(status.textContent).toBe('Processing pages... 20%');
+
+        props.value.isCancelling = true;
+        await nextTick();
+        expect(status.textContent).toBe(LOCALE_MESSAGES.en.optimizePdf.cancelling);
+
+        props.value = { isRunning: true, progress: { ...progress, phase: 'complete', percent: 100 } };
+        await nextTick();
+        expect(status.textContent).toBe('Validating PDF... 90%');
+        expect(byTestId(host, 'optimize-pdf-save-copy')).toBeNull();
+
+        props.value = { candidate: READY_CANDIDATE };
+        await nextTick();
+        expect(status.textContent).toBe('Optimized copy ready');
+        expect(byTestId(host, 'optimize-pdf-save-copy')).not.toBeNull();
+        expect(host.textContent).not.toContain(hint);
+    });
+
+    it('does not show the Android foreground hint in browsers', async () => {
+        const { host } = await openDialog({ isRunning: true });
+        expect(host.textContent).not.toContain(LOCALE_MESSAGES.en.androidShell.foregroundJobHint);
+    });
+
     it('keeps a user-chosen preset when inspection finishes later', async () => {
         const { host, props, events } = await openDialog({
             inspection: { status: 'loading', data: null, ineligibleReason: null },
@@ -375,16 +437,83 @@ describe('PdfOptimizeDialog', () => {
         expect(events.submit).toStrictEqual([{ preset: 'smallScanned' }]);
     });
 
-    it('refuses an ineligible document before any run', async () => {
+    it('refuses an ineligible document before any run and hides optimization controls', async () => {
         const { host, events } = await openDialog({
             inspection: { status: 'ineligible', data: null, ineligibleReason: 'signed' },
         });
 
         expect(byTestId(host, 'optimize-pdf-ineligible')?.textContent).toContain('digitally signed');
+        expect(byTestId(host, 'optimize-pdf-presets')).toBeNull();
+        expect(byTestId(host, 'optimize-pdf-custom-toggle')).toBeNull();
         const submit = byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!;
         expect(submit.disabled).toBe(true);
         submit.click();
         expect(events.submit).toStrictEqual([]);
+    });
+
+    it('lets the user accept removing PDF/A conformance before optimizing, forwards removePdfa, and resets on a new session', async () => {
+        const { host, props, events } = await openDialog({
+            inspection: {
+                status: 'loading',
+                data: null,
+                ineligibleReason: null,
+                pdfaLevel: null,
+            },
+        });
+        props.value = {
+            ...props.value,
+            inspection: {
+                status: 'ready',
+                data: { ...INSPECTION, pdfaLevel: 'PDF/A-3B' },
+                ineligibleReason: null,
+                pdfaLevel: 'PDF/A-3B',
+            },
+        };
+        await nextTick();
+        await nextTick();
+
+        const warning = byTestId(host, 'optimize-pdf-pdfa-warning');
+        expect(warning?.textContent).toContain('PDF/A-3B');
+        expect(byTestId(host, 'optimize-pdf-presets')).not.toBeNull();
+
+        const submit = byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!;
+        expect(submit.disabled).toBe(true);
+        submit.click();
+        expect(events.submit).toStrictEqual([]);
+
+        const checkbox = byTestId<HTMLInputElement>(host, 'optimize-pdf-accept-remove-pdfa')!;
+        expect(checkbox.checked).toBe(false);
+        checkbox.checked = true;
+        checkbox.dispatchEvent(new Event('change'));
+        await nextTick();
+
+        expect(submit.disabled).toBe(false);
+        submit.click();
+        expect(events.submit).toStrictEqual([{ preset: 'balancedScanned', removePdfa: true }]);
+
+        // Ready candidate shows PDF/A removed chip and keeps removePdfa when comparing presets.
+        props.value = {
+            ...props.value,
+            candidate: READY_CANDIDATE,
+            readySizes: { original: '19.1 MB', optimized: '5.7 MB', percent: '70%' },
+        };
+        await nextTick();
+        expect(byTestId(host, 'optimize-pdf-pdfa-warning')).toBeNull();
+        expect(byTestId(host, 'optimize-pdf-diagnostics')?.textContent).toContain('PDF/A removed');
+        byTestId<HTMLButtonElement>(host, 'optimize-pdf-switch-smallScanned')!.click();
+        await nextTick();
+        expect(events.submit.at(-1)).toStrictEqual({ preset: 'smallScanned', removePdfa: true });
+
+        // Starting a new session requires opting in again.
+        props.value = {
+            ...props.value,
+            session: 2,
+            candidate: null,
+            readySizes: null,
+        };
+        await nextTick();
+        expect(byTestId<HTMLInputElement>(host, 'optimize-pdf-accept-remove-pdfa')!.checked).toBe(false);
+        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!.disabled).toBe(true);
     });
 
     it('turns any edited control into custom settings, and a preset card resets them', async () => {

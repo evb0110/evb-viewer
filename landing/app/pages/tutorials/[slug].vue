@@ -29,7 +29,7 @@
       </nav>
       <strong v-else>{{ t(`tutorials.${selected.view}`) }}</strong>
       <span v-if="selected && mounted">
-        {{ selected.view !== 'mac' ? t('tutorials.browser') + ' · ' : ''
+        {{ selected.view === 'computer' ? t('tutorials.browser') + ' · ' : ''
         }}{{ selected.film ? t('tutorials.silent') : t('tutorials.written') }}
       </span>
       <button
@@ -91,7 +91,7 @@
       />
       <div class="section-actions">
         <UButton
-          v-if="variant.view === 'mac'"
+          v-if="!isBrowserTutorialLayout(variant.view)"
           :label="t('home.hero.browseInstallers')"
           :to="localePath('/') + '#installers'"
           icon="i-ph-download"
@@ -117,7 +117,7 @@
 
 <script setup lang="ts">
 import { useMounted, useTimeoutFn } from '@vueuse/core';
-import { relatedTutorials } from '~~/shared/tutorials';
+import { isBrowserTutorialLayout, relatedTutorials } from '~~/shared/tutorials';
 import type { ITutorialVariant } from '~/utils/tutorial';
 
 const { t, locale } = useTypedI18n();

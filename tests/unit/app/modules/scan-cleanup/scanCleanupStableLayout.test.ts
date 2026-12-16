@@ -5,6 +5,7 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref, type Component } from 'vue';
 import { requirePageNumber } from '@contracts/pageNumbers';
+import { LOCALE_MESSAGES } from '@i18n-app';
 import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import type { IScanCleanupPageFacts } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import type { IScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
@@ -16,6 +17,7 @@ import ScanCleanupSettingLabel from '@app/modules/scan-cleanup/components/settin
 
 const translations: Record<string, string> = {
     'common.cancel': 'Cancel',
+    'androidShell.foregroundJobHint': LOCALE_MESSAGES.en.androidShell.foregroundJobHint,
     'scanCleanup.activity.rechecked': '{count} pages re-checked',
     'scanCleanup.otherDocumentRun.label': 'Running in {document}',
     'scanCleanup.otherDocumentRun.show': 'Show',
@@ -33,6 +35,12 @@ const translations: Record<string, string> = {
     'scanCleanup.pages.findingSummary.checkCrop': 'Check crop',
     'scanCleanup.pages.findingSummary.pageReduced': 'Page reduced',
 };
+
+const isAndroidAppMock = vi.hoisted(() => vi.fn(() => false));
+vi.mock('@app/utils/platform', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@app/utils/platform')>()),
+    isInstalledAndroidApp: isAndroidAppMock,
+}));
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -77,7 +85,7 @@ const SlotStub = defineComponent({
     setup:
         (_props, { slots }) =>
         () =>
-            h('span', [slots.default?.(), slots.content?.()]),
+            h('span', [slots.default?.(), slots.content?.(), slots.body?.()]),
 });
 const IconStub = defineComponent({ setup: () => () => h('span', { 'data-ui-icon': '' }) });
 
@@ -85,6 +93,7 @@ const unmounts = new Set<() => void>();
 afterEach(() => {
     unmounts.forEach((unmount) => unmount());
     unmounts.clear();
+    isAndroidAppMock.mockReturnValue(false);
 });
 
 function mount(component: Component) {
@@ -305,6 +314,35 @@ describe('Scan cleanup stable layout', () => {
             expect(descriptionId).toBeTruthy();
             expect(document.getElementById(descriptionId!)?.textContent).toBe(fullText);
         });
+    });
+
+    it.each([true, false])('shows the foreground hint for cleanup but not automatic analysis (%s)', async (installed) => {
+        isAndroidAppMock.mockReturnValue(installed);
+        const activity = ref<IScanCleanupActivity>({
+            run: false,
+            queuedRun: false,
+            phase: 'analyze',
+            step: 'detect',
+            detail: 'detect',
+            count: null,
+            fraction: null,
+            steps: [],
+        });
+        const host = mount(
+            defineComponent({ setup: () => () => h(ScanCleanupActivityMeter, { activity: activity.value, compact: true }) }),
+        );
+        const hint = LOCALE_MESSAGES.en.androidShell.foregroundJobHint;
+        const details = host.querySelector('.scan-cleanup-activity-details')!;
+        expect(details.textContent).not.toContain(hint);
+
+        activity.value = { ...activity.value, run: true, queuedRun: true };
+        await nextTick();
+        expect(details.textContent).not.toContain(hint);
+
+        activity.value = { ...activity.value, queuedRun: false, phase: 'clean', step: 'clean', detail: 'rendering' };
+        await nextTick();
+        expect(details.textContent?.includes(hint)).toBe(installed);
+        expect(host.querySelector('[role="status"]')?.textContent).not.toContain(hint);
     });
 
     it('reserves the re-check count width from the job page bound (UI-63)', () => {

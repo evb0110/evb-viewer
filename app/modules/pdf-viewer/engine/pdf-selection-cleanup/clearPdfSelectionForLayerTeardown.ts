@@ -1,3 +1,10 @@
+import {
+    getActiveDomSelectionIfPresent,
+    hasActiveDomSelection,
+} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/domSelectionPresence';
+
+export { hasActiveDomSelection };
+
 const ELEMENT_NODE = 1;
 
 const TEXT_NODE = 3;
@@ -51,24 +58,6 @@ function getRangeAt(selection: Selection, index: number) {
     }
 }
 
-/**
- * Checks whether a DOM Selection has at least one non-collapsed Range without
- * reading `selection.isCollapsed`, which triggers a synchronous Blink style
- * and layout tree flush across dirty text-layer spans.
- */
-export function hasActiveDomSelection(selection: Selection | null | undefined): selection is Selection {
-    if (!selection || selection.rangeCount === 0) {
-        return false;
-    }
-    for (let index = 0; index < selection.rangeCount; index += 1) {
-        const range = getRangeAt(selection, index);
-        if (range && !range.collapsed) {
-            return true;
-        }
-    }
-    return false;
-}
-
 function getSelectionNodes(selection: Selection) {
     const nodes: Array<Node | null> = [selection.anchorNode, selection.focusNode];
 
@@ -101,8 +90,8 @@ function selectionTouchesPdfTextLayer(selection: Selection, root?: HTMLElement |
 
 export function clearPdfSelectionForLayerTeardown(options: IClearPdfSelectionForLayerTeardownOptions = {}) {
     const doc = getSelectionDocument();
-    const selection = doc?.getSelection();
-    if (!hasActiveDomSelection(selection)) {
+    const selection = getActiveDomSelectionIfPresent(doc);
+    if (!selection) {
         return false;
     }
 

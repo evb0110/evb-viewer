@@ -36,9 +36,19 @@ working copies of password-protected files or older unsaved drafts whose
 protection is unknown. To open a PDF from another app, choose **Share → EVB
 Viewer** in that app.
 
+## Finding tools on a phone
+
+With a document open, tap **More tools** (⋯) and use **Search tools** to
+find actions inside File, Edit, Pages and View. Back returns to the section
+you chose. OCR, Scan cleanup and PDF optimization run in the foreground.
+Keep EVB Viewer open while they run. Hiding a progress window inside EVB
+is different from leaving the app or locking the screen.
+
 ## Updating a direct-download installation
 
-In a signed release, open **Settings → Updates → Check for Updates** for the
+On a phone, open **Menu → Updates** to jump to the existing Updates section
+of Settings. Opening it does not start a check, change channels or install anything.
+In a signed release, tap **Check for Updates** for the
 full app, even if the web workspace is already up to date. Choose **Download**,
 save your work, then **Install update**. If Android opens “Install unknown apps”,
 allow this source for EVB Viewer, return and tap **Install update** again.
@@ -95,6 +105,47 @@ node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug
 Don't run workspace Nuxt preparation or typechecking concurrently with the build in the same checkout: they can replace the generated TypeScript config while Vite reads it. Use the generated `android/app/build/outputs/apk/debug/app-debug.apk` to test locally. On Linux with KVM, CI runs `scripts/android/run-emulator-smoke.sh` with that APK and `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` against a dedicated API 35 AOSP emulator. The runner refuses to take over an existing emulator on its test port.
 
 The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The background engine service currently rejects processing until a complete runtime is qualified; the existing workspace engines still run in the foreground.
+
+## Android update channels
+
+Stable and Nightly share `com.evbviewer.app`, app/launcher identity, installed
+app data and the existing Android signer and signed OTA trust. Stable is the
+default. On a channel-aware release, Settings → Updates can opt into Nightly
+only after authenticating a compatible current Nightly manifest. Return to
+Stable at any time no update is active; if its latest build is not strictly
+newer than the installed APK and running OTA floor, EVB keeps the current build
+and waits. Switching channels never uninstalls, clears data, restarts the
+viewer, or bypasses the Android install confirmation.
+
+Native channel selection is recorded atomically with the OTA state. Changing
+the selection invalidates unused staged assets and outstanding offers without
+changing the active renderer, trusted slot, storage compatibility or replay
+floor. Rescheduled native transfers carry the selection epoch. Cross-channel
+installs always use a full authenticated APK; same-channel, compatible
+builds may continue to use the existing OTA policy.
+If a manual same-signer APK sideload is newer than the installed APK but
+older than an already healthy OTA workspace, the verified compatible reader
+stays active. An unused slot of the other channel cannot boot. Further updates
+use a newer signed full APK while the running workspace is on a different
+channel than the installed shell.
+
+
+`-PevbChannel` labels the installed artifact's version family, not the chosen
+feed, package, signing custody or launcher name. Run both release unit variants
+in one checkout:
+
+```sh
+./android/gradlew -p android :app:testReleaseUnitTest
+./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
+```
+
+Stable version codes retain the existing encoding. Nightly `N` takes reserved
+slot 1–9 preceding its base Stable code (e.g. Stable 0.1.606 code 106060,
+Nightly 0.1.607-nightly.20261215.1 code 106061, then Stable 0.1.607 code 106070).
+Do not reuse a reserved slot or advance a base without its real Stable cut.
+Signed release manifest, Android package metadata and native validation must
+match. Legacy readers keep their Stable updater; installing the first
+channel-aware Stable update unlocks Settings without a reinstall.
 
 ## Release
 

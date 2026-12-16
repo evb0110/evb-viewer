@@ -31,7 +31,10 @@ function emitSettingsChange(settings: ISettingsData) {
 }
 const colorMode = { preference: 'light' };
 
-vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => mockPlatformApi }));
+vi.mock('@app/utils/platform', async (importOriginal) => ({
+    ...(await importOriginal()),
+    getPlatformAPI: () => mockPlatformApi,
+}));
 
 function installNuxtStateStubs() {
     installNuxtStateTestStubs(cookieStore, stateStore);

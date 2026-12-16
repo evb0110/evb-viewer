@@ -1,7 +1,8 @@
 # Reading guides
 
 Run from the project root after installing the app dependencies, Chrome and the
-shared guide renderer prerequisites. For example:
+shared guide renderer prerequisites. For a phone recording, first render the
+[sample PDF artwork](../guides/README.md#mobile-sample-pdfs). For example:
 
 ```sh
 slug=equalize-widths
@@ -12,7 +13,8 @@ node landing/recorder/guides/render.mjs ".devkit/tutorials/$slug/$view/en/story.
 
 Use `computer` for all six guides. Use `phone` only for **equalize-widths** and
 **facing-pages**. These are independent compact web captures with touch gestures,
-not native Android recordings. No browser profile or personal documents are
+not native Android recordings. Open More tools, swipe up and select View.
+No browser profile or personal documents are
 needed. The default origin is the public web viewer; set `VIEWER_ORIGIN` for a
 local instance or `CHROME_CHANNEL` to select another Playwright Chromium channel.
 

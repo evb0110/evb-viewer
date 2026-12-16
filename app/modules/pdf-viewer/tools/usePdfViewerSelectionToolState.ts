@@ -2,7 +2,11 @@ import type { ComputedRef, Ref } from 'vue';
 import { whenever } from '@vueuse/core';
 import { clamp } from 'es-toolkit/math';
 import { usePdfDrag } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfDrag';
-import { isSelectionInteractionTool, isSelectionMarkupTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import {
+    isPlacementTool,
+    isSelectionInteractionTool,
+    isSelectionMarkupTool,
+} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
 import type { IAnnotationSettings, TAnnotationTool } from '@app/types/annotations';
 import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
@@ -20,6 +24,7 @@ export const usePdfViewerSelectionToolState = (options: IUsePdfViewerSelectionTo
     const isImagePlacementActive = computed(() => options.pendingImagePlacement.value !== null);
     const isViewerPanDragModeActive = computed(() => options.dragMode.value && !isImagePlacementActive.value);
     const isSelectionMarkupToolActive = computed(() => isSelectionMarkupTool(options.annotationTool.value));
+    const isPlacementToolActive = computed(() => isPlacementTool(options.annotationTool.value));
     const isTextSelectionModeActive = computed(
         () =>
             options.annotationCursorMode.value &&
@@ -67,6 +72,7 @@ export const usePdfViewerSelectionToolState = (options: IUsePdfViewerSelectionTo
         isImagePlacementActive,
         isViewerPanDragModeActive,
         isSelectionMarkupToolActive,
+        isPlacementToolActive,
         isTextSelectionModeActive,
         selectionMarkupStyle,
         isDragging: drag.isDragging,

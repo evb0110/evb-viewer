@@ -139,10 +139,11 @@ describe('hostMemoryPressureMonitor and multi-window broadcast', () => {
         expect(minimizedWindow.webContents.send).toHaveBeenLastCalledWith('host:memoryPressureChanged', 'none');
     });
 
-    it('stays completely inactive on >4 GiB (8 GiB) and unknown-RAM hosts', async () => {
+    it('samples with a 768 MiB reserve and hysteresis on 8 GiB hosts and broadcasts to visible and minimized windows', async () => {
         const { initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
-        const { hostMainBindings, installHostEnvironmentDisplayWatcher } = await import('@electron/hostEnvironment');
-        const { getHostMemoryPressureLevel } = await import('@electron/resources/hostMemoryPressureMonitor');
+        const { registerAppWindow } = await import('@electron/window/registry');
+        const { attachHostEnvironmentToWindow, hostMainBindings, installHostEnvironmentDisplayWatcher } =
+            await import('@electron/hostEnvironment');
 
         initializeHostResourceProfile({
             app: { getGPUFeatureStatus: () => ({}) as never },
@@ -150,7 +151,57 @@ describe('hostMemoryPressureMonitor and multi-window broadcast', () => {
             availableParallelism: () => 4,
             totalmem: () => 8 * GIB,
         });
-        mocks.setMemoryInfo({ totalBytes: 8 * GIB, availableBytes: 200 * MIB, freeBytes: 200 * MIB });
+        mocks.setMemoryInfo({ totalBytes: 8 * GIB, availableBytes: 2048 * MIB, freeBytes: 2048 * MIB });
+
+        installHostEnvironmentDisplayWatcher();
+        const visibleWindow = createFakeWindow(11, { minimized: false });
+        const minimizedWindow = createFakeWindow(12, { minimized: true });
+        attachHostEnvironmentToWindow(visibleWindow as never);
+        attachHostEnvironmentToWindow(minimizedWindow as never);
+        registerAppWindow(visibleWindow as never, { setAsMain: true });
+        registerAppWindow(minimizedWindow as never);
+
+        expect(hostMainBindings.snapshotHostMemoryPressureForWindow({ sender: visibleWindow.webContents } as never)).toBe('none');
+
+        // 1st dip below 768 MiB does not enter moderate.
+        mocks.setMemoryInfo({ totalBytes: 8 * GIB, availableBytes: 640 * MIB, freeBytes: 640 * MIB });
+        vi.advanceTimersByTime(2_000);
+        expect(visibleWindow.webContents.send).not.toHaveBeenCalledWith('host:memoryPressureChanged', expect.anything());
+
+        // 2nd consecutive dip below 768 MiB enters moderate.
+        vi.advanceTimersByTime(2_000);
+        expect(visibleWindow.webContents.send).toHaveBeenCalledWith('host:memoryPressureChanged', 'moderate');
+        expect(minimizedWindow.webContents.send).toHaveBeenCalledWith('host:memoryPressureChanged', 'moderate');
+
+        // Single drop <= 384 MiB enters critical immediately.
+        mocks.setMemoryInfo({ totalBytes: 8 * GIB, availableBytes: 384 * MIB, freeBytes: 384 * MIB });
+        vi.advanceTimersByTime(2_000);
+        expect(visibleWindow.webContents.send).toHaveBeenLastCalledWith('host:memoryPressureChanged', 'critical');
+        expect(minimizedWindow.webContents.send).toHaveBeenLastCalledWith('host:memoryPressureChanged', 'critical');
+
+        // Recovery requires 3 consecutive samples >= 768 + 64 = 832 MiB to return to none.
+        mocks.setMemoryInfo({ totalBytes: 8 * GIB, availableBytes: 850 * MIB, freeBytes: 850 * MIB });
+        vi.advanceTimersByTime(2_000);
+        vi.advanceTimersByTime(2_000);
+        expect(hostMainBindings.snapshotHostMemoryPressureForWindow({ sender: visibleWindow.webContents } as never)).toBe('critical');
+
+        vi.advanceTimersByTime(2_000);
+        expect(visibleWindow.webContents.send).toHaveBeenLastCalledWith('host:memoryPressureChanged', 'none');
+        expect(minimizedWindow.webContents.send).toHaveBeenLastCalledWith('host:memoryPressureChanged', 'none');
+    });
+
+    it('stays completely inactive on >8 GiB (16 GiB) and unknown-RAM hosts', async () => {
+        const { initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
+        const { hostMainBindings, installHostEnvironmentDisplayWatcher } = await import('@electron/hostEnvironment');
+        const { getHostMemoryPressureLevel } = await import('@electron/resources/hostMemoryPressureMonitor');
+
+        initializeHostResourceProfile({
+            app: { getGPUFeatureStatus: () => ({}) as never },
+            performanceMode: 'auto',
+            availableParallelism: () => 8,
+            totalmem: () => 16 * GIB,
+        });
+        mocks.setMemoryInfo({ totalBytes: 16 * GIB, availableBytes: 200 * MIB, freeBytes: 200 * MIB });
 
         installHostEnvironmentDisplayWatcher();
         vi.advanceTimersByTime(10_000);

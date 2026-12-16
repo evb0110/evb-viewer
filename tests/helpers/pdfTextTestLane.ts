@@ -72,7 +72,7 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
 
         const lane: IDesktopEngineLane = {
             id: laneId,
-            family: 'search',
+            family: 'page-ops',
             kind: start.kind,
             ready: Promise.resolve({}),
             failure: undefined,

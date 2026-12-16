@@ -2,6 +2,7 @@
     <UModal
         :open="open"
         :title="title"
+        :ui="systemInstaller ? androidDialogUi : {}"
         @update:open="handleOpenUpdate"
     >
         <template #description>
@@ -18,6 +19,7 @@
                 <AppProgressBar
                     v-if="phase === 'checking' && !ready"
                     :value="null"
+                    :aria-label="title"
                 />
             </div>
         </template>
@@ -84,6 +86,11 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 const systemInstaller = usesSystemUpdateInstaller();
+// At large Android text sizes the title must not shrink behind the scrollable body.
+const androidDialogUi = {
+    header: 'shrink-0',
+    title: 'leading-tight',
+} as const;
 
 function handleOpenUpdate(open: boolean) {
     emit('update:open', open);

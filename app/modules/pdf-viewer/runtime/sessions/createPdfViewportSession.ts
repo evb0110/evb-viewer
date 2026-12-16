@@ -206,6 +206,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     // is built before it, so it reads the layout through this binding. A
     // reflow anchors its reading point on the layout the DOM still shows.
     const pageLayoutOwner = shallowRef<ComputedRef<IPdfPageLayoutMetrics | null> | null>(null);
+    const scrollTrackExtentOwner = shallowRef<ComputedRef<number> | null>(null);
     let anchoringLayout: IPdfPageLayoutMetrics | null = null;
     const getPageLayout = () => anchoringLayout ?? pageLayoutOwner.value?.value ?? null;
     const scale = usePdfScale(
@@ -387,7 +388,11 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         if (!container || totalPages <= 0) {
             return visibleRange.value;
         }
-        const visibility = getViewportVisibility(container, totalPages, getPageLayout(), getActivePhysicalScrollOrigin(), projectOptions);
+        const trackExtentPx = options.continuousScroll.value ? scrollTrackExtentOwner.value?.value : undefined;
+        const visibility = getViewportVisibility(container, totalPages, getPageLayout(), getActivePhysicalScrollOrigin(), {
+            ...projectOptions,
+            ...(trackExtentPx !== undefined ? { trackExtentPx } : {}),
+        });
         if (visibility.range) {
             visibleRange.value = visibility.range;
         }
@@ -561,6 +566,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     });
     placeholderStyleResolver.value = viewModel.getPagePlaceholderStyle;
     pageLayoutOwner.value = viewModel.pageLayout;
+    scrollTrackExtentOwner.value = viewModel.scrollTrackExtent;
     horizontalScrollLockOwner.value = viewModel.isHorizontalScrollLocked;
     const openVirtualSurfaceGeometry = usePdfOpenVirtualSurfaceGeometry({
         chassisAuthority,

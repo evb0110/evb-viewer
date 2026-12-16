@@ -221,6 +221,8 @@ const optimizeInteractionArgs = saveFileStructuredArgs;
 const optimizeOptionsSchema = v.object({
     preset: PDF_OPTIMIZE_PRESET_SCHEMA,
     settings: v.exactOptional(PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA),
+    /** Explicitly acknowledge and remove PDF/A conformance when optimizing a PDF/A archive. */
+    removePdfa: v.exactOptional(v.boolean()),
 });
 const optimizeAsCopyArgs = v.strictTuple([
     documentRefSchema,
@@ -514,6 +516,8 @@ const optimizeCandidateResultSchema = v.variant('outcome', [
 const optimizeInspectionSchema = v.object({
     ...v.omit(INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, ['format']).entries,
     fileBytes: nonNegativeSafeInteger,
+    /** Detected PDF/A conformance level when the source declares one, or null. */
+    pdfaLevel: v.exactOptional(v.nullable(v.string())),
 });
 const previewDimensionSchema = v.pipe(positiveSafeInteger, v.maxValue(PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION));
 /** One page of the document and of its candidate, rendered at the same size. */

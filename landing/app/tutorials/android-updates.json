@@ -1,0 +1,191 @@
+{
+  "en": {
+    "title": "Update EVB Viewer on Android",
+    "description": "Check for updates in the installed Android app. If one is available, you can download and install it from there.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Open “Menu”",
+        "text": "Tap the three horizontal lines at the top left of the EVB Viewer app. These steps are for the app, not the browser version."
+      },
+      {
+        "id": "updates",
+        "title": "Tap “Updates”",
+        "text": "Tap the circular arrows below “Settings” to go straight to the update screen."
+      },
+      {
+        "id": "check",
+        "title": "Tap “Check for Updates”",
+        "text": "If an update is offered, tap “Download” and save any open work. Then tap “Install update” and confirm in Android. If you see “Install and Restart”, tap that instead."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как обновить EVB Viewer на Android",
+    "description": "Проверьте, вышло ли обновление для приложения. Если оно доступно, его можно скачать и установить прямо из EVB Viewer.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Откройте «Меню»",
+        "text": "В приложении EVB Viewer нажмите на три полоски вверху слева. В браузере раздела обновлений нет."
+      },
+      {
+        "id": "updates",
+        "title": "Нажмите «Обновления»",
+        "text": "Нажмите на пункт с круговыми стрелками под строкой «Настройки». Откроется раздел обновлений."
+      },
+      {
+        "id": "check",
+        "title": "Нажмите «Проверить обновления»",
+        "text": "Если вышло обновление, нажмите «Скачать» и сохраните открытые документы. Нажмите «Установить обновление» и подтвердите установку в Android. Если видите «Установить и перезапустить», нажмите эту кнопку."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Mettre à jour EVB Viewer sur Android",
+    "description": "Vérifiez si une mise à jour est disponible dans l’application Android, puis téléchargez-la et installez-la depuis l’application.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Ouvrez le « Menu »",
+        "text": "Touchez les trois traits en haut à gauche de l’application EVB Viewer. Ces étapes ne concernent pas la version pour navigateur."
+      },
+      {
+        "id": "updates",
+        "title": "Touchez « Mises à jour »",
+        "text": "Touchez les flèches circulaires sous « Paramètres » pour ouvrir directement la rubrique des mises à jour."
+      },
+      {
+        "id": "check",
+        "title": "Touchez « Rechercher des mises à jour »",
+        "text": "Si une mise à jour est proposée, touchez « Télécharger » et enregistrez vos modifications. Touchez « Installer la mise à jour », puis confirmez dans Android. Si le bouton indique « Installer et redémarrer », touchez-le."
+      }
+    ]
+  },
+  "de": {
+    "title": "EVB Viewer unter Android aktualisieren",
+    "description": "Suchen Sie in der installierten Android-App nach Updates. Verfügbare Updates können Sie direkt in der App herunterladen und installieren.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "„Menü“ öffnen",
+        "text": "Tippen Sie in der EVB Viewer-App oben links auf die drei waagerechten Striche. Für die Version im Browser gilt diese Anleitung nicht."
+      },
+      {
+        "id": "updates",
+        "title": "Auf „Updates“ tippen",
+        "text": "Tippen Sie auf das Symbol mit den kreisförmigen Pfeilen unter „Einstellungen“, um den Update-Bereich zu öffnen."
+      },
+      {
+        "id": "check",
+        "title": "Auf „Nach Updates suchen“ tippen",
+        "text": "Wird ein Update angeboten, tippen Sie auf „Herunterladen“ und speichern Sie offene Dokumente. Tippen Sie auf „Update installieren“ und bestätigen Sie in Android. Steht dort „Installieren und neu starten“, tippen Sie darauf."
+      }
+    ]
+  },
+  "es": {
+    "title": "Actualizar EVB Viewer en Android",
+    "description": "Busca actualizaciones en la aplicación de Android. Si hay una disponible, puedes descargarla e instalarla desde la propia aplicación.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Abre el «Menú»",
+        "text": "Toca las tres líneas de la esquina superior izquierda de EVB Viewer. Estos pasos no se aplican a la versión para el navegador."
+      },
+      {
+        "id": "updates",
+        "title": "Toca «Actualizaciones»",
+        "text": "Toca las flechas circulares debajo de «Ajustes» para abrir la sección de actualizaciones."
+      },
+      {
+        "id": "check",
+        "title": "Toca «Buscar actualizaciones»",
+        "text": "Si hay una actualización, toca «Descargar» y guarda tus cambios. Toca «Instalar actualización» y confirma en Android. Si aparece «Instalar y reiniciar», toca ese botón."
+      }
+    ]
+  },
+  "it": {
+    "title": "Aggiornare EVB Viewer su Android",
+    "description": "Controlla se ci sono aggiornamenti nell’app per Android. Se ne trovi uno, puoi scaricarlo e installarlo direttamente dall’app.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Apri il «Menu»",
+        "text": "Tocca le tre linee in alto a sinistra nell’app EVB Viewer. Questi passaggi non valgono per la versione per browser."
+      },
+      {
+        "id": "updates",
+        "title": "Tocca «Aggiornamenti»",
+        "text": "Tocca le frecce circolari sotto «Impostazioni» per aprire la sezione degli aggiornamenti."
+      },
+      {
+        "id": "check",
+        "title": "Tocca «Controlla aggiornamenti»",
+        "text": "Se è disponibile un aggiornamento, tocca «Scarica» e salva le modifiche. Tocca «Installa aggiornamento» e conferma in Android. Se compare «Installa e riavvia», tocca quel pulsante."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Atualizar o EVB Viewer no Android",
+    "description": "Procure atualizações na aplicação Android. Se houver uma disponível, pode transferi-la e instalá-la na própria aplicação.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Abra o «Menu»",
+        "text": "Toque nas três linhas no canto superior esquerdo da aplicação EVB Viewer. Estes passos não se aplicam à versão para navegador."
+      },
+      {
+        "id": "updates",
+        "title": "Toque em «Atualizações»",
+        "text": "Toque nas setas circulares abaixo de «Definições» para abrir a secção de atualizações."
+      },
+      {
+        "id": "check",
+        "title": "Toque em «Verificar atualizações»",
+        "text": "Se houver uma atualização, toque em «Transferir» e guarde as alterações. Toque em «Instalar atualização» e confirme no Android. Se aparecer «Instalar e reiniciar», toque nesse botão."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Atualizar o EVB Viewer no Android",
+    "description": "Confira se há atualizações no app para Android. Se houver, você pode baixar e instalar a atualização pelo próprio app.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Abra o “Menu”",
+        "text": "Toque nas três linhas no canto superior esquerdo do EVB Viewer. Estas etapas não se aplicam à versão para navegador."
+      },
+      {
+        "id": "updates",
+        "title": "Toque em “Atualizações”",
+        "text": "Toque nas setas circulares abaixo de “Configurações” para abrir a seção de atualizações."
+      },
+      {
+        "id": "check",
+        "title": "Toque em “Verificar atualizações”",
+        "text": "Se houver uma atualização, toque em “Baixar” e salve suas alterações. Toque em “Instalar atualização” e confirme no Android. Se aparecer “Instalar e reiniciar”, toque nesse botão."
+      }
+    ]
+  },
+  "nl": {
+    "title": "EVB Viewer bijwerken op Android",
+    "description": "Controleer in de Android-app op updates. Als er een update is, kun je die direct vanuit de app downloaden en installeren.",
+    "phoneSteps": [
+      {
+        "id": "menu",
+        "title": "Open ‘Menu’",
+        "text": "Tik linksboven in de EVB Viewer-app op de drie streepjes. Deze stappen gelden niet voor EVB Viewer in je browser."
+      },
+      {
+        "id": "updates",
+        "title": "Tik op ‘Updates’",
+        "text": "Tik op de ronde pijlen onder ‘Instellingen’ om het updategedeelte te openen."
+      },
+      {
+        "id": "check",
+        "title": "Tik op ‘Controleren op updates’",
+        "text": "Is er een update? Tik op ‘Downloaden’ en sla je wijzigingen op. Tik op ‘Update installeren’ en bevestig in Android. Staat er ‘Installeren en herstarten’? Tik daar dan op."
+      }
+    ]
+  }
+}

@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 2 || ! -f "$1" || ! -f "$2" ]]; then
-  echo "Usage: $0 <debug APK> <debug instrumentation APK>" >&2
+channel=false
+if [[ $# -eq 2 && "$1" == --channel-switch ]]; then
+  # Supplemental API 36 case on a disposable hosted VM. This never
+  # substitutes for the API 35 smoke or for a signed ARM64 rollout drill.
+  channel=true
+  [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+     "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]]
+  [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+  [[ "$PWD" == "$(git rev-parse --show-toplevel)" && "$(git rev-parse HEAD)" == "${GITHUB_SHA:-}" ]]
+  git merge-base --is-ancestor 706125a723638b6e6fa104b57d1878177672d68f HEAD
+  [[ -f "$2" && ! -L "$2" ]]
+  EVB_QA_605_ZIP="$(realpath "$2")"
+  export EVB_QA_605_ZIP
+  expected=4f8f454b7dd23d9cda11d44533fb6b4dab5107e33b2dc7d60e5bb68bf44be586
+  [[ "$(sha256sum < "$EVB_QA_605_ZIP" | cut -d' ' -f1)" == "$expected" ]]
+  umask 077
+elif [[ $# -ne 2 || ! -f "$1" || ! -f "$2" ]]; then
+  echo "Usage: $0 <debug APK> <debug instrumentation APK> | --channel-switch <.605 web ZIP>" >&2
   exit 2
 fi
 apk="$1"
@@ -15,11 +31,29 @@ fi
 avd="evb-ci-${GITHUB_RUN_ID:-$$}-${GITHUB_RUN_ATTEMPT:-1}"
 export ANDROID_AVD_HOME
 : "${ANDROID_AVD_HOME:=$(mktemp -d)}"
-serial=emulator-5580
+port=5580
+image='system-images;android-35;default;x86_64'
+if [[ "$channel" == true ]]; then
+  avd="EvbOtaNightlyX64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+  ANDROID_AVD_HOME="$(mktemp -d "${RUNNER_TEMP:?}/evb-channel-avd.XXXXXXXX")"
+  port=5586
+  image='system-images;android-36;default;x86_64'
+  listed="$(adb devices)"
+  if awk 'NR > 1 && NF { found=1 } END { exit !found }' <<< "$listed"; then
+    echo 'Refusing a hosted fixture with an existing ADB device' >&2
+    exit 1
+  fi
+fi
+serial="emulator-$port"
+owned() {
+  [[ "$channel" == false || "$(adb -s "$serial" emu avd name | sed -n '1p' | tr -d '\r')" == "$avd" ]]
+}
 emu_pid=
 cleanup() {
   if [[ -n "$emu_pid" ]]; then
-    adb -s "$serial" emu kill >/dev/null 2>&1 || kill "$emu_pid" 2>/dev/null || true
+    if ! owned || ! adb -s "$serial" emu kill >/dev/null 2>&1; then
+      kill "$emu_pid" 2>/dev/null || true
+    fi
     wait "$emu_pid" 2>/dev/null || true
   fi
 }
@@ -28,9 +62,9 @@ if adb devices | awk -v serial="$serial" '$1==serial {found=1} END {exit !found}
   echo "Refusing to reuse an existing $serial" >&2
   exit 1
 fi
-printf 'no\n' | avdmanager create avd --name "$avd" --package 'system-images;android-35;default;x86_64'
+printf 'no\n' | avdmanager create avd --name "$avd" --package "$image"
 mkdir -p .tmp/android-e2e
-emulator -avd "$avd" -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on \
+emulator -avd "$avd" -port "$port" -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -accel on \
   > .tmp/android-e2e/emulator.log 2>&1 &
 emu_pid=$!
 deadline=$((SECONDS + 240))
@@ -48,15 +82,66 @@ if [[ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '
   echo "Android emulator did not boot within 240 seconds" >&2
   exit 1
 fi
+owned
 if adb -s "$serial" shell pm list packages com.google.android.gms | tr -d '\r' | grep -qx 'package:com.google.android.gms'; then
   echo "AOSP gate must run without Google Play Services" >&2
   exit 1
 fi
 adb -s "$serial" shell dumpsys webviewupdate > .tmp/android-e2e/webview.txt
+if [[ "$channel" == true ]]; then
+  export ANDROID_SERIAL="$serial"
+  device() { adb -s "$serial" "$@"; }
+  prop() { device shell getprop "$1" | tr -d '\r'; }
+  locale="$(prop persist.sys.locale)"
+  if [[ -z "$locale" ]]; then locale="$(prop ro.product.locale)"; fi
+  [[ "$locale" == en-US || "$locale" == en_US ]]
+  [[ "$(prop ro.kernel.qemu)" == 1 && "$(prop ro.build.version.sdk)" == 36 && "$(prop ro.product.cpu.abi)" == x86_64 ]]
+  device shell cmd connectivity airplane-mode enable
+  device shell svc wifi disable
+  deadline=$((SECONDS + 25))
+  until [[ "$(device shell settings get global airplane_mode_on | tr -d '\r')" == 1 &&
+           "$(device shell settings get global wifi_on | tr -d '\r')" == 0 ]]; do
+    if (( SECONDS >= deadline )); then
+      echo 'Disposable AVD did not go offline' >&2
+      exit 1
+    fi
+  done
+  device shell input keyevent KEYCODE_WAKEUP
+  device shell wm dismiss-keyguard
+  # The instrumented case independently requires offline state, a fresh
+  # installation, exact API and ABI, plus DEX-only fixture packages.
+  printf 'Supplemental x86_64, not ARM64: commit=%s guest=%s build=%s locale=%s zip=%s\n' \
+    "$GITHUB_SHA" "$image" "$(prop ro.build.fingerprint)" "$locale" "$expected"
+  bash scripts/android/qaChannelSwitch.sh --run-x64-supplement
+  exit 0
+fi
 shasum -a 256 "$apk" > .tmp/android-e2e/apk-sha256.txt
 adb -s "$serial" logcat -c
 adb -s "$serial" install "$apk"
 adb -s "$serial" install "$test_apk"
+# On a cold AOSP API 35 boot, SystemUI's ThemeOverlayController fabricates and
+# enables its initial dynamic-color overlays a few seconds after sys.boot_completed=1,
+# broadcasting CONFIG_ASSETS_PATHS and relaunching any running Activity (destroying
+# its WebView mid-smoke). Wait for those overlays before launching MainActivity.
+overlay_deadline=$((SECONDS + 30))
+overlays_ready=0
+overlays=""
+while (( SECONDS < overlay_deadline )); do
+  if overlays="$(adb -s "$serial" shell cmd overlay list android 2>&1 | tr -d '\r')" \
+    && grep -Eq '^[[:space:]]*\[x\] com\.android\.systemui:neutral$' <<< "$overlays" \
+    && grep -Eq '^[[:space:]]*\[x\] com\.android\.systemui:accent$' <<< "$overlays" \
+    && grep -Eq '^[[:space:]]*\[x\] com\.android\.systemui:dynamic$' <<< "$overlays"; then
+    overlays_ready=1
+    break
+  fi
+  sleep 1
+done
+if (( ! overlays_ready )); then
+  adb -s "$serial" logcat -d > .tmp/android-e2e/logcat.txt
+  echo "Timed out waiting for cold-boot SystemUI theme overlays" >&2
+  printf '%s\n' "$overlays" >&2
+  exit 1
+fi
 adb -s "$serial" shell am start -W -n com.evbviewer.app/.MainActivity
 EVB_ANDROID_SERIAL=$serial node tests/integration/android/shellSmoke.mjs || {
   adb -s "$serial" logcat -d > .tmp/android-e2e/logcat.txt

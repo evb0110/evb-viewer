@@ -1,9 +1,4 @@
-import { BROWSER_THEME_COOKIE_KEY, BROWSER_LOCALE_COOKIE_KEY, BROWSER_UI_SCALE_COOKIE_KEY } from '@app/utils/browserSettingsPersistence';
-import {
-    BROWSER_INSTALL_HINT_COOKIE_KEY,
-    BROWSER_INSTALL_HINT_STORAGE_KEY,
-    BROWSER_SETTINGS_STORAGE_KEY,
-} from '@app/utils/browserRuntimePersistence';
+import { BROWSER_INSTALL_HINT_STORAGE_KEY, BROWSER_SETTINGS_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
 import type { ISettingsData } from '@contracts/shared';
 import type { FileChooser, Page } from 'playwright';
@@ -127,15 +122,8 @@ export async function waitForViewer(page: Page) {
     return violations.map((v) => `${v.id}: ${v.message}`);
 }
 
-/** Seed both SSR and client settings before the first navigation. */
+/** Seed client settings in localStorage before the first navigation. */
 export async function seedBrowserViewer(page: Page, origin: string, preferences: Pick<ISettingsData, 'theme' | 'locale' | 'uiScale'>) {
-    const { theme, locale, uiScale } = preferences;
-    await page.context().addCookies([
-        { name: BROWSER_THEME_COOKIE_KEY, value: theme, url: origin },
-        { name: BROWSER_LOCALE_COOKIE_KEY, value: locale, url: origin },
-        { name: BROWSER_UI_SCALE_COOKIE_KEY, value: uiScale, url: origin },
-        { name: BROWSER_INSTALL_HINT_COOKIE_KEY, value: '1', url: origin },
-    ]);
     await page.addInitScript(
         ({ settingsKey, hintKey, settings, site }) => {
             if (window === window.top && location.origin === site) {

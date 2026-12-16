@@ -2,26 +2,38 @@
 set -euo pipefail
 umask 077
 
+# Fail before invoking git, Node, Gradle or keytool if a reusable setup step
+# or a parent environment ever leaks a live signing input into a test run.
+if [[ "${DRILL:-false}" == true ]]; then
+  for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_OTA_SIGNING_KEY EVB_ANDROID_OTA_PRIVATE_KEY_FILE EVB_ANDROID_TRUSTED_OTA_KEYS EVB_ANDROID_OTA_KEY_ID EVB_ANDROID_MIN_SHELL_VERSION_CODE EVB_ANDROID_SIGNING_CERT_SHA256 EXPECTED_ANDROID_CERT; do
+    if [[ -n "${!name:-}" ]]; then
+      echo 'Refusing a drill with inherited Android signing configuration.' >&2
+      exit 1
+    fi
+  done
+fi
+
 : "${TAG:?Missing release tag}"
 : "${EVB_RELEASE_TARGET_SHA:?Missing exact release commit}"
 : "${GITHUB_OUTPUT:?Missing release output path}"
 : "${RUNNER_TEMP:?Expected an isolated release runner}"
 [[ "$(git rev-parse HEAD)" == "$EVB_RELEASE_TARGET_SHA" ]]
 version="${TAG#v}"
+config="$(TSX_TSCONFIG_PATH=tsconfig.base.json node --import tsx scripts/android/releaseConfig.ts)"
+read -r package_id EVB_ANDROID_VERSION_CODE EVB_ANDROID_SIGNING_CERT_SHA256 <<<"$config"
+export EVB_ANDROID_VERSION_CODE EVB_ANDROID_SIGNING_CERT_SHA256
 directory="$(mktemp -d "$RUNNER_TEMP/evb-android-signing.XXXXXX")"
 trap 'rm -rf "$directory"' EXIT
 keystore="$directory/android.p12"
-export EVB_ANDROID_OTA_PRIVATE_KEY_FILE="$directory/ota.pem"
+EVB_ANDROID_OTA_PRIVATE_KEY_FILE="$directory/ota.pem"
 
 if [[ "${DRILL:-false}" == true ]]; then
-  [[ "$TAG" =~ ^v0\.0\.0-drill\.[0-9]+$ ]]
   export ANDROID_KEYSTORE_PASSWORD=android ANDROID_KEY_PASSWORD=android ANDROID_KEY_ALIAS=evb-android-drill
   keytool -genkeypair -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 1 \
     -dname CN=EVB-Android-Drill -keystore "$keystore" -storetype PKCS12 \
     -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD -noprompt
   keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$keystore" \
     -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$directory/drill.cer"
-  export EVB_ANDROID_SIGNING_CERT_SHA256
   EVB_ANDROID_SIGNING_CERT_SHA256="$(sha256sum "$directory/drill.cer" | cut -d ' ' -f 1)"
   EVB_ANDROID_TRUSTED_OTA_KEYS="$(node --input-type=module - "$EVB_ANDROID_OTA_PRIVATE_KEY_FILE" <<'NODE'
 import { generateKeyPairSync } from 'node:crypto';
@@ -32,9 +44,8 @@ process.stdout.write('drill:' + publicKey.export({ type: 'spki', format: 'der' }
 NODE
 )"
   export EVB_ANDROID_TRUSTED_OTA_KEYS EVB_ANDROID_OTA_KEY_ID=drill
-  export EVB_ANDROID_VERSION_CODE=1 EVB_ANDROID_MIN_SHELL_VERSION_CODE=1
+  export EVB_ANDROID_MIN_SHELL_VERSION_CODE=1
 else
-  [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
   : "${ANDROID_KEYSTORE_BASE64:?Missing Android release keystore}"
   : "${ANDROID_KEYSTORE_PASSWORD:?Missing Android release keystore password}"
   : "${ANDROID_KEY_ALIAS:?Missing Android release key alias}"
@@ -45,19 +56,14 @@ else
   : "${EVB_ANDROID_MIN_SHELL_VERSION_CODE:?Missing compatible installed-shell floor}"
   printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
   printf '%s\n' "$ANDROID_OTA_SIGNING_KEY" > "$EVB_ANDROID_OTA_PRIVATE_KEY_FILE"
-  EVB_ANDROID_SIGNING_CERT_SHA256="$(TSX_TSCONFIG_PATH=tsconfig.base.json node --import tsx --input-type=module -e 'import { ANDROID_SIGNING_CERT_SHA256 } from "./packages/contracts/androidRelease.ts"; if (!/^[a-f0-9]{64}$/.test(ANDROID_SIGNING_CERT_SHA256 ?? "")) throw new Error("Commit an audited Android signing certificate pin before enabling public APK releases"); console.log(ANDROID_SIGNING_CERT_SHA256);')"
-  EVB_ANDROID_VERSION_CODE="$(node --input-type=module - "$version" <<'NODE'
-import { androidVersionCode } from './scripts/release/androidVersionCode.mjs';
-console.log(androidVersionCode(process.argv[2]));
-NODE
-)"
-  export EVB_ANDROID_SIGNING_CERT_SHA256 EVB_ANDROID_VERSION_CODE
+  # Do not pass the raw keys into the web build or Gradle process tree.
+  unset ANDROID_KEYSTORE_BASE64 ANDROID_OTA_SIGNING_KEY
 fi
 
 export EVB_ANDROID_VERSION_NAME="$version" EVB_APP_VERSION="$version"
 export EVB_ANDROID_WEB_BLOBS="$PWD/.tmp/android-release-blobs"
 node scripts/build-android-web.mjs --consume-wasm-transfer
-./android/gradlew -p android :app:testReleaseUnitTest :app:assembleRelease
+./android/gradlew -p android -PevbChannel="$EVB_RELEASE_CHANNEL" :app:testReleaseUnitTest :app:assembleRelease
 mkdir -p release-android
 unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
 apk="release-android/EVB-Viewer-${version}-android-arm64.apk"
@@ -71,7 +77,7 @@ grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$receip
 grep -Fxq 'Number of signers: 1' <<<"$receipt"
 grep -Fxq "Signer #1 certificate SHA-256 digest: $EVB_ANDROID_SIGNING_CERT_SHA256" <<<"$receipt"
 badging="$(aapt2 dump badging "$apk")"
-grep -Fq "package: name='com.evbviewer.app' versionCode='$EVB_ANDROID_VERSION_CODE' versionName='$version'" <<<"$badging"
+grep -Fq "package: name='$package_id' versionCode='$EVB_ANDROID_VERSION_CODE' versionName='$version'" <<<"$badging"
 # A Java/Kotlin + WebAssembly APK has no native-code line. If an AAR
 # brings JNI libraries, the package must contain only the supported ABI.
 native_code="$(grep '^native-code:' <<<"$badging" || true)"
@@ -80,7 +86,8 @@ if [[ -n "$native_code" && "$native_code" != "native-code: 'arm64-v8a'" ]]; then
   exit 1
 fi
 node scripts/android/assertAndroidBundle.mjs "$apk"
-node scripts/release/androidReleaseArtifacts.mjs create "$TAG" release-android
+EVB_ANDROID_OTA_PRIVATE_KEY_FILE="$EVB_ANDROID_OTA_PRIVATE_KEY_FILE" \
+  node scripts/release/androidReleaseArtifacts.mjs create "$TAG" release-android
 node scripts/release/androidReleaseArtifacts.mjs verify "$TAG" release-android
 
 node --input-type=module -e '

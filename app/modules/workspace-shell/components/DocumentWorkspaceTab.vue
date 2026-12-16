@@ -5,23 +5,21 @@
         :data-workspace-render-active="isRenderActive ? 'true' : 'false'"
         :data-workspace-tab-id="tabId"
     >
-        <!-- The workspace needs the browser (rendering sessions, frames), so the
-        prerendered page holds only Start; the workspace mounts behind it once
-        the page is live. -->
-        <ClientOnly v-if="crashDescription === null">
-            <DocumentWorkspace
-                :key="renderKey"
-                :inert="isStartVisible"
-                :aria-hidden="isStartVisible ? 'true' : undefined"
-                :tab-id="tabId"
-                :is-active="isActive"
-                :is-render-active="isRenderActive"
-                :is-tab-transition-busy="isTabTransitionBusy"
-                :document-session="documentSession"
-                :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
-                @open-in-new-tab="emit('open-in-new-tab', $event)"
-            />
-        </ClientOnly>
+        <!-- DocumentWorkspace is loaded asynchronously so Start paints first
+        while the workspace chunk loads behind it. -->
+        <DocumentWorkspace
+            v-if="crashDescription === null"
+            :key="renderKey"
+            :inert="isStartVisible"
+            :aria-hidden="isStartVisible ? 'true' : undefined"
+            :tab-id="tabId"
+            :is-active="isActive"
+            :is-render-active="isRenderActive"
+            :is-tab-transition-busy="isTabTransitionBusy"
+            :document-session="documentSession"
+            :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
+            @open-in-new-tab="emit('open-in-new-tab', $event)"
+        />
         <DocumentWorkspaceFailurePanel
             v-else
             :description="crashDescription"

@@ -1,25 +1,33 @@
 <template>
-    <fieldset class="settings-section">
-        <legend class="settings-section-title app-inspector-title">{{ t('settings.updates') }}</legend>
+    <DefineChannel>
         <SettingsFormField
             v-if="channelState?.supported"
             :label="t('updates.channel')"
-            :help="t('updates.channelHelp')"
+            :help="t(systemInstaller ? 'updates.androidChannelHelp' : 'updates.channelHelp')"
         >
             <AppSegmentedControl
                 :group-label="t('updates.channel')"
                 :model-value="channelState.channel"
                 :items="channelOptions"
-                :disabled="isCheckInProgress || status.phase === 'downloading' || status.phase === 'installing'"
+                :disabled="isChangingChannel || isCheckInProgress || status.phase === 'downloading' || status.phase === 'installing'"
                 @update:model-value="selectChannel"
             />
         </SettingsFormField>
+    </DefineChannel>
+    <fieldset
+        ref="updates"
+        class="settings-section"
+        :tabindex="systemInstaller ? -1 : undefined"
+    >
+        <legend class="settings-section-title app-inspector-title">{{ t('settings.updates') }}</legend>
+        <ReuseChannel v-if="!systemInstaller" />
         <p
-            v-if="channelState?.buildChannel === 'nightly'"
+            v-if="(systemInstaller && appVersion) || channelState?.buildChannel === 'nightly'"
             class="settings-field-hint"
         >
             {{ t('about.version', { version: appVersion }) }}
             <UBadge
+                v-if="channelState?.buildChannel === 'nightly'"
                 size="xs"
                 variant="subtle"
                 >{{ t('updates.nightly') }}</UBadge
@@ -28,6 +36,7 @@
         <!-- Two stable rows in every phase: a status line, then the actions or progress. -->
         <p
             class="settings-updates-status"
+            :class="{ 'is-system': systemInstaller }"
             role="status"
             >{{ statusText }}</p
         >
@@ -36,12 +45,14 @@
                 <AppProgressBar
                     class="settings-updates-progress"
                     :value="downloadPercent"
+                    :aria-label="t('settings.updates')"
                 />
                 <UButton
                     v-if="systemInstaller && status.androidCanCancel"
                     :label="t('androidShell.cancel')"
                     color="neutral"
                     variant="outline"
+                    :disabled="isChangingChannel"
                     @click="emit('defer')"
                 />
             </template>
@@ -49,6 +60,7 @@
                 <UButton
                     :label="t(usesPackageInstaller(status) ? 'updates.systemInstallAction' : 'updates.installAction')"
                     color="primary"
+                    :disabled="isChangingChannel"
                     @click="emit('install')"
                 />
                 <UButton
@@ -56,6 +68,7 @@
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
+                    :disabled="isChangingChannel"
                     @click="emit('skip')"
                 />
             </template>
@@ -63,6 +76,7 @@
                 <UButton
                     :label="t('updates.downloadAction')"
                     color="primary"
+                    :disabled="isChangingChannel"
                     @click="emit('download')"
                 />
                 <UButton
@@ -70,6 +84,7 @@
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
+                    :disabled="isChangingChannel"
                     @click="emit('skip')"
                 />
             </template>
@@ -79,14 +94,17 @@
                 color="neutral"
                 variant="outline"
                 :loading="isCheckInProgress"
-                :disabled="isCheckInProgress"
+                :disabled="isChangingChannel || isCheckInProgress"
                 @click="emit('check')"
             />
         </div>
+        <!-- Check or review before changing channels on a phone. -->
+        <ReuseChannel v-if="systemInstaller" />
     </fieldset>
 </template>
 
 <script setup lang="ts">
+import { createReusableTemplate } from '@vueuse/core';
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import { isReturningToStable, updateReadyDescription, updateFailureDescription, usesPackageInstaller } from '@app/utils/platformUpdates';
 import { clamp } from 'es-toolkit/math';
@@ -96,6 +114,8 @@ import SettingsFormField from '@app/components/settings/SettingsFormField.vue';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 
 const {
+    isChangingChannel = false,
+    focusUpdates = false,
     isCheckInProgress,
     status,
     channelState,
@@ -103,6 +123,8 @@ const {
 } = defineProps<{
     channelState?: IAppUpdateChannelState | null;
     appVersion?: string;
+    isChangingChannel?: boolean;
+    focusUpdates?: boolean;
     isCheckInProgress: boolean;
     status: IAppUpdateStatus;
 }>();
@@ -118,6 +140,22 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 const systemInstaller = usesSystemUpdateInstaller();
+const [DefineChannel, ReuseChannel] = createReusableTemplate();
+const updates = useTemplateRef<HTMLFieldSetElement>('updates');
+
+// Wait for Settings to leave its inert loading state. Focus the named group
+// itself, never a check, download or install action. Status changes must not
+// refocus it or interrupt someone reading the rest of the page.
+watch(
+    () => (systemInstaller && focusUpdates ? updates.value : null),
+    (section) => {
+        if (section) {
+            section.focus({ preventScroll: true });
+            section.scrollIntoView({ block: 'start' });
+        }
+    },
+    { flush: 'post' },
+);
 
 const channelOptions = computed(() => [
     { label: t('updates.stable'), value: 'stable' },
@@ -174,11 +212,19 @@ const statusText = computed(() => {
 </script>
 
 <style scoped>
+.settings-section[tabindex] {
+    scroll-margin-block-start: var(--app-space-9xl);
+}
+
 .settings-updates-status {
     min-block-size: 1lh;
     margin: 0;
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-body-sm);
+}
+
+.settings-updates-status.is-system:empty {
+    min-block-size: 0;
 }
 
 .settings-updates-actions {
@@ -194,5 +240,30 @@ const statusText = computed(() => {
 .settings-updates-progress {
     flex: 1 1 100%;
     max-inline-size: var(--app-content-width-sm);
+}
+
+@media (pointer: coarse) {
+    .settings-updates-actions :deep(button),
+    .settings-section :deep(.app-segmented-option) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        max-inline-size: 100%;
+        block-size: auto;
+        justify-content: center;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: var(--app-line-height-text);
+    }
+
+    .settings-updates-actions :deep(.truncate) {
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: anywhere;
+        text-overflow: clip;
+    }
+
+    .settings-section :deep(.app-segmented) {
+        max-inline-size: 100%;
+    }
 }
 </style>

@@ -93,7 +93,16 @@ vi.mock('@electron/features/documents/main/pdfOptimizationPasses', () => ({
 }));
 vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
     normalizePdfOptimizeOptions: (value: IPdfOptimizeOptions) => value,
-    assertPdfOptimizationEligible: async () => undefined,
+    assertPdfOptimizationEligible: async () => ({
+        isSigned: false,
+        isEncrypted: false,
+        isTagged: false,
+        pdfaLevel: null,
+        hasAcroForm: false,
+        hasXfa: false,
+        canIncrementalSave: true,
+        saveRestrictions: [],
+    }),
     optimizePdfCandidateFile: async (
         sourcePath: string,
         candidatePath: string,

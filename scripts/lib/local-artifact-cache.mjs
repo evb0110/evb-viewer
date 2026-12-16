@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -87,6 +87,20 @@ export function readLocalCacheFile(targetPath) {
         return readFileSync(targetPath);
     } catch {
         return null;
+    }
+}
+
+/**
+ * Updates a cache file's access and modification timestamps so frequently
+ * restored entries stay fresh under `pruneLocalCacheDirectory`. Fail-open.
+ * @param {string} targetPath
+ */
+export function touchLocalCacheFile(targetPath) {
+    const now = new Date();
+    try {
+        utimesSync(targetPath, now, now);
+    } catch {
+        // Ignore missing or read-only cache entries.
     }
 }
 

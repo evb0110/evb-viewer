@@ -11,15 +11,29 @@ import java.io.File
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
-internal fun SlotStore.select(embedded: Runtime, shellCode: Int, abi: Int, webView: Int): Pair<File?, Runtime> {
+internal fun SlotStore.select(
+    embedded: Runtime, shellCode: Int, abi: Int, webView: Int, apkSigner: String = "",
+): Pair<File?, Runtime> {
     var state = state()
     if (embedded.code > state.embedded && embedded.code >= state.floor &&
         (state.candidate?.let(::versionCode) ?: 0) <= embedded.code) {
         // Publish the embedded selection before removing either previously referenced slot.
         require(state.writes.all { it in embedded.reads })
-        state = BootState(writes = state.writes, floor = embedded.code, embedded = embedded.code)
+        state = BootState(writes = state.writes, floor = embedded.code, embedded = embedded.code, selection = state.selection)
         persist(state)
         clear()
+    }
+    // A manual APK replacement may change track while an unused OTA is
+    // staged. Withdraw the untouched pointer, not its slot files and not
+    // the release: nothing executed or failed, and its full APK may still
+    // be the correct next upgrade. Attempted probation keeps its normal
+    // recovery/quarantine path.
+    if (state.pending != null && state.pending != state.active && state.bootAttempts == 0) {
+        val stagedTrack = state.candidate?.let { runCatching { parseVersion(it).track }.getOrNull() }
+        if (stagedTrack != null && stagedTrack != embedded.track) {
+            state = state.copy(pending = null, candidate = null)
+            persist(state)
+        }
     }
     if (state.bootAttempts >= 2) {
         state = state.rollback()
@@ -31,7 +45,20 @@ internal fun SlotStore.select(embedded: Runtime, shellCode: Int, abi: Int, webVi
         require(bundle.minShell <= shellCode && bundle.runtime.abi == abi)
         require(bundle.runtime.minWebView <= webView)
         require(bundle.runtime.code > embedded.code)
-        if (slot == state.pending) require(bundle.runtime.version == state.candidate)
+        // Android permits a manual same-signer APK replacement above the
+        // installed code even when that APK is below an already healthy OTA.
+        // Keep only that authenticated reader (never a cross-track candidate);
+        // forcing the older embedded reader could repeat a data-schema rollback.
+        val preserveHealthyReader = state.pending == null && state.candidate == null &&
+            state.bootAttempts == 0 && slot == state.active && slot == state.lastGood &&
+            bundle.runtime.version !in state.quarantined &&
+            bundle.runtime.code == state.floor && apkSigner.matches(digestPattern) && bundle.apk.cert == apkSigner
+        require(bundle.runtime.track == embedded.track || preserveHealthyReader)
+        if (slot == state.pending) {
+            require(bundle.runtime.version == state.candidate)
+            // Already-booted probation uses the existing rollback path.
+            if (slot != state.active) require(bundle.runtime.track == state.selection.track)
+        }
         return bundle.runtime
     }
     var name = state.pending ?: state.active
@@ -58,6 +85,8 @@ object Ota {
         Os.link(source.path, target.path)
     }
 
+    internal fun selection(context: Context) = store(context).state().selection
+
     @Volatile internal var webView = 0
         private set
     private var running: Runtime? = null
@@ -69,7 +98,8 @@ object Ota {
             val embedded = context.assets.open("evb-web-manifest.json").bufferedReader().use {
                 Runtime.fromEmbedded(JSONObject(it.readText()), BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
             }
-            val (dir, runtime) = store(context).select(embedded, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, webView)
+            val (dir, runtime) = store(context).select(embedded, BuildConfig.VERSION_CODE, BridgeAbi.VERSION,
+                webView, BuildConfig.SIGNING_CERT_SHA256)
             running = runtime
             dir
         } catch (failure: Exception) {
@@ -85,7 +115,8 @@ object Ota {
         val applied = state.pending != null
         store.persist(state.healthy(runtime))
         if (applied) context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit()
-            .putString("resultVersion", runtime.version).putString("result", APPLIED).apply()
+            .putString("resultVersion", runtime.version).putString("result", APPLIED)
+            .putLong("resultSelectionEpoch", state.selection.epoch).apply()
     }
 
     @Synchronized fun failed(context: Context): Boolean {
@@ -131,15 +162,18 @@ object Ota {
             worker.execute {
                 try {
                     check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank())
-                    val feed = ReleaseFeed(activity, verifier)
-                    val version = requireNotNull(feed.latest())
+                    val selection = selection(activity)
+                    require(selected.runtime.track == selection.track)
+                    val feed = ReleaseFeed(activity, verifier, track = selection.track)
+                    val version = requireNotNull(feed.latest(allowMirror = false))
                     val bundle = feed.manifest(version)
                     val state = store(activity).state()
-                    require(bundle.apk.code > BuildConfig.VERSION_CODE && bundle.apk.code >= state.floor)
+                    require(state.selection == selection)
+                    require(eligibleRelease(bundle.runtime.releaseVersion, BuildConfig.VERSION_CODE, state.floor, UpdateTrack.installed))
                     require(bundle.runtime.minWebView <= webView && state.writes.all { it in bundle.runtime.reads })
                     require(selected.apk == bundle.apk && selected.raw.contentEquals(bundle.raw))
                     // There is no renderer in recovery and thus no dirty workspace to flush.
-                    if (updater.permission()) updater.install(bundle.apk)
+                    if (updater.permission()) updater.install(bundle.apk) { selection(activity) == selection }
                 } catch (_: InstallDeferred) {
                     // Keep the verified selection for a fresh tap on return.
                 } catch (_: Exception) {

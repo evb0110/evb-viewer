@@ -57,6 +57,28 @@ export async function runShareSmoke(page, adb, name) {
         assert.ok((await page.title()).includes(name));
     };
 
+    // Exercise the real WebView menu and Android Back before sharing the
+    // same untouched document. No command should run merely by filtering.
+    await more.click();
+    await menu('View').click();
+    await page.getByRole('dialog', { name: 'View', exact: true }).waitFor();
+    await page.getByRole('menuitemradio', { name: 'Single Page', exact: true }).waitFor();
+    adb(['shell', 'input', 'keyevent', 'BACK']);
+    await menu('View').waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-submenu-id') === 'view');
+    const search = page.getByRole('textbox', { name: 'Search tools', exact: true });
+    assert.ok((await search.boundingBox()).height >= 48);
+    await search.fill('equalize');
+    const result = page.getByRole('menuitemcheckbox', { name: 'Equalize page widths' });
+    await result.waitFor();
+    assert.match(await result.getAttribute('aria-checked'), /^(true|false)$/u);
+    await search.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'menuitemcheckbox');
+    await page.keyboard.press('Escape');
+    await menu('Share PDF').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'More tools', exact: true }).waitFor({ state: 'hidden' });
+
     await share();
     adb(['shell', 'input', 'keyevent', 'BACK']);
     await expectViewer();

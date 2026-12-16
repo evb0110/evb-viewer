@@ -40,7 +40,9 @@ run_stroke_weight_oracle() {
     }
     process.stdout.write(String(first));
   ' "$stroke_output")
-  "${EVB_PYTHON:-python3}" scripts/diagnostics/stroke-weight-oracle/stroke_weight_oracle.py \
+  oracle_python="${EVB_PYTHON:-$HOME/.cache/evb-viewer/venv/bin/python3}"
+  [ -x "$oracle_python" ] || oracle_python=python3
+  "$oracle_python" scripts/diagnostics/stroke-weight-oracle/stroke_weight_oracle.py \
     --image "$stroke_output/diyarbakir-clean.png" \
     --image "$stroke_output/wahrscheinlich-clean.png" \
     --image "$stroke_output/handschrift-clean.png" \

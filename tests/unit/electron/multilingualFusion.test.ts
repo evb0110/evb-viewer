@@ -15,12 +15,14 @@ import {
 } from '@ocr-core/hocrReading';
 import {
     canReadEarlyPrintForSelection,
+    combinePassLexicons,
     fuseMultilingualHocrPages,
     planMultilingualScriptPasses,
     type IMultilingualHocrPass,
 } from '@ocr-core/multilingualFusion';
 import { ocrPageLayerText } from '@ocr-core/ocrPageLayer';
 import { resolveSmallTextUpsampleDpi } from '@ocr-core/ocrRenderDpi';
+import { openTraineddataLexicon } from '@ocr-core/readTraineddataWordList';
 import { recognizeOcrPages, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
 import { createTesseractEngine, type ITesseractEngine, type TTesseractModuleFactory } from '@ocr-core/tesseractEngine';
 import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
@@ -1652,6 +1654,316 @@ describe('fuseMultilingualHocrPages', () => {
         expect(words(nonHomoglyphFused).map((word) => word.lang)).toEqual(['eng', 'ell', 'eng', 'heb', 'eng']);
     });
 
+    it('reads Cyrillic a Latin reader spells in lookalike letters as Cyrillic, against its higher confidence', () => {
+        const rus = { lang: 'rus' } as const;
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'rus',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Разумеется', 10, 200, 93],
+                                ['не', 210, 250, 90],
+                                ['все', 260, 320, 92],
+                                ['грамматические', 330, 450, 94],
+                            ],
+                            rus,
+                        ),
+                        hocrLine(
+                            160,
+                            [
+                                ['щука', 10, 100, 95],
+                                ['вольт', 110, 220, 73],
+                                ['актёр', 230, 340, 94],
+                            ],
+                            rus,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Pa3yMeeTCA', 10, 200, 41],
+                                ['He', 210, 250, 96],
+                                ['BCE', 260, 320, 95],
+                                ['rpaMMaTH4ecKHe', 330, 450, 38],
+                            ],
+                            eng,
+                        ),
+                        hocrLine(
+                            160,
+                            [
+                                ['LllyKa', 10, 100, 35],
+                                // Л as JI and Ь as B, the Latin reader's spelling of вольт.
+                                ['BOJIBT', 110, 220, 81],
+                                ['aKTep', 230, 340, 52],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(fused)).toEqual(['Разумеется не все грамматические', 'щука вольт актёр']);
+        expect(new Set(words(fused).map((word) => word.lang))).toEqual(new Set(['rus']));
+    });
+
+    it('keeps the lookalike reading that alone is a word in its dictionary, whatever its line', () => {
+        const rus = { lang: 'rus' } as const;
+        const russianLine = (withLexicons: boolean) =>
+            fuseMultilingualHocrPages([
+                {
+                    ...hocrPass(
+                        'rus',
+                        hocrPage([
+                            hocrParagraph([
+                                hocrLine(
+                                    100,
+                                    [
+                                        ['Слово', 10, 120, 95],
+                                        ['ТЕХТ', 130, 230, 90],
+                                        ['значит', 240, 380, 95],
+                                    ],
+                                    rus,
+                                ),
+                            ]),
+                        ]),
+                    ),
+                    ...(withLexicons ? { lexicon: new Set(['слово', 'значит']) } : {}),
+                },
+                {
+                    ...hocrPass(
+                        'eng',
+                        hocrPage([
+                            hocrParagraph([
+                                hocrLine(
+                                    100,
+                                    [
+                                        ['Cnobo', 10, 120, 40],
+                                        ['TEXT', 130, 230, 88],
+                                        ['3HauHT', 240, 380, 35],
+                                    ],
+                                    eng,
+                                ),
+                            ]),
+                        ]),
+                    ),
+                    ...(withLexicons ? { lexicon: new Set(['text']) } : {}),
+                },
+            ]);
+        // Without dictionaries the Russian around it decides; with them, only `text` is a word.
+        expect(lineTexts(russianLine(false))).toEqual(['Слово ТЕХТ значит']);
+        expect(lineTexts(russianLine(true))).toEqual(['Слово TEXT значит']);
+        expect(words(russianLine(true)).map((word) => word.lang)).toEqual(['rus', 'eng', 'rus']);
+
+        const englishLine = fuseMultilingualHocrPages([
+            {
+                ...hocrPass(
+                    'eng',
+                    hocrPage([
+                        hocrParagraph([
+                            hocrLine(
+                                100,
+                                [
+                                    ['Cook', 10, 100, 96],
+                                    ['a', 110, 130, 95],
+                                    ['copok', 140, 250, 90],
+                                    ['and', 260, 330, 96],
+                                ],
+                                eng,
+                            ),
+                        ]),
+                    ]),
+                ),
+                lexicon: new Set(['cook', 'a', 'and']),
+            },
+            {
+                ...hocrPass(
+                    'rus',
+                    hocrPage([
+                        hocrParagraph([
+                            hocrLine(
+                                100,
+                                [
+                                    ['Соок', 10, 100, 60],
+                                    ['а', 110, 130, 90],
+                                    ['сорок', 140, 250, 85],
+                                    ['апд', 260, 330, 40],
+                                ],
+                                rus,
+                            ),
+                        ]),
+                    ]),
+                ),
+                lexicon: new Set(['сорок', 'а']),
+            },
+        ]);
+        expect(lineTexts(englishLine)).toEqual(['Cook a сорок and']);
+        expect(words(englishLine).map((word) => word.lang)).toEqual(['eng', 'eng', 'rus', 'eng']);
+    });
+
+    it('reads a line of lookalike words in the script that dominates the page, and by confidence on a page none dominates', () => {
+        const rus = { lang: 'rus' } as const;
+        const lookalikeLine = (top: number, script: 'rus' | 'eng') =>
+            script === 'rus'
+                ? hocrLine(
+                      top,
+                      [
+                          ['на', 10, 60, 90],
+                          ['том', 70, 150, 91],
+                      ],
+                      rus,
+                  )
+                : hocrLine(
+                      top,
+                      [
+                          ['Ha', 10, 60, 95],
+                          ['TOM', 70, 150, 96],
+                      ],
+                      eng,
+                  );
+        const russianProse: [string, string][] = [
+            ['Чтобы', 'Y4To6bI'],
+            ['облегчить', '06JIer4uTb'],
+            ['поиск', 'n0uck'],
+            ['слова', 'cJI0Ba'],
+            ['словаре', 'cJI0Bape'],
+            ['принят', 'npuH9T'],
+            ['обычный', '06bI4HbIu'],
+            ['порядок', 'nop9g0K'],
+            ['следования', 'cJIegoBaHu9'],
+            ['инверсионный', 'uHBepcu0HHbIu'],
+        ];
+        const proseLine = (top: number, script: 'rus' | 'eng') =>
+            hocrLine(
+                top,
+                russianProse.map(([russian, latin], index): TWordSpec => [
+                    script === 'rus' ? russian : latin,
+                    10 + index * 150,
+                    140 + index * 150,
+                    script === 'rus' ? 95 : 30,
+                ]),
+                script === 'rus' ? rus : eng,
+            );
+        const page = (withProse: boolean) =>
+            fuseMultilingualHocrPages(
+                (['rus', 'eng'] as const).map((script) =>
+                    hocrPass(
+                        script,
+                        hocrPage([hocrParagraph([...(withProse ? [proseLine(100, script)] : []), lookalikeLine(160, script)])]),
+                    ),
+                ),
+            );
+        expect(lineTexts(page(true)).at(-1)).toBe('на том');
+        expect(lineTexts(page(false))).toEqual(['Ha TOM']);
+
+        // Greek neighbours say nothing between Latin and Cyrillic readings, so the page decides.
+        const greekNeighbours = fuseMultilingualHocrPages([
+            hocrPass('rus', hocrPage([hocrParagraph([proseLine(100, 'rus'), hocrLine(160, [['на', 200, 250, 90]], rus)])])),
+            hocrPass('eng', hocrPage([hocrParagraph([proseLine(100, 'eng'), hocrLine(160, [['Ha', 200, 250, 95]], eng)])])),
+            hocrPass(
+                'ell',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            160,
+                            [
+                                ['λόγος', 10, 190, 96],
+                                ['λέξη', 260, 400, 96],
+                            ],
+                            { lang: 'ell' },
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(greekNeighbours).at(-1)).toBe('λόγος на λέξη');
+    });
+
+    it('keeps a Roman numeral Latin inside a Cyrillic line', () => {
+        const rus = { lang: 'rus' } as const;
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'rus',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Начало', 10, 150, 95],
+                                ['ХХ', 160, 210, 90],
+                                ['века', 220, 320, 95],
+                            ],
+                            rus,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Hayano', 10, 150, 30],
+                                ['XX', 160, 210, 85],
+                                ['BeKa', 220, 320, 60],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(fused)).toEqual(['Начало XX века']);
+        expect(words(fused).map((word) => word.lang)).toEqual(['rus', 'eng', 'rus']);
+
+        // `см.` would be CM, a numeral with C and M; it stays Cyrillic among Cyrillic words.
+        const abbreviation = fuseMultilingualHocrPages([
+            hocrPass(
+                'rus',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Начало', 10, 150, 95],
+                                ['СМ.', 160, 230, 88],
+                                ['выше', 240, 340, 95],
+                            ],
+                            rus,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['Hayano', 10, 150, 30],
+                                ['CM.', 160, 230, 93],
+                                ['Bbiwe', 240, 340, 40],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(abbreviation)).toEqual(['Начало СМ. выше']);
+    });
+
     it('drops stray neutral tokens and uncontested low-confidence edge slivers from a non-winning pass', () => {
         const syr = { direction: 'rtl', lang: 'syr' } as const;
         const deu = { lang: 'deu' } as const;
@@ -2947,6 +3259,26 @@ const FUSION_PAGES: IFusionPage[] = [
         ],
     },
     {
+        name: 'Russian with lookalike words and an English one',
+        languages: ['rus', 'eng'],
+        columns: [
+            {
+                ...WIDE,
+                rtl: false,
+                lines: [
+                    [['Он не ответил на все вопросы', 'serif']],
+                    [['тот вольт в основе к тому же', 'serif']],
+                    [
+                        ['Слово', 'serif'],
+                        ['TEXT', 'serif'],
+                        ['значит текст', 'serif'],
+                    ],
+                ],
+            },
+        ],
+        fusedLines: ['Он не ответил на все вопросы', 'тот вольт в основе к тому же', 'Слово TEXT значит текст'],
+    },
+    {
         name: 'Arabic with English runs, page numbers among them',
         languages: ['ara', 'eng'],
         columns: [
@@ -3155,10 +3487,17 @@ describe.runIf(hasEngine)('multi-language fusion on the shipped Tesseract WASM e
         return reading;
     }
 
+    /** As the app fuses: each pass with its models' dictionaries. */
     async function fusePage(spec: IFusionPage) {
         const passes: IMultilingualHocrPass[] = [];
         for (const pass of planMultilingualScriptPasses(spec.languages).passes) {
-            passes.push({ ...pass, pages: await readPage(spec, pass.languages) });
+            const lexicons = await Promise.all(
+                pass.models.map(async (code) =>
+                    openTraineddataLexicon(new Uint8Array(await readFile(join(TESSDATA, `${code}.traineddata`)))),
+                ),
+            );
+            const lexicon = combinePassLexicons(lexicons);
+            passes.push({ ...pass, pages: await readPage(spec, pass.languages), ...(lexicon === undefined ? {} : { lexicon }) });
         }
         return fuseMultilingualHocrPages(passes);
     }

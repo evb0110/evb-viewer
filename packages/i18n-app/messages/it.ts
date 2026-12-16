@@ -617,6 +617,7 @@ export default {
         shareCurrentFailed: 'Impossibile condividere questo PDF.',
     },
     androidShell: {
+        foregroundJobHint: 'Tieni aperto EVB Viewer. Passare a un’altra app o bloccare lo schermo può interrompere l’elaborazione.',
         engineChannel: 'Elaborazione documenti',
         engineNotification: 'Elaborazione documento…',
         installRationale: 'Consenti a EVB Viewer di installare aggiornamenti da questa fonte.',
@@ -1601,8 +1602,13 @@ export default {
             title: 'Questo PDF non può essere ottimizzato',
             signed: 'È firmato digitalmente. Riscriverlo invaliderebbe la firma.',
             encrypted: 'È crittografato. Riscriverlo ne rimuoverebbe la protezione.',
-            pdfa: 'È un archivio PDF/A. Riscriverlo ne comprometterebbe la conformità.',
             xfa: 'Contiene un modulo XFA, che una riscrittura danneggerebbe.',
+        },
+        pdfa: {
+            title: 'La conformità {level} verrà rimossa',
+            description:
+                'L’ottimizzazione riscrive questo PDF e rimuove la conformità {level} dalla copia. Il file originale rimane invariato.',
+            acceptLabel: 'Rimuovi la conformità PDF/A dalla copia ottimizzata',
         },
         progress: {
             preparing: 'Preparazione...',
@@ -1691,6 +1697,7 @@ export default {
                 other: '{count} miniature rimosse',
             }),
             linearized: 'Linearizzato',
+            pdfaRemoved: 'PDF/A rimosso',
             inspectSample: 'Esamina pagina di esempio',
             comparePresets: 'Confronta predefiniti',
             minimalLossyTitle: 'Nessuna immagine è stata ricompressa',
@@ -1800,6 +1807,8 @@ export default {
         minimizeNote: 'Riduci nota',
     },
     mobile: {
+        searchTools: 'Cerca strumenti',
+        toolResults: 'Risultati: {count}',
         pagesAndBookmarks: 'Pagine e segnalibri',
         cleanupControls: 'Controlli',
         workspace: 'Area di lavoro',
@@ -2216,6 +2225,7 @@ export default {
         stable: 'Stabile',
         nightly: 'Nightly',
         channelHelp: 'Le versioni Nightly includono le ultime novità, ma possono essere meno affidabili.',
+        androidChannelHelp: 'Cambiando canale, conservi file e impostazioni. Nightly include modifiche ancora in fase di prova.',
         waitForStable: 'La versione {version} resterà installata finché non sarà disponibile una versione stabile più recente.',
         nightlyUnavailable: 'Nightly non è disponibile al momento. Il canale stabile rimane selezionato.',
         channelSaveFailed: 'Impossibile salvare il canale di aggiornamento.',

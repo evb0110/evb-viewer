@@ -625,6 +625,7 @@ export default {
         shareCurrentFailed: 'Die PDF-Datei konnte nicht geteilt werden.',
     },
     androidShell: {
+        foregroundJobHint: 'Lassen Sie EVB Viewer geöffnet. App-Wechsel oder Bildschirmsperre können die Verarbeitung unterbrechen.',
         engineChannel: 'Dokumentverarbeitung',
         engineNotification: 'Dokument wird verarbeitet…',
         installRationale: 'Erlauben Sie EVB Viewer, Updates aus dieser Quelle zu installieren.',
@@ -1613,8 +1614,13 @@ export default {
             title: 'Dieses PDF kann nicht optimiert werden',
             signed: 'Es ist digital signiert. Ein Neuschreiben würde die Signatur ungültig machen.',
             encrypted: 'Es ist verschlüsselt. Ein Neuschreiben würde seinen Schutz entfernen.',
-            pdfa: 'Es ist ein PDF/A-Archiv. Ein Neuschreiben würde seine Konformität verletzen.',
             xfa: 'Es enthält ein XFA-Formular, das durch ein Neuschreiben beschädigt würde.',
+        },
+        pdfa: {
+            title: '{level}-Konformität wird entfernt',
+            description:
+                'Beim Optimieren wird dieses PDF neu geschrieben und die {level}-Konformität aus der Kopie entfernt. Die Originaldatei bleibt unverändert.',
+            acceptLabel: 'PDF/A-Konformität aus der optimierten Kopie entfernen',
         },
         progress: {
             preparing: 'Vorbereitung...',
@@ -1703,6 +1709,7 @@ export default {
                 other: '{count} Miniaturansichten entfernt',
             }),
             linearized: 'Linearisiert',
+            pdfaRemoved: 'PDF/A entfernt',
             inspectSample: 'Beispielseite prüfen',
             comparePresets: 'Voreinstellungen vergleichen',
             minimalLossyTitle: 'Keine Bilder wurden neu komprimiert',
@@ -1813,6 +1820,8 @@ export default {
         minimizeNote: 'Notiz minimieren',
     },
     mobile: {
+        searchTools: 'Werkzeuge suchen',
+        toolResults: 'Treffer: {count}',
         pagesAndBookmarks: 'Seiten und Lesezeichen',
         cleanupControls: 'Steuerung',
         workspace: 'Arbeitsbereich',
@@ -2236,6 +2245,8 @@ export default {
         stable: 'Stabil',
         nightly: 'Nightly',
         channelHelp: 'Nightly-Versionen enthalten die neuesten Änderungen, können aber weniger zuverlässig sein.',
+        androidChannelHelp:
+            'Beim Kanalwechsel bleiben Dateien und Einstellungen erhalten. Nightly enthält Änderungen, die noch getestet werden.',
         waitForStable: 'Version {version} bleibt installiert, bis eine neuere stabile Version verfügbar ist.',
         nightlyUnavailable: 'Nightly ist momentan nicht verfügbar. Stabil bleibt ausgewählt.',
         channelSaveFailed: 'Der Update-Kanal konnte nicht gespeichert werden.',

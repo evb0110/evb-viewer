@@ -53,6 +53,7 @@
         <div class="providers-split-host">
             <div class="providers-split">
                 <div
+                    ref="railRef"
                     class="providers-rail"
                     role="list"
                     :aria-label="t('assistant.providers')"
@@ -402,6 +403,7 @@ const confirmAction = shallowRef<{ kind: 'reset' | 'delete'; instanceId: string;
 const instances = shallowRef<IEditableAssistantInstanceConfig[]>([]);
 const environmentDrafts = ref(new Map<string, IEditableAssistantEnvironmentEntry[]>());
 const selectedInstanceId = ref<string | null>(null);
+const railRef = useTemplateRef<HTMLElement>('railRef');
 const detailPaneRef = useTemplateRef<HTMLElement>('detailPaneRef');
 const liveState = ref<IAssistantState | null>(null);
 const instanceError = ref('');
@@ -413,8 +415,14 @@ useIntervalFn(() => {
     nowMs.value = Date.now();
 }, 30_000);
 
+// Beside the sticky rail, a long form may have scrolled above it. Show the
+// newly selected provider from its first field.
 watch(selectedInstanceId, () => {
-    detailPaneRef.value?.scrollTo({ top: 0 });
+    const rail = railRef.value;
+    const pane = detailPaneRef.value;
+    if (rail && pane && pane.getBoundingClientRect().top < rail.getBoundingClientRect().top) {
+        pane.scrollIntoView({ block: 'start' });
+    }
 });
 
 let disposed = false;
@@ -1142,7 +1150,6 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     grid-template-columns: minmax(0, 1fr);
     border-block: var(--app-hairline-height) solid var(--ui-border);
     background: transparent;
-    overflow: hidden;
 }
 
 .providers-rail {
@@ -1510,23 +1517,23 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     align-self: flex-end;
 }
 
+/* Both columns grow with their content and scroll with Settings itself. The
+   rail sticks beside a long provider form, so switching never needs a scroll
+   box of its own inside the page. */
 @container providers-split (min-width: 48rem) {
     .providers-split {
         grid-template-columns: var(--app-assistant-provider-rail-width) minmax(0, 1fr);
-        height: var(--app-assistant-provider-split-height);
-        min-height: var(--app-assistant-provider-split-min-height);
     }
 
     .providers-rail {
-        border-inline-end: var(--app-hairline-height) solid var(--ui-border);
+        position: sticky;
+        inset-block-start: 0;
+        align-self: start;
         border-block-end: 0;
-        min-block-size: 0;
-        overflow-y: auto;
     }
 
     .providers-detail-pane {
-        min-block-size: 0;
-        overflow-y: auto;
+        border-inline-start: var(--app-hairline-height) solid var(--ui-border);
     }
 }
 

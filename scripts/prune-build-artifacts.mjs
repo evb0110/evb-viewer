@@ -14,14 +14,21 @@ const removableFilePatterns = [
     /^favicon-dev[.-]/u,
 ];
 
+// Orphaned hashed WASM copies emitted into `_nuxt/` by Vite from dead default
+// URL getters inside `evb-pdf-rs`; runtime always loads verified binaries from `/wasm/`.
+const removableNuxtAssetFilePatterns = [/^evb-pdf-(?:reader|tile)\.[^.]+\.wasm$/u];
+
 const removablePathSegmentPatterns = [/^tests?$/u, /^\.vitest$/u, /^\.playwright$/u];
 
-function shouldRemoveEntry(entryName, isDirectory, { preserveSourceMaps = false } = {}) {
+function shouldRemoveEntry(entryName, isDirectory, { preserveSourceMaps = false, inNuxtAssetsDir = false } = {}) {
     if (isDirectory) {
         return removableDirectoryNames.has(entryName) || removablePathSegmentPatterns.some((pattern) => pattern.test(entryName));
     }
     if (preserveSourceMaps && entryName.endsWith('.map')) {
         return false;
+    }
+    if (inNuxtAssetsDir && removableNuxtAssetFilePatterns.some((pattern) => pattern.test(entryName))) {
+        return true;
     }
 
     return removableFilePatterns.some((pattern) => pattern.test(entryName));
@@ -52,7 +59,10 @@ export async function pruneDirectory(dirPath, options = {}) {
         }
 
         if (isDirectory) {
-            removedCount += await pruneDirectory(entryPath, options);
+            removedCount += await pruneDirectory(entryPath, {
+                ...options,
+                inNuxtAssetsDir: options.inNuxtAssetsDir === true || entry.name === '_nuxt',
+            });
         }
     }
 

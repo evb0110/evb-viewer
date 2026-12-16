@@ -87,17 +87,27 @@ impl ValleyScale {
 }
 
 /// The valley lines of the thin strokes that `binary` dropped.
-pub(crate) fn restored_thin_strokes(
+#[cfg(test)]
+fn restored_thin_strokes(
     binary: &BinaryImage,
     raw: &GrayImage,
     calibration: PageCalibration,
+) -> BinaryImage {
+    restored_thin_strokes_with_capture_contrast(binary, raw, calibration, false)
+}
+
+pub(crate) fn restored_thin_strokes_with_capture_contrast(
+    binary: &BinaryImage,
+    raw: &GrayImage,
+    calibration: PageCalibration,
+    capture_detail: bool,
 ) -> BinaryImage {
     let none = || BinaryImage::new(binary.width(), binary.height());
     if (binary.width(), binary.height()) != (raw.width(), raw.height()) || binary.count_black() == 0
     {
         return none();
     }
-    let Some(contrast) = valley_contrast(binary, raw, paper_reference(raw)) else {
+    let Some(contrast) = valley_contrast(binary, raw, paper_reference(raw), capture_detail) else {
         return none();
     };
     let scale = ValleyScale::from_calibration(calibration);
@@ -201,6 +211,7 @@ fn valley_contrast(
     binary: &BinaryImage,
     raw: &GrayImage,
     page_paper: u8,
+    capture_detail: bool,
 ) -> Option<ValleyContrast> {
     let mut ink = [0usize; 256];
     let width = raw.width();
@@ -226,8 +237,20 @@ fn valley_contrast(
     let page_depth = page_paper.checked_sub(ink_core)?;
     let fraction = |value: f64| (f64::from(page_depth) * value).round() as i16;
     (page_depth >= MIN_PAGE_DEPTH).then(|| ValleyContrast {
-        depth: fraction(VALLEY_DEPTH_FRACTION).max(MIN_VALLEY_DEPTH),
-        rise: fraction(VALLEY_RISE_FRACTION),
+        // Low-contrast marks on camera-captured paper are clipped by the
+        // page's strongest dark print more often than scanner text. Keep the
+        // same two-sided native-scale valley and connection checks; use the
+        // original source, not the sharpened tonal estimates, as evidence.
+        depth: if capture_detail {
+            fraction(0.24).max(36)
+        } else {
+            fraction(VALLEY_DEPTH_FRACTION).max(MIN_VALLEY_DEPTH)
+        },
+        rise: fraction(if capture_detail {
+            0.06
+        } else {
+            VALLEY_RISE_FRACTION
+        }),
     })
 }
 

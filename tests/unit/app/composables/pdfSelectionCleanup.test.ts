@@ -5,6 +5,7 @@ import {
     clearPdfSelectionForLayerTeardown,
     hasActiveDomSelection,
 } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import { getActiveDomSelectionIfPresent } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/domSelectionPresence';
 
 function createElement(classNames: string[] = [], parentElement: HTMLElement | null = null) {
     const element = document.createElement('div');
@@ -19,8 +20,12 @@ function createText(parentElement: HTMLElement) {
     return text;
 }
 
-function stubSelection(selection: Partial<Selection> | null) {
-    vi.spyOn(document, 'getSelection').mockReturnValue(selection as Selection | null);
+function stubSelection(selection: Partial<Selection> | null, options: { notify?: boolean } = {}) {
+    const spy = vi.spyOn(document, 'getSelection').mockReturnValue(selection as Selection | null);
+    if (options.notify !== false) {
+        document.dispatchEvent(new Event('selectionchange'));
+    }
+    return spy;
 }
 
 function createSelection(node: Node, overrides: Partial<Selection> = {}) {
@@ -112,5 +117,46 @@ describe('clearPdfSelectionForLayerTeardown', () => {
         expect(clearPdfSelectionForLayerTeardown({ target: page })).toBe(true);
         expect(activeSelection.removeAllRanges).toHaveBeenCalledTimes(1);
         expect(isCollapsedGetter).not.toHaveBeenCalled();
+    });
+
+    it('skips live Selection reads after a confirmed-empty check until selectstart or input re-arms the gate', () => {
+        const page = createElement(['page_container'], document.body);
+        const textLayer = createElement(['text-layer'], page);
+        const text = createText(textLayer);
+        const emptySelection = createSelection(text, { rangeCount: 0 });
+        const getSelectionSpy = stubSelection(emptySelection);
+
+        expect(getActiveDomSelectionIfPresent(document)).toBeNull();
+        expect(getSelectionSpy).toHaveBeenCalledTimes(1);
+
+        // Repeated render/teardown checks while no selection or input occurred must not touch Selection.
+        expect(getActiveDomSelectionIfPresent(document)).toBeNull();
+        expect(clearPdfSelectionForLayerTeardown({ target: page })).toBe(false);
+        expect(getSelectionSpy).toHaveBeenCalledTimes(1);
+
+        // Synchronous `selectstart` re-arms live inspection before `selectionchange` fires.
+        const activeSelection = createSelection(text);
+        getSelectionSpy.mockReturnValue(activeSelection);
+        textLayer.dispatchEvent(new Event('selectstart', { bubbles: true }));
+
+        expect(getActiveDomSelectionIfPresent(document)).toBe(activeSelection);
+        expect(getSelectionSpy).toHaveBeenCalledTimes(2);
+        expect(clearPdfSelectionForLayerTeardown({ target: page })).toBe(true);
+        expect(activeSelection.removeAllRanges).toHaveBeenCalledTimes(1);
+
+        // Confirmed empty again suppresses reads until pointerdown/keydown re-arms.
+        getSelectionSpy.mockReturnValue(emptySelection);
+        expect(getActiveDomSelectionIfPresent(document)).toBeNull();
+        const countAfterEmpty = getSelectionSpy.mock.calls.length;
+        expect(getActiveDomSelectionIfPresent(document)).toBeNull();
+        expect(getSelectionSpy).toHaveBeenCalledTimes(countAfterEmpty);
+
+        textLayer.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        expect(getActiveDomSelectionIfPresent(document)).toBeNull();
+        expect(getSelectionSpy).toHaveBeenCalledTimes(countAfterEmpty + 1);
+
+        textLayer.dispatchEvent(new Event('keydown', { bubbles: true }));
+        expect(getActiveDomSelectionIfPresent(document)).toBeNull();
+        expect(getSelectionSpy).toHaveBeenCalledTimes(countAfterEmpty + 2);
     });
 });

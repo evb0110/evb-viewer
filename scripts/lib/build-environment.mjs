@@ -31,7 +31,6 @@ export function readBuildEnvironment(env = process.env) {
         EVB_NUXT_VITE_CACHE_DIR: env.EVB_NUXT_VITE_CACHE_DIR,
         NODE_ENV: env.NODE_ENV,
         NOW_BUILDER: env.NOW_BUILDER,
-        NUXT_PRERENDER_ROOT: env.NUXT_PRERENDER_ROOT,
         NUXT_PUBLIC_ANALYTICS_ENABLED: env.NUXT_PUBLIC_ANALYTICS_ENABLED,
         NUXT_PUBLIC_ANALYTICS_ENDPOINT: env.NUXT_PUBLIC_ANALYTICS_ENDPOINT,
         NUXT_PUBLIC_ANALYTICS_WEBSITE_ID: env.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID,
@@ -328,7 +327,9 @@ export function getCargoBuildEnvironment({
     projectRoot,
     runCommand = spawnSync,
 }) {
-    const probe = !env.RUSTC_WRAPPER && env.EVB_RUST_SCCACHE === '1' ? runCommand('sccache', ['--version'], { encoding: 'utf8' }) : null;
+    const isCi = Boolean(env.CI && env.CI !== '0' && env.CI !== 'false');
+    const sccacheEnabled = env.EVB_RUST_SCCACHE !== '0' && (!isCi || env.EVB_RUST_SCCACHE === '1');
+    const probe = !env.RUSTC_WRAPPER && sccacheEnabled ? runCommand('sccache', ['--version'], { encoding: 'utf8', env }) : null;
     const inner = env.RUSTC_WRAPPER || (probe?.status === 0 ? 'sccache' : '');
     return {
         env: {
@@ -354,7 +355,7 @@ export function getCargoBuildEnvironment({
             ? `configured (${inner})`
             : inner
               ? String(probe?.stdout).trim()
-              : env.EVB_RUST_SCCACHE === '1'
+              : sccacheEnabled
                 ? 'unavailable'
                 : 'disabled',
     };

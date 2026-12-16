@@ -18,6 +18,7 @@ export function getCurrentSpreadRenderedBoundsFromMetrics(options: {
     getScaleForPage?: ((pageNumber: TPageNumber) => number) | undefined;
     scaledMargin: number;
     trackWidth?: number | undefined;
+    viewportWidth?: number | undefined;
     dimensionRoundStep?: number | undefined;
 }): IRenderedSpreadHorizontalBounds | null {
     if (!options.basePageWidth || !options.basePageHeight || options.numPages <= 0) {
@@ -53,7 +54,7 @@ export function getCurrentSpreadRenderedBoundsFromMetrics(options: {
         return null;
     }
 
-    const trackWidth = Math.max(options.container.clientWidth, options.trackWidth ?? 0);
+    const trackWidth = Math.max(options.viewportWidth ?? options.container.clientWidth, options.trackWidth ?? 0);
     return {
         left: Math.max(options.scaledMargin, (trackWidth - renderedSpreadWidth) / 2),
         width: renderedSpreadWidth,

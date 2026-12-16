@@ -16,26 +16,51 @@
                 variant="ghost"
                 :icon="canGoBack ? 'i-ph-arrow-left' : 'i-ph-x'"
                 :aria-label="canGoBack ? t('common.back') : t('common.close')"
+                @keydown.esc="handleSearchKeydown"
             />
         </template>
         <template #body>
             <div
+                v-if="searchGroups"
+                class="compact-task-search"
+                @keydown="handleSearchKeydown"
+            >
+                <AppSearchInput
+                    ref="search"
+                    v-model="query"
+                    icon="i-ph-magnifying-glass"
+                    :placeholder="t('mobile.searchTools')"
+                    :aria-label="t('mobile.searchTools')"
+                    enterkeyhint="search"
+                    autocomplete="off"
+                    :spellcheck="false"
+                />
+                <span
+                    role="status"
+                    :class="resultCount ? 'sr-only' : 'compact-task-empty'"
+                    >{{
+                        filtering ? (resultCount ? t('mobile.toolResults', { count: resultCount }) : t('searchResults.noResults')) : ''
+                    }}</span
+                >
+            </div>
+            <div
                 ref="menu"
                 role="menu"
                 :aria-label="title"
+                v-show="!filtering || resultCount > 0"
                 :tabindex="firstEnabled ? undefined : 0"
                 class="compact-task-menu app-scrollbar"
                 @keydown="handleKeydown"
             >
                 <div
-                    v-if="documentTitle"
+                    v-if="documentTitle && !filtering"
                     class="compact-task-document"
                 >
                     <strong class="compact-task-document-title">{{ documentTitle }}</strong>
                     <span class="text-muted">{{ documentDetails }}</span>
                 </div>
                 <div
-                    v-for="(group, groupIndex) in items"
+                    v-for="(group, groupIndex) in visibleGroups"
                     :key="groupIndex"
                     class="compact-task-group"
                 >
@@ -55,10 +80,18 @@
                             role="separator"
                         />
                         <template v-else-if="item.onSelect">
+                            <!-- ARIA separates consecutive sets of radio items in one menu. -->
+                            <div
+                                v-if="itemIndex > 0 && item.radioGroup !== group[itemIndex - 1]?.radioGroup"
+                                role="separator"
+                            />
                             <button
                                 type="button"
-                                :role="item.type === 'checkbox' ? 'menuitemcheckbox' : 'menuitem'"
-                                :aria-checked="item.type === 'checkbox' ? Boolean(item.checked) : undefined"
+                                :role="item.radioGroup ? 'menuitemradio' : item.type === 'checkbox' ? 'menuitemcheckbox' : 'menuitem'"
+                                :aria-checked="item.radioGroup || item.type === 'checkbox' ? Boolean(item.checked) : undefined"
+                                :aria-current="!item.radioGroup && !item.type && (item.isCurrent || item.checked) ? 'true' : undefined"
+                                :data-submenu-id="item.submenuId"
+                                :aria-haspopup="item.submenuId ? 'menu' : undefined"
                                 :aria-disabled="item.disabled || undefined"
                                 :disabled="item.disabled"
                                 :tabindex="item === firstEnabled ? 0 : -1"
@@ -90,7 +123,7 @@
                                     class="compact-task-icon overflow-menu-check"
                                 />
                                 <UIcon
-                                    v-else-if="item.isSubmenuTrigger"
+                                    v-else-if="item.submenuId"
                                     name="i-ph-caret-right"
                                     class="compact-task-icon"
                                 />
@@ -116,6 +149,8 @@
 </template>
 
 <script setup lang="ts">
+import AppSearchInput from '@app/components/AppSearchInput.vue';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { ScanCleanupScissorsIcon } from '@app/modules/scan-cleanup/public/runtime';
 
@@ -127,18 +162,23 @@ interface ICompactMenuItem {
     disabled?: boolean;
     checked?: boolean;
     class?: string;
-    isSubmenuTrigger?: boolean;
+    submenuId?: string;
+    searchText?: string;
+    radioGroup?: string;
+    isCurrent?: boolean;
     compactTab?: { paneId: string; tabId: string };
     onSelect?: (event?: Event) => void;
 }
 const {
     open,
     items,
+    searchGroups,
     canGoBack = false,
 } = defineProps<{
     open: boolean;
     title: string;
     items: ICompactMenuItem[][];
+    searchGroups?: ICompactMenuItem[][] | undefined;
     documentTitle?: string | undefined;
     documentDetails?: string | undefined;
     closeTabLabel?: string;
@@ -153,20 +193,76 @@ const { t } = useTypedI18n();
 const menu = useTemplateRef<HTMLElement>('menu');
 let trigger: HTMLElement | null = null;
 let actionChosen = false;
-const firstEnabled = computed(() => items.flat().find((item) => item.onSelect && !item.disabled));
+const search = useTemplateRef<InstanceType<typeof AppSearchInput>>('search');
+const query = ref('');
+let parentPosition: { id: string; scrollTop: number } | null = null;
+
+function fold(text: string) {
+    return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+}
+
+const filtering = computed(() => Boolean(searchGroups && query.value.trim()));
+const visibleGroups = computed(() => {
+    if (!filtering.value || !searchGroups) {
+        return items;
+    }
+    const words = fold(query.value.trim()).split(/\s+/u);
+    return searchGroups.flatMap((group) => {
+        const heading = group.find((item) => item.type === 'label');
+        const matches = group.filter((item) => {
+            const label = fold(`${heading?.label ?? ''} ${item.label ?? ''} ${item.searchText ?? ''}`);
+            return item.onSelect && words.every((word) => label.includes(word));
+        });
+        return matches.length ? [heading ? [heading, ...matches] : matches] : [];
+    });
+});
+const commands = computed(() => visibleGroups.value.flat().filter((item) => item.onSelect));
+const resultCount = computed(() => commands.value.length);
+const firstEnabled = computed(() => commands.value.find((item) => !item.disabled));
+
+function clearFilter() {
+    query.value = '';
+    void nextTick(focusInitial);
+}
+
+useBackDismissal(() => open && filtering.value, clearFilter);
+watch(
+    query,
+    () => {
+        if (menu.value) {
+            menu.value.scrollTop = 0;
+            // Reused rows may still carry an arrow-key tab stop from a previous query.
+            resetTabStop();
+        }
+    },
+    { flush: 'post' },
+);
+
+function handleSearchKeydown(event: KeyboardEvent) {
+    if (event.isComposing) {
+        return;
+    }
+    if (event.target instanceof HTMLInputElement && (event.key === 'ArrowDown' || event.key === 'Enter')) {
+        // IME Search moves to a result; it must never run a destructive command.
+        event.preventDefault();
+        event.stopPropagation();
+        focusItem(0);
+    } else if (event.key === 'Escape' && filtering.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearFilter();
+    }
+}
+
 function handleOpenChange(value: boolean) {
     if (!value && canGoBack) {
         emit('back');
-        void nextTick(focusInitial);
         return;
     }
     emit('update:open', value);
 }
 function enabledItems() {
-    return [
-        ...(menu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled),[role="menuitemcheckbox"]:not(:disabled)') ??
-            []),
-    ];
+    return [...(menu.value?.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)') ?? [])];
 }
 function focusItem(index: number) {
     const enabled = enabledItems();
@@ -187,11 +283,17 @@ function handleCloseAutoFocus(event: Event) {
         trigger.focus();
     }
 }
+function resetTabStop() {
+    const enabled = enabledItems();
+    for (const button of enabled) {
+        button.tabIndex = button === enabled[0] ? 0 : -1;
+    }
+    return enabled[0];
+}
 function focusInitial() {
-    const item = enabledItems()[0];
-    if (item) {
-        item.tabIndex = 0;
-        item.focus({ preventScroll: true });
+    const first = resetTabStop();
+    if (first) {
+        first.focus({ preventScroll: true });
     } else {
         menu.value?.focus({ preventScroll: true });
     }
@@ -202,20 +304,36 @@ watch(
         if (value) {
             trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             actionChosen = false;
+        } else {
+            query.value = '';
+            parentPosition = null;
         }
     },
 );
-// Entering or leaving a submenu shows that page from its top, as a new page.
+// Opening a section starts at its top. Back restores the row the user
+// chose and its scroll position, even when coming from the bottom of View.
 watch(
     () => canGoBack,
-    () => {
-        if (open) {
-            menu.value?.scrollTo({ top: 0 });
-            focusInitial();
+    (inSection) => {
+        if (!open || !menu.value) {
+            return;
         }
+        if (!inSection && parentPosition) {
+            menu.value.scrollTop = parentPosition.scrollTop;
+            const id = parentPosition.id;
+            parentPosition = null;
+            const index = enabledItems().findIndex((item) => item.dataset.submenuId === id);
+            if (index >= 0) {
+                focusItem(index);
+                return;
+            }
+        }
+        menu.value.scrollTop = 0;
+        focusInitial();
     },
     { flush: 'post' },
 );
+
 function closeTab(tab: { paneId: string; tabId: string }) {
     const index = enabledItems().findIndex((item) => item === document.activeElement);
     emit('close-tab', tab);
@@ -225,6 +343,12 @@ function closeTab(tab: { paneId: string; tabId: string }) {
 function activate(item: ICompactMenuItem, event: MouseEvent) {
     if (item.disabled || !item.onSelect) {
         return;
+    }
+    if (item.submenuId) {
+        parentPosition = {
+            id: item.submenuId,
+            scrollTop: menu.value?.scrollTop ?? 0,
+        };
     }
     const selection = new Event('select', { cancelable: true });
     item.onSelect(selection);
@@ -238,16 +362,20 @@ function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (canGoBack) {
-            emit('back');
-            void nextTick(focusInitial);
+        if (filtering.value) {
+            clearFilter();
         } else {
-            emit('update:open', false);
+            handleOpenChange(false);
         }
         return;
     }
     const enabled = enabledItems();
     const index = enabled.findIndex((item) => item === document.activeElement);
+    if (search.value && (event.key === '/' || (event.key === 'ArrowUp' && index === 0))) {
+        event.preventDefault();
+        search.value.focus();
+        return;
+    }
     let next: number;
     switch (event.key) {
         case 'Home':
@@ -281,6 +409,17 @@ function handleKeydown(event: KeyboardEvent) {
     overflow-y: auto;
     overscroll-behavior: contain;
     padding-block: var(--app-space-3xl);
+}
+
+.compact-task-search {
+    display: grid;
+    flex: none;
+    padding: var(--app-space-3xl) var(--app-compact-page-inset) 0;
+}
+
+.compact-task-empty:not(:empty) {
+    padding-block: var(--app-space-9xl);
+    color: var(--ui-text-muted);
 }
 
 .compact-task-group + .compact-task-group:not(:empty) {

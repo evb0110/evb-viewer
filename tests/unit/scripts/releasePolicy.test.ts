@@ -602,6 +602,41 @@ describe('release policy', () => {
         expect(production).not.toContain('--target');
     });
 
+    it.skipIf(process.platform === 'win32')('refuses to reuse public or wrong-channel drafts before touching release assets', () => {
+        const source = readFileSync('.github/workflows/release.yml', 'utf8');
+        const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(getStaticYAMLValue(parseYAML(source)));
+        const step = workflow.jobs.finalize.steps.find((item) => item.name === 'Create or reuse draft release');
+        const reuse = (channel: string, drill: boolean, draft: boolean, prerelease: boolean) =>
+            spawnSync(
+                'bash',
+                [
+                    '-c',
+                    `
+                gh() { [[ "$2" == view ]] || return 2; printf '%s\n' "$FIXTURE"; }
+                ${step?.run}
+            `,
+                ],
+                {
+                    encoding: 'utf8',
+                    env: {
+                        PATH: process.env.PATH ?? '',
+                        EVB_RELEASE_CHANNEL: channel,
+                        DRILL: String(drill),
+                        TAG: 'fixture-tag',
+                        FIXTURE: JSON.stringify({ isDraft: draft, isPrerelease: prerelease }),
+                    },
+                },
+            ).status;
+        expect(reuse('stable', false, true, false)).toBe(0);
+        expect(reuse('nightly', false, true, true)).toBe(0);
+        expect(reuse('stable', true, true, true)).toBe(0);
+        expect(reuse('nightly', true, true, true)).toBe(0);
+        expect(reuse('stable', false, true, true)).toBe(1);
+        expect(reuse('nightly', false, true, false)).toBe(1);
+        expect(reuse('stable', true, true, false)).toBe(1);
+        expect(reuse('nightly', true, false, true)).toBe(1);
+    });
+
     it('fails closed instead of rebuilding when an all-gates receipt is stale', () => {
         expect(() =>
             runLocalReleaseChecks({
@@ -747,7 +782,7 @@ describe('release policy', () => {
         }>(getStaticYAMLValue(parseYAML(releaseSource)));
 
         expect(releaseWorkflow['run-name']).toBe(
-            "Release ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
+            "${{ inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
         );
 
         const gateCheckout = releaseWorkflow.jobs.gate.steps[0];
@@ -769,7 +804,7 @@ describe('release policy', () => {
         expect(prepareSharedSteps[injectDebugIdsIdx]?.run).toContain('--inject-only');
         expect(prepareSharedSteps[uploadSentryIdx]?.run).toContain('--upload-only');
 
-        // Zero-pnpm finalize: plain setup-node, depth 1 checkout, no tsx, and
+        // Zero-pnpm finalize: plain setup-node, full ancestry checkout, no tsx, and
         // concurrent GitHub draft + S3 mirror staging before atomic promotion.
         expect(releaseWorkflow.jobs.finalize.env?.TSX_TSCONFIG_PATH).toBeUndefined();
         expect(releaseWorkflow.jobs.finalize.permissions).toMatchObject({
@@ -777,7 +812,7 @@ describe('release policy', () => {
             contents: 'write',
         });
         const finalizeCheckout = releaseWorkflow.jobs.finalize.steps[0];
-        expect(finalizeCheckout?.with?.['fetch-depth']).toBe(1);
+        expect(finalizeCheckout?.with?.['fetch-depth']).toBe(0);
         const finalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.name === 'Setup finalize environment');
         expect(finalizeSetup?.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/u);
         const legacyFinalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.uses === './.github/actions/setup-ci-env');
@@ -800,7 +835,9 @@ describe('release policy', () => {
         expect(verdictStartIdx).toBeGreaterThan(-1);
         expect(validateIdx).toBeGreaterThan(verdictStartIdx);
         expect(verdictIdx).toBeGreaterThan(validateIdx);
-        expect(createTagIdx).toBe(verdictIdx + 1);
+        expect(finalizeSteps[verdictIdx + 1]?.id).toBe('stable_witness');
+        expect(finalizeSteps[verdictIdx + 2]?.id).toBe('frontier');
+        expect(createTagIdx).toBe(verdictIdx + 3);
         expect(checksumsIdx).toBeGreaterThan(createTagIdx);
         expect(createDraftIdx).toBeGreaterThan(checksumsIdx);
         expect(mirrorStartIdx).toBeGreaterThan(createDraftIdx);
@@ -820,7 +857,7 @@ describe('release policy', () => {
         expect(finalizeSteps[mirrorStartIdx]?.run).toContain('--stage');
         expect(finalizeSteps[activateIdx]?.run).toContain('--activate-only --transaction');
         expect(finalizeSteps[createTagIdx]?.if).toBe(
-            "${{ inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}",
+            "${{ steps.resume_nightly.outputs.public != 'true' && inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}",
         );
         expect(finalizeSteps[createTagIdx]?.run).toContain('repos/${GITHUB_REPOSITORY}/git/refs');
 
@@ -933,9 +970,13 @@ describe('release policy', () => {
         expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
         expect(prepareShared?.steps.find((step) => step.name === 'Upload shared build')?.with).toEqual({
             archive: false,
-            name: 'release-shared-build.tar',
-            path: 'release-shared-build.tar',
+            path: 'release-shared-build-${{ github.run_attempt }}.tar',
+            'if-no-files-found': 'error',
         });
+
+        const waitStep = packageJob?.steps.find((step) => step.name === 'Wait for shared build');
+        expect(waitStep?.run).toContain('git archive "$GITHUB_WORKFLOW_SHA"');
+        expect(waitStep?.run).toContain('node "$helper_dir/scripts/release/wait-for-shared-build.mjs"');
 
         expect(packageJob?.steps.find((step) => step.name === 'Verify and restore shared build')?.env).toMatchObject({
             EVB_WASM_ARCHIVE_SHA256: '${{ steps.shared-build.outputs.sha256 }}',
@@ -949,7 +990,16 @@ describe('release policy', () => {
             EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
             EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
         });
-        expect(androidPackage?.run).toContain('run-wasm-transfer.mjs restore release release-shared-build.tar');
+        for (const id of ['android_drill', 'android_restore']) {
+            expect(packageAndroid?.steps.find((step) => step.id === id)?.env).toMatchObject({
+                EVB_RELEASE_TARGET_SHA: '${{ needs.gate.outputs.target_sha }}',
+                EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
+                EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
+            });
+        }
+        expect(packageAndroid?.steps.find((step) => step.id === 'android_restore')?.run).toContain(
+            'run-wasm-transfer.mjs restore release release-shared-build.tar',
+        );
         // A rerun keeps the failed attempt's same-named archive. Selecting by
         // name restored that stale archive and failed the producer digest pin.
         expect(packageAndroid?.steps.find((step) => step.name === 'Download canonical shared build')?.with).toEqual({

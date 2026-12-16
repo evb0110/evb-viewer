@@ -2,11 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope, nextTick, ref, watch } from 'vue';
 import type { EffectScope, Ref } from 'vue';
 import type { StorageLike } from '@vueuse/core';
-import {
-    BROWSER_INSTALL_HINT_COOKIE_KEY,
-    BROWSER_INSTALL_HINT_STORAGE_KEY,
-    BROWSER_SSR_COOKIE_MAX_AGE_SECONDS,
-} from '@app/utils/browserRuntimePersistence';
+import { BROWSER_INSTALL_HINT_COOKIE_KEY, BROWSER_INSTALL_HINT_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 
 const mocks = vi.hoisted(() => ({
     mountedCallbacks: [] as Array<() => void>,
@@ -135,7 +131,7 @@ describe('useBrowserInstallHint persistence', () => {
         expect(cookieWrites).toEqual([]);
     });
 
-    it('hides the hint before mount from the SSR dismissal cookie and mirrors it to local storage without expiring it', async () => {
+    it('migrates a legacy dismissal cookie into local storage and expires the cookie', async () => {
         cookieHeader = `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; unrelated=value`;
 
         const { hint } = await createBrowserInstallHint({ runMount: false });
@@ -148,10 +144,10 @@ describe('useBrowserInstallHint persistence', () => {
 
         expect(browserStorage.get(BROWSER_INSTALL_HINT_STORAGE_KEY)).toBe('true');
         expect(hint.showBrowserInstallHint.value).toBe(false);
-        expect(cookieWrites).toEqual([]);
+        expect(cookieWrites).toEqual([`${BROWSER_INSTALL_HINT_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax; Secure`]);
     });
 
-    it('persists a new manual dismissal in both local storage and the SSR cookie', async () => {
+    it('persists a new manual dismissal in local storage without setting cookies', async () => {
         const { hint } = await createBrowserInstallHint();
         expect(hint.showBrowserInstallHint.value).toBe(true);
 
@@ -159,8 +155,6 @@ describe('useBrowserInstallHint persistence', () => {
 
         expect(browserStorage.get(BROWSER_INSTALL_HINT_STORAGE_KEY)).toBe('true');
         expect(hint.showBrowserInstallHint.value).toBe(false);
-        expect(cookieWrites).toEqual([
-            `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; Path=/; Max-Age=${String(BROWSER_SSR_COOKIE_MAX_AGE_SECONDS)}; SameSite=Lax; Secure`,
-        ]);
+        expect(cookieWrites).toEqual([`${BROWSER_INSTALL_HINT_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax; Secure`]);
     });
 });

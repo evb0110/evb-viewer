@@ -57,6 +57,7 @@ export const REQUIRED_ASAR_ENTRIES = [
 export const REQUIRED_ASAR_PREFIXES = ['/dist-electron/main-chunk-'];
 
 export const FORBIDDEN_EXACT_ENTRIES = [
+    '/dist-electron/ephemeral-session-entry.mjs',
     '/nuxt-output/public/evb-viewer-seo.png',
     '/nuxt-output/public/evb-viewer-preview-cropped.png',
     '/nuxt-output/public/evb-viewer-og.png',
@@ -147,7 +148,11 @@ export function collectEntryViolations(entries) {
     }
 
     for (const entry of entries) {
-        if (FORBIDDEN_EXACT_ENTRIES.includes(entry) || /^\/nuxt-output\/public\/wasm\/evb-tesseract-\d.*\.(?:mjs|wasm)$/u.test(entry)) {
+        if (
+            FORBIDDEN_EXACT_ENTRIES.includes(entry) ||
+            /^\/nuxt-output\/public\/wasm\/evb-tesseract-\d.*\.(?:mjs|wasm)$/u.test(entry) ||
+            /^\/nuxt-output\/public\/_nuxt\/evb-pdf-(?:reader|tile)\.[^/]+\.wasm$/u.test(entry)
+        ) {
             problems.push(`forbidden entry present: ${entry}`);
             continue;
         }

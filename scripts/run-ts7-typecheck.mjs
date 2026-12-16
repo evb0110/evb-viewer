@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -170,7 +171,8 @@ async function run() {
     const projects = parseProjectArguments(args);
     const buildInfoPaths = projects.map((project) => getBuildInfoPath(project, version));
     pruneBuildInfoCache(buildInfoPaths);
-    const requestedWorkers = Number.parseInt(process.env.EVB_TYPECHECK_WORKERS ?? '2', 10);
+    const defaultWorkers = Math.max(2, Math.min(6, Math.floor(availableParallelism() / 2)));
+    const requestedWorkers = Number.parseInt(process.env.EVB_TYPECHECK_WORKERS ?? String(defaultWorkers), 10);
     const workerCount = Number.isFinite(requestedWorkers) && requestedWorkers > 0 ? Math.min(requestedWorkers, projects.length) : 1;
     let nextProjectIndex = 0;
 

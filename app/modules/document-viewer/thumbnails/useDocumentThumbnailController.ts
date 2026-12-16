@@ -211,6 +211,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     } | null = null;
     const activeScrollSegmentIndex = ref(0);
     let lastObservedScrollTop = 0;
+    let cachedViewportHeight = 0;
     let pendingPlacementCount = 0;
     let mounted = false;
 
@@ -310,21 +311,52 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         return pendingAnchor;
     }
 
-    function readCurrentAnchor(allowWhileResizing = false) {
+    function updateAnchorFromRecordedViewport() {
         const root = options.scrollRoot.value;
-        if (!root || root.clientHeight <= 0 || pendingPlacementCount > 0 || (options.isResizing.value && !allowWhileResizing)) {
+        if (!root || pendingPlacementCount > 0 || options.isResizing.value) {
             return lastKnownAnchor;
         }
+        const recordedScrollTop = pendingScrollAnchorState?.scrollTop ?? lastObservedScrollTop;
+        const recordedClientHeight = pendingScrollAnchorState?.clientHeight ?? cachedViewportHeight;
+        const recordedSegmentIndex = pendingScrollAnchorState?.segmentIndex ?? activeScrollSegmentIndex.value;
         pendingScrollAnchorState = null;
-        // A rail at its top stays there when rows above the centre change height.
-        if (root.scrollTop < 1 && activeScrollSegmentIndex.value === 0) {
+        if (recordedClientHeight <= 0) {
+            return readCurrentAnchor();
+        }
+        if (recordedScrollTop < 1 && recordedSegmentIndex === 0) {
             lastKnownAnchor = {
                 page: 1,
                 ratio: 0,
             };
             return lastKnownAnchor;
         }
-        const modelAnchor = resolveModelAnchorAtOffset(root.scrollTop, root.clientHeight, activeScrollSegmentIndex.value, rootPaddingTop);
+        const modelAnchor = resolveModelAnchorAtOffset(recordedScrollTop, recordedClientHeight, recordedSegmentIndex, rootPaddingTop);
+        if (modelAnchor) {
+            lastKnownAnchor = modelAnchor;
+            return modelAnchor;
+        }
+        return lastKnownAnchor;
+    }
+
+    function readCurrentAnchor(allowWhileResizing = false) {
+        const root = options.scrollRoot.value;
+        if (!root || root.clientHeight <= 0 || pendingPlacementCount > 0 || (options.isResizing.value && !allowWhileResizing)) {
+            return lastKnownAnchor;
+        }
+        pendingScrollAnchorState = null;
+        const scrollTop = root.scrollTop;
+        const clientHeight = root.clientHeight;
+        lastObservedScrollTop = scrollTop;
+        cachedViewportHeight = clientHeight;
+        // A rail at its top stays there when rows above the centre change height.
+        if (scrollTop < 1 && activeScrollSegmentIndex.value === 0) {
+            lastKnownAnchor = {
+                page: 1,
+                ratio: 0,
+            };
+            return lastKnownAnchor;
+        }
+        const modelAnchor = resolveModelAnchorAtOffset(scrollTop, clientHeight, activeScrollSegmentIndex.value, rootPaddingTop);
         const anchor = modelAnchor ?? captureDomAnchor(root);
         if (anchor) {
             lastKnownAnchor = anchor;
@@ -410,10 +442,15 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             ) {
                 return null;
             }
-            lastObservedScrollTop = root.scrollTop;
+            const appliedScrollTop = root.scrollTop;
+            const appliedClientHeight = root.clientHeight;
+            lastObservedScrollTop = appliedScrollTop;
+            if (appliedClientHeight > 0) {
+                cachedViewportHeight = appliedClientHeight;
+            }
             if ('revealPage' in target) {
                 lastKnownAnchor =
-                    resolveModelAnchorAtOffset(root.scrollTop, root.clientHeight, activeScrollSegmentIndex.value, rootPaddingTop) ??
+                    resolveModelAnchorAtOffset(appliedScrollTop, appliedClientHeight, activeScrollSegmentIndex.value, rootPaddingTop) ??
                     lastKnownAnchor;
             }
             // Mount the placed rows in the next patch, not after the scroll event.
@@ -595,6 +632,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             observed?.contentHeight !== undefined && Number.isFinite(observed.contentHeight)
                 ? observed.contentHeight
                 : (root?.clientHeight ?? 0);
+        if (measuredClientHeight > 0) {
+            cachedViewportHeight = measuredClientHeight;
+        } else if (!root) {
+            cachedViewportHeight = 0;
+        }
         const nextVisible = Boolean(root && measuredClientWidth > 0 && measuredClientHeight > 0);
         // A hidden inactive PDF tab reports zero box size under `display: none`.
         // Keep its mounted rows and measured width so switching back paints the
@@ -624,7 +666,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         viewportRevision.value += 1;
     }
 
-    function resolveRange(overscanPx: number) {
+    function resolveRange(overscanPx: number, snapshot?: { readonly scrollTop: number; readonly clientHeight: number }) {
         const root = options.scrollRoot.value;
         if (!root || !isVisible.value) {
             return {
@@ -632,16 +674,27 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 endPage: -1,
             };
         }
-        return layout.resolveVirtualRangeInScrollSegment(root.scrollTop, root.clientHeight, overscanPx, activeScrollSegmentIndex.value);
+        const scrollTop = snapshot?.scrollTop ?? root.scrollTop;
+        const clientHeight = snapshot?.clientHeight ?? root.clientHeight;
+        return layout.resolveVirtualRangeInScrollSegment(scrollTop, clientHeight, overscanPx, activeScrollSegmentIndex.value);
     }
 
     function buildDemand() {
         const source = options.source.value;
-        if (!source?.thumbnailProvider || !isVisible.value || !options.isActive.value) {
+        const root = options.scrollRoot.value;
+        if (!source?.thumbnailProvider || !root || !isVisible.value || !options.isActive.value) {
             return [];
         }
-        const visibleRange = resolveRange(0);
-        const retainedRange = resolveRange(resolveOverscan().renderOverscanPx);
+        const viewportSnapshot = {
+            scrollTop: root.scrollTop,
+            clientHeight: root.clientHeight,
+        };
+        lastObservedScrollTop = viewportSnapshot.scrollTop;
+        if (viewportSnapshot.clientHeight > 0) {
+            cachedViewportHeight = viewportSnapshot.clientHeight;
+        }
+        const visibleRange = resolveRange(0, viewportSnapshot);
+        const retainedRange = resolveRange(resolveOverscan().renderOverscanPx, viewportSnapshot);
         const visiblePages = new Set<number>();
         const retainedPages = new Set<number>();
         addRange(visiblePages, visibleRange, source.pageCount);
@@ -770,15 +823,25 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         if (root !== null && !recentProgrammaticScroll) {
             transitionScrollSegment(root);
         }
-        if (!options.isResizing.value) {
-            pendingScrollAnchorState =
-                root && root.clientHeight > 0
-                    ? {
-                          scrollTop: root.scrollTop,
-                          clientHeight: root.clientHeight,
-                          segmentIndex: activeScrollSegmentIndex.value,
-                      }
-                    : null;
+        if (root !== null) {
+            const currentScrollTop = root.scrollTop;
+            const currentClientHeight = root.clientHeight;
+            lastObservedScrollTop = currentScrollTop;
+            if (currentClientHeight > 0) {
+                cachedViewportHeight = currentClientHeight;
+            }
+            if (!options.isResizing.value) {
+                pendingScrollAnchorState =
+                    currentClientHeight > 0
+                        ? {
+                              scrollTop: currentScrollTop,
+                              clientHeight: currentClientHeight,
+                              segmentIndex: activeScrollSegmentIndex.value,
+                          }
+                        : null;
+            }
+        } else if (!options.isResizing.value) {
+            pendingScrollAnchorState = null;
         }
         viewportRevision.value += 1;
         scheduleRefresh();
@@ -1031,7 +1094,8 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             return null;
         }
         const stride = layout.stride;
-        const cover = root.clientHeight + 3 * stride;
+        const clientHeight = cachedViewportHeight > 0 ? cachedViewportHeight : root.clientHeight;
+        const cover = clientHeight + 3 * stride;
         const steps = Math.floor((getActiveScrollSegment().height - cover + stride) / stride);
         return steps < 1
             ? null
@@ -1050,7 +1114,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         [() => virtualItems.value.map((item) => item.pageNumber).join(','), options.itemMetricsKey],
         () => {
             if (hasMeasuredRenderedItem && measuredItemMetricsKey === options.itemMetricsKey.value) {
-                readCurrentAnchor();
+                updateAnchorFromRecordedViewport();
                 return;
             }
             measureViewport();

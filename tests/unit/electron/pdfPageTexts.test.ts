@@ -54,7 +54,7 @@ const state = vi.hoisted(() => ({
 class FakePdfTextLane extends EventEmitter implements IDesktopEngineLane {
     static nextId = 1;
     readonly id = FakePdfTextLane.nextId++;
-    readonly family = 'search' as const;
+    readonly family = 'page-ops' as const;
     readonly kind = 'pdf-text' as const;
     readonly ready: Promise<IDesktopEngineLaneReadyInfo>;
     readonly exitProof: Promise<number>;
@@ -809,7 +809,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         // Typed host exit propagates as a failure rather than turning into empty or unavailable text.
         state.customLaneRun = (lane) => {
             const hostExit = new DesktopEngineHostExitError({
-                family: 'search',
+                family: 'page-ops',
                 generation: 1,
                 pid: 9999,
                 exitCode: 137,
@@ -847,7 +847,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             await releaseHostExit.promise;
             writer.abortAndCleanup();
             const hostExit = new DesktopEngineHostExitError({
-                family: 'search',
+                family: 'page-ops',
                 generation: 1,
                 pid: 4242,
                 exitCode: 137,
@@ -967,7 +967,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
 
             writer.abortAndCleanup();
             const hostExit = new DesktopEngineHostExitError({
-                family: 'search',
+                family: 'page-ops',
                 generation: 1,
                 pid: 5152,
                 exitCode: 137,
@@ -1047,7 +1047,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             state.customLaneRun = async (lane) => {
                 await prefetchStarted.promise;
                 const hostExit = new DesktopEngineHostExitError({
-                    family: 'search',
+                    family: 'page-ops',
                     generation: 1,
                     pid: 6060,
                     exitCode: 137,

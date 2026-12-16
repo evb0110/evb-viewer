@@ -1,4 +1,22 @@
 <template>
+    <DefineUpdates>
+        <section class="app-inspector-section settings-band">
+            <SettingsUpdatesPanel
+                :focus-updates="focusUpdates && isLoaded"
+                :is-check-in-progress="isCheckInProgress"
+                :is-changing-channel="isChangingChannel"
+                :channel-state="channelState"
+                :app-version="appVersion"
+                @channel="handleUpdateChannel"
+                :status="updatesStatus"
+                @check="handleCheckForUpdates"
+                @download="handleDownloadUpdate"
+                @defer="deferUpdate"
+                @install="handleInstallUpdate"
+                @skip="handleSkipUpdate"
+            />
+        </section>
+    </DefineUpdates>
     <!-- Settings that could not load leave the page empty; it says so in place. -->
     <div
         v-if="!isLoaded || settingsLoadFailed"
@@ -38,6 +56,10 @@
                 @update:ui-scale="updateSettingSafely('uiScale', $event)"
             />
         </section>
+
+        <!-- On Android keep the target near General, with room below to
+             scroll its heading to the top even on a tall phone. -->
+        <ReuseUpdates v-if="systemInstaller && isUpdateSupported" />
 
         <section class="app-inspector-section settings-band">
             <SettingsViewerDefaultsPanel
@@ -82,23 +104,7 @@
             />
         </section>
 
-        <section
-            v-if="isUpdateSupported"
-            class="app-inspector-section settings-band"
-        >
-            <SettingsUpdatesPanel
-                :is-check-in-progress="isCheckInProgress"
-                :channel-state="channelState"
-                :app-version="appVersion"
-                @channel="handleUpdateChannel"
-                :status="updatesStatus"
-                @check="handleCheckForUpdates"
-                @download="handleDownloadUpdate"
-                @defer="deferUpdate"
-                @install="handleInstallUpdate"
-                @skip="handleSkipUpdate"
-            />
-        </section>
+        <ReuseUpdates v-if="!systemInstaller && isUpdateSupported" />
 
         <!-- Keep the async-hydrating agent MCP panel below static panels so
              provider/status expansion cannot shift Shortcuts or Updates controls. -->
@@ -148,6 +154,8 @@
 </template>
 
 <script setup lang="ts">
+import { createReusableTemplate } from '@vueuse/core';
+import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import type { TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
 import type { ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
@@ -180,6 +188,9 @@ import type { TSettingsDisclosure } from '@app/types/startSection';
 // elements do not carry a panel's scope attribute, so the classes are global.
 import '@app/assets/css/_settings-panel-shared.scss';
 
+const [DefineUpdates, ReuseUpdates] = createReusableTemplate();
+const systemInstaller = usesSystemUpdateInstaller();
+const { focusUpdates = false } = defineProps<{ focusUpdates?: boolean }>();
 const openDisclosures = defineModel<TSettingsDisclosure[]>('openDisclosures', { default: () => [] });
 
 function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
@@ -286,6 +297,7 @@ const { settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure,
 const { discardPendingDiagnostics, resendPendingDiagnosticOnce } = useRuntimeErrorReports();
 const {
     channelState,
+    isChangingChannel,
     setUpdateChannel,
     checkForUpdates,
     deferUpdate,

@@ -53,6 +53,11 @@ export const createPdfInitialVisualCommit = (options: ICreatePdfInitialVisualCom
         const current = readExactInitialCommit(true);
         if (
             !current ||
+            // Already confirmed and emitted: every page-state change reaches here,
+            // and the canvas check below forces a style and layout pass.
+            (current.surface.viewportSession.value.lifecycle === 'ready' &&
+                pendingReadyToken === null &&
+                lastEmittedReadyGeneration === current.snapshot.generation) ||
             !isPdfInitialVisualCanvasReady(options.viewerContainer.value, current.pageNumber, viewport.currentPage.value) ||
             // The surface phase reports `ready` for the whole life of an open
             // document once its first visual is committed, because the opening

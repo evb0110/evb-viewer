@@ -84,6 +84,9 @@ pub(crate) struct RecompressImagesFile {
     /// Removes page `/Thumb` thumbnails.
     #[serde(default)]
     pub(crate) strip_thumbnails: bool,
+    /// Removes PDF/A identification claims from catalog `/Metadata` XMP.
+    #[serde(default)]
+    pub(crate) strip_pdfa: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -1125,7 +1128,13 @@ fn recompress_images_with_pin_budget(
         }
     }
 
-    let changed = !pages.is_empty() || summary.thumbnails_stripped > 0;
+    let pdfa_stripped = if instructions.strip_pdfa {
+        crate::conformance::strip_catalog_pdfa_metadata(incremental, structural)?
+    } else {
+        false
+    };
+
+    let changed = !pages.is_empty() || summary.thumbnails_stripped > 0 || pdfa_stripped;
     if changed {
         let prev_version = incremental.get_prev_documents().version.clone();
         // /JBIG2Decode requires PDF 1.4+ (ISO 32000-1 §7.4.7). Raise the
@@ -2419,5 +2428,101 @@ mod tests {
         assert!(bw_report.changed);
         assert_eq!(bw_report.json["images"][0]["outcome"], "recompressed");
         assert_eq!(bw_report.json["summary"]["losslessBilevelReencoded"], 1);
+    }
+
+    #[test]
+    fn strip_pdfa_removes_catalog_pdfa_claim_and_preserves_other_xmp_metadata() {
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let contents = document.add_object(Stream::new(dictionary! {}, b"".to_vec()));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! {},
+            "Contents" => contents,
+        });
+        document.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page)],
+                "Count" => 1,
+            }),
+        );
+        let xmp = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Author</dc:creator></rdf:Description><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>3</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let mut meta_stream = Stream::new(
+            dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+            xmp.to_vec(),
+        );
+        meta_stream.allows_compression = true;
+        meta_stream.compress().unwrap();
+        let meta_id = document.add_object(meta_stream);
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages,
+            "Metadata" => meta_id,
+        });
+        document.trailer.set("Root", catalog);
+        let bytes = save_document(document);
+
+        let before = crate::conformance::pdf_conformance_facts_from_source(
+            &bytes.as_slice(),
+            bytes.len() as u64,
+            false,
+        )
+        .unwrap();
+        assert_eq!(before.pdfa_level.as_deref(), Some("PDF/A-3B"));
+
+        // Without stripPdfa, the pass leaves the PDF/A claim untouched.
+        let (unchanged_report, _) = run_pass(
+            &bytes,
+            r#"{"maxByteRatio": 1, "losslessOnly": true, "skipPages": [1]}"#,
+        );
+        assert!(!unchanged_report.changed);
+
+        // With stripPdfa, the pass writes an incremental update clearing PDF/A.
+        let result = recompress_images_bytes(
+            &bytes,
+            br#"{"maxByteRatio": 1, "losslessOnly": true, "skipPages": [1], "stripPdfa": true}"#,
+        )
+        .unwrap();
+        assert!(!result.data.is_empty());
+        let mut updated = bytes.clone();
+        updated.extend_from_slice(&result.data);
+
+        let after = crate::conformance::pdf_conformance_facts_from_source(
+            &updated.as_slice(),
+            updated.len() as u64,
+            false,
+        )
+        .unwrap();
+        assert_eq!(after.pdfa_level, None);
+        assert_eq!(
+            after.pdfa_metadata_reason,
+            crate::conformance::PdfaMetadataReason::NoClaim
+        );
+        let reloaded = Document::load_mem(&updated).unwrap();
+        let root_id = reloaded
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let new_meta_id = reloaded
+            .get_dictionary(root_id)
+            .unwrap()
+            .get(b"Metadata")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let new_meta = reloaded
+            .get_object(new_meta_id)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        let new_meta_text = std::str::from_utf8(&new_meta.content).unwrap();
+        assert!(new_meta_text.contains("<dc:creator>Author</dc:creator>"));
+        assert!(!new_meta_text.contains("pdfaid"));
     }
 }

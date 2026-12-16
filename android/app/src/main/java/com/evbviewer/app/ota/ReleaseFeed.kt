@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.CancellationSignal
+import com.evbviewer.app.BuildConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -20,8 +21,6 @@ import kotlin.concurrent.schedule
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
-private const val LATEST = "https://evb-viewer.com/api/releases/latest"
-private const val MIRROR = "https://vps-420c0bae.vps.ovh.net/api/mss-backend/api/evb-viewer"
 private const val GITHUB = "https://github.com/evb0110/evb-viewer/releases/download"
 private const val COHORT = "evb_release_cohort"
 
@@ -92,13 +91,26 @@ internal fun receivePackage(
     }
 }
 
+internal fun parseReleaseVersion(metadata: ByteArray, track: UpdateTrack = UpdateTrack.installed): String? {
+    val json = JSONObject(metadata.decodeToString())
+    // A successful empty rollout response must not be bypassed via the mirror.
+    if (json.isNull("release")) return null
+    val tag = json.getJSONObject("release").getString("tag")
+    require(tag.startsWith("v"))
+    return tag.drop(1).also { require(parseVersion(it).track == track) }
+}
+
 internal class ReleaseFeed(
     context: Context,
     private val verifier: ManifestVerifier,
     private val network: Network? = null,
     private val signal: CancellationSignal? = null,
     private val zipProgress: ((Long, Long) -> Unit)? = null,
+    private val track: UpdateTrack,
 ) : UpdateChannel {
+    private val latestUrl = track.latestUrl
+    private val mirror = track.mirrorBase
+    private val cookieKey = if (track == UpdateTrack.STABLE) COHORT else "$COHORT-nightly"
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 
@@ -124,9 +136,9 @@ internal class ReleaseFeed(
             connection.readTimeout = deadline?.remainingMs()?.coerceAtMost(6000) ?: 30000
             connection.setRequestProperty("Accept-Encoding", "identity")
             if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
-            if (url == LATEST) {
+            if (url == latestUrl) {
                 connection.instanceFollowRedirects = false
-                prefs.getString(COHORT, null)?.let { connection.setRequestProperty("Cookie", "$COHORT=$it") }
+                prefs.getString(cookieKey, null)?.let { connection.setRequestProperty("Cookie", "$COHORT=$it") }
             }
             val status = connection.responseCode
             deadline?.remainingMs()
@@ -135,16 +147,16 @@ internal class ReleaseFeed(
                 else -> {
                     // The rollout endpoint uses 503 when every release is withdrawn.
                     // A reachable policy decision must never fall through to a stale tag.
-                    if (url == LATEST && status == 503) throw RolloutPaused()
-                    if (url == LATEST) error("Rollout unavailable: HTTP $status")
+                    if (url == latestUrl && status == 503) throw RolloutPaused()
+                    if (url == latestUrl) error("Rollout unavailable: HTTP $status")
                     throw IOException("HTTP $status")
                 }
             }
-            if (url == LATEST) {
+            if (url == latestUrl) {
                 connection.headerFields.entries.filter { it.key.equals("Set-Cookie", true) }
                     .flatMap { it.value }.flatMap { HttpCookie.parse(it) }
                     .firstOrNull { it.name == COHORT && it.value.matches(Regex("[a-zA-Z0-9._~-]{1,256}")) }
-                    ?.let { prefs.edit().putString(COHORT, it.value).apply() }
+                    ?.let { prefs.edit().putString(cookieKey, it.value).apply() }
             }
             val max = if (resumed) limit - offset else limit
             require(connection.contentLengthLong <= max)
@@ -173,45 +185,42 @@ internal class ReleaseFeed(
     override fun latest(allowMirror: Boolean): String? {
         val deadline = MetadataDeadline()
         val metadata = try {
-            deadline.bytes(LATEST, MAX_MANIFEST)
+            deadline.bytes(latestUrl, MAX_MANIFEST)
         } catch (_: RolloutPaused) {
             return null
         } catch (failure: IOException) {
             if (!allowMirror) throw failure
-            deadline.bytes("$MIRROR/channels/stable.json", MAX_MANIFEST)
+            deadline.bytes("$mirror/${track.mirrorChannelPath}", MAX_MANIFEST)
         }
-        val json = JSONObject(metadata.decodeToString())
-        // A successful empty rollout response must not be bypassed via the mirror.
-        if (json.isNull("release")) return null
-        val tag = json.getJSONObject("release").getString("tag")
-        require(tag.startsWith("v"))
-        return tag.drop(1).also { versionCode(it) }
+        return parseReleaseVersion(metadata, track)
     }
 
     override fun manifest(version: String): Bundle {
-        versionCode(version)
+        require(parseVersion(version).track == track)
         val deadline = MetadataDeadline()
         fun fetch(base: String): Bundle {
             val url = "$base/v$version/EVB-Viewer-$version-android-web-manifest.json"
-            return verifier.verify(deadline.bytes(url, MAX_MANIFEST), deadline.bytes("$url.sig", 4096))
-                .also { require(it.runtime.version == version) }
+            return verifier.verify(deadline.bytes(url, MAX_MANIFEST), deadline.bytes("$url.sig", 4096), track)
+                .also { require(it.runtime.version == version && it.apk.cert == BuildConfig.SIGNING_CERT_SHA256) }
         }
-        return try { fetch("$MIRROR/releases") } catch (_: IOException) { fetch(GITHUB) }
+        return try { fetch("$mirror/releases") } catch (_: IOException) { fetch(GITHUB) }
     }
 
     override fun blob(asset: Asset, consume: (InputStream) -> Unit) {
         val hash = asset.hash
-        get("$MIRROR/android-web/blobs/sha256/${hash.take(2)}/$hash.gz", asset.gzSize) { input, _ -> consume(input) }
+        get("$mirror/android-web/blobs/sha256/${hash.take(2)}/$hash.gz", asset.gzSize) { input, _ -> consume(input) }
     }
 
     override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) {
+        require(bundle.runtime.track == track)
         get("$GITHUB/${bundle.tag}/${bundle.prefix}-web.zip", MAX_DOWNLOAD, progress = zipProgress) { input, _ -> consume(input) }
     }
 
     fun download(bundle: Bundle, partial: File, progress: (Long, Long) -> Unit) {
+        require(bundle.runtime.track == track)
         val apk = bundle.apk
         receivePackage(partial, apk, progress) { mirror, offset, consume ->
-            val base = if (mirror) "$MIRROR/releases" else GITHUB
+            val base = if (mirror) "$mirror/releases" else GITHUB
             get("$base/${bundle.tag}/${apk.name}", apk.size, offset, read = consume)
         }
     }

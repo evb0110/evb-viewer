@@ -29,7 +29,8 @@ export default {
     },
     tutorials: {
         computer: 'Computador',
-        phone: 'Telemóvel',
+        phone: 'Navegador no telemóvel',
+        android: 'Aplicação para Android',
         mac: 'Aplicação para Mac',
         browser: 'Navegador',
         written: 'Guia escrito',

@@ -43,20 +43,15 @@ async function build(slug, view, assemble) {
 
 async function crop({ step, still, target, motion, load, phone, sources }) {
     await load('result/');
-    const top = phone ? [48, 0, 312, 62] : [808, 0, 248, 62];
+    const top = phone ? [256, 0, 104, 48] : [808, 0, 248, 62];
     const menu = [781, 87, 270, 109];
     const start = [still('reader', 1.5), target('reader', 2.75, top)];
     if (phone) {
         step('more-tools', ...start, still('menu', 1));
-        const scroll = [];
         const passes = Object.keys(sources).filter((k) => k.startsWith('menu-')).length;
-        assert(passes === 2 || passes === 3, 'Check the menu swipe timing');
-        // At 24 fps, use 102 frames for the drag and 24 for the holds.
-        for (let i = 0; i < passes; i++) {
-            scroll.push(...motion('swipe-' + i + '-', 17, 6 / passes / 24), still('menu-' + i, 1 / passes));
-        }
+        assert.equal(passes, 1, 'Recheck Crop Pages position in More tools');
         const y = sources.tool.focus[1];
-        step('crop-pages', ...scroll, target('tool', 3, [28, Math.min(516, y - 53), 312, 124]));
+        step('crop-pages', ...motion('swipe-0-'), still('menu-0', 1), target('tool', 3, [0, y - 56, 360, 168]));
     } else {
         step('fit-height', ...start, target('fit', 3, [781, 518, 270, 113]), still('fitted', 1));
         step('crop-pages', target('fitted', 2.5, top), target('tool', 3, menu));
@@ -73,19 +68,22 @@ async function crop({ step, still, target, motion, load, phone, sources }) {
     step(
         'current-page',
         ...(phone ? [still('scope', 1), ...motion('scope-', 17, 2 / 24)] : [still('current', 1)]),
-        target('current', 3.25, [x - 41, y - 49, 250, 101], [x - 25, y, 162, 20]),
+        phone
+            ? target('current', 3.25, [0, y - 56, 360, 160], [x - 24, y, 328, 48])
+            : target('current', 3.25, [x - 41, y - 49, 250, 101], [x - 25, y, 162, 20]),
     );
-    step('apply', target('apply', 2.75, phone ? [16, 555, 328, 69] : [481, 604, 280, 105]), still('cropped', 2));
+    step('apply', target('apply', 2.75, phone ? [0, 576, 360, 64] : [481, 604, 280, 105]), still('cropped', 2));
     step(
         'save-copy',
         target('cropped', 2.75, phone ? top : [0, 0, 245, 65]),
-        target('save', 3, phone ? [20, 120, 312, 114] : [173, 43, 245, 117]),
+        target('save', 3, phone ? [0, sources.save.focus[1] - 56, 360, 119] : [173, 43, 245, 117]),
     );
     step(
         'check-pages',
-        still('result/first', 2.5, phone ? [52, 0, 270, 62] : [0, 0, 254, 113]),
+        // Include the complete top margin and printed folio on each scan.
+        still('result/first', 2.5, phone ? [0, 60, 360, 34] : [0, 0, 254, 113]),
         ...(phone ? motion('result/scroll-') : [target('result/first', 2.1, [361, 0, 250, 72], [528, 10, 36, 36])]),
-        still('result/next', 3.25, phone ? [11, 253, 333, 112] : [314, 126, 279, 119]),
+        still('result/next', 3.25, phone ? [0, 195, 360, 54] : [314, 126, 279, 119]),
     );
 }
 
@@ -150,7 +148,9 @@ async function review({ step, still, target, load, sources }) {
 
 const lessons = { 'crop-pages': crop, 'searchable-pdf': searchable, 'review-to-docx': review };
 for (const slug of process.argv.slice(2)) {
-    await build(slug, 'computer', lessons[slug]);
+    if (process.env.GUIDE_VIEW !== 'phone') {
+        await build(slug, 'computer', lessons[slug]);
+    }
     if (slug === 'crop-pages') {
         await build(slug, 'phone', lessons[slug]);
     }

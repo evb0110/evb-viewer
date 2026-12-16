@@ -173,6 +173,6 @@ describe('useRecentFiles', () => {
 
         expect(hasUsableInitialSnapshot.value).toBe(false);
         expect(isResolved.value).toBe(false);
-        expect(recentFiles.value).toEqual([expect.objectContaining({ originalPath: 'browser://documents/local' })]);
+        expect(recentFiles.value).toEqual([]);
     });
 });

@@ -1,6 +1,12 @@
 @import 'tailwindcss';
 @import '@nuxt/ui';
 
+/* Nuxt UI themes for User and ChangelogVersion, which the app does not use,
+   emit `:where(.group):has(:focus-visible) *` rules. Chromium cannot scope a
+   `:has()` ancestor over a universal subject, so every DOM text change restyled
+   the whole document (seconds per search on Android). */
+@source not inline('group-has-focus-visible/user:scale-115 group-has-focus-visible/changelog-version-image:scale-105');
+
 /* normal extended */
 @font-face {
     font-family: 'EVB Noto Sans';
@@ -766,7 +772,6 @@
     --app-assistant-card-radius: 1rem;
     --app-assistant-thumbnail-size: 4rem;
     --app-assistant-work-indent: 1.75rem;
-    --app-assistant-work-max-height: 20rem;
     --app-assistant-banner-max-height: min(18rem, 35vh);
 
     /* Model picker geometry from T3 Code: rail w-11, list w-90, effort column w-48, body h-86.5. */
@@ -779,8 +784,6 @@
     --app-assistant-picker-stacked-effort-height: 16rem;
     --app-assistant-provider-rail-width: 17rem;
     --app-assistant-provider-rail-row-min-height: 4.25rem;
-    --app-assistant-provider-split-height: min(44rem, calc(100dvh - 11rem));
-    --app-assistant-provider-split-min-height: 32rem;
     --app-assistant-accent-popover-width: 13rem;
     --app-assistant-models-filter-width: 12rem;
     --app-assistant-user-bg: var(--ui-bg-accented);

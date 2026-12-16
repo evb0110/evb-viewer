@@ -618,6 +618,7 @@ export default {
         shareCurrentFailed: 'Kan deze PDF niet delen.',
     },
     androidShell: {
+        foregroundJobHint: 'Houd EVB Viewer open. Als je van app wisselt of het scherm vergrendelt, kan de verwerking worden onderbroken.',
         engineChannel: 'Documentverwerking',
         engineNotification: 'Document wordt verwerkt…',
         installRationale: 'Sta EVB Viewer toe updates uit deze bron te installeren.',
@@ -1601,8 +1602,13 @@ export default {
             title: 'Deze PDF kan niet worden geoptimaliseerd',
             signed: 'Hij is digitaal ondertekend. Herschrijven zou de handtekening ongeldig maken.',
             encrypted: 'Hij is versleuteld. Herschrijven zou de beveiliging verwijderen.',
-            pdfa: 'Het is een PDF/A-archief. Herschrijven zou de conformiteit verbreken.',
             xfa: 'Hij bevat een XFA-formulier, dat door herschrijven beschadigd zou raken.',
+        },
+        pdfa: {
+            title: '{level}-conformiteit wordt verwijderd',
+            description:
+                'Optimaliseren herschrijft deze PDF en verwijdert de {level}-conformiteit uit de kopie. Het originele bestand blijft ongewijzigd.',
+            acceptLabel: 'PDF/A-conformiteit verwijderen uit de geoptimaliseerde kopie',
         },
         progress: {
             preparing: 'Voorbereiden...',
@@ -1691,6 +1697,7 @@ export default {
                 other: '{count} miniaturen verwijderd',
             }),
             linearized: 'Gelineariseerd',
+            pdfaRemoved: 'PDF/A verwijderd',
             inspectSample: 'Voorbeeldpagina bekijken',
             comparePresets: 'Voorinstellingen vergelijken',
             minimalLossyTitle: 'Geen afbeeldingen opnieuw gecomprimeerd',
@@ -1799,6 +1806,8 @@ export default {
         minimizeNote: 'Notitie minimaliseren',
     },
     mobile: {
+        searchTools: 'Zoek hulpmiddelen',
+        toolResults: 'Resultaten: {count}',
         pagesAndBookmarks: "Pagina's en bladwijzers",
         cleanupControls: 'Bediening',
         workspace: 'Werkruimte',
@@ -2218,6 +2227,8 @@ export default {
         stable: 'Stabiel',
         nightly: 'Nightly',
         channelHelp: 'Nightly-versies bevatten de nieuwste wijzigingen, maar zijn soms minder betrouwbaar.',
+        androidChannelHelp:
+            'Bij het wisselen van kanaal blijven je bestanden en instellingen behouden. Nightly bevat wijzigingen die nog worden getest.',
         waitForStable: 'Je blijft versie {version} gebruiken totdat er een nieuwere stabiele versie is.',
         nightlyUnavailable: 'Nightly is nu niet beschikbaar. Stabiel blijft geselecteerd.',
         channelSaveFailed: 'Het updatekanaal kon niet worden opgeslagen.',

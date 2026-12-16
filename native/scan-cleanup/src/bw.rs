@@ -2,7 +2,7 @@ use crate::clock::Instant;
 use crate::{
     background::{normalize_illumination, smooth_for_binarization},
     calibration::{CalibrationConfig, PageCalibration},
-    thin_strokes::restored_thin_strokes,
+    thin_strokes::restored_thin_strokes_with_capture_contrast,
     BinarizationMode, CleanupOptions, DespeckleLevel,
 };
 use scan_primitives::parallel::{self, prelude::*};
@@ -1110,12 +1110,19 @@ fn finish_thresholded_with_line_budget(
     output_exclusion: Option<&BinaryImage>,
     raw_gradient_bounds: Option<&mut Option<RawGradientBounds>>,
     raw_paper_reference: Option<&mut Option<u8>>,
+    capture_detail: bool,
 ) -> (BinaryImage, bool, LineStrokeBudgetInterventions) {
     // The midpoint cut still drops the faintest hairlines. Restore them
     // before despeckling, so a glyph's stems and joins stay one component.
     // The local thresholds keep such hairlines themselves.
-    let completed = (selected_mode == BinarizationMode::Otsu)
-        .then(|| thresholded.or(&restored_thin_strokes(thresholded, raw_source, calibration)));
+    let completed = (selected_mode == BinarizationMode::Otsu).then(|| {
+        thresholded.or(&restored_thin_strokes_with_capture_contrast(
+            thresholded,
+            raw_source,
+            calibration,
+            capture_detail,
+        ))
+    });
     let thresholded = completed.as_ref().unwrap_or(thresholded);
     let mut local_picture_owner = None;
     let picture_slot = picture_owner_slot.unwrap_or(&mut local_picture_owner);
@@ -1662,6 +1669,9 @@ pub struct BinarizationDiagnostics {
     pub otsu_adaptive_agreement: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread_plan: Option<SpreadBinarizationPlanDiagnostics>,
+    // Actual base-page decision, not a fresh classification of a detail crop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capture_detail_applied: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -1852,6 +1862,158 @@ pub(crate) fn binarize_normalized_with_diagnostics(
     binarize_normalized_with_diagnostics_shared(input, None, None, None)
 }
 
+// Four observations combine here: a mostly white form can have substantial
+// paper shading yet very little edge density, its fine printed gaps still
+// carry contrast, and ordinary clipping already turns its reliable dark core
+// black. Apply only to the new one-bit raster's threshold input. Keep the raw
+// image for every subsequent source-support and ink-ownership decision.
+fn use_soft_scan_detail(options: &CleanupOptions, diagnostics: &BinarizationDiagnostics) -> bool {
+    // A photo placed at one pixel per PDF point may be measured at 300 DPI
+    // for physical windows. Use its original placement here, not that
+    // provisional density, without changing the calibration of genuine scans.
+    let source_placement_dpi = options.source_dpi() / options.placement_scale;
+    options.binarization == BinarizationMode::Auto
+        && options.output_mode == crate::OutputMode::Bw
+        && options.explicitly_requested_bw
+        && options.normalize_illumination
+        && !options.ocr_mode
+        && !options.source_has_bilevel_layer
+        && !options.trusted_mrc_source_available
+        && (72.0..=240.0).contains(&source_placement_dpi)
+        && diagnostics.robust_contrast >= 28.0
+        && diagnostics.estimated_stroke_width_px <= 2.0
+        && diagnostics.illumination_deviation >= 2.5
+        && (0.04..=0.19).contains(&diagnostics.edge_density)
+        && diagnostics.dark_border_coverage < 0.12
+        && diagnostics.otsu_adaptive_agreement < 0.94
+}
+
+pub(crate) fn soft_capture_detail_enabled(
+    options: &CleanupOptions,
+    diagnostics: &BinarizationDiagnostics,
+    source: &GrayImage,
+    spread_plan: Option<&SpreadBinarizationPlan>,
+) -> bool {
+    diagnostics.route == BinarizationMode::Otsu
+        && spread_plan.is_none()
+        && source.width().saturating_mul(source.height()) <= 8_000_000
+        // Detail requests replay a trusted base leaf, not the original page
+        // overrides. A fresh render owns proof of explicit B&W selection.
+        && options.capture_detail_replay.unwrap_or_else(|| {
+            use_soft_scan_detail(options, diagnostics)
+        })
+}
+
+/// A short pen stroke may belong to a long rule. Looking only at the
+/// surviving fraction of that component can miss the entire pen stroke.
+/// Allow a one-pixel change to an edge, but keep any more distant original
+/// ink and its original joining pixels. Dilation only selects pixels from
+/// the ordinary final output; it never paints a new halo around the marks.
+pub(crate) fn conserve_soft_capture_marks(
+    candidate: &BinaryImage,
+    reference: &BinaryImage,
+) -> BinaryImage {
+    let missing = reference.subtract(&dilate(candidate, 1, 1));
+    let joins = dilate(&missing, 1, 1).and(reference);
+    let mut conserved = candidate.or(&joins);
+    reconnect_small_stroke_tips(&mut conserved, reference);
+    conserved
+}
+
+/// A one-pixel neighborhood can account for every foreground sample and
+/// still break an arch into two stems. Only bridge separate narrow fragments
+/// at a tip, never a gap inside a connected letter. The old final raster
+/// must contain the entire short cross-stroke, including both endpoints.
+fn reconnect_small_stroke_tips(ink: &mut BinaryImage, reference: &BinaryImage) {
+    let map = ComponentMap::from_binary(ink);
+    let mut previous = None;
+    map.for_each_run(|y, start, end, label| {
+        let Some((row, gap, left_label)) = previous.replace((y, end, label)) else {
+            return;
+        };
+        // Both ends of a gap can be within one pixel of surviving ink.
+        if row != y || label == left_label || start - gap > 2 {
+            return;
+        }
+        let left = &map.components()[left_label as usize - 1];
+        let right = &map.components()[label as usize - 1];
+        let height = left.bottom.max(right.bottom) + 1 - left.top.min(right.top);
+        let width = left.right.max(right.right) + 1 - left.left.min(right.left);
+        let wider_stem = (left.right + 1 - left.left).max(right.right + 1 - right.left);
+        // One small glyph, not two complete letters or a fleck. At least
+        // one side is no heavier than a two-pixel stem at this height.
+        if height > 18
+            || 4 * width > 5 * height
+            || 3 * wider_stem > 2 * height
+            || left.area.min(right.area) > 2 * height
+            || (left.bottom + 1 - left.top).min(right.bottom + 1 - right.top) < 4
+            || (y != left.top.max(right.top) && y != left.bottom.min(right.bottom))
+            || !(gap - 1..=start).all(|x| reference.get(x, y))
+        {
+            return;
+        }
+        for x in gap..start {
+            ink.set(x, y, true);
+        }
+    });
+}
+
+/// Reconstruct contrast at the native one-bit sampling grid. A rounded
+/// separable [1,4,6,4,1] blur supplies a local reference; the bounded detail
+/// term leaves smooth shade and JPEG-level noise alone and cannot change
+/// geometry, the original raster, or the output representation.
+fn sharpen_capture_detail(source: &GrayImage) -> GrayImage {
+    fn binomial(a: u8, b: u8, c: u8, d: u8, e: u8) -> u8 {
+        ((u16::from(a) + 4 * u16::from(b) + 6 * u16::from(c) + 4 * u16::from(d) + u16::from(e) + 8)
+            / 16) as u8
+    }
+    let width = source.width();
+    let height = source.height();
+    if width < 5 || height < 5 {
+        return source.clone();
+    }
+    let mut blur = GrayImage::new(width, height, 0);
+    blur.data_mut()
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out)| {
+            let row = source.row(y);
+            for (x, px) in out.iter_mut().enumerate() {
+                *px = binomial(
+                    row[x.saturating_sub(2)],
+                    row[x.saturating_sub(1)],
+                    row[x],
+                    row[(x + 1).min(width - 1)],
+                    row[(x + 2).min(width - 1)],
+                );
+            }
+        });
+    let mut sharp = GrayImage::new(width, height, 0);
+    sharp
+        .data_mut()
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out)| {
+            let a = blur.row(y.saturating_sub(2));
+            let b = blur.row(y.saturating_sub(1));
+            let c = blur.row(y);
+            let d = blur.row((y + 1).min(height - 1));
+            let e = blur.row((y + 2).min(height - 1));
+            let source = source.row(y);
+            for (x, px) in out.iter_mut().enumerate() {
+                let raw = i16::from(source[x]);
+                let detail = raw - i16::from(binomial(a[x], b[x], c[x], d[x], e[x]));
+                let offset = if detail.abs() >= 4 {
+                    (detail * 3 / 2).clamp(-42, 42)
+                } else {
+                    0
+                };
+                *px = (raw + offset).clamp(0, 255) as u8;
+            }
+        });
+    sharp
+}
+
 pub(crate) fn binarize_normalized_with_diagnostics_shared(
     input: BinarizationInput<'_>,
     protected_picture_slot: Option<&mut Option<BinaryImage>>,
@@ -1877,7 +2039,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
     } = input;
     let mut timings = BinarizationStageTimings::default();
     let preparation_started = Instant::now();
-    let diagnostics = spread_plan.map_or(routing_diagnostics, |plan| plan.diagnostics());
+    let mut diagnostics = spread_plan.map_or(routing_diagnostics, |plan| plan.diagnostics());
     timings.preparation_ms += preparation_started.elapsed().as_secs_f64() * 1_000.0;
     let dark_background_started = Instant::now();
     let dark_background_mask = if options.ocr_mode && detect_dark_background {
@@ -1887,6 +2049,19 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
     };
     timings.thresholding_ms += dark_background_started.elapsed().as_secs_f64() * 1_000.0;
     let dark_background = dark_background_mask.is_some();
+    let capture_detail_started = Instant::now();
+    let detail = global_threshold_source
+        .filter(|source| soft_capture_detail_enabled(options, &diagnostics, source, spread_plan))
+        .map(|source| {
+            (
+                sharpen_capture_detail(source),
+                options
+                    .normalize_illumination
+                    .then(|| sharpen_capture_detail(normalized)),
+            )
+        });
+    timings.preparation_ms += capture_detail_started.elapsed().as_secs_f64() * 1_000.0;
+    diagnostics.capture_detail_applied = detail.is_some();
     let binary = dark_background_mask.unwrap_or_else(|| {
         let threshold_input = (diagnostics.route != BinarizationMode::Otsu).then(|| {
             let prep_started = Instant::now();
@@ -1895,10 +2070,15 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
             smoothed
         });
         let thresholding_started = Instant::now();
+        let (threshold_gray, threshold_raw) = detail
+            .as_ref()
+            .map_or((normalized, global_threshold_source), |(raw, sharpened)| {
+                (sharpened.as_ref().unwrap_or(normalized), Some(raw))
+            });
         let binary = threshold_with_mode(
             threshold_input.as_ref(),
-            normalized,
-            global_threshold_source,
+            threshold_gray,
+            threshold_raw,
             options,
             diagnostics.route,
             calibration,
@@ -1929,6 +2109,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
             None,
             raw_gradient_bounds,
             raw_paper_reference,
+            detail.is_some(),
         )
     };
     timings.postprocess_ms += postprocess_started.elapsed().as_secs_f64() * 1_000.0;
@@ -2076,6 +2257,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_excluding_shared(
             Some(&protected_picture_mask),
             raw_gradient_bounds,
             raw_paper_reference,
+            false,
         )
     };
     timings.postprocess_ms += postprocess_started.elapsed().as_secs_f64() * 1_000.0;
@@ -2145,6 +2327,7 @@ fn binarize_with_mode(
         None,
         None,
         None,
+        false,
     );
     output
 }
@@ -2821,6 +3004,7 @@ fn measure_binarization_diagnostics(
         estimated_stroke_width_px,
         dark_border_coverage,
         otsu_adaptive_agreement,
+        capture_detail_applied: false,
         spread_plan: None,
     }
 }
@@ -5445,6 +5629,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capture_conservation_reconnects_only_reference_supported_stem_tips() {
+        for gap in [1, 2] {
+            let mut stems = BinaryImage::new(20, 12);
+            for y in 2..9 {
+                for x in [4, 5, 6 + gap, 7 + gap] {
+                    stems.set(x, y, true);
+                }
+            }
+            let mut arch = stems.clone();
+            for x in 6..6 + gap {
+                arch.set(x, 2, true);
+            }
+            // Every original pixel already has a nearby peer. That alone
+            // would miss both of these single-letter connectivity failures.
+            assert_eq!(arch.subtract(&dilate(&stems, 1, 1)).count_black(), 0);
+            assert_eq!(conserve_soft_capture_marks(&stems, &arch), arch);
+            assert_eq!(conserve_soft_capture_marks(&stems, &stems), stems);
+
+            // An open counter must not be filled just because the old
+            // threshold bridged its opening as well.
+            let mut closed = arch.clone();
+            for x in 6..6 + gap {
+                closed.set(x, 8, true);
+            }
+            assert_eq!(conserve_soft_capture_marks(&arch, &closed), arch);
+        }
+    }
+
+    #[test]
+    fn capture_conservation_keeps_a_pen_branch_without_refilling_letter_gaps() {
+        let mut reference = BinaryImage::new(160, 40);
+        for x in 3..156 {
+            reference.set(x, 27, true);
+        }
+        let mut candidate = reference.clone();
+        // A small pen lobe connected to a much longer form rule.
+        for y in 20..27 {
+            reference.set(43, y, true);
+        }
+        // The two halves of the printed shape still carry their own ink.
+        for y in 4..14 {
+            for x in 24..33 {
+                reference.set(x, y, true);
+                candidate.set(x, y, x != 28);
+            }
+        }
+        let output = conserve_soft_capture_marks(&candidate, &reference);
+        assert!((20..28).all(|y| output.get(43, y)));
+        assert!((4..14).all(|y| !output.get(28, y)));
+        assert_eq!(output.subtract(&reference).count_black(), 0);
+    }
+
+    #[test]
     fn grayscale_percentiles_and_faint_fraction_ignore_stride_padding() {
         let image = GrayImage::from_vec(
             3,
@@ -6645,6 +6882,7 @@ mod tests {
             None,
             None,
             None,
+            false,
         );
 
         assert_binary_eq(&actual, &expected);
