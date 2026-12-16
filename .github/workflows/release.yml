@@ -604,7 +604,10 @@ jobs:
           if ! git cat-file -e "${GITHUB_WORKFLOW_SHA}^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$GITHUB_WORKFLOW_SHA"
           fi
-          helper_dir="$(mktemp -d "$RUNNER_TEMP/release-workflow.XXXXXX")"
+          # A relative path works for both GNU tar and node on Windows runners;
+          # tar cannot open a drive-letter path such as D:\a\_temp.
+          helper_dir="$(mktemp -d .release-workflow.XXXXXX)"
+          trap 'rm -rf "$helper_dir"' EXIT
           git archive "$GITHUB_WORKFLOW_SHA" \
             scripts/release/wait-for-shared-build.mjs scripts/release/github-workflow-run.mjs \
             scripts/release/wait-for-exact-sha-ci.mjs scripts/release/shared.mjs \
