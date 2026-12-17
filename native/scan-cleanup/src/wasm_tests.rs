@@ -1,5 +1,6 @@
 //! Wire-level requests and observable scan-cleanup results.
 use super::*;
+use crate::engine::page_workflow::MAX_DETAIL_METADATA_BYTES;
 use crate::io::png::{encode_gray, encode_rgb};
 use crate::sub_page_progress::{
     SUB_PAGE_STAGE_ANALYZE, SUB_PAGE_STAGE_BACKGROUND, SUB_PAGE_STAGE_DECODE,

@@ -1,6 +1,10 @@
 // Generated from evb-engine by the generated_typescript test.
 
+export type ConvertOptions = { settings: object, pages?: Array<number>, range?: [number, number], detection?: boolean, review?: object, preview?: number, previewDpi?: number, diagnostics?: boolean, diagnosticMaskPages?: Array<number>, };
+
 export type Coverage = { pageCount: number, pagesScanned: number, pagesWritten: number, truncated: boolean, incompleteText?: boolean, missingTextPageSample: Array<number>, };
+
+export type DetectOptions = { settings: object, };
 
 export type DjvuOptions = { components?: Array<string>, pageNumbers?: Array<number>, pdfStrategy?: 'direct' | 'auto' | 'compact-djvu-aware', subsample?: number, preserveBookmarks?: boolean, reportSourceText?: boolean, maxOutputBytes?: number, };
 
@@ -26,9 +30,11 @@ export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number
 
 export type ImageReport = { pageCount: number, };
 
-export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
+export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 
-export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
+export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
+
+export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 
 export type OptimizeColor = "original" | "grayscale" | "blackAndWhite";
 
@@ -55,6 +61,10 @@ export type PdfReport = { pageCount: number, bytes: number, appended: boolean, d
 export type RasterSize = { width: number, height: number, dpiX: number, dpiY: number, };
 
 export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, };
+
+export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
+
+export type ScanSummary = { sourceTextOmission?: JsonValue, inputPages: number, outputPages: number, spreadsSplit: number, offcutsDiscarded: number, deskewSkipped: number, cropSkipped: number, excludedPages: number, blankPagesSkipped: number, accessibilityTagsRemoved?: boolean, warnings: Array<string>, warningEvents: Array<JsonValue>, };
 
 export type SearchExcerpt = { prefix: boolean, suffix: boolean, before: string, match: string, after: string, };
 

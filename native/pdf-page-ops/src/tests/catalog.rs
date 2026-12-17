@@ -1106,6 +1106,43 @@ fn overlays_high_index_pages_in_million_page_batches_without_a_full_page_walk() 
 }
 
 #[test]
+fn scan_split_margin_does_not_expose_the_other_leafs_text() {
+    let source = create_overlay_source_document();
+    // The source word starts at x=10. Both matched canvases are wide
+    // enough to display it, but only the left leaf owns it.
+    for (x, expected) in [(0, "OCR"), (100, "")] {
+        let (target, page_id) = create_aliasing_overlay_target();
+        let mut incremental = IncrementalDocument::from_document(target, 0, None);
+        let instructions: TextLayerFile = serde_json::from_value(serde_json::json!({
+            "pages": [{
+                "sourcePageIndex": 0, "outputPageIndex": 0,
+                "matrix": [1,0,0,1,0,0], "filterToOutputPage": true,
+                "sourceRegion": {"matrix":[1,0,0,1,0,0],"rect":{"x":x,"y":0,"width":100,"height":100}}
+            }]
+        })).unwrap();
+        overlay_text_layers_incremental(&mut incremental, &source, &instructions).unwrap();
+        // A clipped word can leave positioning operators and an empty text object.
+        let content = incremental.new_document.get_page_content(page_id);
+        let operations = lopdf::content::Content::decode_strict(&content).unwrap().operations;
+        let mut shown = Vec::new();
+        for operation in operations {
+            if matches!(operation.operator.as_str(), "TJ" | "Tj") {
+                for operand in &operation.operands {
+                    let values = operand.as_array().map(Vec::as_slice)
+                        .unwrap_or_else(|_| std::slice::from_ref(operand));
+                    for value in values {
+                        if let Ok(text) = value.as_str() {
+                            shown.extend_from_slice(text);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(shown, expected.as_bytes());
+    }
+}
+
+#[test]
 fn overlays_multiple_instructions_for_one_target_page_without_resetting_contents() {
     let source = create_overlay_source_document();
     let (target, target_page_id) = create_aliasing_overlay_target();

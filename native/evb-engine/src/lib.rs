@@ -158,9 +158,12 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::Search(_) => String::from("search"),
         Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) => "result".to_string(),
-        Job::DjvuToPdf(_) | Job::Optimize(_) | Job::ImagesToPdf(_) | Job::ImageExport(_) => {
-            identity(&host, request)?
-        }
+        Job::ScanDetect(_)
+        | Job::ScanConvert(_)
+        | Job::DjvuToPdf(_)
+        | Job::Optimize(_)
+        | Job::ImagesToPdf(_)
+        | Job::ImageExport(_) => identity(&host, request)?,
     };
     host.files.prepare(&id)?;
     let outcome = match &request.job {
@@ -201,6 +204,20 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         }
         Job::Optimize(options) => {
             Outcome::Optimize(evb_pdf_page_ops::optimization::optimize(&host, options)?)
+        }
+        Job::ScanDetect(options) => {
+            if request.inputs.len() != 1 {
+                return Err("Scan detection needs a single PDF".into());
+            }
+            Outcome::ScanDetect(evb_scan_job::detect(&host, options)?)
+        }
+        Job::ScanConvert(options) => {
+            if request.inputs.len() != 1 + usize::from(options.detection.unwrap_or_default()) {
+                return Err(
+                    "Scan conversion requires a PDF and any selected detection records".into(),
+                );
+            }
+            Outcome::ScanConvert(evb_scan_job::convert(&host, options)?)
         }
         Job::PdfOperation(options) => {
             Outcome::PdfOperation(page::execute(&host.files, request.inputs.len(), options)?)

@@ -14,7 +14,7 @@ const { sha256ScanCleanupFile, verifyScanCleanupProvenanceStampHex } = await tsI
     '../../packages/scan-cleanup/core/index.ts',
     import.meta.url,
 );
-const { resolveCliNativeToolPath } = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
+const { resolveCliNativeToolPath } = await tsImport('../pdfOracleTools.ts', import.meta.url);
 const auditToolPaths = new Map();
 function resolveAuditTool(command) {
     if (!isExternalPdfOracleTool(command) && command !== 'qpdf') {

@@ -36,7 +36,6 @@ import {
     canUseBrowserPageOpsWorker,
     runBrowserPageOpsWorkerRequest,
 } from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import { browserScanCleanupRasterCache } from '@app/platform/browser-api/browserScanCleanupRasterCache';
 import type { IBrowserBatchOpenProgressOptions } from '@app/platform/browser-api/documentsMenuCapability';
 import type { ICombinedPdfDocument } from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import type { TPageStructureEdit } from '@app/platform/browser/pdfPageEngine';
@@ -399,7 +398,6 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 return result.data;
             },
         );
-        browserScanCleanupRasterCache.invalidateByRef(operation.workingCopyPath);
         await options.clearSearchCaches();
         return pageCount;
     }
@@ -502,7 +500,6 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 await browserDocumentStore.discardAppend(operation.workingCopyPath, lease).catch(() => undefined);
                 throw error;
             }
-            browserScanCleanupRasterCache.invalidateByRef(operation.workingCopyPath);
             await options.clearSearchCaches();
             return {
                 success: true,

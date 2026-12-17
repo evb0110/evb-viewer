@@ -91,7 +91,7 @@ let recognitionOptions;
 let runEngine;
 let cliAdapters;
 function loadCliAdapters() {
-    return (cliAdapters ??= tsImport('./scanCleanupCliAdapters.ts', import.meta.url));
+    return (cliAdapters ??= tsImport('./pdfOracleTools.ts', import.meta.url));
 }
 
 async function loadProductionRunner() {

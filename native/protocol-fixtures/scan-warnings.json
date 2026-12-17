@@ -1,0 +1,74 @@
+{
+  "events": [
+    {
+      "code": "matched-canvas-content-fitted",
+      "unit": "pt",
+      "contentWidth": 510,
+      "contentHeight": 766,
+      "innerWidth": 510,
+      "innerHeight": 770,
+      "documentCanvasWidth": 520,
+      "documentCanvasHeight": 780
+    },
+    {
+      "code": "matched-canvas-margins-reduced"
+    },
+    {
+      "code": "matched-canvas-margins-unavailable"
+    },
+    {
+      "code": "matched-canvas-paper-downscaled",
+      "unit": "pt",
+      "scalePercentTenths": 756,
+      "documentCanvasWidth": 330,
+      "documentCanvasHeight": 400,
+      "paperWidth": 660,
+      "paperHeight": 800
+    },
+    {
+      "code": "matched-canvas-optical-centering-fallback"
+    },
+    {
+      "code": "matched-canvas-intrinsic-overflow",
+      "leftPx": 12,
+      "rightPx": 13
+    },
+    {
+      "code": "matched-canvas-spread-headroom-trimmed",
+      "topPx": 8
+    },
+    {
+      "code": "matched-canvas-fold-columns-discarded",
+      "leftColumns": 43,
+      "rightColumns": 15
+    },
+    {
+      "code": "render-dpi-limited",
+      "requestedDpiThousandths": 300000,
+      "appliedDpiThousandths": 296570
+    }
+  ],
+  "lossless": [
+    "Matched page size scaled 1 page(s) that carry their own raster without re-rendering them: 5",
+    "Page 5: Matched page size fitted this page to 510.0x766.0 pt inside the 510.0x770.0 pt requested margin box on the 520.0x780.0 pt document canvas, below the document's scale",
+    "Page 5: Matched page size reduced requested margins because they leave no drawable canvas",
+    "Page 5: Requested margins were not applied because content detection or cropping is unavailable",
+    "Page 5: Matched page size placed this page at 75.6% of the document's scale because its 660.0x800.0 pt paper is larger than the 330.0x400.0 pt document canvas, which was measured from a different layout for this page",
+    "Page 5: Optical centering was requested but the optical bounds could not fit inside the canvas margins; raster alignment was retained",
+    "Page 5: Matched page raster extends beyond the canvas by 12 px on the left and 13 px on the right; optical content remains bounded",
+    "Page 5: Matched spread placement trimmed 8 px of source headroom above the shared content anchor",
+    "Page 5: Matched spread discarded 43 provably-paper fold-side columns on the left and 15 on the right (all samples met the leaf-specific paper bound) before overflow fitting",
+    "Page 5: Requested render DPI 300.000 was limited to 296.570 by native raster safety limits"
+  ],
+  "raster": [
+    "Page 5: Matched page size reduced requested margins because they leave no drawable canvas",
+    "Page 5: Requested margins were not applied because content detection or cropping is unavailable",
+    "Page 5: Matched page size placed this page at 75.6% of the document's scale because its 660.0x800.0 pt paper is larger than the 330.0x400.0 pt document canvas, which was measured from a different layout for this page",
+    "Page 5: Optical centering was requested but the optical bounds could not fit inside the canvas margins; raster alignment was retained",
+    "Page 5: Matched page raster extends beyond the canvas by 12 px on the left and 13 px on the right; optical content remains bounded",
+    "Page 5: Matched spread placement trimmed 8 px of source headroom above the shared content anchor",
+    "Page 5: Matched spread discarded 43 provably-paper fold-side columns on the left and 15 on the right (all samples met the leaf-specific paper bound) before overflow fitting",
+    "Page 5: Requested render DPI 300.000 was limited to 296.570 by native raster safety limits",
+    "Matched page size fitted 1 page(s) inside their requested margin boxes, below the document's scale: 5"
+  ]
+}

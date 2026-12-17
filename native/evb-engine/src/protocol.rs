@@ -28,6 +28,8 @@ pub enum Job {
     Fingerprint,
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
     PdfOperation(PdfOptions),
+    ScanDetect(evb_scan_job::DetectOptions),
+    ScanConvert(evb_scan_job::ConvertOptions),
     PdfStructure(evb_pdf_page_ops::structure::Operation),
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     Search(evb_pdf_search::job::SearchTask),
@@ -122,6 +124,8 @@ pub enum Outcome {
     Fingerprint(Fingerprint),
     Optimize(evb_pdf_page_ops::optimization::Report),
     PdfOperation(PdfReport),
+    ScanDetect(evb_scan_job::Report),
+    ScanConvert(evb_scan_job::Report),
     PdfStructure(evb_pdf_page_ops::structure::Report),
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     Search(evb_pdf_search::job::SearchReport),

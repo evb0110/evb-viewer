@@ -20,7 +20,6 @@ import { useScanCleanupPreviewSession } from '@app/modules/scan-cleanup/composab
 import { useScanCleanupRunSession } from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
 import { useScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import { resolveScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
-import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/public';
 
 interface IUseScanCleanupWorkspaceSessionOptions {
@@ -38,7 +37,6 @@ interface IUseScanCleanupWorkspaceSessionOptions {
     initialPreviewPage?: () => number | undefined;
     initialPreviewViewMode?: () => 'original' | 'cleaned' | undefined;
     pageMapping?: () => TScanCleanupPageOutputMapping | null | undefined;
-    pdfPageBorrow?: () => IScanCleanupPdfPageBorrow | null | undefined;
     /** The tab's view-state command: it owns the preview page and mode across activations. */
     saveViewState?: (state: IScanCleanupTabSessionState) => void;
 }
@@ -163,7 +161,6 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         placementAnchorCalibrationPending: detection.placementAnchorCalibrationPending,
         placementAnchorsByPage,
         resolvePlacementAnchorsForPage: detection.resolvePlacementAnchorsForPage,
-        pdfPageBorrow: options.pdfPageBorrow,
         previewPage: selection.leader,
         resolvedOptions,
         selectPage: selection.selectPage,

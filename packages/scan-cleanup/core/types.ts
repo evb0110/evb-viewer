@@ -35,7 +35,7 @@ export const SCAN_CLEANUP_ASSEMBLER_BACKENDS = [
 ] as const;
 export type TScanCleanupAssemblerBackend = (typeof SCAN_CLEANUP_ASSEMBLER_BACKENDS)[number];
 
-export const SCAN_CLEANUP_TRANSPORT_MODES = ['file-ppm', 'file-png', 'source-preserved', 'browser-wasm-encoded'] as const;
+export const SCAN_CLEANUP_TRANSPORT_MODES = ['engine', 'file-ppm', 'file-png', 'source-preserved', 'browser-wasm-encoded'] as const;
 export type TScanCleanupTransportMode = (typeof SCAN_CLEANUP_TRANSPORT_MODES)[number];
 
 export interface IPdfPageSize {

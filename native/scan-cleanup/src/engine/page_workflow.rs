@@ -922,6 +922,7 @@ pub(crate) struct OutputPlanes {
     pub(crate) tone_preservation_alpha: bool,
 }
 
+#[cfg(any(test, feature = "wasm-exports"))]
 impl OutputPlanes {
     /// Every output can take a background and a foreground layer, so a final
     /// render may publish the separable layers instead of the composite.

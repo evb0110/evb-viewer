@@ -56,6 +56,7 @@ function createFiles(inputs: readonly Blob[]) {
         const view = (ptr: number, len: number) => new Uint8Array(memory().buffer, ptr >>> 0, len >>> 0);
         const name = (ptr: number, len: number) => decoder.decode(view(ptr, len).slice());
         return {
+            env: { evb_now_ms: () => performance.now() },
             evb_host: {
                 evb_host_random_fill: (ptr: number, len: number) => fillCheckedWasmCryptoRandom(memory, ptr, len),
                 evb_host_source_len: (index: number) => (index === stageIndex && stage ? position : (get(index)?.size ?? -1)),

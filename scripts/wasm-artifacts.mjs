@@ -93,7 +93,11 @@ const firstPartyAbis = {
     'wasm/evb-djvu.wasm': createStandardWasmToolAbi('evb_djvu', 'run'),
     'wasm/evb-engine.wasm': createStandardWasmToolAbi('evb_engine', 'run', {
         exports: { __getrandom_v03_custom: wasmFunction(['i32', 'i32']) },
-        imports: [...engineImports, ...functionImports('evb_host', { evb_host_random_fill: wasmFunction(['i32', 'i32']) })],
+        imports: [
+            ...engineImports,
+            ...functionImports('env', { evb_now_ms: wasmFunction([], ['f64']) }),
+            ...functionImports('evb_host', { evb_host_random_fill: wasmFunction(['i32', 'i32']) }),
+        ],
     }),
     'wasm/evb-engine-threads.wasm': createStandardWasmToolAbi('evb_engine', 'run', {
         exports: {

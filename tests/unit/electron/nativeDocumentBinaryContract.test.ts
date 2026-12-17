@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { resolveCliNativeToolPath } from '@scripts/scanCleanupCliAdapters';
+import { resolveCliNativeToolPath } from '@scripts/pdfOracleTools';
 import { createProductEnvWithoutPopplerOracle, resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 
 describe('external PDF oracle resolver and product PATH isolation', () => {

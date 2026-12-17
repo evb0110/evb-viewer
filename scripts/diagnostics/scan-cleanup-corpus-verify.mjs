@@ -146,7 +146,7 @@ const { buildScanCleanupSourceMrcForegroundPdfMatrix } = await tsImport(
     '../../packages/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix.ts',
     import.meta.url,
 );
-const { runCliPageOps, runScanCleanupEngineManifest } = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
+const { runCliPageOps, runScanCleanupEngineManifest } = await tsImport('../pdfOracleTools.ts', import.meta.url);
 const { runPdfImageCombineHostInWorker } = await tsImport('../../packages/node-runtime/pdfImageCombineHostWasmRunner.ts', import.meta.url);
 const { readPngHeader } = await tsImport('../../packages/scan-cleanup/core/rasterLayerDimensions.ts', import.meta.url);
 

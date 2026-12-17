@@ -4,29 +4,35 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { SCAN_CLEANUP_PLATFORM_FEATURE, type IScanCleanupEventMap } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type { TFeatureMainBindings } from '@contracts/platformFeature';
 import { SCAN_CLEANUP_SETTINGS_FILE_NAME, type IScanCleanupSettingsChange } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { open, rm, rename, mkdtemp } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import type { WebContents } from 'electron';
+import { createScanSession } from '@document-store/scanSession';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { runDesktopEngine } from '@electron/engine';
 import {
-    createScanCleanupDetectionService,
-    defaultScanCleanupDetectionDependencies,
-} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import { createScanCleanupPageInputsService } from '@electron/features/scan-cleanup/scanCleanupPageInputs';
+    assertWorkingCopyRevisionCurrent,
+    getWorkingCopyBackingEntry,
+    isWorkingCopyOriginalPathRegistered,
+    isPinnedDocumentRevisionRef,
+    onOpenDocumentClosed,
+    runWithWorkingCopyReadBacking,
+} from '@electron/file-access/documentStore';
+import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
 import {
-    createScanCleanupService,
-    recoverAndSweepAbandonedScanCleanupScratchDirs,
-} from '@electron/features/scan-cleanup/createScanCleanupService';
+    createScanCleanupGeneratedOutputPath,
+    getScanCleanupOutputRoot,
+    getPendingScanCleanupCompletedOutputs,
+    acknowledgeScanCleanupCompletedOutputs,
+    recordScanCleanupCompletedOutput,
+    pruneScanCleanupGeneratedOutputs,
+} from '@electron/features/scan-cleanup/public/generatedOutputs';
 import { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
-import { shutdownScanCleanupEngineClient } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
+
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createLogger } from '@electron/utils/createLogger';
 import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
 
-const detectionService = createScanCleanupDetectionService(defaultScanCleanupDetectionDependencies);
-const pageInputsService = createScanCleanupPageInputsService({
-    detection: detectionService,
-    nativeDependencies: defaultScanCleanupDetectionDependencies,
-});
-const service = createScanCleanupService(undefined, {
-    rasterRetention: detectionService.rasterRetention,
-});
 const settingsStore = createScanCleanupSettingsStore({
     filePath: join(app.getPath('userData'), SCAN_CLEANUP_SETTINGS_FILE_NAME),
     onSettingsChanged: broadcastGlobalPreferences,
@@ -47,42 +53,145 @@ function broadcastGlobalPreferences(change: IScanCleanupSettingsChange) {
     }
 }
 
-void Promise.resolve()
-    .then(() => recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), { log: (level, message) => logger[level](message) }))
-    .catch((error) => logger.warn('Could not sweep scan-cleanup scratch directories at startup', { error: String(error) }));
-
-let disposePromise: Promise<void> | null = null;
-
-export function disposeScanCleanupMainBindings(): Promise<void> {
-    disposePromise ??= (async () => {
-        try {
-            await pageInputsService.dispose();
-            await detectionService.dispose();
-        } finally {
-            await shutdownScanCleanupEngineClient();
-        }
-    })();
-    return disposePromise;
+function createSession(sender: WebContents) {
+    const session = createScanSession<string>({
+        async withInput(request, signal, use) {
+            const ref = request.sourcePdfPath;
+            const pinned = isPinnedDocumentRevisionRef(ref, sender.id);
+            const current = async () => {
+                signal.throwIfAborted();
+                if (pinned) {
+                    if (!isPinnedDocumentRevisionRef(ref, sender.id)) {
+                        throw new Error('Scan input released');
+                    }
+                } else {
+                    await assertWorkingCopyRevisionCurrent(ref, requireDocumentRevisionToken(request.documentRevision), sender.id);
+                }
+            };
+            await current();
+            return runWithWorkingCopyReadBacking(
+                ref,
+                async (input, unchanged) => {
+                    const result = await use(input);
+                    await current();
+                    await unchanged();
+                    return result;
+                },
+                { ownerWebContentsId: sender.id },
+            );
+        },
+        async run(job, inputs, signal, onProgress) {
+            // reserve() creates the output root. Stage final exports on the
+            // same volume for atomic publication after the revision check.
+            const root = job.kind === 'scan-convert' && job.options.preview === undefined ? getScanCleanupOutputRoot() : getAppTempDir();
+            const dir = await mkdtemp(join(root, 'scan-job-'));
+            try {
+                const outputPath = join(dir, 'result');
+                const result = await runDesktopEngine(job, inputs, { outputPath, signal, onProgress });
+                if (result.output !== outputPath) {
+                    throw new Error('Scan job did not publish its output');
+                }
+                return result;
+            } catch (error) {
+                await rm(dir, { recursive: true, force: true });
+                throw error;
+            }
+        },
+        async read(path, start, end) {
+            const file = await open(path, 'r');
+            try {
+                const data = new Uint8Array(end - start);
+                let offset = 0;
+                while (offset < data.length) {
+                    const { bytesRead } = await file.read(data, offset, data.length - offset, start + offset);
+                    if (!bytesRead) {
+                        throw new Error('Truncated scan record');
+                    }
+                    offset += bytesRead;
+                }
+                return data;
+            } finally {
+                await file.close();
+            }
+        },
+        release: (path) => rm(dirname(path), { recursive: true, force: true }),
+        async reserve(request) {
+            const entry = getWorkingCopyBackingEntry(request.sourcePdfPath, sender.id);
+            if (!entry && !isPinnedDocumentRevisionRef(request.sourcePdfPath, sender.id)) {
+                throw new Error('Unknown scan source');
+            }
+            return createScanCleanupGeneratedOutputPath(
+                entry?.originalPath ?? request.sourcePdfPath,
+                !!(request.sourcePageNumbers || request.sourcePageRange),
+            );
+        },
+        async publish(output, path) {
+            await rename(output, path);
+            allowOpenPath(path, sender);
+            await recordScanCleanupCompletedOutput(path).catch((error: unknown) => logger.warn('Could not journal completed scan', error));
+        },
+    });
+    const channels = SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels;
+    const send = <K extends keyof IScanCleanupEventMap & string>(channel: K, payload: IScanCleanupEventMap[K]) =>
+        !sender.isDestroyed() &&
+        sendPlatformEvent<IScanCleanupEventMap, K>(BrowserWindow.fromWebContents(sender), channel, payload, (error) =>
+            logger.debug('Scan event failed', error),
+        );
+    session.api.onDetectionJobState((state) => send(channels.onDetectionJobState, state));
+    session.api.onJobState((state) => send(channels.onJobState, state));
+    session.api.onPreviewRaw((raw) => send(channels.onPreviewRaw, raw));
+    return session;
 }
-
+const sessions = new Map<number, ReturnType<typeof createSession>>();
+const unsubscribeDocumentClose = onOpenDocumentClosed(({ ref }) => {
+    for (const session of sessions.values()) {
+        session.close(ref);
+    }
+});
+function api({ sender }: Pick<IpcMainInvokeEvent, 'sender'>) {
+    let session = sessions.get(sender.id);
+    if (!session) {
+        session = createSession(sender);
+        const id = sender.id;
+        sessions.set(id, session);
+        sender.once('destroyed', () => {
+            session?.close();
+            sessions.delete(id);
+        });
+    }
+    return session.api;
+}
+export async function disposeScanCleanupMainBindings() {
+    unsubscribeDocumentClose();
+    for (const session of sessions.values()) {
+        session.close();
+    }
+    sessions.clear();
+}
 const featureBindings = {
-    getPreviewPageFacts: (context, request) => pageInputsService.getPreviewPageFacts(context, request),
-    readPreviewSourcePlane: (context, request) => pageInputsService.readPreviewSourcePlane(context, request),
-    resolvePlacementAnchorCalibration: (context, request) => detectionService.resolvePlacementAnchorCalibration(context.sender, request),
-    detectAll: (context, request) => detectionService.detectAll(context.sender, request),
-    cancelDetection: (context, jobId, owner) => detectionService.cancelDetection(context.sender, jobId, owner),
-    getDetectionJobState: (context, jobId, owner) => detectionService.getDetectionJobState(context.sender, jobId, owner),
-    subscribeDetectionJob: (context, jobId, owner) => detectionService.subscribeDetectionJob(context.sender, jobId, owner),
-    start: (context, request) => service.start(context.sender, request),
-    cancel: (context, jobId, owner) => service.cancel(context.sender, jobId, owner),
-    getJobState: (context, jobId, owner) => service.getState(context.sender, jobId, owner),
-    subscribeJob: (context, jobId, owner) => service.subscribe(context.sender, jobId, owner),
-    reconnectJob: (context, jobId, owner) => service.subscribe(context.sender, jobId, owner),
-    pruneGeneratedOutputs: () => service.pruneGeneratedOutputs(),
+    preview: (context, request) => api(context).preview(request),
+    cancelPreview: (context, request) => api(context).cancelPreview(request),
+    resolvePlacementAnchorCalibration: (context, request) => api(context).resolvePlacementAnchorCalibration(request),
+    detectAll: (context, request) => api(context).detectAll(request),
+    start: (context, request) => api(context).start(request),
+    cancelDetection: (context, jobId, owner) => api(context).cancelDetection(jobId, owner),
+    getDetectionJobState: (context, jobId, owner) => api(context).getDetectionJobState(jobId, owner),
+    subscribeDetectionJob: (context, jobId, owner) => api(context).subscribeDetectionJob(jobId, owner),
+    cancel: (context, jobId, owner) => api(context).cancel(jobId, owner),
+    getJobState: (context, jobId, owner) => api(context).getJobState(jobId, owner),
+    subscribeJob: (context, jobId, owner) => api(context).subscribeJob(jobId, owner),
+    reconnectJob: (context, jobId, owner) => api(context).reconnectJob(jobId, owner),
+    pruneGeneratedOutputs: () => pruneScanCleanupGeneratedOutputs({ isOutputLive: isWorkingCopyOriginalPathRegistered }),
+    getPendingCompletedOutputs: async ({ sender }) => {
+        const paths = await getPendingScanCleanupCompletedOutputs();
+        for (const path of paths) {
+            allowOpenPath(path, sender);
+        }
+        return paths;
+    },
+    acknowledgeCompletedOutputs: (paths) => acknowledgeScanCleanupCompletedOutputs(paths),
     getSettings: (_context, request) => settingsStore.get(request),
     updateSettings: (_context, request) => settingsStore.update(request),
-    getPendingCompletedOutputs: async (context) => [...(await service.getPendingCompletedOutputs(context.sender))],
-    acknowledgeCompletedOutputs: (outputPaths) => service.acknowledgeCompletedOutputs(outputPaths),
 } satisfies TFeatureMainBindings<typeof SCAN_CLEANUP_PLATFORM_FEATURE, IpcMainInvokeEvent>;
 
 export const scanCleanupMainBindings = Object.assign(featureBindings, { disposeScanCleanupMainBindings });

@@ -31,12 +31,9 @@ use crate::engine::page_statistics::{
     derive_page_ink_contexts_with_prior, ink_sample_eligible, ink_sample_of,
 };
 use crate::engine::page_workflow::{
-    classify_page, finish_page, render_page, DetailSourceRasters, FinishedPage, OutputPlane,
-    OutputPlanes, PageRaster, PageRasterSource, PageRenderRequest, PageResultMetadata, PlaneFile,
-    PlanePixels, PlaneRole, PlaneSink, MAX_DETAIL_METADATA_BYTES,
+    classify_page, finish_page, render_page, FinishedPage, OutputPlane, OutputPlanes, PageRaster,
+    PageRenderRequest, PageResultMetadata, PlaneFile, PlanePixels, PlaneRole, PlaneSink,
 };
-use crate::engine::render::CleanupMetadata;
-use crate::engine::resource_planning::request_cache;
 use crate::ink_consistency::{DocumentInkPrior, DocumentInkSample};
 use crate::io::raster;
 use crate::protocol::manifest_v3::{
@@ -56,7 +53,9 @@ use evb_native_support::{
     wasm_request_allocation::{WasmRequestAllocation, WASM_REQUEST_ALLOCATION_ABI_VERSION},
     NativeErrorEnvelope,
 };
-use scan_primitives::{BinaryImage, GrayImage};
+use scan_primitives::BinaryImage;
+#[cfg(test)]
+use scan_primitives::GrayImage;
 use serde::{Deserialize, Serialize};
 #[cfg(any(
     not(target_os = "wasi"),
@@ -645,171 +644,7 @@ impl<'a> RequestFrame<'a> {
     }
 }
 
-enum AnalysisRaster<'a> {
-    None,
-    Input,
-    Separate(&'a [u8]),
-}
-
-/// One page's rasters as request attachments.
-struct RequestRasters<'a> {
-    input: &'a [u8],
-    analysis: AnalysisRaster<'a>,
-    trusted_foreground_selection: Option<&'a [u8]>,
-    trusted_foreground_jbig2: bool,
-    trusted_mrc_background: Option<&'a [u8]>,
-    detail_base_metadata: Option<&'a [u8]>,
-    detail_base_source: Option<&'a [u8]>,
-    detail_base_cleaned: Option<&'a [u8]>,
-    source_page_index: usize,
-}
-
-fn decode_raster<T>(
-    source_page_index: usize,
-    label: impl std::fmt::Display,
-    bytes: &[u8],
-    decode: impl FnOnce(&[u8]) -> Result<T, raster::RasterReadError>,
-) -> Result<T, NativeError> {
-    decode(bytes).map_err(|error| {
-        NativeError::new(
-            match error {
-                raster::RasterReadError::Io(_) => NativeErrorCode::Io,
-                raster::RasterReadError::Invalid(_) => NativeErrorCode::InvalidRequest,
-                raster::RasterReadError::TooLarge(_) => NativeErrorCode::TooLarge,
-            },
-            format!(
-                "Unable to read scan-cleanup raster for page {} ({label}): {error}",
-                source_page_index.saturating_add(1),
-            ),
-        )
-    })
-}
-
-impl RequestRasters<'_> {
-    fn bytes(&self, raster: PageRaster) -> Result<&[u8], NativeError> {
-        match (raster, &self.analysis) {
-            (PageRaster::Input, _) | (PageRaster::CanonicalAnalysis, AnalysisRaster::Input) => {
-                Some(self.input)
-            }
-            (PageRaster::CanonicalAnalysis, AnalysisRaster::Separate(bytes)) => Some(*bytes),
-            (PageRaster::TrustedForegroundMask, _) => self.trusted_foreground_selection,
-            (PageRaster::TrustedMrcBackground, _) => self.trusted_mrc_background,
-            (PageRaster::CanonicalAnalysis, AnalysisRaster::None) => None,
-        }
-        .ok_or_else(|| {
-            invalid(format!(
-                "The browser cleanup request has no {raster:?} raster"
-            ))
-        })
-    }
-
-    fn decode<T>(
-        &self,
-        label: impl std::fmt::Display,
-        bytes: &[u8],
-        decode: impl FnOnce(&[u8]) -> Result<T, raster::RasterReadError>,
-    ) -> Result<T, NativeError> {
-        decode_raster(self.source_page_index, label, bytes, decode)
-    }
-}
-
-impl PageRasterSource for RequestRasters<'_> {
-    fn has(&self, raster: PageRaster) -> bool {
-        self.bytes(raster).is_ok()
-    }
-
-    fn analysis_is_input(&self) -> bool {
-        matches!(self.analysis, AnalysisRaster::Input)
-    }
-
-    fn input_is_ppm(&self) -> bool {
-        self.bytes(PageRaster::Input)
-            .is_ok_and(raster::is_ppm_signature)
-    }
-
-    fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError> {
-        self.decode("Input", self.bytes(PageRaster::Input)?, |bytes| {
-            raster::bytes_may_have_chroma(bytes, options.max_pixels, options.max_dimension)
-        })
-    }
-
-    fn read_image(
-        &self,
-        raster: PageRaster,
-        options: &CleanupOptions,
-    ) -> Result<raster::DecodedRaster, NativeError> {
-        self.decode(format!("{raster:?}"), self.bytes(raster)?, |bytes| {
-            raster::decode_image_bytes(bytes, options.max_pixels, options.max_dimension)
-        })
-    }
-
-    fn read_gray(
-        &self,
-        raster: PageRaster,
-        options: &CleanupOptions,
-    ) -> Result<GrayImage, NativeError> {
-        self.decode(format!("{raster:?}"), self.bytes(raster)?, |bytes| {
-            raster::decode_gray_bytes(bytes, options.max_pixels, options.max_dimension)
-        })
-    }
-
-    fn read_foreground_selection(
-        &self,
-        raster: PageRaster,
-        options: &CleanupOptions,
-    ) -> Result<GrayImage, NativeError> {
-        self.decode(format!("{raster:?}"), self.bytes(raster)?, |bytes| {
-            raster::decode_foreground_selection_bytes(
-                bytes,
-                self.trusted_foreground_jbig2,
-                options.max_pixels,
-                options.max_dimension,
-            )
-        })
-    }
-
-    fn read_detail_sources(
-        &self,
-        options: &CleanupOptions,
-    ) -> Result<DetailSourceRasters, NativeError> {
-        let (Some(metadata), Some(source)) = (self.detail_base_metadata, self.detail_base_source)
-        else {
-            return Err(invalid(
-                "A detail render needs its base metadata and base source raster",
-            ));
-        };
-        if metadata.len() > MAX_DETAIL_METADATA_BYTES {
-            return Err(NativeError::new(
-                NativeErrorCode::TooLarge,
-                format!(
-                    "Detail base metadata exceeds the {MAX_DETAIL_METADATA_BYTES}-byte admission ceiling"
-                ),
-            ));
-        }
-        let base_metadata: CleanupMetadata =
-            deserialize_json_slice(metadata, "detail base metadata").map_err(|error| {
-                if error.code == NativeErrorCode::TooLarge {
-                    error
-                } else {
-                    invalid(format!("Invalid detail base metadata: {error}"))
-                }
-            })?;
-        let image = |label: &str, bytes: &[u8]| {
-            self.decode(label, bytes, |bytes| {
-                raster::decode_image_bytes(bytes, options.max_pixels, options.max_dimension)
-            })
-        };
-        Ok(DetailSourceRasters {
-            base_metadata,
-            base_source: image("detail base source", source)?,
-            base_cleaned: self
-                .detail_base_cleaned
-                .map(|bytes| image("detail base cleaned", bytes))
-                .transpose()?,
-        })
-    }
-}
-
+use crate::job::{decode_raster, page_cache, AnalysisRaster, RequestRasters};
 #[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
 #[cfg_attr(target_family = "wasm", no_mangle)]
 pub extern "C" fn evb_wasm_request_allocation_abi_version() -> u32 {
@@ -1056,15 +891,6 @@ fn parse_request_frame(request: &[u8]) -> Result<RequestFrame<'_>, NativeError> 
         request_json,
         attachments,
     })
-}
-
-fn page_cache(source_page_index: usize) -> PageCache {
-    // One request is one page, so its cache only ever holds that page's
-    // stages; the render budget bounds it as it bounds a render manifest's.
-    PageCache::new(
-        request_cache(),
-        SourceFingerprint::in_memory(source_page_index),
-    )
 }
 
 /// Collects published planes into the result frame, as pixels or as the bytes

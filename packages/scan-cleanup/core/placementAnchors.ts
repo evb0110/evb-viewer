@@ -176,7 +176,7 @@ export async function buildScanCleanupPlacementAnchorSummary({
     identity,
 }: {
     options: IScanCleanupOptions;
-    resultStore: IScanCleanupDetectionResultStore;
+    resultStore: Pick<IScanCleanupDetectionResultStore, 'forEachChunk'>;
     signal: AbortSignal;
     identity: IScanCleanupPlacementAnchorSummaryIdentity;
 }): Promise<IScanCleanupPlacementAnchorSummary> {

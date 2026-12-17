@@ -7,7 +7,6 @@
             :source-path="file.workingCopyPath.value"
             :page-source="view.documentPageSource.value"
             :page-source-pending="view.documentPageSource.value === null && view.isLoading.value"
-            :pdf-page-borrow="pdfPageBorrow"
             :document-key="file.documentKey.value"
             :document-session-key="controller.snapshot.value.identity.documentSessionKey"
             :document-revision="file.documentRevisionToken.value"
@@ -39,7 +38,6 @@ const ScanCleanupWorkspace = defineAsyncComponent({
 </script>
 
 <script setup lang="ts">
-import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
 import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
@@ -67,15 +65,6 @@ watch(
     },
 );
 onScopeDispose(() => setMountHold(false));
-const pdfPageBorrow: IScanCleanupPdfPageBorrow = {
-    borrowPage(sourcePath, documentRevision, pageNumber, signal) {
-        const session = pdfDocumentSessionSlot.session.value;
-        if (!session) {
-            return Promise.reject(new DOMException('PDF document session is unavailable for preview borrow', 'AbortError'));
-        }
-        return session.borrowActivePageForPreview(sourcePath, documentRevision, pageNumber, signal);
-    },
-};
 // A PDF's pages are counted by its document, which a returning view's provisional
 // page does not stand for; a page source is counted by its view.
 const totalPages = computed(() =>

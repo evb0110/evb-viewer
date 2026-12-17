@@ -69,31 +69,16 @@ const scanCleanupOptions = {
     pageOverrides: {},
 };
 const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
-    'scan-cleanup:preview:page-facts': [
+    'scan-cleanup:preview': [
         {
             ...scanCleanupOwner,
             requestId: 'preview-request-1',
-            leaseId: 'heavy-lease-1',
-            leaseGeneration: 1,
             sourcePdfPath: '/tmp/source.pdf',
             pageNumber: 1,
             options: scanCleanupOptions,
         },
     ],
-    'scan-cleanup:preview:source-plane': [
-        {
-            ...scanCleanupOwner,
-            requestId: 'preview-request-1',
-            leaseId: 'heavy-lease-1',
-            leaseGeneration: 1,
-            inputGeneration: 1,
-            sourcePdfPath: '/tmp/source.pdf',
-            pageNumber: 1,
-            kind: 'exactRaster',
-            physicalDpi: 150,
-            renderBox: 'cropbox',
-        },
-    ],
+    'scan-cleanup:preview:cancel': [{ ...scanCleanupOwner, sourcePdfPath: '/tmp/source.pdf' }],
     'scan-cleanup:placement-anchor-calibration': [
         {
             ...scanCleanupOwner,

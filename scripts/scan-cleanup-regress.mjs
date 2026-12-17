@@ -426,7 +426,7 @@ function conversionArgs(source, output, pages) {
     return [
         '--import',
         'tsx',
-        'scripts/scan-cleanup-convert.ts',
+        'scripts/scan.ts',
         '--source',
         source,
         '--out',

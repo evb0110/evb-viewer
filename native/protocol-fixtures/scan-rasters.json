@@ -1,0 +1,582 @@
+[
+  {
+    "page": {
+      "rasterUses": [],
+      "userUnit": 1
+    },
+    "result": [
+      null,
+      false,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [],
+      "userUnit": 2.5
+    },
+    "result": [
+      null,
+      false,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "mask",
+          "objectNumber": 2,
+          "widthPx": 3200,
+          "heightPx": 3200,
+          "bitsPerComponent": 1,
+          "xPpi": 600,
+          "yPpi": 600
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      null,
+      false,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "mask",
+          "objectNumber": 2,
+          "widthPx": 3200,
+          "heightPx": 3200,
+          "bitsPerComponent": 1,
+          "xPpi": 600,
+          "yPpi": 600
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      null,
+      false,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "image",
+          "objectNumber": 3,
+          "widthPx": 30,
+          "heightPx": 30,
+          "bitsPerComponent": 8,
+          "xPpi": 1200,
+          "yPpi": 1200
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      150,
+      false,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "image",
+          "objectNumber": 3,
+          "widthPx": 30,
+          "heightPx": 30,
+          "bitsPerComponent": 8,
+          "xPpi": 1200,
+          "yPpi": 1200
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      60,
+      false,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 1600,
+          "heightPx": 1600,
+          "bitsPerComponent": 8,
+          "xPpi": 300,
+          "yPpi": 300
+        },
+        {
+          "kind": "mask",
+          "objectNumber": 2,
+          "widthPx": 3200,
+          "heightPx": 3200,
+          "bitsPerComponent": 1,
+          "xPpi": 600,
+          "yPpi": 600
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      600,
+      true,
+      150
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 1600,
+          "heightPx": 1600,
+          "bitsPerComponent": 8,
+          "xPpi": 300,
+          "yPpi": 300
+        },
+        {
+          "kind": "mask",
+          "objectNumber": 2,
+          "widthPx": 3200,
+          "heightPx": 3200,
+          "bitsPerComponent": 1,
+          "xPpi": 600,
+          "yPpi": 600
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      240,
+      true,
+      60
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 1600,
+          "heightPx": 1600,
+          "bitsPerComponent": 8,
+          "xPpi": 300,
+          "yPpi": 300
+        },
+        {
+          "kind": "mask",
+          "objectNumber": 2,
+          "widthPx": 3200,
+          "heightPx": 3200,
+          "bitsPerComponent": 1,
+          "xPpi": 600,
+          "yPpi": 600
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      600,
+      true,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 1600,
+          "heightPx": 1600,
+          "bitsPerComponent": 8,
+          "xPpi": 300,
+          "yPpi": 300
+        },
+        {
+          "kind": "mask",
+          "objectNumber": 2,
+          "widthPx": 3200,
+          "heightPx": 3200,
+          "bitsPerComponent": 1,
+          "xPpi": 600,
+          "yPpi": 600
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      240,
+      true,
+      null
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 1600,
+          "heightPx": 1600,
+          "bitsPerComponent": 8,
+          "xPpi": 300,
+          "yPpi": 300
+        },
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "stencil",
+          "objectNumber": 4,
+          "widthPx": 20,
+          "heightPx": 20,
+          "bitsPerComponent": 1,
+          "xPpi": 1200,
+          "yPpi": 1200
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      300,
+      true,
+      300
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 1600,
+          "heightPx": 1600,
+          "bitsPerComponent": 8,
+          "xPpi": 300,
+          "yPpi": 300
+        },
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "stencil",
+          "objectNumber": 4,
+          "widthPx": 20,
+          "heightPx": 20,
+          "bitsPerComponent": 1,
+          "xPpi": 1200,
+          "yPpi": 1200
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      120,
+      true,
+      120
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 1,
+          "xPpi": 300,
+          "yPpi": 300
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      300,
+      true,
+      150
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "image",
+          "objectNumber": 2,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 1,
+          "xPpi": 300,
+          "yPpi": 300
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      120,
+      true,
+      60
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "smask",
+          "objectNumber": 2,
+          "widthPx": 780,
+          "heightPx": 780,
+          "bitsPerComponent": 1,
+          "xPpi": 800,
+          "yPpi": 800
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      800,
+      true,
+      150
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "smask",
+          "objectNumber": 2,
+          "widthPx": 780,
+          "heightPx": 780,
+          "bitsPerComponent": 1,
+          "xPpi": 800,
+          "yPpi": 800
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      320,
+      true,
+      60
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "smask",
+          "objectNumber": 2,
+          "widthPx": 779,
+          "heightPx": 779,
+          "bitsPerComponent": 1,
+          "xPpi": 800,
+          "yPpi": 800
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      150,
+      true,
+      150
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        },
+        {
+          "kind": "smask",
+          "objectNumber": 2,
+          "widthPx": 779,
+          "heightPx": 779,
+          "bitsPerComponent": 1,
+          "xPpi": 800,
+          "yPpi": 800
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      60,
+      true,
+      60
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 0,
+          "widthPx": 100,
+          "heightPx": 100,
+          "bitsPerComponent": 1,
+          "xPpi": 240,
+          "yPpi": 240
+        },
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        }
+      ],
+      "userUnit": 1
+    },
+    "result": [
+      150,
+      true,
+      150
+    ]
+  },
+  {
+    "page": {
+      "rasterUses": [
+        {
+          "kind": "image",
+          "objectNumber": 0,
+          "widthPx": 100,
+          "heightPx": 100,
+          "bitsPerComponent": 1,
+          "xPpi": 240,
+          "yPpi": 240
+        },
+        {
+          "kind": "image",
+          "objectNumber": 1,
+          "widthPx": 800,
+          "heightPx": 800,
+          "bitsPerComponent": 8,
+          "xPpi": 150,
+          "yPpi": 150
+        }
+      ],
+      "userUnit": 2.5
+    },
+    "result": [
+      60,
+      true,
+      60
+    ]
+  }
+]

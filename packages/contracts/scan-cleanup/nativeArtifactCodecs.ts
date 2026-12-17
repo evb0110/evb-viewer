@@ -1,3 +1,8 @@
+import {
+    SCAN_CLEANUP_PAGE_NUMBER_SCHEMA,
+    SCAN_CLEANUP_PAGE_PLAN_EVIDENCE_SCHEMA,
+    SCAN_CLEANUP_SOURCE_PAGE_METADATA_SCHEMA,
+} from '@contracts/scan-cleanup/ipcRequestCodecs';
 import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 import type { IsEqual } from 'type-fest';
@@ -343,6 +348,32 @@ const pageMetadataShapeSchema = v.looseObject({
     suggestedKeepHalf: v.optional(SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA),
     sourceCleanupGeometry: v.optional(SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA),
 });
+/** One indexed detection result. The index and page identity are checked by the range reader. */
+export const SCAN_DETECTION_RECORD_SCHEMA = v.object({
+    pageNumber: SCAN_CLEANUP_PAGE_NUMBER_SCHEMA,
+    revision: v.exactOptional(positiveInteger),
+    classification: isLayout,
+    confidence: finite,
+    cutterXPx: v.nullable(finite),
+    tier1Verdict: isLayout,
+    reconciled: v.boolean(),
+    clusterAgreement: finite,
+    documentPrior: v.nullable(SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA),
+    sourcePageMetadata: v.exactOptional(SCAN_CLEANUP_SOURCE_PAGE_METADATA_SCHEMA),
+    pagePlanEvidence: v.exactOptional(SCAN_CLEANUP_PAGE_PLAN_EVIDENCE_SCHEMA),
+    textAxis: v.exactOptional(v.object({ sideways: v.boolean(), confidence: unit })),
+    recommendedOutputMode: v.exactOptional(v.picklist(SCAN_CLEANUP_OUTPUT_MODES)),
+    recommendedOutputModeConfidence: v.exactOptional(unit),
+    recommendedOutputModeReason: v.exactOptional(v.picklist(SCAN_CLEANUP_OUTPUT_MODE_RECOMMENDATION_REASONS)),
+    softAlphaForegroundRecommendation: v.exactOptional(v.boolean()),
+    outputModeDiagnostics: v.exactOptional(NATIVE_SCAN_CLEANUP_OUTPUT_MODE_DIAGNOSTICS_SCHEMA),
+    splitDiagnostics: v.exactOptional(splitDiagnosticsArtifactSchema),
+    layoutDecisionBasis: v.exactOptional(v.picklist(SCAN_CLEANUP_LAYOUT_DECISION_BASES)),
+    firstPassConfidence: v.exactOptional(unit),
+    cohortConflict: v.exactOptional(SCAN_CLEANUP_COHORT_CONFLICT_SCHEMA),
+    suggestedKeepHalf: v.exactOptional(SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA),
+});
+
 const pageMetadataTypedSchema = v.pipe(
     pageMetadataShapeSchema,
     v.transform((value) => value as INativeScanCleanupPageMetadataV3),

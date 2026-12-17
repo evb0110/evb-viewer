@@ -26,7 +26,10 @@ pub mod sub_page_progress;
 pub mod text_tone;
 mod thin_strokes;
 pub mod tonal_evidence;
+#[cfg(any(test, feature = "wasm-exports"))]
 mod wasm;
+#[cfg(any(test, feature = "wasm-exports"))]
 pub use wasm::{execute_request, Attachment, PlaneEncoding, Request, RequestOperation};
 
 pub use domain::options::*;
+pub mod job;

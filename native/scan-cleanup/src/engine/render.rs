@@ -918,7 +918,7 @@ fn inverse_rotate_point(
     }
 }
 
-fn interpolate_dewarp_output_to_source(grid: &DewarpMappingGrid, output: Point) -> Option<Point> {
+pub(crate) fn interpolate_dewarp_output_to_source(grid: &DewarpMappingGrid, output: Point) -> Option<Point> {
     if grid.columns < 2 || grid.rows < 2 || grid.output_width == 0 || grid.output_height == 0 {
         return None;
     }

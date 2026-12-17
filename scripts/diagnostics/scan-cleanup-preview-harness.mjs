@@ -8,9 +8,9 @@
  *   node scripts/diagnostics/scan-cleanup-preview-harness.mjs \
  *     --source .devkit/tmp/source.pdf --pages 1,2,99 --out .devkit/tmp/preview-oracle --check
  *
- * By default the harness runs scripts/scan-cleanup-convert.ts for the selected
+ * By default the harness runs scripts/scan.ts for the selected
  * source sheets, renders that final PDF back to PREVIEW_DPI, and compares it
- * with WASM `renderMode: preview` / `canvasScope: page` outputs. Pass
+ * with engine preview outputs. Pass
  * --final-pdf and --detection-cache to reuse a previously generated reference.
  * --check exits nonzero when preview/final weight agreement differs by more
  * than 15% of the measured stroke width, any normalized ink margin differs by
@@ -18,80 +18,38 @@
  * overlay excludes more than 1% of ink (with no robust ink edge overrun above
  * 3%), or preview/final materialized placement differs. --preview-render-dpi
  * is a diagnostic-only override for isolating
- * resolution-sensitive engine stages. This command replays the WASM engine,
+ * resolution-sensitive engine stages. This command replays the scan job,
  * not the desktop preview composition. See README.md, "Preview oracle scope".
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { tsImport } from 'tsx/esm/api';
 import { resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
-import { createScanCleanupDiagnosticsManifestScope } from './scan-cleanup-diagnostics-manifest.mjs';
+import { runDiagnosticCommand } from './scan-cleanup-command.mjs';
 import { loadGrayscaleImage } from './load-grayscale-image.mjs';
 import { composePreviewTransition, measurePreviewPresentationStability } from './scan-cleanup-preview-presentation.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const tsconfig = join(projectRoot, 'tsconfig.scripts.json');
+const tsconfig = process.env.TSX_TSCONFIG_PATH ?? join(projectRoot, 'tsconfig.scripts.json');
 const importTs = (specifier) =>
     tsImport(specifier, {
         parentURL: import.meta.url,
         tsconfig,
     });
 
+const PREVIEW_DPI = 150;
 const [
-    { PREVIEW_DPI, resolvePreviewProcessingDpi, resolvePreviewRasterPlan },
-    {
-        addScanCleanupDocumentCanvasPage,
-        createScanCleanupDocumentCanvasAccumulator,
-        resolveScanCleanupDocumentCanvasDpi,
-        resolveScanCleanupProvisionalDocumentCanvas,
-        resolveScanCleanupProvisionalDocumentCanvasFromAccumulator,
-    },
-    { buildRunnableNativeScanCleanupManifest },
-    { resolveReusablePagePlan },
-    { createScanCleanupRenderers },
-    {
-        CLI_RUST_RASTER_IDENTITY,
-        createCliRustRenderers,
-        resolveCliScanCleanupEngine,
-        runCliNativeToolCommand,
-        resolveCliNativeToolPath,
-        runCliPageOps,
-        runScanCleanupEngineManifest,
-    },
-    { detectSourceDpiDetails },
-    {
-        createScanCleanupDetectionCacheKey,
-        resolveScanCleanupDetectionCacheEntryPath,
-        openScanCleanupDetectionCacheStore,
-        readScanCleanupDetectionCache,
-    },
     { DEFAULT_SCAN_CLEANUP_PREFERENCES },
     { resolvePreviewMetadataPlacement, toPreviewStyleRect },
     { measurePreviewContentBoxContainment, transformPreviewContentBox },
-    { buildScanCleanupPlacementAnchorSummary, resolveScanCleanupPlacementAnchorsFromResult },
-    { createScanCleanupDetectionSignature, createScanCleanupPlacementAnchorCalibrationSignature },
-    { createFileBackedScanCleanupDetectionResultStore },
-    { usesScanCleanupInkAlignment },
 ] = await Promise.all([
-    importTs('../../packages/scan-cleanup/core/detection.ts'),
-    importTs('../../packages/scan-cleanup/core/policy/documentCanvas.ts'),
-    importTs('../../packages/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest.ts'),
-    importTs('../../packages/scan-cleanup/core/policy/effectiveOptions.ts'),
-    importTs('../../packages/scan-cleanup/adapters/createScanCleanupRenderers.ts'),
-    importTs('../scanCleanupCliAdapters.ts'),
-    importTs('../../packages/scan-cleanup/core/sourceDpiDetection.ts'),
-    importTs('../scanCleanupDetectionCache.ts'),
     importTs('../../packages/contracts/scan-cleanup/scanCleanupSettings.ts'),
     importTs('../../app/modules/scan-cleanup/geometry/placement.ts'),
     importTs('../../app/modules/scan-cleanup/geometry/coordinates.ts'),
-    importTs('../../packages/scan-cleanup/core/placementAnchors.ts'),
-    importTs('../../packages/contracts/scan-cleanup/createScanCleanupDetectionSignature.ts'),
-    importTs('../../packages/scan-cleanup/core/fileBackedResultStore.ts'),
-    importTs('../../packages/scan-cleanup/core/policy/scanCleanupPagePolicy.ts'),
 ]);
 
 const WEIGHT_DEVIATION_LIMIT = 0.15;
@@ -230,20 +188,6 @@ const defaultOptions = {
     outputMode: 'auto',
     pageOverrides: {},
 };
-
-function resolveTool(binaryName, crateName, environmentName) {
-    const path = resolveCliNativeToolPath(
-        binaryName,
-        crateName,
-        projectRoot,
-        environmentName === undefined ? undefined : process.env[environmentName],
-    );
-    if (!path) {
-        const hint = environmentName ? ` Set ${environmentName} or install ${binaryName} on PATH.` : '';
-        throw new Error(`Required tool is unavailable: ${binaryName}.${hint}`);
-    }
-    return path;
-}
 
 function runStreaming(command, args, options = {}) {
     return new Promise((resolvePromise, reject) => {
@@ -923,7 +867,7 @@ async function runFinalConversion(args) {
         [
             '--import',
             'tsx',
-            'scripts/scan-cleanup-convert.ts',
+            'scripts/scan.ts',
             '--source',
             args.source,
             '--out',
@@ -942,55 +886,42 @@ async function runFinalConversion(args) {
     );
 }
 
-async function loadDetection(args, detectorPaths) {
-    const cacheKey = await createScanCleanupDetectionCacheKey(args.source, defaultOptions, detectorPaths);
-    const path = resolveScanCleanupDetectionCacheEntryPath(args.detectionCache, cacheKey);
-    let resultStore = await openScanCleanupDetectionCacheStore(args.detectionCache, cacheKey);
-    if (resultStore === null) {
-        const results = await readScanCleanupDetectionCache(args.detectionCache, cacheKey);
-        if (results === null || results.length === 0) {
-            throw new Error(`Detection cache has no valid results: ${path}`);
-        }
-        resultStore = await createFileBackedScanCleanupDetectionResultStore({
-            rootDir: dirname(path),
-            pageCount: results.length,
-        });
-        try {
-            for (const result of results) {
-                await resultStore.append(result);
-            }
-        } catch (error) {
-            await resultStore.close();
-            throw error;
-        }
-    }
-    return {
-        cacheKey: cacheKey.key,
-        path,
-        resultStore,
+async function renderPreview(engine, args, detection, pageNumber, directory, verdict, provisional) {
+    const name = provisional ? 'provisional' : 'preview';
+    const manifestPath = join(directory, provisional ? 'provisional-preview-manifest.json' : 'preview-manifest.json');
+    const pageMetadataPath = join(directory, provisional ? 'provisional-preview-page.json' : 'preview-page.json');
+    const outputPath = join(directory, name + '.bin');
+    const review = {
+        layoutByPage: { [pageNumber]: verdict.classification },
+        outputModeRecommendations: { [pageNumber]: verdict.recommendedOutputMode },
+        softAlphaForegroundRecommendations: { [pageNumber]: verdict.softAlphaForegroundRecommendation },
+        documentPrior: verdict.documentPrior,
     };
+    const job = {
+        kind: 'scan-convert',
+        options: { settings: defaultOptions, preview: pageNumber, detection: !provisional, review, previewDpi: args.previewRenderDpi },
+    };
+    await writeFile(manifestPath, JSON.stringify(job, null, 2) + '\n');
+    const { report } = await engine.runDesktopEngine(job, provisional ? [args.source] : [args.source, detection.path], { outputPath });
+    const preview = report.preview;
+    const bytes = await readFile(outputPath);
+    await writeFile(pageMetadataPath, JSON.stringify(preview.pageMetadata, null, 2) + '\n');
+    await writeFile(join(directory, name + '-source.png'), bytes.subarray(0, preview.rawLength));
+    let start = preview.rawLength;
+    const outputs = [];
+    for (const { metadata, length } of preview.outputs) {
+        const prefix = join(directory, name + '-output-' + outputs.length);
+        const row = { outputPath: prefix + '.png', metadataPath: prefix + '.json', metadata };
+        await writeFile(row.outputPath, bytes.subarray(start, start + length));
+        await writeFile(row.metadataPath, JSON.stringify(metadata, null, 2) + '\n');
+        outputs.push(row);
+        start += length;
+    }
+    if (start !== bytes.length) {
+        throw new Error('Preview artifact length mismatch');
+    }
+    return { manifestPath, pageMetadataPath, outputs };
 }
-
-/**
- * Derive the same document-wide ink calibration the app and CLI use, so the
- * preview replays each page with the placement the export writes.
- */
-async function buildPlacementAnchorSummary(args, detection) {
-    // Same document revision as the CLI's anchor identity (scan-cleanup-convert.ts).
-    const sourceStats = await stat(args.source);
-    const documentRevision = `${String(sourceStats.mtimeMs)}:${String(sourceStats.size)}`;
-    return buildScanCleanupPlacementAnchorSummary({
-        options: defaultOptions,
-        resultStore: detection.resultStore,
-        signal: new AbortController().signal,
-        identity: {
-            documentRevision,
-            detectionSignature: createScanCleanupDetectionSignature(defaultOptions),
-            calibrationSignature: createScanCleanupPlacementAnchorCalibrationSignature(defaultOptions),
-        },
-    });
-}
-
 async function main() {
     const args = parseArgs(process.argv.slice(2));
     if (args.help) {
@@ -998,90 +929,13 @@ async function main() {
         return;
     }
     await mkdir(args.out, { recursive: true });
-    const explicitPdftoppmPath = process.env.EVB_PDFTOPPM_PATH?.trim();
-    const scanCleanupEngine = resolveCliScanCleanupEngine();
-    const pdfPageOpsBinary = resolveTool('evb-pdf-page-ops', 'pdf-page-ops', 'EVB_PDF_PAGE_OPS_PATH');
-    const tools = {
-        pdfimages: resolveExternalPdfOracle('pdfimages'),
-        pdftoppm: resolveExternalPdfOracle('pdftoppm'),
-        pageOps: pdfPageOpsBinary,
-        scanCleanup: scanCleanupEngine.binaryPath,
-        detectionCacheDetectorPaths: {
-            ...(explicitPdftoppmPath
-                ? { pdftoppmBinaryPath: resolveExternalPdfOracle('pdftoppm', { override: explicitPdftoppmPath }) }
-                : { rasterIdentity: CLI_RUST_RASTER_IDENTITY, pdfPageOpsBinaryPath: pdfPageOpsBinary }),
-            scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity,
-        },
-    };
-    const signal = new AbortController().signal;
-    const runPreview = (manifestPath, scope) =>
-        runScanCleanupEngineManifest(
-            tools.scanCleanup,
-            manifestPath,
-            signal,
-            (level, message) => {
-                if (level !== 'debug') {
-                    console.error(message);
-                }
-            },
-            () => {},
-            { allowedPathRoot: scope.allowedPathRoot },
-        );
-    const suppliedFinal = process.argv.includes('--final-pdf');
-    if (!suppliedFinal) {
+    const engine = await importTs('../scan.ts');
+    const pdftoppm = resolveExternalPdfOracle('pdftoppm');
+    if (!process.argv.includes('--final-pdf')) {
         await runFinalConversion(args);
     }
-    const detection = await loadDetection(args, tools.detectionCacheDetectorPaths);
-    const sourceRustRenderers = explicitPdftoppmPath
-        ? null
-        : createCliRustRenderers(projectRoot, { pdfPageOpsBinary: tools.pageOps, layerPolicy: 'pdf-default' });
-    try {
-        // Anchors exist only where the CLI applies ink alignment; elsewhere it passes none.
-        const placementAnchorSummary = usesScanCleanupInkAlignment(defaultOptions)
-            ? await buildPlacementAnchorSummary(args, detection)
-            : undefined;
-        // Retain compact geometry/classification facts, never all detection records.
-        const pageSizes = [];
-        const layoutByPage = {};
-        const canvasAccumulator = createScanCleanupDocumentCanvasAccumulator();
-        await detection.resultStore.forEachChunk((results) => {
-            for (const result of results) {
-                if (!result.sourcePageMetadata) {
-                    throw new Error('Detection cache does not carry source geometry for every page');
-                }
-                pageSizes.push(result.sourcePageMetadata);
-                layoutByPage[String(result.pageNumber)] = result.classification;
-                addScanCleanupDocumentCanvasPage(
-                    canvasAccumulator,
-                    result.sourcePageMetadata,
-                    defaultOptions,
-                    result.classification,
-                    result.pagePlanEvidence,
-                );
-            }
-        });
-        const previewRasterPlan = resolvePreviewRasterPlan(pageSizes);
-        const matchedPreviewDpis = [...previewRasterPlan.renderDpiByPageNumber.values()];
-        const matchedPreviewDpi = matchedPreviewDpis.length === 0 ? previewRasterPlan.dpi : Math.min(...matchedPreviewDpis);
-        const documentCanvas = resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
-            canvasAccumulator,
-            matchedPreviewDpi,
-            defaultOptions,
-            true,
-        );
-        const basePreviewDpi =
-            documentCanvas === null ? previewRasterPlan.dpi : Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(documentCanvas)));
-        const runCommand = (command, commandArgs, options) => runCliNativeToolCommand(command, commandArgs, options);
-        const renderers = createScanCleanupRenderers(runCommand);
-        const sourceRasterDetails = await detectSourceDpiDetails(
-            args.source,
-            () => undefined,
-            undefined,
-            args.pages,
-            undefined,
-            runCliPageOps,
-            { pdfPageOpsBinary: tools.pageOps },
-        );
+    const detection = await engine.detectFile(args.source, defaultOptions, args.detectionCache);
+    {
         const finalSummary = JSON.parse(await readFile(`${args.finalPdf}.summary.json`, 'utf8'));
         const finalMappings = new Map(finalSummary.sourcePageToOutputPages.map((mapping) => [mapping.sourcePage, mapping.outputPages]));
         const finalSummaryPages = new Map(finalSummary.perPageStreamSizes.map((page) => [page.outputPageNumber, page]));
@@ -1089,17 +943,17 @@ async function main() {
             schemaVersion: 1,
             desktopPreviewParity: {
                 status: 'skipped',
-                reason: 'WASM stage replay uses a document-minimum canvas DPI and a single working raster, without the desktop canonical analysis input or retained preview lifecycle.',
+                reason: 'This offline run does not sample the renderer presentation boundary.',
             },
             source: args.source,
             pages: args.pages,
-            previewDpi: basePreviewDpi,
+            previewDpi: PREVIEW_DPI,
             previewRenderDpi: args.previewRenderDpi ?? 'dpi-aware',
             renderMode: 'preview',
-            canvasScope: 'page',
+            canvasScope: 'document',
             finalReference: args.finalPdf,
             detectionCache: detection.path,
-            detectionCacheKey: detection.cacheKey,
+            detectionCacheKey: detection.key,
             limits: {
                 inkMargin: INK_MARGIN_LIMIT,
                 overlayEdge: args.overlayEdgeTolerance,
@@ -1110,124 +964,17 @@ async function main() {
         };
         for (const pageNumber of args.pages) {
             const pageDirectory = join(args.out, `page-${String(pageNumber)}`);
-            const manifestScope = createScanCleanupDiagnosticsManifestScope(pageDirectory, buildRunnableNativeScanCleanupManifest);
             await mkdir(pageDirectory, { recursive: true });
-            const detectionResult = await detection.resultStore.getPage(pageNumber);
-            if (!detectionResult || detectionResult.pageNumber !== pageNumber) {
-                throw new Error(`Detection cache has no page ${String(pageNumber)}`);
+            const detectionResult = await engine.readVerdict(detection.path, pageNumber);
+            if (detectionResult.pageNumber !== pageNumber) {
+                throw new Error('Wrong detection record');
             }
-            const sourceRaster = await sourceRasterDetails.getPageRaster(pageNumber);
-            const sourceDpi =
-                sourceRaster?.dpi ??
-                detectionResult.sourcePageMetadata?.sourceDpi ??
-                previewRasterPlan.pageDpiByNumber.get(pageNumber) ??
-                previewRasterPlan.dpi;
-            const requestedPreviewRenderDpi = resolvePreviewProcessingDpi({
-                displayDpi: basePreviewDpi,
-                outputMode: detectionResult.recommendedOutputMode,
-                sourceDpi,
-            });
-            const processingDocumentCanvas =
-                documentCanvas === null || requestedPreviewRenderDpi <= basePreviewDpi
-                    ? null
-                    : resolveScanCleanupProvisionalDocumentCanvasFromAccumulator(
-                          canvasAccumulator,
-                          requestedPreviewRenderDpi,
-                          defaultOptions,
-                          true,
-                      );
-            const previewRenderDpi =
-                args.previewRenderDpi ??
-                (processingDocumentCanvas === null
-                    ? requestedPreviewRenderDpi
-                    : Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(processingDocumentCanvas))));
-            const rawPath = join(pageDirectory, `source-${String(previewRenderDpi)}dpi.png`);
-            if (sourceRustRenderers) {
-                await sourceRustRenderers.renderPage(
-                    { pdftoppmBinary: null },
-                    () => undefined,
-                    pageNumber,
-                    args.source,
-                    rawPath,
-                    previewRenderDpi,
-                );
-            } else {
-                await renderers.renderPage(
-                    { pdftoppmBinary: tools.pdftoppm },
-                    () => undefined,
-                    pageNumber,
-                    args.source,
-                    rawPath,
-                    previewRenderDpi,
-                );
-            }
-            const nativeOutputs = [0, 1].map((index) => ({
-                outputPath: join(pageDirectory, `preview-output-${String(index)}.png`),
-                metadataPath: join(pageDirectory, `preview-output-${String(index)}.json`),
-            }));
-            const manifestPath = join(pageDirectory, 'preview-manifest.json');
-            const pageMetadataPath = join(pageDirectory, 'preview-page.json');
-            const reusablePagePlan = resolveReusablePagePlan(
-                defaultOptions,
-                layoutByPage,
-                detectionResult.pagePlanEvidence === undefined ? undefined : { [String(pageNumber)]: detectionResult.pagePlanEvidence },
-                pageNumber,
-            );
-            const manifest = manifestScope.buildManifest({
-                operation: 'render',
-                renderMode: 'preview',
-                canvasScope: 'page',
-                qualityPath: 'raster',
-                options: defaultOptions,
-                experimental: { autoDewarp: false },
-                ...(documentCanvas === null ? {} : { documentCanvas }),
-                pages: [
-                    {
-                        inputPath: rawPath,
-                        pageNumber,
-                        dpi: previewRenderDpi,
-                        sourceDpi,
-                        sourceHasBilevelLayer: sourceRaster?.hasBilevelLayer ?? false,
-                        ...(sourceRaster?.backgroundDpi === undefined ? {} : { sourceBackgroundDpi: sourceRaster.backgroundDpi }),
-                        requestedRenderDpi: previewRenderDpi,
-                        ...(detectionResult.recommendedOutputMode === undefined
-                            ? {}
-                            : { resolvedOutputMode: detectionResult.recommendedOutputMode }),
-                        ...(detectionResult.softAlphaForegroundRecommendation === undefined
-                            ? {}
-                            : { preferSoftAlphaForeground: detectionResult.softAlphaForegroundRecommendation }),
-                        observedLayout: detectionResult.classification,
-                        ...reusablePagePlan,
-                        ...(placementAnchorSummary === undefined
-                            ? {}
-                            : {
-                                  placementAnchors: resolveScanCleanupPlacementAnchorsFromResult(
-                                      placementAnchorSummary,
-                                      defaultOptions,
-                                      detectionResult,
-                                  ),
-                              }),
-                        pageMetadataPath,
-                        outputs: nativeOutputs,
-                        ...(detectionResult.documentPrior === null ? {} : { documentPrior: detectionResult.documentPrior }),
-                    },
-                ],
-            });
-            await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-            await runPreview(manifestPath, manifestScope);
-            const outputMetadata = [];
-            for (const output of nativeOutputs) {
-                try {
-                    outputMetadata.push({
-                        ...output,
-                        metadata: JSON.parse(await readFile(output.metadataPath, 'utf8')),
-                    });
-                } catch (error) {
-                    if (error?.code !== 'ENOENT') {
-                        throw error;
-                    }
-                }
-            }
+            const {
+                manifestPath,
+                pageMetadataPath,
+                outputs: outputMetadata,
+            } = await renderPreview(engine, args, detection, pageNumber, pageDirectory, detectionResult, false);
+            const previewRenderDpi = outputMetadata[0]?.metadata.renderDpi;
             const previewLeaves = [];
             for (const output of outputMetadata) {
                 const half = output.metadata.half;
@@ -1241,34 +988,15 @@ async function main() {
                 });
             }
             // Replay only this page's verdict to expose provisional-canvas jumps without Electron.
-            const provisionalDocumentCanvas = resolveScanCleanupProvisionalDocumentCanvas(
-                pageSizes,
-                matchedPreviewDpi,
-                defaultOptions,
-                { [String(pageNumber)]: detectionResult.classification },
-                false,
+            const { manifestPath: provisionalManifestPath, outputs: provisionalOutputs } = await renderPreview(
+                engine,
+                args,
+                detection,
+                pageNumber,
+                pageDirectory,
+                detectionResult,
+                true,
             );
-            const provisionalOutputs = nativeOutputs.map((_, index) => ({
-                outputPath: join(pageDirectory, `provisional-output-${String(index)}.png`),
-                metadataPath: join(pageDirectory, `provisional-output-${String(index)}.json`),
-            }));
-            const provisionalManifestPath = join(pageDirectory, 'provisional-preview-manifest.json');
-            const provisionalPageMetadataPath = join(pageDirectory, 'provisional-preview-page.json');
-            const provisionalManifest = structuredClone(manifest);
-            if (provisionalDocumentCanvas === null) {
-                delete provisionalManifest.documentCanvas;
-            } else {
-                provisionalManifest.documentCanvas = provisionalDocumentCanvas;
-            }
-            provisionalManifest.pages[0].outputs = provisionalOutputs;
-            provisionalManifest.pages[0].pageMetadataPath = provisionalPageMetadataPath;
-            // Progressive detection has observed layout but no pagePlanEvidence yet; do not hide
-            // provisional-only crop failures by replaying the settled split/content/skew plan.
-            for (const key of Object.keys(reusablePagePlan)) {
-                Reflect.deleteProperty(provisionalManifest.pages[0].options, key);
-            }
-            await writeFile(provisionalManifestPath, JSON.stringify(provisionalManifest, null, 2) + '\n');
-            await runPreview(provisionalManifestPath, manifestScope);
             const provisionalLeaves = [];
             for (const output of provisionalOutputs) {
                 try {
@@ -1329,14 +1057,18 @@ async function main() {
                     throw new Error(`Page ${String(pageNumber)} ${half} has no matching final materialization summary`);
                 }
                 const path = join(pageDirectory, `final-${half}.png`);
-                await renderers.renderPage(
-                    { pdftoppmBinary: tools.pdftoppm },
-                    () => undefined,
-                    outputPageNumber,
+                await runDiagnosticCommand(pdftoppm, [
+                    '-f',
+                    String(outputPageNumber),
+                    '-l',
+                    String(outputPageNumber),
+                    '-singlefile',
+                    '-r',
+                    String(PREVIEW_DPI),
+                    '-png',
                     args.finalPdf,
-                    path,
-                    PREVIEW_DPI,
-                );
+                    path.slice(0, -4),
+                ]);
                 const image = await loadImage(path);
                 finalLeaves.push({
                     half,
@@ -1538,9 +1270,6 @@ async function main() {
         if (args.check && violations.length > 0) {
             process.exitCode = 1;
         }
-    } finally {
-        await sourceRustRenderers?.dispose();
-        await detection.resultStore.close();
     }
 }
 

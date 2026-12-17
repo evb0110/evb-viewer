@@ -71,7 +71,12 @@ export function runBrowserEngine<K extends Job['kind']>(
     options?: IBrowserOptions,
 ): Promise<IEngineResult<K, Blob>>;
 export function runBrowserEngine(job: Job, inputs: readonly Blob[], options: IBrowserOptions = {}) {
-    if (isInstalledAndroidApp() && 'options' in job && androidJobs.includes(job.kind)) {
+    if (
+        isInstalledAndroidApp() &&
+        'options' in job &&
+        androidJobs.includes(job.kind) &&
+        !(job.kind === 'scan-convert' && job.options.preview !== undefined)
+    ) {
         return runService(job, inputs, options);
     }
     const result = idle.then(() => runWorker(job, inputs, options));

@@ -21,7 +21,6 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { useTimeoutFn } from '@vueuse/core';
-import { scanCleanupDocumentCanvasSignature } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
@@ -39,7 +38,6 @@ import {
     SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR,
 } from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
 import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
-import { registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 import { toBridgeSafeScanCleanupPayload } from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import { formatScanCleanupErrorByCode } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
@@ -91,7 +89,6 @@ interface IUseScanCleanupPreviewSessionOptions {
     placementAnchorCalibrationPending?: Readonly<Ref<boolean>>;
     placementAnchorsByPage: ComputedRef<TScanCleanupPlacementAnchorsByPage>;
     resolvePlacementAnchorsForPage?: (pageNumber: number) => Promise<IScanCleanupPlacementAnchorCalibration | undefined>;
-    pdfPageBorrow?: (() => IScanCleanupPdfPageBorrow | null | undefined) | undefined;
     previewPage: Ref<number>;
     resolvedOptions?: ComputedRef<IScanCleanupOptions>;
     sourceSha256?: ComputedRef<string | null>;
@@ -952,15 +949,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     }
 
     const stopRawStream = getScanCleanupCapability()?.onPreviewRaw(acceptStreamedRaw) ?? null;
-    let unregisterPdfPageBorrow: (() => void) | null = null;
-    watch(
-        () => options.pdfPageBorrow?.() ?? null,
-        (borrow) => {
-            unregisterPdfPageBorrow?.();
-            unregisterPdfPageBorrow = borrow ? registerDesktopScanCleanupPdfPageBorrow(options.ownerId, borrow) : null;
-        },
-        { immediate: true },
-    );
 
     watch(
         options.active,
@@ -1038,20 +1026,13 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     // user edits and every terminal detection state use their own triggers.
     const requestTrigger = computed(() => {
         const canvas = options.documentCanvasSignature.value;
-        if (
-            !options.detectionPending?.value ||
-            options.layoutDetectionComplete.value ||
-            !canvas ||
-            canvas === scanCleanupDocumentCanvasSignature(null)
-        ) {
+        if (!options.detectionPending?.value || options.layoutDetectionComplete.value || !canvas || canvas === 'null') {
             return cacheKey();
         }
         return cacheKey(options.previewPage.value, resolvedOptions.value, options.sourcePath.value, null, true);
     });
     watch([requestTrigger, () => options.placementAnchorCalibrationPending?.value], () => schedule());
     onBeforeUnmount(() => {
-        unregisterPdfPageBorrow?.();
-        unregisterPdfPageBorrow = null;
         stopRawStream?.();
         cancel();
     });

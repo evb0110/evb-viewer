@@ -256,7 +256,7 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     'packages/wasm-runtime/nativeWasmTool.ts',
     'scripts/benchmark-wasm-engines.mjs',
     'scripts/qualifyPdfPageOpsRaster.ts',
-    'scripts/scanCleanupCliAdapters.ts',
+    'scripts/pdfOracleTools.ts',
     // Artifact ABI and deployment verification.
     'scripts/check-web-deploy-assets.mjs',
     'scripts/lib/raster-io-codec.mjs',

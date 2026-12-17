@@ -15,6 +15,7 @@ use std::{
 
 pub(crate) const DEFAULT_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
+#[cfg(any(test, feature = "wasm-exports"))]
 const SHA256_H0: [u32; 8] = [
     0x6a09_e667,
     0xbb67_ae85,
@@ -26,6 +27,7 @@ const SHA256_H0: [u32; 8] = [
     0x5be0_cd19,
 ];
 
+#[cfg(any(test, feature = "wasm-exports"))]
 const SHA256_K: [u32; 64] = [
     0x428a_2f98,
     0x7137_4491,
@@ -95,6 +97,7 @@ const SHA256_K: [u32; 64] = [
 
 /// Self-contained FIPS 180-4 SHA-256 hasher for content-addressing in-memory
 /// request rasters without adding external crate dependencies.
+#[cfg(any(test, feature = "wasm-exports"))]
 pub(crate) struct Sha256 {
     state: [u32; 8],
     buffer: [u8; 64],
@@ -102,6 +105,7 @@ pub(crate) struct Sha256 {
     total_bytes: u64,
 }
 
+#[cfg(any(test, feature = "wasm-exports"))]
 impl Sha256 {
     pub(crate) fn new() -> Self {
         Self {
@@ -208,6 +212,7 @@ enum SourceIdentity {
         modified_nanos: i128,
     },
     InMemory,
+    #[cfg(any(test, feature = "wasm-exports"))]
     ContentDigest {
         digest: [u8; 32],
         total_bytes: u64,
@@ -250,6 +255,7 @@ impl SourceFingerprint {
 
     /// A content-addressed in-memory raster set whose SHA-256 digest and total
     /// byte length uniquely identify the request inputs across warm calls.
+    #[cfg(any(test, feature = "wasm-exports"))]
     pub(crate) fn from_content_digest(
         page_index: usize,
         content_digest: [u8; 32],
@@ -304,7 +310,9 @@ impl StageCacheKey {
         let path_bytes = match &self.source.identity {
             #[cfg(test)]
             SourceIdentity::File { path, .. } => path.as_os_str().len(),
-            SourceIdentity::InMemory | SourceIdentity::ContentDigest { .. } => 0,
+            SourceIdentity::InMemory => 0,
+            #[cfg(any(test, feature = "wasm-exports"))]
+            SourceIdentity::ContentDigest { .. } => 0,
         };
         size_of::<Self>()
             .saturating_add(path_bytes)
@@ -591,6 +599,7 @@ impl ByteLru {
         self.clock
     }
 
+    #[cfg(any(test, feature = "wasm-exports"))]
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.lru_order.clear();
@@ -625,6 +634,7 @@ impl PageCache {
         Self { shared, source }
     }
 
+    #[cfg(any(test, feature = "wasm-exports"))]
     pub(crate) fn clear(&self) {
         if let Ok(mut shared) = self.shared.lock() {
             shared.clear();

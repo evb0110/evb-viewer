@@ -467,6 +467,7 @@ dependencies = [
  "evb-pdf-search",
  "evb-pdf-tile",
  "evb-raster-io",
+ "evb-scan-job",
  "jni",
  "jpeg-encoder",
  "png",
@@ -690,6 +691,21 @@ dependencies = [
  "thiserror 2.0.21",
  "ts-rs",
  "zune-jpeg 0.5.15+evb",
+]
+
+[[package]]
+name = "evb-scan-job"
+version = "0.1.0"
+dependencies = [
+ "evb-native-support",
+ "evb-pdf-image-combine",
+ "evb-pdf-page-ops",
+ "evb-pdf-tile",
+ "evb-scan-cleanup",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ts-rs",
 ]
 
 [[package]]
@@ -1691,6 +1707,7 @@ version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
 dependencies = [
+ "serde_json",
  "thiserror 2.0.21",
  "ts-rs-macros",
 ]

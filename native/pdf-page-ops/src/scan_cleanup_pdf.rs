@@ -9209,3 +9209,162 @@ mod tests {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum ScanInput<'a> {
+    Bytes(&'a [u8]),
+    Snapshot(&'a dyn evb_native_support::job::Host),
+}
+impl ByteSource for ScanInput<'_> {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        match self {
+            Self::Bytes(bytes) => ByteSource::read_at(bytes, offset, buffer),
+            Self::Snapshot(host) => host.read_at(0, offset, buffer),
+        }
+    }
+    fn copy_range(
+        &self,
+        mut offset: u64,
+        mut len: u64,
+        output: &mut impl Write,
+    ) -> std::io::Result<()> {
+        let mut chunk = vec![0; len.min(1 << 20) as usize];
+        while len > 0 {
+            let size = len.min(chunk.len() as u64) as usize;
+            self.read_at(offset, &mut chunk[..size])?;
+            output.write_all(&chunk[..size])?;
+            offset += size as u64;
+            len -= size as u64;
+        }
+        Ok(())
+    }
+}
+
+/// A scan job owns one range-backed index across inspection, analysis and export.
+pub struct ScanSource<'a> {
+    data: ScanInput<'a>,
+    len: u64,
+    session: ScanCleanupSourceSession<ScanInput<'a>>,
+}
+impl<'a> ScanSource<'a> {
+    pub fn open(data: &'a [u8]) -> Result<Self> {
+        Self::new(ScanInput::Bytes(data), data.len() as u64)
+    }
+    pub fn snapshot(host: &'a impl evb_native_support::job::Host) -> Result<Self> {
+        Self::new(ScanInput::Snapshot(host), host.input_len(0)?)
+    }
+    fn new(data: ScanInput<'a>, len: u64) -> Result<Self> {
+        Ok(Self {
+            data,
+            len,
+            session: ScanCleanupSourceSession::open(data, len)?,
+        })
+    }
+    pub fn page_count(&self) -> u32 {
+        self.session.page_count()
+    }
+    pub fn inspect(&mut self, first: u32, last: u32) -> Result<Vec<u8>> {
+        inspect_scan_cleanup_pdf_range_session(&mut self.session, first, last)
+    }
+    pub fn slice(&self, page: u32, max: usize) -> Result<Vec<u8>> {
+        evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(
+            self.data, self.len, page, max,
+        )
+    }
+    pub fn raster(
+        &mut self,
+        page: u32,
+        dpi: f64,
+        media: bool,
+        max_pixels: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        let request = serde_json::json!({"pageNumber":page,"dpi":dpi,"renderBox":if media{"mediaBox"}else{"cropBox"},"preferNativeSamples":true,"maxPixels":max_pixels,"maxSourceImagePixels":160000000});
+        let mut bytes = Vec::new();
+        Ok(
+            match render_scan_cleanup_raster_session(
+                &mut self.session,
+                &serde_json::to_vec(&request)?,
+                &mut bytes,
+            )? {
+                RenderScanCleanupRasterFileReport::Rendered { .. } => Some(bytes),
+                RenderScanCleanupRasterFileReport::Unsupported { .. } => None,
+            },
+        )
+    }
+    pub fn layer(
+        &mut self,
+        page: u32,
+        mask: bool,
+        size: (f64, f64),
+    ) -> Result<Option<(Vec<u8>, usize)>> {
+        let request = serde_json::json!({"pageNumber":page,"layer":if mask{"selectionMask"}else{"background"},"backgroundFormat":"ppm"});
+        let mut bytes = Vec::new();
+        Ok(
+            match extract_mrc_decoded_session(
+                &mut self.session,
+                &serde_json::to_vec(&request)?,
+                &mut bytes,
+            )? {
+                ExtractMrcDecodedOutcome::Extracted(r) => {
+                    let points = |px: u32| f64::from(px) * 72. / r.foreground_physical_dpi;
+                    ((points(r.foreground_width_px) - size.0).abs() <= 0.001
+                        && (points(r.foreground_height_px) - size.1).abs() <= 0.001)
+                        .then_some((bytes, r.background_width_px as usize))
+                }
+                ExtractMrcDecodedOutcome::Unsupported { .. } => None,
+                ExtractMrcDecodedOutcome::Failed { message, .. } => return Err(message.into()),
+            },
+        )
+    }
+    pub fn split(&self, plan: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+        let mut full = vec![];
+        let mut append = vec![];
+        let (_, report) = crate::split_pages::split_pages_to_sink(
+            self.data,
+            self.len,
+            plan,
+            &mut full,
+            |revision| {
+                self.data.copy_range(0, self.len, &mut append)?;
+                append.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )?;
+        Ok((if append.is_empty() { full } else { append }, report))
+    }
+    pub fn overlay(&self, output: &[u8], plan: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+        let mut full = vec![];
+        let mut append = vec![];
+        let target = ScanInput::Bytes(output);
+        let (_, report) = crate::overlay_sources::overlay_text_to_sink(
+            || target,
+            output.len() as u64,
+            || self.data,
+            self.len,
+            || target,
+            plan,
+            &mut full,
+            |at, revision| {
+                if append.is_empty() {
+                    append.extend_from_slice(output);
+                }
+                if append.len() as u64 != at {
+                    return Err("Scan overlay append offset mismatch".into());
+                }
+                append.extend_from_slice(revision);
+                Ok(revision.to_vec())
+            },
+        )?;
+        Ok((if append.is_empty() { full } else { append }, report))
+    }
+    pub fn visibility(&self, pages: &[u32]) -> Result<Vec<u8>> {
+        crate::ocr_text_visibility_from_source(self.data, self.len, pages, false)
+    }
+    pub fn join(parts: &[Vec<u8>]) -> Result<Vec<u8>> {
+        let sources = crate::open_page_structure_sources(
+            parts.iter().map(|b| Ok((b.as_slice(), b.len() as u64))),
+        )?;
+        crate::edit_page_structure(crate::PageStructureEdit::Merge, &sources)?
+            .write(&sources, Vec::new())
+    }
+}
