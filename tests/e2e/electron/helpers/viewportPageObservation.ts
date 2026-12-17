@@ -187,12 +187,11 @@ export async function waitForViewportQuiet(page: Page, quietMs = 600, timeoutMs 
     await evaluateInPage(
         page,
         async (input: { quietMs: number; timeoutMs: number }) => {
-            const resolveViewport = () => {
-                const host =
-                    document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]') ??
-                    document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host');
-                return host?.querySelector<HTMLElement>('[data-document-viewer-chassis-viewport], #pdf-viewer') ?? null;
-            };
+            const resolveHost = () =>
+                document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]') ??
+                document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host');
+            const resolveViewport = () =>
+                resolveHost()?.querySelector<HTMLElement>('[data-document-viewer-chassis-viewport], #pdf-viewer') ?? null;
             const deadline = performance.now() + input.timeoutMs;
             let previousScrollTop = Number.NaN;
             let previousScrollLeft = Number.NaN;
@@ -200,11 +199,18 @@ export async function waitForViewportQuiet(page: Page, quietMs = 600, timeoutMs 
             let quietSince = performance.now();
             while (performance.now() < deadline) {
                 await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+                const host = resolveHost();
                 const viewport = resolveViewport();
                 const scrollTop = viewport?.scrollTop ?? -1;
                 const scrollLeft = viewport?.scrollLeft ?? -1;
                 const clientWidth = viewport?.clientWidth ?? -1;
-                if (scrollTop !== previousScrollTop || scrollLeft !== previousScrollLeft || clientWidth !== previousClientWidth) {
+                const isResizing = Boolean(host?.querySelector('[data-chassis-resizing="true"]'));
+                if (
+                    isResizing ||
+                    scrollTop !== previousScrollTop ||
+                    scrollLeft !== previousScrollLeft ||
+                    clientWidth !== previousClientWidth
+                ) {
                     previousScrollTop = scrollTop;
                     previousScrollLeft = scrollLeft;
                     previousClientWidth = clientWidth;
