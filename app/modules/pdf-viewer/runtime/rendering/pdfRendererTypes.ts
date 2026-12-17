@@ -44,7 +44,6 @@ export interface IUsePdfPageRendererOptions {
     /** RenderingSession owns the page resources; layer work changes them only as their owner. */
     pageResources: TPdfPageResources;
     getCommittedRender: (pageNumber: TPageNumber) => IPdfLayerRenderResult | null;
-    requestSearchPageRaster: (pageNumber: TPageNumber, replace?: boolean) => Promise<void>;
 }
 
 export interface ICancelableRenderTask {
@@ -68,7 +67,6 @@ export interface IPdfLayerRenderResult {
     viewport: ReturnType<IPdfPage['getViewport']>;
     /** Layout occupied by this raster, captured before asynchronous rendering. */
     layoutViewport?: Pick<IPdfLayerRenderResult['viewport'], 'width' | 'height'> | undefined;
-    annotationCanvasMap: Map<string, HTMLCanvasElement> | null;
     scaleX: number;
     scaleY: number;
     rawDims: {
@@ -79,12 +77,6 @@ export interface IPdfLayerRenderResult {
     totalScaleFactor: number;
     hasNoZoomAnnotations?: boolean | undefined;
     annotationInput?: IPdfAnnotationRenderInput | undefined;
-    annotationOutput?:
-        | Readonly<{
-              annotationMode: number;
-              requestedSeparateCanvas: boolean;
-              separateAnnots: unknown;
-              ownCanvases: ReadonlyArray<readonly [string, HTMLCanvasElement]>;
-          }>
-        | undefined;
+    /** Set only after the raster paint task completes without cancellation or error. */
+    paintCompleted?: boolean | undefined;
 }
