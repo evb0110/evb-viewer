@@ -467,7 +467,6 @@ describe('browser tool panel compile prewarm', () => {
         );
     }
     it('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', ({ expect }) =>
-        runTrial(modes[0]!, 'cold', expect),
-    );
+        runTrial(modes[0]!, 'cold', expect));
     it('uses the worker-produced module with its exact digest on a real OCR run', ({ expect }) => runTrial(modes[0]!, 'warm', expect));
 });

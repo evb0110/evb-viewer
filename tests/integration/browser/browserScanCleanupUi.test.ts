@@ -689,7 +689,9 @@ describe('browser Scan Cleanup workspace', () => {
                 await expect.poll(() => surface.getByRole('button', { name: 'Zoom out', exact: true }).isEnabled()).toBe(true);
                 expect(await zoom.evaluate((element) => element.closest('[inert], [aria-hidden="true"]') === null)).toBe(true);
                 await setViewportSizeAndSettle(page, { width: 844, height: 390 });
-                await expect.poll(async () => (await surface.locator('.preview-surface').boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
+                await expect
+                    .poll(async () => (await surface.locator('.preview-surface').boundingBox())?.height ?? 0)
+                    .toBeGreaterThanOrEqual(48);
                 await expectTouchButtonRows(bar.locator('button'), 2);
                 expect(await surface.locator('.scan-cleanup-workspace').evaluate((element) => getComputedStyle(element).overflowY)).toBe(
                     'hidden',

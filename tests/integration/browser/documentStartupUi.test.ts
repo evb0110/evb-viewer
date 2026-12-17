@@ -431,11 +431,13 @@ describe('browser document lifecycle UI', () => {
             await blockedLink.waitFor({ state: 'visible' });
             const blockedCountBefore = openedCount;
             await blockedLink.click();
-            await expect.poll(() => problems).toEqual([
-                expect.stringContaining(
-                    '[pdf-annotation-layer] Blocked unsupported annotation link {pageNumber: 2, url: ftp://example.com/disallowed}',
-                ),
-            ]);
+            await expect
+                .poll(() => problems)
+                .toEqual([
+                    expect.stringContaining(
+                        '[pdf-annotation-layer] Blocked unsupported annotation link {pageNumber: 2, url: ftp://example.com/disallowed}',
+                    ),
+                ]);
             await waitForAnimationFrames(page, 2);
             expect(openedCount).toBe(blockedCountBefore);
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
