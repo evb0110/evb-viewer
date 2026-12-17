@@ -1,6 +1,6 @@
 # Leaf-edge fixtures
 
-`prym-p00063-fore-edge-150dpi.png` is page 63 of Bergsträsser, *Neuaramäische
+`fore-edge-strip-150dpi.png` is page 63 of Bergsträsser, *Neuaramäische
 Märchen und andere Texte aus Ma'lūla* (1915, public domain), from the University
 of Toronto scan `neuaramischem00berguoft` on the Internet Archive. The source
 PDF places each 2060×3235 JPEG 2000 page at 72 ppi, so the page was resampled

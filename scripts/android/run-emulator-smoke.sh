@@ -29,9 +29,13 @@ if ! [[ -r /dev/kvm && -w /dev/kvm ]]; then
   exit 1
 fi
 avd="evb-ci-${GITHUB_RUN_ID:-$$}-${GITHUB_RUN_ATTEMPT:-1}"
+owned_avd_home=""
 export ANDROID_AVD_HOME
-: "${ANDROID_AVD_HOME:=$(mktemp -d)}"
-port=5580
+if [[ -z "${ANDROID_AVD_HOME:-}" ]]; then
+  ANDROID_AVD_HOME="$(mktemp -d)"
+  owned_avd_home="$ANDROID_AVD_HOME"
+fi
+port="${EVB_ANDROID_EMULATOR_PORT:-5580}"
 image='system-images;android-35;default;x86_64'
 if [[ "$channel" == true ]]; then
   avd="EvbOtaNightlyX64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -43,6 +47,23 @@ if [[ "$channel" == true ]]; then
     echo 'Refusing a hosted fixture with an existing ADB device' >&2
     exit 1
   fi
+elif [[ "$port" == auto ]]; then
+  selected_port=""
+  listed_devices="$(adb devices)"
+  for candidate in 5580 5582 5584 5586 5588 5590 5592 5594 5596 5598; do
+    if ! awk -v serial="emulator-$candidate" '$1==serial {found=1} END {exit !found}' <<< "$listed_devices"; then
+      selected_port="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$selected_port" ]]; then
+    echo 'No free Android emulator port in 5580-5598' >&2
+    exit 1
+  fi
+  port="$selected_port"
+elif ! [[ "$port" =~ ^[0-9]+$ ]] || (( port < 5554 || port > 5682 || port % 2 != 0 )); then
+  echo "Invalid EVB_ANDROID_EMULATOR_PORT: $port (expected even port 5554-5682 or 'auto')" >&2
+  exit 2
 fi
 serial="emulator-$port"
 owned() {
@@ -55,6 +76,9 @@ cleanup() {
       kill "$emu_pid" 2>/dev/null || true
     fi
     wait "$emu_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$owned_avd_home" ]]; then
+    rm -rf -- "$owned_avd_home"
   fi
 }
 trap cleanup EXIT
