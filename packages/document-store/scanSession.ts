@@ -11,7 +11,12 @@ import type {
     TScanCleanupJobState,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {
+    SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA,
+    type IScanCleanupPlacementAnchorSummary,
+} from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
 import { SCAN_CLEANUP_SUMMARY_SCHEMA } from '@contracts/scan-cleanup/ipc';
+import { SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA } from '@contracts/scan-cleanup/ipcRequestCodecs';
 import {
     createScanCleanupDetectionSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
@@ -19,10 +24,6 @@ import {
 import { selectScanCleanupPageReviewEvidence } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 import { createJobId } from '@contracts/shared';
 import { createEpochMs } from '@contracts/timestamps';
-import {
-    buildScanCleanupPlacementAnchorSummary,
-    resolveScanCleanupPlacementAnchorsFromResult,
-} from '@evb/scan-cleanup/core/placementAnchors';
 import {
     SCAN_DETECTION_RECORD_SCHEMA,
     decodeNativeScanCleanupPreviewPageMetadataJson,
@@ -39,7 +40,8 @@ type TScanJob =
           options: {
               settings: TRequest['options'];
               detection: boolean;
-              review: object;
+              calibrate?: boolean;
+              review?: object;
               preview?: number;
               pages?: number[];
               range?: [number, number];
@@ -52,7 +54,16 @@ interface IScanPort<T> {
         inputs: readonly T[],
         signal: AbortSignal,
         onProgress: TProgress,
-    ): Promise<{ output: T | null; report: { pageCount: number; summary?: unknown; preview?: unknown } }>;
+    ): Promise<{
+        output: T | null;
+        report: {
+            pageCount: number;
+            summary?: unknown;
+            preview?: unknown;
+            placementAnchorSummary?: unknown;
+            placementAnchors?: unknown;
+        };
+    }>;
     read(input: T, start: number, end: number): Promise<Uint8Array>;
     release(input: T): Promise<void>;
     reserve(request: IScanCleanupStartRequest): Promise<string>;
@@ -67,6 +78,22 @@ interface IRecords<T> {
     file: T;
     count: number;
     request: TRequest;
+    calibration?: {
+        signature: string;
+        summary: IScanCleanupPlacementAnchorSummary;
+    };
+}
+const rawObjectSchema = v.record(v.string(), v.unknown());
+function parseCalibrationSummary(raw: unknown, request: TRequest): IScanCleanupPlacementAnchorSummary {
+    const payload = v.parse(rawObjectSchema, raw);
+    return v.parse(SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA, {
+        ...payload,
+        identity: {
+            documentRevision: request.documentRevision,
+            detectionSignature: createScanCleanupDetectionSignature(request.options),
+            calibrationSignature: createScanCleanupPlacementAnchorCalibrationSignature(request.options),
+        },
+    });
 }
 const lengthSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const previewSchema = v.object({
@@ -141,24 +168,24 @@ export function createScanSession<T>(port: IScanPort<T>) {
         }
         return results;
     }
-    async function calibration(entry: IRecords<T>, request: TRequest, signal: AbortSignal) {
-        return buildScanCleanupPlacementAnchorSummary({
-            options: request.options,
-            identity: {
-                documentRevision: request.documentRevision,
-                detectionSignature: createScanCleanupDetectionSignature(request.options),
-                calibrationSignature: createScanCleanupPlacementAnchorCalibrationSignature(request.options),
-            },
-            signal,
-            resultStore: {
-                async forEachChunk(collect) {
-                    for (let i = 0; i < entry.count; i += 128) {
-                        signal.throwIfAborted();
-                        await collect(await range(entry, i, Math.min(i + 128, entry.count)), i + 1);
-                    }
-                },
-            },
+    async function executeReport(request: TRequest, job: TScanJob, entry: IRecords<T>, signal: AbortSignal) {
+        return port.withInput(request, signal, async (input) => {
+            signal.throwIfAborted();
+            const { output, report } = await port.run(job, [input, entry.file], signal, () => {});
+            if (output !== null) {
+                await port.release(output);
+            }
+            signal.throwIfAborted();
+            return report;
         });
+    }
+    function retireOwnedRecords(ownerId: string, sourcePdfPath: string, keepJobId: string) {
+        for (const [id, existing] of records) {
+            if (id !== keepJobId && existing.request.ownerId === ownerId && existing.request.sourcePdfPath === sourcePdfPath) {
+                records.delete(id);
+                void port.release(existing.file).catch((error: unknown) => console.error('Could not remove scan records', error));
+            }
+        }
     }
     async function execute(request: TRequest, job: TScanJob, entry: IRecords<T> | undefined, signal: AbortSignal, notify: TProgress) {
         let artifact: T | null = null;
@@ -289,7 +316,16 @@ export function createScanSession<T>(port: IScanPort<T>) {
                         }),
                 );
                 const count = report.pageCount;
-                const entry = { file, count, request };
+                const placementAnchorSummary = parseCalibrationSummary(report.placementAnchorSummary, request);
+                const entry: IRecords<T> = {
+                    file,
+                    count,
+                    request,
+                    calibration: {
+                        signature: placementAnchorSummary.identity.calibrationSignature,
+                        summary: placementAnchorSummary,
+                    },
+                };
                 try {
                     const results: IScanCleanupDetectionResult[] = [];
                     let blankPageCount = 0;
@@ -310,11 +346,9 @@ export function createScanSession<T>(port: IScanPort<T>) {
                             results.push(...chunk);
                         }
                     }
-                    const placementAnchorSummary = count > 1024 ? await calibration(entry, request, signal) : undefined;
                     signal.throwIfAborted();
-                    if (placementAnchorSummary) {
-                        records.set(jobId, entry);
-                    }
+                    retireOwnedRecords(request.ownerId, request.sourcePdfPath, jobId);
+                    records.set(jobId, entry);
                     emit({
                         jobId,
                         status: 'completed',
@@ -323,7 +357,8 @@ export function createScanSession<T>(port: IScanPort<T>) {
                         resultCount: count,
                         blankPageCount,
                         reviewEvidence,
-                        ...(placementAnchorSummary ? { placementAnchorSummary, detectionResultStoreId: jobId } : {}),
+                        placementAnchorSummary,
+                        detectionResultStoreId: jobId,
                         updatedAtMs: createEpochMs(),
                     });
                 } finally {
@@ -347,13 +382,36 @@ export function createScanSession<T>(port: IScanPort<T>) {
             if (!entry) {
                 throw new Error('Detection results unavailable');
             }
-            const summary = await calibration(entry, request, new AbortController().signal);
-            const n = request.pageNumber;
-            const result = n === undefined ? undefined : (await range(entry, n - 1, n))[0];
-            return {
-                summary,
-                placementAnchors: result ? resolveScanCleanupPlacementAnchorsFromResult(summary, request.options, result) : {},
-            };
+            const signature = createScanCleanupPlacementAnchorCalibrationSignature(request.options);
+            if (entry.calibration?.signature === signature && request.pageNumber === undefined) {
+                return {
+                    summary: entry.calibration.summary,
+                    placementAnchors: {},
+                };
+            }
+            const cached = entry.calibration?.signature === signature ? entry.calibration.summary : undefined;
+            const report = await executeReport(
+                request,
+                {
+                    kind: 'scan-convert',
+                    options: {
+                        settings: request.options,
+                        detection: true,
+                        calibrate: true,
+                        ...(request.pageNumber === undefined ? {} : { pages: [request.pageNumber] }),
+                        ...(cached === undefined ? {} : { review: { placementAnchorSummary: cached } }),
+                    },
+                },
+                entry,
+                new AbortController().signal,
+            );
+            const summary = parseCalibrationSummary(report.placementAnchorSummary, request);
+            entry.calibration = { signature, summary };
+            const placementAnchors =
+                request.pageNumber === undefined || report.placementAnchors === undefined
+                    ? {}
+                    : v.parse(SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA, report.placementAnchors);
+            return { summary, placementAnchors };
         },
         async cancelPreview(request) {
             let canceled = false;
@@ -385,6 +443,9 @@ export function createScanSession<T>(port: IScanPort<T>) {
             const n = request.pageNumber;
             previews.set(request.requestId, { request, controller });
             try {
+                const calibrationSignature = entry ? createScanCleanupPlacementAnchorCalibrationSignature(original.options) : undefined;
+                const placementAnchorSummary =
+                    entry?.calibration && entry.calibration.signature === calibrationSignature ? entry.calibration.summary : undefined;
                 const review = {
                     detail,
                     documentPrior: original.documentPrior,
@@ -394,7 +455,8 @@ export function createScanSession<T>(port: IScanPort<T>) {
                         ? { ...original.pagePlanEvidenceByPage, [n]: original.pagePlanEvidence }
                         : original.pagePlanEvidenceByPage,
                     outputModeRecommendations: { [n]: original.outputModeRecommendation },
-                    placementAnchorsByPage: { [n]: original.placementAnchors },
+                    placementAnchorsByPage: original.placementAnchors ? { [n]: original.placementAnchors } : undefined,
+                    ...(placementAnchorSummary ? { placementAnchorSummary } : {}),
                     softAlphaForegroundRecommendations: { [n]: original.softAlphaForegroundRecommendation },
                 };
                 const { file, report } = await execute(
@@ -497,9 +559,14 @@ export function createScanSession<T>(port: IScanPort<T>) {
                     sourcePageMetadataByPage,
                     outputModeRecommendations,
                     placementAnchorsByPage,
+                    placementAnchorSummary: requestPlacementAnchorSummary,
                     pagePlanEvidenceByPage,
                     softAlphaForegroundRecommendations,
                 } = request;
+                const calibrationSignature = entry ? createScanCleanupPlacementAnchorCalibrationSignature(request.options) : undefined;
+                const placementAnchorSummary =
+                    requestPlacementAnchorSummary ??
+                    (entry?.calibration && entry.calibration.signature === calibrationSignature ? entry.calibration.summary : undefined);
                 const { file, report } = await execute(
                     request,
                     {
@@ -513,6 +580,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                                 sourcePageMetadataByPage,
                                 outputModeRecommendations,
                                 placementAnchorsByPage,
+                                ...(placementAnchorSummary ? { placementAnchorSummary } : {}),
                                 pagePlanEvidenceByPage,
                                 softAlphaForegroundRecommendations,
                             },

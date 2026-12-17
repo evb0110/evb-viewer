@@ -307,16 +307,27 @@ fn placement_scale(long: f64, dpi: f64) -> f64 {
     };
     target / dpi
 }
-pub fn canvas(pages: &[Page], records: &[V]) -> Option<DocumentCanvas> {
-    let mut w = 0_f64;
-    let mut h = 0_f64;
-    let mut crops = Vec::new();
-    let mut votes = vec![];
-    let mut dpi = 1_f64;
-    for p in pages
-        .iter()
-        .filter(|p| p.options.match_page_size && !p.options.excluded)
-    {
+pub struct CanvasAccumulator {
+    w: f64,
+    h: f64,
+    crops: Vec<(Cell, f64, f64)>,
+    votes: Vec<(Cell, Size)>,
+    dpi: f64,
+}
+impl CanvasAccumulator {
+    pub fn new() -> Self {
+        Self {
+            w: 0.,
+            h: 0.,
+            crops: Vec::new(),
+            votes: Vec::new(),
+            dpi: 1.,
+        }
+    }
+    pub fn add(&mut self, p: &Page, record: &V) {
+        if !p.options.match_page_size || p.options.excluded {
+            return;
+        }
         let g = p.geometry;
         let unit = g.user_unit.unwrap_or(1.);
         let (mut x, mut y) = (g.width_points * unit, g.height_points * unit);
@@ -324,23 +335,23 @@ pub fn canvas(pages: &[Page], records: &[V]) -> Option<DocumentCanvas> {
         if (g.rotation + rotation) % 180 != 0 {
             std::mem::swap(&mut x, &mut y)
         }
-        let layout = serde_json::to_value(p.options.layout).ok()?;
+        let Ok(layout) = serde_json::to_value(p.options.layout) else {
+            return;
+        };
         let split = layout == "force-two-page"
             || layout == "keep-left"
             || layout == "keep-right"
             || (layout == "auto"
                 && (p.options.manual_split_x.is_some()
-                    || records
-                        .get(p.index)
-                        .is_some_and(|r| r["classification"] == "two-page-spread")));
+                    || record["classification"] == "two-page-spread"));
         let sheet_width = x;
         if split {
             x /= 2.;
         }
         let key = cell((x, y));
-        votes.push((key, (x, y)));
+        self.votes.push((key, (x, y)));
         if split && layout != "keep-left" && layout != "keep-right" {
-            votes.push((key, (x, y)));
+            self.votes.push((key, (x, y)));
         }
         if p.options.crop_content {
             let manual = &p.options.manual_content_boxes;
@@ -360,7 +371,7 @@ pub fn canvas(pages: &[Page], records: &[V]) -> Option<DocumentCanvas> {
             let scale = placement_scale(sheet_width.max(y), g.source_dpi);
             for b in boxes.into_iter().flatten() {
                 if b.rotation == p.options.rotation {
-                    crops.push((
+                    self.crops.push((
                         key,
                         sheet_width * b.width + dx * scale,
                         y * b.height + dy * scale,
@@ -368,47 +379,49 @@ pub fn canvas(pages: &[Page], records: &[V]) -> Option<DocumentCanvas> {
                 }
             }
         }
-        if x * y > w * h {
-            (w, h) = (x, y);
+        if x * y > self.w * self.h {
+            (self.w, self.h) = (x, y);
         }
-        dpi = dpi.max(p.options.dpi);
+        self.dpi = self.dpi.max(p.options.dpi);
     }
-    let paper = dominant_paper(&votes);
-    if !crops.is_empty() {
-        let mut target = (0_f64, 0_f64);
-        if let Some((key, _)) = paper {
-            for &(k, x, y) in &crops {
-                if near(k, key) {
-                    target.0 = target.0.max(x);
-                    target.1 = target.1.max(y);
+    pub fn finish(mut self) -> Option<DocumentCanvas> {
+        let paper = dominant_paper(&self.votes);
+        if !self.crops.is_empty() {
+            let mut target = (0_f64, 0_f64);
+            if let Some((key, _)) = paper {
+                for &(k, x, y) in &self.crops {
+                    if near(k, key) {
+                        target.0 = target.0.max(x);
+                        target.1 = target.1.max(y);
+                    }
                 }
             }
-        }
-        (w, h) = target;
-        for (k, x, y) in crops {
-            if target.0 > 0.
-                && paper.is_some_and(|(key, _)| !near(k, key))
-                && (x >= 1.2 * target.0 || y >= 1.2 * target.1)
-            {
-                continue;
+            (self.w, self.h) = target;
+            for (k, x, y) in self.crops {
+                if target.0 > 0.
+                    && paper.is_some_and(|(key, _)| !near(k, key))
+                    && (x >= 1.2 * target.0 || y >= 1.2 * target.1)
+                {
+                    continue;
+                }
+                self.w = self.w.max(x);
+                self.h = self.h.max(y);
             }
-            w = w.max(x);
-            h = h.max(y);
+        } else if let Some((_, size)) = paper {
+            (self.w, self.h) = size;
         }
-    } else if let Some((_, size)) = paper {
-        (w, h) = size;
+        if self.w <= 0. || self.h <= 0. {
+            return None;
+        }
+        let dpi = bounded((self.w, self.h), self.dpi, 80_000_000);
+        let (width, height) = dimensions((self.w, self.h), dpi);
+        Some(DocumentCanvas {
+            width_points: self.w,
+            height_points: self.h,
+            width_px: width as usize,
+            height_px: height as usize,
+        })
     }
-    if w <= 0. || h <= 0. {
-        return None;
-    }
-    let dpi = bounded((w, h), dpi, 80_000_000);
-    let (width, height) = dimensions((w, h), dpi);
-    Some(DocumentCanvas {
-        width_points: w,
-        height_points: h,
-        width_px: width as usize,
-        height_px: height as usize,
-    })
 }
 
 pub fn affine(map: impl Fn(f64, f64) -> (f64, f64)) -> [f64; 6] {

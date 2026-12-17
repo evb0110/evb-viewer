@@ -165,10 +165,34 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         )?;
     }
     file.flush()?;
+    let summary = crate::anchors::calibrate(&options.settings, |visit| {
+        for i in 0..count {
+            let bytes = host
+                .scratch(&format!("record-{i}"))?
+                .ok_or("Missing record")?;
+            let record: V = serde_json::from_slice(&bytes)?;
+            visit(i + 1, &record, None)?;
+        }
+        Ok(())
+    })?;
     Ok(Report {
         page_count: count,
+        placement_anchor_summary: Some(serde_json::to_value(&summary)?),
         ..Default::default()
     })
+}
+pub fn record_count(host: &impl Host) -> Result<u32> {
+    let len = host.input_len(1)?;
+    if len < 8 {
+        return Err("Invalid scan record index".into());
+    }
+    let mut first = [0u8; 8];
+    host.read_at(1, 0, &mut first)?;
+    let offset = u64::from_le_bytes(first);
+    if offset < 8 || offset % 8 != 0 || offset > len {
+        return Err("Invalid scan record index".into());
+    }
+    u32::try_from(offset / 8 - 1).map_err(|_| "Invalid scan record count".into())
 }
 pub fn read(host: &impl Host, count: u32, index: usize) -> Result<V> {
     let mut pair = [0u8; 16];

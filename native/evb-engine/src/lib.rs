@@ -166,7 +166,11 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
             "result".to_string()
         }
         Job::Ocr(options) if options.select_only == Some(true) => "result".to_string(),
-        Job::ScanConvert(options) if options.preview.is_some() => "result".to_string(),
+        Job::ScanConvert(options)
+            if options.preview.is_some() || options.calibrate == Some(true) =>
+        {
+            "result".to_string()
+        }
         Job::Ocr(_)
         | Job::ScanDetect(_)
         | Job::ScanConvert(_)

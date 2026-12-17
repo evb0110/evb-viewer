@@ -76,7 +76,7 @@ export function runBrowserEngine(job: Job, inputs: readonly Blob[], options: IBr
         'options' in job &&
         androidJobs.includes(job.kind) &&
         !(job.kind === 'ocr' && job.options.selectOnly) &&
-        !(job.kind === 'scan-convert' && job.options.preview !== undefined)
+        !(job.kind === 'scan-convert' && (job.options.preview !== undefined || job.options.calibrate === true))
     ) {
         return runService(job, inputs, options);
     }

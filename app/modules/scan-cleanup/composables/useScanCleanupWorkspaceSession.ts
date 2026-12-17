@@ -1,7 +1,5 @@
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TScanCleanupPageOutputMapping } from '@contracts/scan-cleanup/domain';
-import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import { resolveScanCleanupDocumentPlacementAnchors } from '@evb/scan-cleanup/core/placementAnchors';
 import { isScanCleanupSourceSha256, toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
 import { createScanCleanupMatchedSizeSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {
@@ -135,14 +133,6 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         sourcePath,
         totalPages,
     });
-    // `ink` keeps every output at the height its source ink sat relative to
-    // the rest of the document, and pages whose ink agrees share one position.
-    // That comparison is document-wide, so it is resolved once here rather
-    // than per request: the preview the user judges and the run they start
-    // must place a page identically.
-    const placementAnchorsByPage = computed<TScanCleanupPlacementAnchorsByPage>(() =>
-        resolveScanCleanupDocumentPlacementAnchors(resolvedOptions.value, detection.inkSheets.value),
-    );
     previewResult = useScanCleanupPreviewSession({
         active: options.active,
         holdSameKeyRebuild: options.holdSameKeyRebuild,
@@ -159,8 +149,6 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         pagePlanEvidenceByPage: detection.pagePlanEvidenceByPage,
         placementAnchorSummary: detection.placementAnchorSummary,
         placementAnchorCalibrationPending: detection.placementAnchorCalibrationPending,
-        placementAnchorsByPage,
-        resolvePlacementAnchorsForPage: detection.resolvePlacementAnchorsForPage,
         previewPage: selection.leader,
         resolvedOptions,
         selectPage: selection.selectPage,
@@ -186,7 +174,6 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         documentSettingsReady,
         documentRevision,
         ownerId,
-        placementAnchorsByPage,
         previewTotalPages: () => previewResult.totalPages.value,
         // Detection only estimates blankness. A current preview with no
         // surviving half is the only page we can rule out before rendering.

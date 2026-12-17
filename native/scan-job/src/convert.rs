@@ -316,30 +316,45 @@ impl<H: Host> Conversion<'_, '_, H> {
         let mut omitted = BTreeSet::new();
         let all_preserved = leaves.iter().all(|l| l.get("split").is_some());
         let mut split_pages: Vec<V> = vec![];
+        let push_split = |split_pages: &mut Vec<V>, split: &V| -> Result<()> {
+            if let Some(previous) = split_pages
+                .last_mut()
+                .filter(|v| v["sourcePageIndex"] == split["sourcePageIndex"])
+            {
+                previous["outputs"]
+                    .as_array_mut()
+                    .ok_or("Missing split leaves")?
+                    .push(split["outputs"][0].clone());
+            } else {
+                split_pages.push(split.clone());
+            }
+            Ok(())
+        };
+        let flush_split = |split_pages: &mut Vec<V>,
+                           parts: &mut Vec<Vec<u8>>,
+                           summary: &mut Summary|
+         -> Result<()> {
+            if split_pages.is_empty() {
+                return Ok(());
+            }
+            let (pdf, report) = self.source.split(&serde_json::to_vec(
+                &json!({"catalog":"assembly","pages": split_pages}),
+            )?)?;
+            if serde_json::from_slice::<V>(&report)?["accessibilityTagsRemoved"] == true {
+                summary.accessibility_tags_removed = Some(true);
+            }
+            parts.push(pdf);
+            split_pages.clear();
+            Ok(())
+        };
         for (idx, leaf) in leaves.iter().enumerate() {
             if let Some(split) = leaf.get("split") {
+                push_split(&mut split_pages, split)?;
                 if all_preserved {
-                    if let Some(previous) = split_pages
-                        .last_mut()
-                        .filter(|v| v["sourcePageIndex"] == split["sourcePageIndex"])
-                    {
-                        previous["outputs"]
-                            .as_array_mut()
-                            .ok_or("Missing split leaves")?
-                            .push(split["outputs"][0].clone());
-                    } else {
-                        split_pages.push(split.clone());
-                    }
                     continue;
                 }
-                let (pdf, report) = self.source.split(&serde_json::to_vec(
-                    &json!({"catalog":"assembly","pages":[split]}),
-                )?)?;
-                if serde_json::from_slice::<V>(&report)?["accessibilityTagsRemoved"] == true {
-                    summary.accessibility_tags_removed = Some(true);
-                }
-                parts.push(pdf);
             } else {
+                flush_split(&mut split_pages, &mut parts, summary)?;
                 parts.push(
                     self.host
                         .scratch(
@@ -366,6 +381,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                     .then_some(true);
             return Ok(pdf);
         }
+        flush_split(&mut split_pages, &mut parts, summary)?;
         let combined = if parts.len() == 1 {
             parts.remove(0)
         } else {
@@ -422,7 +438,101 @@ fn whole_page_detail(p: &Page, detail: &V) -> bool {
         || !p.options.manual_zones.picture.is_empty()
 }
 
+fn load_record(
+    host: &impl Host,
+    options: &ConvertOptions,
+    review: &V,
+    count: u32,
+    n: u32,
+) -> Result<V> {
+    let index = n as usize - 1;
+    let key = n.to_string();
+    let mut record = if options.detection == Some(true) {
+        detect::read(host, count, index)?
+    } else {
+        V::Null
+    };
+    if options.preview == Some(n) && !review["documentPrior"].is_null() {
+        record["documentPrior"] = review["documentPrior"].clone();
+    }
+    if let Some(view) = review["sourcePageMetadataByPage"].get(&key) {
+        record["alternateView"] = json!(view["renderBox"] == "mediabox");
+        if record["sourcePageMetadata"].is_null() && view.is_object() {
+            record["sourcePageMetadata"] = view.clone();
+        }
+    }
+    for (src, dst) in [
+        ("layoutByPage", "classification"),
+        ("documentPriorByPage", "documentPrior"),
+        ("pagePlanEvidenceByPage", "pagePlanEvidence"),
+        ("outputModeRecommendations", "recommendedOutputMode"),
+        (
+            "softAlphaForegroundRecommendations",
+            "softAlphaForegroundRecommendation",
+        ),
+        ("placementAnchorsByPage", "placementAnchors"),
+    ] {
+        if let Some(v) = review[src].get(&key) {
+            record[dst] = v.clone();
+        }
+    }
+    Ok(record)
+}
+
+fn supplied_summary(review: &V) -> Result<Option<crate::anchors::PlacementAnchorSummary>> {
+    let raw = &review["placementAnchorSummary"];
+    if raw.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(raw.clone())?))
+}
+
+fn calibrate_only(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
+    if options.detection != Some(true) {
+        return Err("Scan calibration requires detection records".into());
+    }
+    let count = detect::record_count(host)?;
+    let review = options.review.as_ref().unwrap_or(&V::Null);
+    let page = match options.pages.as_deref() {
+        None => None,
+        Some([n]) if *n >= 1 && *n <= count => Some(*n),
+        _ => return Err("Invalid scan calibration page selection".into()),
+    };
+    let summary = match supplied_summary(review)? {
+        Some(summary) if page.is_some() => summary,
+        _ => crate::anchors::calibrate(&options.settings, |visit| {
+            for n in 1..=count {
+                let record = load_record(host, options, review, count, n)?;
+                visit(n, &record, None)?;
+            }
+            Ok(())
+        })?,
+    };
+    let placement_anchors = match page {
+        Some(n) => {
+            let record = load_record(host, options, review, count, n)?;
+            Some(V::Object(crate::anchors::resolve_sheet(
+                &summary,
+                &options.settings,
+                n,
+                &record,
+                None,
+            )))
+        }
+        None => None,
+    };
+    Ok(Report {
+        page_count: count,
+        placement_anchor_summary: Some(serde_json::to_value(&summary)?),
+        placement_anchors,
+        ..Default::default()
+    })
+}
+
 pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
+    if options.calibrate == Some(true) {
+        return calibrate_only(host, options);
+    }
     let mut source = ScanSource::snapshot(host)?;
     let count = source.page_count();
     if options.pages.is_some() && options.range.is_some() {
@@ -450,61 +560,66 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let total = numbers.len() as u32;
     host.progress(0, total)?;
     let sheets = inspect(&mut source)?;
-    let mut records = vec![V::Null; count as usize];
-    let mut pages = Vec::new();
     let review = options.review.as_ref().unwrap_or(&V::Null);
-    let context = if options.preview.is_some() {
-        (1..=count).collect::<Vec<_>>()
+    let anchor_summary = if crate::anchors::uses_ink_alignment(&options.settings) {
+        match supplied_summary(review)? {
+            Some(summary) => Some(summary),
+            None => Some(crate::anchors::calibrate(&options.settings, |visit| {
+                for n in 1..=count {
+                    let index = n as usize - 1;
+                    let record = load_record(host, options, review, count, n)?;
+                    let fallback = sheets[index].view(record["alternateView"] == true);
+                    visit(n, &record, Some(fallback))?;
+                }
+                Ok(())
+            })?),
+        }
     } else {
-        numbers.clone()
+        None
     };
-    for &n in &context {
+    let selected: BTreeSet<u32> = numbers.iter().copied().collect();
+    let match_page_size = options.settings["matchPageSize"] == true;
+    let mut records = vec![V::Null; count as usize];
+    let mut pages = Vec::with_capacity(numbers.len());
+    let mut canvas_acc = CanvasAccumulator::new();
+    for n in 1..=count {
+        let keep = selected.contains(&n);
+        if !keep && !match_page_size {
+            continue;
+        }
         let index = n as usize - 1;
-        let key = n.to_string();
-        let record = &mut records[index];
-        if options.detection == Some(true) {
-            *record = detect::read(host, count, index)?;
-        }
-        if options.preview == Some(n) && !review["documentPrior"].is_null() {
-            record["documentPrior"] = review["documentPrior"].clone();
-        }
-        if let Some(view) = review["sourcePageMetadataByPage"].get(&key) {
-            record["alternateView"] = json!(view["renderBox"] == "mediabox");
-        }
-        for (src, dst) in [
-            ("layoutByPage", "classification"),
-            ("documentPriorByPage", "documentPrior"),
-            ("pagePlanEvidenceByPage", "pagePlanEvidence"),
-            ("outputModeRecommendations", "recommendedOutputMode"),
-            (
-                "softAlphaForegroundRecommendations",
-                "softAlphaForegroundRecommendation",
-            ),
-            ("placementAnchorsByPage", "placementAnchors"),
-        ] {
-            if let Some(v) = review[src].get(&key) {
-                record[dst] = v.clone();
+        let s = &sheets[index];
+        let mut record = load_record(host, options, review, count, n)?;
+        if keep {
+            if let Some(summary) = &anchor_summary {
+                let fallback = s.view(record["alternateView"] == true);
+                crate::anchors::apply_sheet(
+                    summary,
+                    &options.settings,
+                    n,
+                    &mut record,
+                    Some(fallback),
+                );
+            }
+            if options.preview.is_none()
+                && total == count
+                && options.settings["outputMode"] == "auto"
+                && !s.complete
+                && options.settings["preserveOriginalQuality"] != true
+            {
+                return Err(format!("Page {n} has incomplete source raster inventory").into());
             }
         }
-    }
-    crate::anchors::apply(&mut records, &sheets, &options.settings);
-    for n in context {
-        let index = n as usize - 1;
-        let record = &records[index];
-        let s = &sheets[index];
-        if options.preview.is_none()
-            && total == count
-            && options.settings["outputMode"] == "auto"
-            && !s.complete
-            && options.settings["preserveOriginalQuality"] != true
-        {
-            return Err(format!("Page {n} has incomplete source raster inventory").into());
+        let page = s.page(index, &options.settings, &record, false)?;
+        canvas_acc.add(&page, &record);
+        if keep {
+            records[index] = record;
+            pages.push(page);
         }
-        pages.push(s.page(index, &options.settings, record, false)?);
     }
-    let mut canvas = canvas(&pages, &records);
-    if let Some(n) = options.preview {
-        let mut page = pages.swap_remove(n as usize - 1);
+    let mut canvas = canvas_acc.finish();
+    if options.preview.is_some() {
+        let mut page = pages.remove(0);
         let s = &sheets[page.index];
         let size = physical(s.view(records[page.index]["alternateView"] == true));
         let display = 150_f64.min(s.dpi);
@@ -673,6 +788,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     summary.output_pages = leaves.len() as u32;
     let (stamp, digest) =
         crate::stamp::build(host, options, &pages, &conversion.records, &mappings)?;
+    drop(pages);
+    conversion.records.clear();
+    conversion.records.shrink_to_fit();
     let pdf = conversion.assemble(&leaves, &mut summary, &stamp)?;
     let source_bytes = host.input_len(0)?;
     let settings = &options.settings;

@@ -191,14 +191,12 @@ export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
     'packages/scan-cleanup/core/pageScope.ts',
     'packages/scan-cleanup/core/pdfMrcLayerSelection.ts',
     'packages/scan-cleanup/core/pdfPageSizes.ts',
-    'packages/scan-cleanup/core/placementAnchors.ts',
     'packages/scan-cleanup/core/policy/assembleNativeScanCleanupManifest.ts',
     'packages/scan-cleanup/core/policy/effectiveOptions.ts',
     'packages/scan-cleanup/core/policy/scanCleanupManifestPagePolicy.ts',
     'packages/scan-cleanup/core/policy/scanCleanupPagePolicy.ts',
     'packages/scan-cleanup/core/policy/scanCleanupPaperCohort.ts',
     'packages/scan-cleanup/core/policy/scanCleanupRasterPolicy.ts',
-    'packages/scan-cleanup/core/printFrames.ts',
     'packages/scan-cleanup/core/rasterLayerDimensions.ts',
     'packages/scan-cleanup/core/resolveRasterHandoff.ts',
     'packages/scan-cleanup/core/sourceDpiDetection.ts',
@@ -435,7 +433,7 @@ const ELECTRON_E2E_GLOBAL_SETUP = 'tests/e2e/electron/globalSetup.ts';
 
 const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/**']);
 
-const SHARED_WASM_TEST_FIXTURES = Object.freeze(['tests/integration/stagedWasmFixture.ts', 'tests/integration/pdfPageOpsWasmFixture.ts']);
+const SHARED_WASM_TEST_FIXTURES = Object.freeze(['tests/integration/stagedWasmFixture.ts']);
 
 const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'tests/integration/wasm/**',

@@ -1,6 +1,6 @@
 // Generated from evb-engine by the generated_typescript test.
 
-export type ConvertOptions = { settings: object, pages?: Array<number>, range?: [number, number], detection?: boolean, review?: object, preview?: number, previewDpi?: number, diagnostics?: boolean, diagnosticMaskPages?: Array<number>, };
+export type ConvertOptions = { settings: object, pages?: Array<number>, range?: [number, number], detection?: boolean, review?: object, preview?: number, previewDpi?: number, diagnostics?: boolean, diagnosticMaskPages?: Array<number>, calibrate?: boolean, };
 
 export type Coverage = { pageCount: number, pagesScanned: number, pagesWritten: number, truncated: boolean, incompleteText?: boolean, missingTextPageSample: Array<number>, };
 
@@ -131,7 +131,7 @@ export type RasterSize = { width: number, height: number, dpiX: number, dpiY: nu
 
 export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, };
 
-export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
+export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, placementAnchorSummary?: JsonValue, placementAnchors?: JsonValue, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
 
 export type ScanSummary = { sourceTextOmission?: JsonValue, inputPages: number, outputPages: number, spreadsSplit: number, offcutsDiscarded: number, deskewSkipped: number, cropSkipped: number, excludedPages: number, blankPagesSkipped: number, accessibilityTagsRemoved?: boolean, warnings: Array<string>, warningEvents: Array<JsonValue>, };
 

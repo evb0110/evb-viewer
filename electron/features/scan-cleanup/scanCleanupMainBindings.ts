@@ -81,6 +81,10 @@ function createSession(sender: WebContents) {
             );
         },
         async run(job, inputs, signal, onProgress) {
+            if (job.kind === 'scan-convert' && job.options.calibrate === true) {
+                const result = await runDesktopEngine(job, inputs, { signal, onProgress });
+                return { output: null, report: result.report };
+            }
             // reserve() creates the output root. Stage final exports on the
             // same volume for atomic publication after the revision check.
             const root = job.kind === 'scan-convert' && job.options.preview === undefined ? getScanCleanupOutputRoot() : getAppTempDir();

@@ -66,7 +66,28 @@ fn scan_and_resume() -> Result<(), Box<dyn std::error::Error>> {
     };
     let report = detect(&host, &detection)?;
     assert_eq!(report.page_count, 1);
+    assert_eq!(
+        report.placement_anchor_summary.as_ref().unwrap()["schemaVersion"],
+        2
+    );
     host.rename("output", "records")?;
+    let calibrated = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            calibrate: Some(true),
+            pages: Some(vec![1]),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(calibrated.page_count, 1);
+    assert!(host.scratch("output")?.is_none());
+    assert_eq!(
+        calibrated.placement_anchor_summary,
+        report.placement_anchor_summary
+    );
+    assert!(calibrated.placement_anchors.as_ref().unwrap()["full"]["yNormalized"].is_f64());
     detect(&host, &detection)?;
     assert_eq!(host.scratch("output")?, host.scratch("records")?);
     let record = host.input(1)?;
@@ -142,6 +163,246 @@ fn zoom_replays_one_viewport_on_the_source_grid() -> Result<(), Box<dyn std::err
         );
     }
     fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+#[test]
+fn facing_print_frame_calibration_preview_and_partial_export(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let dir = std::env::temp_dir().join(format!("scan-facing-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("facing.pdf");
+
+    // 8-page facing fixture (same geometry as createScanCleanupFacingFixture.ts at 0.5x scale,
+    // with 5 full training spreads on both left and right sides).
+    let leaf = 375usize;
+    let width = 2 * leaf;
+    let height = 550usize;
+    let fill_rect = |pixels: &mut [u8], x: usize, y: usize, w: usize, h: usize, shade: u8| {
+        for row in y..(y + h).min(height) {
+            let start = row * width + x.min(width);
+            let end = row * width + (x + w).min(width);
+            pixels[start..end].fill(shade);
+        }
+    };
+    let draw_line = |pixels: &mut [u8], x: usize, y: usize, columns: usize| {
+        for col in 0..columns {
+            let stem = x + col * 10;
+            let punct = col % 7 == 6;
+            fill_rect(
+                pixels,
+                stem,
+                y + if punct { 4 } else { (col % 4) / 2 },
+                if punct { 2 } else { 4 },
+                if punct { 2 } else { 7 },
+                22,
+            );
+            if !punct {
+                fill_rect(pixels, stem + 4, y + 4, 3 + (col % 3) / 2, 2, 22);
+            }
+        }
+    };
+    let mut page_images: Vec<Vec<u8>> = Vec::with_capacity(8);
+    for source in 1..=8usize {
+        let mut pixels = vec![255u8; width * height];
+        for side in [0usize, leaf] {
+            if source == 8 {
+                if side == 0 {
+                    draw_line(&mut pixels, 135, 202, 11);
+                    draw_line(&mut pixels, 150, 233, 8);
+                }
+                continue;
+            }
+            if source == 7 && side == leaf {
+                fill_rect(&mut pixels, leaf + 6, 130, 240, 3, 22);
+                fill_rect(&mut pixels, leaf + 6, 360, 240, 3, 22);
+                fill_rect(&mut pixels, leaf + 6, 130, 3, 233, 22);
+                fill_rect(&mut pixels, leaf + 243, 130, 3, 233, 22);
+                for band in 0..8 {
+                    fill_rect(
+                        &mut pixels,
+                        leaf + 21,
+                        153 + band * 24,
+                        205,
+                        14,
+                        (70 + band * 16) as u8,
+                    );
+                }
+                draw_line(&mut pixels, leaf + 8, 377, 9);
+                continue;
+            }
+            draw_line(&mut pixels, side + 162, 62, 6);
+            for row in 0..16 {
+                let narrow = source == 1 && side == 0;
+                let cols = if narrow { 9 } else { 25 } - usize::from(row % 5 == 4) * 3;
+                draw_line(&mut pixels, side + 62, 105 + row * 21, cols);
+            }
+        }
+        let mut pgm = format!("P5\n{width} {height}\n255\n").into_bytes();
+        pgm.extend_from_slice(&pixels);
+        page_images.push(pgm);
+    }
+    let page_size = PdfPageSize {
+        width_points: width as f64 * 72.0 / 75.0,
+        height_points: height as f64 * 72.0 / 75.0,
+    };
+    let specs: Vec<PageSpec<_>> = page_images
+        .iter()
+        .map(|data| PageSpec::Image {
+            page_size: Some(page_size),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "facing.pgm",
+                    data,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        })
+        .collect();
+    let pdf_bytes = write_pdf(Vec::new(), specs, &PdfBuildOptions::default(), |_| {})?;
+    fs::write(&src, pdf_bytes)?;
+
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "auto",
+        "outputMode": "bw",
+        "crop": true,
+        "matchPageSize": true,
+        "pageAlignment": "ink",
+        "marginsMm": { "leftMm": 5, "topMm": 5, "rightMm": 5, "bottomMm": 5 },
+        "pageOverrides": {}
+    });
+    let det_report = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    assert_eq!(det_report.page_count, 8);
+    let summary = det_report.placement_anchor_summary.as_ref().unwrap();
+    let frames = summary["printFrames"].as_array().unwrap();
+    assert!(
+        frames.iter().any(|f| f["half"] == "left") && frames.iter().any(|f| f["half"] == "right"),
+        "expected left and right print frames, got {summary}"
+    );
+    host.rename("output", "records")?;
+
+    // Report-only calibration creates no output file and returns horizontal print-frame anchor.
+    let cal = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            calibrate: Some(true),
+            pages: Some(vec![1]),
+            ..Default::default()
+        },
+    )?;
+    assert!(host.scratch("output")?.is_none());
+    let anchors = cal.placement_anchors.as_ref().unwrap();
+    assert_eq!(anchors["left"]["x"]["landmark"], "body-left");
+
+    // On a full spread (page 2), both halves match their print frames, and overriding left to
+    // top-center drops left while preserving right's print-frame anchor.
+    let cal_p2 = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            calibrate: Some(true),
+            pages: Some(vec![2]),
+            review: Some(serde_json::json!({ "placementAnchorSummary": summary })),
+            ..Default::default()
+        },
+    )?;
+    assert!(host.scratch("output")?.is_none());
+    assert_eq!(
+        cal_p2.placement_anchors.as_ref().unwrap()["left"]["x"]["landmark"],
+        "body-left"
+    );
+    assert_eq!(
+        cal_p2.placement_anchors.as_ref().unwrap()["right"]["x"]["landmark"],
+        "body-left"
+    );
+
+    let mut edited = settings.clone();
+    edited["pageOverrides"]["2"] =
+        serde_json::json!({ "placementOverrides": { "left": "top-center" } });
+    let cal_edited = convert(
+        &host,
+        &ConvertOptions {
+            settings: edited,
+            detection: Some(true),
+            calibrate: Some(true),
+            pages: Some(vec![2]),
+            ..Default::default()
+        },
+    )?;
+    assert!(host.scratch("output")?.is_none());
+    assert!(cal_edited.placement_anchors.as_ref().unwrap()["left"].is_null());
+    assert_eq!(
+        cal_edited.placement_anchors.as_ref().unwrap()["right"]["x"]["landmark"],
+        "body-left"
+    );
+
+    // Preview and partial CLI-style export (without precomputed summary) place page 1 identically.
+    let preview = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            preview: Some(1),
+            review: Some(serde_json::json!({ "placementAnchorSummary": summary })),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .unwrap();
+    let preview_left_x = preview["outputs"][0]["metadata"]["placementOffsetXPx"]
+        .as_f64()
+        .unwrap();
+    let preview_right_x = preview["outputs"][1]["metadata"]["placementOffsetXPx"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (preview_left_x - preview_right_x).abs() <= 4.0,
+        "narrow left index should align with right body edge: left={preview_left_x} right={preview_right_x}"
+    );
+
+    // Partial export with detection only (no supplied summary) calibrates over all 7 pages.
+    let partial = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            diagnostics: Some(true),
+            pages: Some(vec![1]),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(partial.summary.as_ref().unwrap().output_pages, 2);
+    let partial_left_x = partial.per_page_stream_sizes[0]["renderGeometry"]["placementOffsetXPx"]
+        .as_f64()
+        .unwrap();
+    let partial_right_x = partial.per_page_stream_sizes[1]["renderGeometry"]["placementOffsetXPx"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (partial_left_x - partial_right_x).abs() <= 4.0,
+        "partial export should align narrow left index with right body edge: left={partial_left_x} right={partial_right_x}"
+    );
+
+    fs::remove_dir_all(dir)?;
     Ok(())
 }
 

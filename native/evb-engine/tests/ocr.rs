@@ -1,7 +1,7 @@
 use evb_engine::ocr::{
     run, OcrCheckpoint, OcrCheckpointWord, OcrDiagnostic, OcrDiagnosticCode, OcrDiagnosticSeverity,
     OcrOptions, OcrOutcome, OcrPageRange, OcrPageRequest, OcrPageSelection, OcrPreprocessingMode,
-    OcrQualityProfile, OcrReport, OcrSupersessionPolicy,
+    OcrQualityProfile, OcrSupersessionPolicy,
 };
 use evb_native_support::job::Host;
 use evb_ocr_policy::layer::{Layer, LayerBlock, LayerLine, LayerWord};
@@ -189,23 +189,7 @@ fn sample_layer(text: &str) -> Layer {
 }
 
 #[test]
-fn ocr_protocol_roundtrip_and_ts_declarations() {
-    use ts_rs::{Config, TS};
-
-    let cfg = Config::new().with_large_int("number");
-    let opts_decl = OcrOptions::decl(&cfg);
-    let report_decl = OcrReport::decl(&cfg);
-    assert!(opts_decl.contains("selectOnly?: boolean"), "{opts_decl}");
-    assert!(opts_decl.contains("models: Array<string>"), "{opts_decl}");
-    assert!(
-        report_decl.contains("neededModels: Array<string>"),
-        "{report_decl}"
-    );
-    assert!(
-        report_decl.contains("optionalModels: Array<string>"),
-        "{report_decl}"
-    );
-
+fn ocr_protocol_roundtrip() {
     let json = serde_json::json!({
         "pages": { "kind": "all", "pageCount": 3, "languages": ["eng"] },
         "models": [],

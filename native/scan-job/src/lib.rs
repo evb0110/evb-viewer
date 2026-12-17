@@ -50,6 +50,9 @@ pub struct ConvertOptions {
     #[serde(default)]
     #[ts(optional)]
     pub diagnostic_mask_pages: Option<Vec<u32>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub calibrate: Option<bool>,
 }
 #[derive(Default, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +68,12 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub resolved_plan_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub placement_anchor_summary: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub placement_anchors: Option<Value>,
     pub output_mappings: Vec<Value>,
     pub per_page_stream_sizes: Vec<Value>,
 }

@@ -163,6 +163,24 @@ mod tests {
     use ts_rs::{Config, TypeVisitor, TS};
 
     #[test]
+    fn ocr_typescript_declarations() {
+        use crate::ocr::{OcrOptions, OcrReport};
+        let cfg = Config::new().with_large_int("number");
+        let opts_decl = OcrOptions::decl(&cfg);
+        let report_decl = OcrReport::decl(&cfg);
+        assert!(opts_decl.contains("selectOnly?: boolean"), "{opts_decl}");
+        assert!(opts_decl.contains("models: Array<string>"), "{opts_decl}");
+        assert!(
+            report_decl.contains("neededModels: Array<string>"),
+            "{report_decl}"
+        );
+        assert!(
+            report_decl.contains("optionalModels: Array<string>"),
+            "{report_decl}"
+        );
+    }
+
+    #[test]
     fn generated_typescript() {
         struct Declarations(Config, BTreeMap<String, String>);
         impl TypeVisitor for Declarations {

@@ -110,7 +110,7 @@ export async function shutdownDesktopEngine() {
 function processFor(job: Job) {
     // A concurrent operation gets its own cancellable process.
     const short: readonly string[] = ['fingerprint', 'pdf-structure', 'pdf-operation', 'search', 'djvu-read'];
-    if (short.includes(job.kind)) {
+    if (short.includes(job.kind) || (job.kind === 'scan-convert' && job.options.calibrate === true)) {
         warm ??= start('serve');
         if (warm.available) {
             return warm;
