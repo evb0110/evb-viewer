@@ -66,7 +66,8 @@
 <script setup lang="ts">
 import { useMounted } from '@vueuse/core';
 import { isPortraitTutorialLayout } from '~~/shared/tutorials';
-import { type ITutorialVariant, formatLessonTime } from '~/utils/tutorial';
+import { formatLessonTime } from '~/utils/tutorial';
+import type { ITutorialVariant } from '~/utils/tutorialCatalog';
 
 const props = defineProps<{
   readonly variant: ITutorialVariant;

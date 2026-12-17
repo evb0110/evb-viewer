@@ -1,0 +1,15 @@
+# The film recorder is its own install root, outside the repository workspace,
+# so default installs never download Remotion, React and their renderer
+# binaries. See README.md for when to install it.
+packages:
+    - '.'
+
+# Same release hold as the repository workspace.
+minimumReleaseAge: 10080
+
+strictDepBuilds: true
+
+# As in the repository workspace: esbuild's platform package works without
+# its install script.
+ignoredBuiltDependencies:
+    - esbuild

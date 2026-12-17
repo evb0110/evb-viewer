@@ -59,15 +59,15 @@
           :to="localePath(`/tutorials/${lesson.slug}`)"
         >
           <div
-            v-if="lesson.layouts[0]?.film"
+            v-if="lesson.preview"
             class="preview"
           >
             <img
-              :src="`${lesson.layouts[0].film.src}.webp`"
+              :src="`${lesson.preview.src}.webp`"
               loading="lazy"
               alt=""
-              :width="lesson.layouts[0].film.width"
-              :height="lesson.layouts[0].film.height"
+              :width="lesson.preview.width"
+              :height="lesson.preview.height"
             />
             <span
               class="play"
@@ -80,10 +80,11 @@
             <p>{{ lesson.description }}</p>
             <div class="formats">
               <span
-                v-for="variant in lesson.layouts"
-                :key="variant.view"
+                v-for="format in lesson.formats"
+                :key="format.view"
               >
-                {{ t(`tutorials.${variant.view}`) }} · {{ variant.film ? formatLessonTime(variant.film.duration) : t('tutorials.written') }}
+                {{ t(`tutorials.${format.view}`) }} ·
+                {{ format.duration !== null ? formatLessonTime(format.duration) : t('tutorials.written') }}
               </span>
             </div>
           </div>
@@ -95,46 +96,34 @@
 
 <script setup lang="ts">
 import { useMounted } from '@vueuse/core';
-import { formatLessonTime } from '~/utils/tutorial';
+import { formatLessonTime, searchableTutorialText } from '~/utils/tutorial';
 import { tutorialGroups } from '~~/shared/tutorials';
 
-const { t } = useTypedI18n();
+const { t, locale } = useTypedI18n();
 const localePath = useLocalePath();
-const tutorials = useTutorials();
 const mounted = useMounted();
 const query = ref('');
-
-function searchable(text: string) {
-  return text
-    .normalize('NFD')
-    .replace(/\p{Mark}/gu, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .replace(/(?:^| )(?:пдф|pdf)(?:кой|к[аиуе]|ок)?(?= |$)/gu, ' pdf')
-    .trim();
+const { data: tutorials, error } = await useAsyncData(
+  () => `tutorial-index:${locale.value}`,
+  async () => (await import('~/utils/tutorialCatalog')).loadTutorialIndex(locale.value),
+);
+if (error.value) {
+  throw error.value;
 }
 
 const groups = computed(() => {
-  const words = searchable(query.value.trim()).split(/\s+/u);
+  const words = searchableTutorialText(query.value.trim()).split(/\s+/u);
   return tutorialGroups
     .map(({ id, slugs }) => {
       const title = t(`tutorials.${id}`);
-      const lessons = tutorials.value.filter((lesson) => {
+      const lessons = (tutorials.value ?? []).filter((lesson) => {
         if (!slugs.some((slug) => slug === lesson.slug)) {
           return false;
         }
-        const haystack = searchable(
-          [
-            title,
-            lesson.title,
-            lesson.description,
-            lesson.aliases,
-            ...lesson.layouts.flatMap((variant) => [
-              t(`tutorials.${variant.view}`),
-              ...variant.steps.flatMap((step) => [step.title, step.text]),
-            ]),
-          ].join(' '),
-        );
+        const haystack = [
+          searchableTutorialText([title, ...lesson.formats.map((format) => t(`tutorials.${format.view}`))].join(' ')),
+          lesson.searchText,
+        ].join(' ');
         return words.every((word) => haystack.includes(word));
       });
       return { id, title, lessons };

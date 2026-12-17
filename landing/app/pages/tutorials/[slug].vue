@@ -117,22 +117,27 @@
 
 <script setup lang="ts">
 import { useMounted, useTimeoutFn } from '@vueuse/core';
-import { isBrowserTutorialLayout, relatedTutorials } from '~~/shared/tutorials';
-import type { ITutorialVariant } from '~/utils/tutorial';
+import { isBrowserTutorialLayout } from '~~/shared/tutorials';
+import type { ITutorialVariant } from '~/utils/tutorialCatalog';
 
 const { t, locale } = useTypedI18n();
 const route = useRoute();
 const router = useRouter();
 const localePath = useLocalePath();
-const tutorials = useTutorials();
+const { data: page, error } = await useAsyncData(
+  () => `tutorial:${locale.value}:${String(route.params.slug)}`,
+  async () => (await import('~/utils/tutorialCatalog')).loadTutorialLesson(route.params.slug, locale.value),
+);
+if (error.value) {
+  throw error.value;
+}
 const lesson = computed(() => {
-  const match = tutorials.value.find((entry) => entry.slug === route.params.slug);
-  if (!match) {
+  if (!page.value) {
     throw createError({ statusCode: 404 });
   }
-  return match;
+  return page.value.lesson;
 });
-const related = computed(() => tutorials.value.find((entry) => entry.slug === relatedTutorials[lesson.value.slug]));
+const related = computed(() => page.value?.related);
 const { canonicalUrl } = useLandingPageSeo({ title: () => lesson.value.title, description: () => lesson.value.description });
 
 const mounted = useMounted();

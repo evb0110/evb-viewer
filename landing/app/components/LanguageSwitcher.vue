@@ -1,42 +1,52 @@
 <template>
-  <div class="language-switcher">
-    <LandingPopover
-      v-model:open="open"
-      :content="{ align: 'end', sideOffset: 8 }"
-    >
-      <!-- The flag alone marks the current language; the menu lists the names. -->
-      <LandingButton
-        :icon="activeLanguage.icon"
-        :aria-label="activeLanguage.name"
-        :title="activeLanguage.name"
-        color="neutral"
-        variant="ghost"
-        size="md"
-        square
-        class="language-switcher-trigger"
-      />
+  <!-- A disclosure, not a modal popover: the menu opens in place and closes on
+       Escape, an outside press or focus moving elsewhere on the page. -->
+  <div
+    ref="root"
+    class="language-switcher"
+    @keydown.esc="open && close(true)"
+    @focusout="closeWhenFocusLeaves"
+  >
+    <!-- The flag alone marks the current language; the menu lists the names. -->
+    <LandingButton
+      ref="trigger"
+      :icon="activeLanguage.icon"
+      :aria-label="activeLanguage.name"
+      :title="activeLanguage.name"
+      :aria-expanded="open"
+      :aria-controls="open ? menuId : undefined"
+      color="neutral"
+      variant="ghost"
+      size="md"
+      square
+      class="language-switcher-trigger"
+      @click="toggle"
+    />
 
-      <template #content>
-        <div class="language-switcher-menu">
-          <LandingButton
-            v-for="option in languageOptions"
-            :key="option.code"
-            :label="option.name"
-            :icon="option.icon"
-            color="neutral"
-            :variant="option.code === activeLocaleCode ? 'soft' : 'ghost'"
-            size="md"
-            class="language-switcher-option"
-            :aria-pressed="option.code === activeLocaleCode"
-            @click="switchTo(option.code)"
-          />
-        </div>
-      </template>
-    </LandingPopover>
+    <div
+      v-if="open"
+      :id="menuId"
+      ref="menu"
+      class="language-switcher-menu"
+    >
+      <LandingButton
+        v-for="option in languageOptions"
+        :key="option.code"
+        :label="option.name"
+        :icon="option.icon"
+        color="neutral"
+        :variant="option.code === activeLocaleCode ? 'soft' : 'ghost'"
+        size="md"
+        class="language-switcher-option"
+        :aria-pressed="option.code === activeLocaleCode"
+        @click="switchTo(option.code)"
+      />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { defaultDocument, useEventListener } from '@vueuse/core';
 import { DEFAULT_LOCALE, LOCALE_CODES, LOCALE_DEFINITIONS, type TLocale } from '~/i18n/locales';
 
 interface ILanguageOption {
@@ -64,8 +74,46 @@ const fallbackLanguageOption: ILanguageOption = {
 };
 
 const open = ref(false);
+const menuId = useId();
+const root = useTemplateRef('root');
+const trigger = useTemplateRef('trigger');
+const menu = useTemplateRef('menu');
 
 const { locale, setLocale } = useTypedI18n();
+
+// Like Reka before it, dismiss on press rather than click: iOS Safari sends no
+// click for a tap on plain text.
+useEventListener(defaultDocument, 'pointerdown', (event) => {
+  if (open.value && event.target instanceof Node && !root.value?.contains(event.target)) {
+    close(false);
+  }
+});
+
+async function toggle() {
+  if (open.value) {
+    close(false);
+    return;
+  }
+  open.value = true;
+  await nextTick();
+  menu.value?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
+}
+
+function close(restoreFocus: boolean) {
+  open.value = false;
+  const button = trigger.value?.$el;
+  if (restoreFocus && button instanceof HTMLElement) {
+    button.focus();
+  }
+}
+
+// Tabbing past the menu closes it. A press inside can blur to nothing (Safari
+// does not focus buttons on click), so only focus that lands elsewhere counts.
+function closeWhenFocusLeaves(event: FocusEvent) {
+  if (open.value && event.relatedTarget instanceof Node && !root.value?.contains(event.relatedTarget)) {
+    close(false);
+  }
+}
 
 const languageOptions = computed<ILanguageOption[]>(() =>
   LOCALE_DEFINITIONS.map((localeDefinition) => ({
@@ -85,7 +133,7 @@ const activeLanguage = computed(
 );
 
 async function switchTo(code: TLocale) {
-  open.value = false;
+  close(true);
 
   if (code === activeLocaleCode.value) {
     return;
