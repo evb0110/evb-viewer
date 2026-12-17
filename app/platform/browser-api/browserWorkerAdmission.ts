@@ -17,7 +17,7 @@ import type { TRendererHeavyWorkload } from '@contracts/systemPlatformFeature';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 
 /** Lanes admitted by resident bytes, including parked WebAssembly memory or compiled modules. */
-export type TBrowserWeightedWorkerCategory = 'ocr' | 'qpdf' | 'pdf-image-combine' | 'djvu' | 'panel-prewarm';
+export type TBrowserWeightedWorkerCategory = 'ocr' | 'pdf-image-combine' | 'djvu' | 'panel-prewarm';
 export type TBrowserHeavyWorkerCategory = 'ocr-preprocess' | 'scan-cleanup' | 'search' | 'page-ops' | TBrowserWeightedWorkerCategory;
 export type TBrowserHeavyWorkerPriority = 'interactive' | 'batch';
 
@@ -208,7 +208,6 @@ export class BrowserHeavyWorkerAdmission {
         'scan-cleanup': 0,
         search: 0,
         'page-ops': 0,
-        qpdf: 0,
         'pdf-image-combine': 0,
         djvu: 0,
         'panel-prewarm': 0,

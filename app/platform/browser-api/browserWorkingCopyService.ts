@@ -11,8 +11,8 @@ import {
 } from '@app/platform/browser-api/browserFileName';
 import { emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions } from '@app/platform/browser-api/documentsMenuCapability';
 import { decryptBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
-import { runBrowserQpdfCommand } from '@app/platform/browser-api/browserQpdfEngineClient';
-import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 
 export { decryptBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 
@@ -24,14 +24,14 @@ async function touchRecentFileForOpen(ref: TDocumentRef, request: IDocumentDirec
 }
 
 /**
- * The open's qpdf rewrite for a revision of an open working copy the page engine could not read, made without
+ * The open's structural rewrite for a revision of an open working copy the page engine could not read, made without
  * asking the append admission; its edit then runs once more. Whether a new revision holds the rewrite.
  */
 export async function repairBrowserWorkingCopy(workingPath: string, signal?: AbortSignal) {
-    // One revision's file, read by range in the engine's worker, with the token that names it; the write below
+    // One revision's file, read in the engine's worker, with the token that names it; the write below
     // refuses once the document changed, even by an edit undone again or a staged foreign revision.
     const { blob, token, byteRevision, instance } = await browserDocumentStore.readableRevision(workingPath);
-    if (blob.size === 0 || blob.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+    if (blob.size === 0 || blob.size > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
         return false;
     }
     const output = await repairBrowserPdfBytes(blob, signal);
@@ -47,9 +47,9 @@ export async function repairBrowserWorkingCopy(workingPath: string, signal?: Abo
     return true;
 }
 
-/** The open's qpdf rewrite, which rebuilds damage a PDF already had. */
-export async function repairBrowserPdfBytes(input: Uint8Array | Blob, signal?: AbortSignal) {
-    return (await runBrowserQpdfCommand('rewrite', input, signal ? { signal } : {})).output;
+/** The open's structural rewrite, which rebuilds damage a PDF already had. */
+export async function repairBrowserPdfBytes(input: Blob, signal?: AbortSignal) {
+    return (await runBrowserEngine({ kind: 'pdf-structure', options: { kind: 'rewrite' } }, [input], { signal })).output;
 }
 
 type TBrowserWorkingCopyDecryptionResult = Awaited<ReturnType<typeof decryptBrowserWorkingCopy>>;

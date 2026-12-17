@@ -86,7 +86,7 @@ interface ICreateBrowserPageOpsOptions {
         },
     ) => Promise<ISaveBytesResult>;
     writeBytesToHandle: (handle: FileSystemFileHandle, data: Uint8Array | Blob) => Promise<void>;
-    /** Commits the open's qpdf rewrite of a working copy's revision; whether it did. */
+    /** Commits the open's structural rewrite of a working copy's revision; whether it did. */
     repairWorkingCopy: (workingCopyPath: string, signal: AbortSignal) => Promise<boolean>;
 }
 

@@ -423,7 +423,7 @@ export function createBrowserDocumentsFileCapability(
                     size: staged.length,
                     sha256: staged.sha256,
                     validations: {
-                        qpdfCheck: false,
+                        structureCheck: false,
                         tailCheck: true,
                         semanticCheck: true,
                         semanticScopeSha256: nativePdfSemanticScope,

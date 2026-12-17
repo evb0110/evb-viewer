@@ -33,7 +33,7 @@ async function readAppendAdmission(bytes: Uint8Array) {
 const browserPdfRecoveryTimeoutMs = 120_000;
 
 describe('browser PDF open recovery', () => {
-    // Behavior contract: a PDF desktop opens and edits after qpdf rebuilds its
+    // Behavior contract: a PDF desktop opens and edits after the engine rebuilds its
     // cross-reference table opens and takes edits in the browser too.
     it(
         'rewrites a PDF with a broken startxref on open, so a note saves into it',

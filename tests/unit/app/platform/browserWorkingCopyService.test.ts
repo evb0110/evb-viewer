@@ -1,6 +1,6 @@
 import type * as TBrowserWindowTabs from '@app/platform/browserWindowTabs';
 import type * as TBrowserPageOpsWorkerClient from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import type * as TBrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
+import type * as TAppendBase from '@app/platform/browser-api/browserPdfAppendBase';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,22 +42,23 @@ vi.mock('@app/platform/browserDocumentStore', async (importOriginal) => ({
     },
 }));
 
+const engineRun = vi.hoisted(() => vi.fn());
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine: engineRun }));
 const wasmRun = vi.hoisted(() => vi.fn());
 // Node runs no engine worker; tests that open a PDF see the input its append admission was given.
 const normalizeAppendBaseRun = vi.hoisted(() => vi.fn());
 const probeSignedOverride = vi.hoisted(() => ({
-    run: null as ((input: Uint8Array | Blob, options?: TBrowserQpdfEngineClient.IBrowserQpdfRequestOptions) => Promise<boolean>) | null,
+    run: null as ((input: Uint8Array | Blob, options?: { signal?: AbortSignal }) => Promise<boolean>) | null,
 }));
-vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => {
-    const original = await importOriginal<typeof TBrowserQpdfEngineClient>();
+vi.mock('@app/platform/browser-api/browserPdfAppendBase', async (importOriginal) => {
+    const original = await importOriginal<typeof TAppendBase>();
     return {
         ...original,
         normalizeBrowserPdfAppendBase: normalizeAppendBaseRun,
-        probeBrowserPdfSignedOrInconclusive: (input: Uint8Array | Blob, options?: TBrowserQpdfEngineClient.IBrowserQpdfRequestOptions) =>
+        probeBrowserPdfSignedOrInconclusive: (input: Uint8Array | Blob, options?: { signal?: AbortSignal }) =>
             probeSignedOverride.run
                 ? probeSignedOverride.run(input, options)
                 : original.probeBrowserPdfSignedOrInconclusive(input, options),
-        runBrowserQpdfCommand: vi.fn(original.runBrowserQpdfCommand),
     };
 });
 const combinedPdfRun = vi.hoisted(() => vi.fn());
@@ -141,10 +142,8 @@ describe('browser working-copy decryption', () => {
         pageOpsWorkerOverride.run = null;
         probeSignedOverride.run = null;
         normalizeAppendBaseRun.mockReset();
-        normalizeAppendBaseRun.mockImplementation(async () => {
-            const { BrowserQpdfEngineUnavailableError } = await import('@app/platform/browser-api/browserQpdfEngineClient');
-            throw new BrowserQpdfEngineUnavailableError('This browser cannot run the qpdf engine worker');
-        });
+        normalizeAppendBaseRun.mockResolvedValue({ output: null });
+        engineRun.mockReset();
         combinedPdfRun.mockReset();
     });
 
@@ -385,9 +384,7 @@ describe('browser working-copy decryption', () => {
             .mockResolvedValueOnce({ status: 'failed', error: { code: 'corrupt-xref', message: 'damaged xref' } })
             .mockResolvedValueOnce(DECRYPT_OPENED);
         normalizeAppendBaseRun.mockResolvedValueOnce({
-            verdict: 'repairable',
             output: new Blob([repaired]),
-            stderr: '',
         });
         probeSignedOverride.run = async () => false;
 
@@ -492,21 +489,13 @@ describe('browser working-copy decryption', () => {
             await browserDocumentStore.restoreRevision(working, revisionA, (await browserDocumentStore.getDocumentRevision(working)).token);
             return blob;
         });
-        const { runBrowserQpdfCommand } = await import('@app/platform/browser-api/browserQpdfEngineClient');
-        const rewrite = vi.mocked(runBrowserQpdfCommand).mockImplementationOnce(async () => ({
-            exitCode: 0,
-            stdout: '',
-            stderr: '',
-            output: new TextEncoder().encode('%PDF-1.7\nrepaired\n'),
-        }));
-
         await expect(repairBrowserWorkingCopy(working)).rejects.toMatchObject({ code: 'STALE_REVISION' });
-        expect(rewrite).not.toHaveBeenCalled();
+        expect(engineRun).not.toHaveBeenCalled();
         await expect(browserDocumentStore.read(working)).resolves.toEqual(damaged);
         await expect(browserDocumentStore.getDocumentRevision(working)).resolves.toMatchObject({ token: revisionA });
     });
 
-    it('rejects repair when a concurrent stageAppend materializes changed picked bytes while qpdf runs', async () => {
+    it('rejects repair when a concurrent stageAppend materializes changed picked bytes while the engine runs', async () => {
         const { browserDocumentStore, repairBrowserWorkingCopy } = loadService();
         const bytesA = new TextEncoder().encode('%PDF-1.7\nrevision A, damaged\n');
         const bytesB = new TextEncoder().encode('%PDF-1.7\nchanged picked file B, longer content\n');
@@ -525,23 +514,15 @@ describe('browser working-copy decryption', () => {
         const working = await browserDocumentStore.cloneAsWorkingCopy(picked);
         const tokenA = (await browserDocumentStore.getDocumentRevision(working)).token;
 
-        const { runBrowserQpdfCommand } = await import('@app/platform/browser-api/browserQpdfEngineClient');
-        const qpdfStarted = Promise.withResolvers<undefined>();
-        const qpdfResult = Promise.withResolvers<{
-            exitCode: number;
-            stdout: string;
-            stderr: string;
-            output: Uint8Array | null;
-        }>();
-        vi.mocked(runBrowserQpdfCommand)
-            .mockReset()
-            .mockImplementationOnce(async () => {
-                qpdfStarted.resolve(undefined);
-                return qpdfResult.promise;
-            });
+        const rewriteStarted = Promise.withResolvers<undefined>();
+        const rewriteResult = Promise.withResolvers<{ output: Blob }>();
+        engineRun.mockReset().mockImplementationOnce(async () => {
+            rewriteStarted.resolve(undefined);
+            return rewriteResult.promise;
+        });
 
         const repair = repairBrowserWorkingCopy(working);
-        await qpdfStarted.promise;
+        await rewriteStarted.promise;
 
         currentFile = new File([bytesB], 'picked.pdf', {
             type: 'application/pdf',
@@ -561,12 +542,7 @@ describe('browser working-copy decryption', () => {
         const stagedToken = (await browserDocumentStore.getDocumentRevision(working)).token;
         expect(stagedToken).toMatch(/:1:s$/u);
 
-        qpdfResult.resolve({
-            exitCode: 0,
-            stdout: '',
-            stderr: '',
-            output: new TextEncoder().encode('%PDF-1.7\nrepaired A\n'),
-        });
+        rewriteResult.resolve({ output: new Blob(['%PDF-1.7 repaired A']) });
 
         await expect(repair).rejects.toMatchObject({ code: 'STALE_REVISION' });
         await expect(browserDocumentStore.getDocumentRevision(working)).resolves.toMatchObject({ token: stagedToken });
@@ -748,7 +724,7 @@ describe('browser working-copy decryption', () => {
             probeInputs.push(input instanceof Blob ? new Uint8Array(await input.arrayBuffer()) : input.slice());
             return true;
         };
-        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: '' });
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: new Blob([rewrittenBytes]) });
         const signedDamagedSource = await browserDocumentStore.createStoredDocument(
             'signed-damaged.pdf',
             originalBytes,
@@ -767,7 +743,7 @@ describe('browser working-copy decryption', () => {
 
         // (b) Signed + healthy xref (not rewritten): skips probe and does NOT set requiresSaveAsOnFirstSave.
         probeInputs.length = 0;
-        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'appendable', output: null, stderr: '' });
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: null });
         const signedHealthySource = await browserDocumentStore.createStoredDocument(
             'signed-healthy.pdf',
             originalBytes,
@@ -783,7 +759,7 @@ describe('browser working-copy decryption', () => {
 
         // (c) Unsigned + damaged xref (normalized): probe returns false, does NOT set requiresSaveAsOnFirstSave.
         probeSignedOverride.run = async () => false;
-        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: '' });
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: new Blob([rewrittenBytes]) });
         const unsignedDamagedSource = await browserDocumentStore.createStoredDocument(
             'unsigned-damaged.pdf',
             originalBytes,
@@ -803,7 +779,7 @@ describe('browser working-copy decryption', () => {
             return true;
         };
         wasmRun.mockResolvedValueOnce(decryptRewritten());
-        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'appendable', output: null, stderr: '' });
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: null });
         const signedEncryptedSource = await browserDocumentStore.createStoredDocument(
             'signed-encrypted.pdf',
             ENCRYPTED_PDF,
@@ -821,7 +797,7 @@ describe('browser working-copy decryption', () => {
         // Unsigned + encrypted: decrypted bytes probe unsigned -> wasEncrypted without requiresSaveAsOnFirstSave.
         probeSignedOverride.run = async () => false;
         wasmRun.mockResolvedValueOnce(decryptRewritten());
-        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'appendable', output: null, stderr: '' });
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: null });
         const unsignedEncryptedSource = await browserDocumentStore.createStoredDocument(
             'unsigned-encrypted.pdf',
             ENCRYPTED_PDF,
@@ -846,7 +822,7 @@ describe('browser working-copy decryption', () => {
         wasmRun.mockResolvedValueOnce(decryptRewritten(DECRYPTED_PDF));
         normalizeAppendBaseRun.mockImplementationOnce(async (input) => {
             admissionInputs.push(input);
-            return { verdict: 'repairable', output: new Blob([rewrittenBytes], { type: 'application/pdf' }), stderr: '' };
+            return { output: new Blob([rewrittenBytes], { type: 'application/pdf' }) };
         });
         const signedEncryptedRepairableSource = await browserDocumentStore.createStoredDocument(
             'signed-encrypted-repairable.pdf',
@@ -926,7 +902,7 @@ describe('browser working-copy decryption', () => {
         ) as unknown as FileSystemFileHandle;
 
         probeSignedOverride.run = async () => true;
-        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: '' });
+        normalizeAppendBaseRun.mockResolvedValueOnce({ output: new Blob([rewrittenBytes]) });
         const sourceRef = await browserDocumentStore.createStoredDocument('signed-original.pdf', originalBytes, {
             ...PDF_SOURCE_OPTIONS,
             saveHandle: originalHandle,
@@ -955,13 +931,7 @@ describe('browser working-copy decryption', () => {
             expect(storedOriginalBytes).toEqual(originalBytes);
 
             // Picking a different handle succeeds, leaves the original untouched, and clears the protected-original guard.
-            const qpdfClient = await import('@app/platform/browser-api/browserQpdfEngineClient');
-            vi.mocked(qpdfClient.runBrowserQpdfCommand).mockResolvedValueOnce({
-                exitCode: 0,
-                stdout: 'No syntax or stream encoding errors found',
-                stderr: '',
-                output: null,
-            });
+            engineRun.mockResolvedValueOnce({ report: { pageCount: 1, warnings: [] } });
             const savedRef = await savePdfAsFromWorkingCopy(workingPath, undefined, { expectedDocumentRevisionToken: revision.token });
             expect(savedRef).toBeTruthy();
             expect(originalCreateWritable).not.toHaveBeenCalled();
@@ -1030,45 +1000,11 @@ describe('browser working-copy decryption', () => {
     });
 
     it('probes structural signature with conformance-repair retry and fails closed when inconclusive', async () => {
-        const { probeBrowserPdfSignedOrInconclusive } = await import('@app/platform/browser-api/browserQpdfEngineClient');
+        const { probeBrowserPdfSignedOrInconclusive } = await import('@app/platform/browser-api/browserPdfAppendBase');
         const { SerializableError } = await import('@contracts/serializableError');
         const rawBytes = new TextEncoder().encode('%PDF-1.7\ndamaged-original\n%%EOF\n');
         const repairedBytes = new TextEncoder().encode('%PDF-1.7\nrepaired-for-conformance\n%%EOF\n');
-        let qpdfResponder: (payload: { command: string; input: Uint8Array | Blob }) =>
-            | {
-                  ok: true;
-                  data: { exitCode: number; stdout: string; stderr: string; output: Uint8Array | null };
-              }
-            | {
-                  ok: false;
-                  error: string;
-              } = () => ({
-            ok: true,
-            data: { exitCode: 0, stdout: '', stderr: '', output: repairedBytes.slice() },
-        });
-        const qpdfCommands: string[] = [];
-
-        class FakeQpdfWorker extends EventTarget {
-            public postMessage(message: { id: number; type: string; payload?: { command: string; input: Uint8Array | Blob } }) {
-                if (message.type !== 'run' || !message.payload) {
-                    return;
-                }
-                qpdfCommands.push(message.payload.command);
-                const reply = qpdfResponder(message.payload);
-                queueMicrotask(() => {
-                    this.dispatchEvent(
-                        new MessageEvent('message', {
-                            data: reply.ok
-                                ? { id: message.id, ok: true, type: message.type, data: reply.data }
-                                : { id: message.id, ok: false, error: reply.error },
-                        }),
-                    );
-                });
-            }
-            public terminate() {}
-        }
-
-        vi.stubGlobal('Worker', FakeQpdfWorker);
+        engineRun.mockResolvedValue({ output: new Blob([repairedBytes]) });
         const facts = (isSigned: boolean) => ({
             isSigned,
             isEncrypted: false,
@@ -1077,10 +1013,10 @@ describe('browser working-copy decryption', () => {
             hasXfa: false,
         });
 
-        // 1. Direct structural read succeeds without invoking qpdf.
+        // 1. Direct structural read succeeds without invoking the engine.
         pageOpsWorkerOverride.run = async () => facts(false);
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(false);
-        expect(qpdfCommands).toEqual([]);
+        expect(engineRun).not.toHaveBeenCalled();
 
         // 2. Structural failure (corrupt-xref wrapped as native-failure by browserPageOpsCore) retries on conformance-repair.
         let attempt = 0;
@@ -1092,11 +1028,15 @@ describe('browser working-copy decryption', () => {
             return facts(false);
         };
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(false);
-        expect(qpdfCommands).toEqual(['conformance-repair']);
+        expect(engineRun).toHaveBeenCalledExactlyOnceWith(
+            { kind: 'pdf-structure', options: { kind: 'conformance-repair' } },
+            [expect.any(Blob)],
+            expect.any(Object),
+        );
 
         // 3. Signed damaged PDF: corrupt-xref -> conformance-repair -> isSigned: true.
         attempt = 0;
-        qpdfCommands.length = 0;
+        engineRun.mockClear();
         pageOpsWorkerOverride.run = async () => {
             attempt += 1;
             if (attempt === 1) {
@@ -1105,16 +1045,24 @@ describe('browser working-copy decryption', () => {
             return facts(true);
         };
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(true);
-        expect(qpdfCommands).toEqual(['conformance-repair']);
+        expect(engineRun).toHaveBeenCalledExactlyOnceWith(
+            { kind: 'pdf-structure', options: { kind: 'conformance-repair' } },
+            [expect.any(Blob)],
+            expect.any(Object),
+        );
 
         // 4. Inconclusive probe (conformance-repair fails) fails closed to true.
-        qpdfCommands.length = 0;
-        qpdfResponder = () => ({ ok: true, data: { exitCode: 2, stdout: '', stderr: 'unable to recover', output: null } });
+        engineRun.mockClear();
+        engineRun.mockRejectedValueOnce(new Error('unable to recover'));
         pageOpsWorkerOverride.run = async () => {
             throw new SerializableError({ code: 'corrupt-xref', message: 'corrupt xref' });
         };
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(true);
-        expect(qpdfCommands).toEqual(['conformance-repair']);
+        expect(engineRun).toHaveBeenCalledExactlyOnceWith(
+            { kind: 'pdf-structure', options: { kind: 'conformance-repair' } },
+            [expect.any(Blob)],
+            expect.any(Object),
+        );
 
         // 5. AbortError is propagated, never swallowed.
         const controller = new AbortController();
@@ -1138,7 +1086,7 @@ describe('Chrome extension launch', () => {
         vi.stubGlobal('document', { cookie: '' });
         serviceState.store = new BrowserDocumentStore();
         normalizeAppendBaseRun.mockReset();
-        normalizeAppendBaseRun.mockResolvedValue({ verdict: 'appendable', output: null, stderr: '' });
+        normalizeAppendBaseRun.mockResolvedValue({ output: null });
         const viewerUrl = new URL(createBrowserExtensionViewerUrl('chrome-extension://evb-viewer-test/', DOCUMENT_URL));
         vi.stubGlobal('location', viewerUrl);
         const history = { state: null as unknown, replaceState: (state: unknown) => void (history.state = state) };

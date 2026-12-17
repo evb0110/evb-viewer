@@ -5,29 +5,18 @@ import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import type { IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult } from '@contracts/pdfConformance';
 import type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
 import { isAbortError } from '@contracts/isAbortError';
-import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
-import {
-    extractQpdfWarnings,
-    isQpdfSuccessExitCode,
-    parseQpdfPageCount,
-    resolveQpdfValidationTimeoutMs,
-    QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
-    QPDF_VALIDATE_MAX_TIMEOUT_MS,
-} from '@pdf-core/qpdfCommands';
 import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
 import { isStaleFileBlobError, openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
 import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {
-    BrowserQpdfEngineTimeoutError,
-    isBrowserQpdfEngineUnavailableError,
-    runBrowserQpdfCommand,
-} from '@app/platform/browser-api/browserQpdfEngineClient';
+import { runBrowserEngine } from './runBrowserEngine';
+import { isBrowserEngineUnavailableError } from '@app/utils/browserOpenErrors';
 import { buildBrowserByteLimitError } from '@app/platform/browser-api/browserPlatformHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 
-const COMPATIBILITY_WARNING = `qpdf validation is unavailable above the ${Math.round(BROWSER_QPDF_MAX_INPUT_BYTES / (1024 * 1024))} MiB browser input limit; only browser loadability was checked.`;
+const COMPATIBILITY_WARNING = `Structural validation is unavailable above the ${Math.round(BROWSER_PAGE_OPS_MAX_REQUEST_BYTES / (1024 * 1024))} MiB browser input limit; only browser loadability was checked.`;
 
 /**
  * The engine reads the document's objects and catalog `/Metadata` by range in
@@ -40,13 +29,13 @@ function readPdfStructuralFacts(source: Blob, signal?: AbortSignal) {
         {
             dedicated: true,
             requireWorker: true,
-            timeoutMs: QPDF_VALIDATE_MAX_TIMEOUT_MS,
+            timeoutMs: 10 * 60_000,
             ...(signal ? { signal } : {}),
         },
     );
 }
 
-/** Strict facts, read from bytes or by range from a Blob: failure must never authorize a rewrite or a timeout fallback. */
+/** Strict facts, read from bytes or by range from a Blob: failure must never authorize a rewrite. */
 export async function analyzeBrowserPdfConformanceData(
     data: Uint8Array | Blob,
     options: IPdfConformanceAnalysisOptions & { signal?: AbortSignal } = {},
@@ -74,94 +63,50 @@ export async function analyzeBrowserPdfConformance(
 function validationResult(isValid: boolean, errors: string[] = [], warnings: string[] = []): IPdfValidationResult {
     return {
         isValid,
-        tool: 'qpdf',
+        tool: 'native',
         errors,
         warnings,
     };
 }
 
-async function validateQpdfInput(
-    size: number,
-    readInput: () => Promise<Uint8Array | Blob>,
+async function validateInput(
+    source: Blob,
     fileName: string,
     purpose?: IPdfPathValidationOptions['purpose'],
-    readFallbackInput = readInput,
     signal?: AbortSignal,
 ): Promise<IPdfValidationResult> {
-    if (size === 0) {
+    if (!source.size) {
         return validationResult(false, ['PDF validation failed: empty document data']);
     }
-    const fullCheck = purpose === undefined;
-    const timeoutMs = fullCheck ? resolveQpdfValidationTimeoutMs(size) : QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS;
-    const label = fullCheck ? 'qpdf(validate-pdf)' : purpose === 'opening' ? 'qpdf(validate-pdf-opening)' : 'qpdf(validate-pdf-structure)';
-    // Callback replacement keeps names containing $& literal. Never change argv.
     const display = (text: string) => text.replace(/\/work\/(?:input|output)\.pdf/gu, () => fileName);
     try {
-        const result = await runBrowserQpdfCommand(fullCheck ? 'check' : 'page-count', await readInput(), {
-            timeoutMs,
-            ...(signal ? { signal } : {}),
-        });
-        if (!isQpdfSuccessExitCode(result.exitCode)) {
-            // Desktop chooses raw stderr || stdout before trimming, including whitespace-only stderr.
-            const detail = display(result.stderr || result.stdout).trim() || 'No process output was captured.';
-            return validationResult(false, [
-                `${label} failed with exit code ${result.exitCode}. ${detail.length > 1_200 ? `${detail.slice(0, 1_197)}...` : detail}`,
-            ]);
-        }
-        if (!fullCheck) {
-            const pageCount = parseQpdfPageCount(result.stdout);
-            if (pageCount === 0) {
-                if (purpose === 'opening') {
-                    throw new DocumentOpenRefusalError('no-pages', 'This PDF has no pages');
-                }
-                return validationResult(false, ['PDF has no pages']);
-            }
-            if (pageCount === null) {
-                return validationResult(false, ['PDF structural validation returned an invalid page count']);
-            }
-        }
-        return validationResult(
-            true,
-            [],
-            [...(fullCheck ? extractQpdfWarnings(display(result.stdout)) : []), ...extractQpdfWarnings(display(result.stderr))],
+        const { report } = await runBrowserEngine(
+            { kind: 'pdf-structure', options: { kind: purpose === undefined ? 'check' : 'page-count' } },
+            [source],
+            { signal },
         );
+        if (report.pageCount === 0) {
+            if (purpose === 'opening') {
+                throw new DocumentOpenRefusalError('no-pages', 'This PDF has no pages');
+            }
+            return validationResult(false, ['PDF has no pages']);
+        }
+        return validationResult(true, [], report.warnings.map(display));
     } catch (error) {
+        signal?.throwIfAborted();
         if (
             error instanceof DocumentOpenRefusalError ||
             isAbortError(error) ||
             isStaleFileBlobError(error) ||
-            isBrowserQpdfEngineUnavailableError(error) ||
+            isBrowserEngineUnavailableError(error) ||
             isBrowserFullReadTooLargeError(error)
         ) {
             throw error;
         }
-        const message =
-            error instanceof BrowserQpdfEngineTimeoutError
-                ? `${label} timed out after ${error.timeoutMs}ms`
-                : display(getErrorMessage(error));
-        if ((fullCheck || purpose === 'save') && error instanceof BrowserQpdfEngineTimeoutError) {
-            try {
-                const fallbackInput = await readFallbackInput();
-                await readPdfStructuralFacts(fallbackInput instanceof Blob ? fallbackInput : new Blob([fallbackInput as BlobPart]), signal);
-                return validationResult(
-                    true,
-                    [],
-                    [`qpdf validation timed out after ${timeoutMs}ms; fallback PDF structure validation succeeded.`],
-                );
-            } catch (fallbackError) {
-                if (isAbortError(fallbackError) || isStaleFileBlobError(fallbackError)) {
-                    throw fallbackError;
-                }
-                return validationResult(false, [
-                    `${message}; fallback PDF structure validation failed: ${display(getErrorMessage(fallbackError))}`,
-                ]);
-            }
-        }
-        return validationResult(false, [message]);
+        return validationResult(false, [display(getErrorMessage(error))]);
     }
 }
 
-/** Full check of borrowed bytes: qpdf must never detach the caller's data. */
 export async function validateBrowserPdfData(
     data: Uint8Array,
     options: {
@@ -169,23 +114,12 @@ export async function validateBrowserPdfData(
         signal?: AbortSignal;
     } = {},
 ): Promise<IPdfValidationResult> {
-    if (data.byteLength > BROWSER_QPDF_MAX_INPUT_BYTES) {
-        throw buildBrowserByteLimitError('PDF validation', BROWSER_QPDF_MAX_INPUT_BYTES, 'inputs');
+    if (data.byteLength > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
+        throw buildBrowserByteLimitError('PDF validation', BROWSER_PAGE_OPS_MAX_REQUEST_BYTES, 'inputs');
     }
-    return validateQpdfInput(
-        data.byteLength,
-        () => Promise.resolve(data.slice()),
-        options.fileName ?? 'document.pdf',
-        undefined,
-        () => Promise.resolve(data),
-        options.signal,
-    );
+    return validateBrowserPdfFile(new Blob([data as BlobPart]), options);
 }
 
-/**
- * Desktop's full check of a PDF file: qpdf reads `source`, one revision's Blob, by range in its worker, so a
- * document of any size is checked without a copy of it in memory.
- */
 export function validateBrowserPdfFile(
     source: Blob,
     options: {
@@ -193,8 +127,7 @@ export function validateBrowserPdfFile(
         signal?: AbortSignal;
     } = {},
 ): Promise<IPdfValidationResult> {
-    const read = () => Promise.resolve(source);
-    return validateQpdfInput(source.size, read, options.fileName ?? 'document.pdf', undefined, read, options.signal);
+    return validateInput(source, options.fileName ?? 'document.pdf', undefined, options.signal);
 }
 
 /**
@@ -239,14 +172,14 @@ export async function validateBrowserPdfLoadability(
 }
 
 export async function validateBrowserPdfPath(path: string, options?: IPdfPathValidationOptions): Promise<IPdfValidationResult> {
-    // The validation worker, or the viewer above its ceiling, reads the document's file by range; the window never holds
+    // The validation worker, or the viewer above its ceiling, reads the document's file; the window never holds
     // it whole. Every check reads the same revision, the one `token` names, and a result for a revision the document
     // no longer has is not its result.
     const revision = await openBrowserPdfRevision(path);
-    const fileName = revision.size <= BROWSER_QPDF_MAX_INPUT_BYTES ? (await browserDocumentStore.requireEntry(path)).fileName : '';
+    const fileName = revision.size <= BROWSER_PAGE_OPS_MAX_REQUEST_BYTES ? (await browserDocumentStore.requireEntry(path)).fileName : '';
     const result = await revision.withBlob((source) =>
-        source.size <= BROWSER_QPDF_MAX_INPUT_BYTES
-            ? validateQpdfInput(source.size, () => Promise.resolve(source), fileName, options?.purpose)
+        source.size <= BROWSER_PAGE_OPS_MAX_REQUEST_BYTES
+            ? validateInput(source, fileName, options?.purpose)
             : validateBrowserPdfLoadability(source, options?.purpose),
     );
     await revision.assertCurrent();

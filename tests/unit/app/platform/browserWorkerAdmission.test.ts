@@ -29,7 +29,7 @@ describe('browserHeavyWorkerAdmission', () => {
         const prewarm = admission.tryAcquirePanelPrewarm(drop);
         prewarm?.park(64 * 1024 * 1024, drop);
 
-        const lane = await admission.acquireLane({ category: 'qpdf', estimateBytes: 512 * 1024 * 1024 });
+        const lane = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 512 * 1024 * 1024 });
         expect(prewarm?.state).toBe('released');
         expect(admission.snapshot()).toMatchObject({ active: 1, parkedResidentBytes: 0, parkedLanes: 0 });
         lane.release();
@@ -341,14 +341,14 @@ describe('weighted browser worker admission', () => {
         expect(combine.residentBytes).toBe(512 * MIB);
 
         const djvu = admission.acquireLane({ category: 'djvu', priority: 'batch', estimateBytes: 64 * MIB });
-        const qpdf = await admission.acquireLane({ category: 'qpdf', estimateBytes: 256 * MIB });
+        const foregroundLane = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 256 * MIB });
         const pageOps = admission.acquire({ category: 'page-ops', priority: 'interactive' });
         expect(admission.snapshot()).toMatchObject({
             limit: 3,
             residentBudgetBytes: 768 * MIB,
             activeResidentBytes: 768 * MIB,
             active: 3,
-            activeByCategory: { ocr: 1, 'pdf-image-combine': 1, qpdf: 1, djvu: 0, 'page-ops': 0 },
+            activeByCategory: { ocr: 1, 'pdf-image-combine': 1, 'panel-prewarm': 1, djvu: 0, 'page-ops': 0 },
             queuedBatch: 1,
             queuedInteractive: 1,
         });
@@ -356,7 +356,7 @@ describe('weighted browser worker admission', () => {
         ocr();
         const releasePageOps = await pageOps;
         expect(admission.snapshot()).toMatchObject({ active: 3, queuedBatch: 1, queuedInteractive: 0 });
-        qpdf.release();
+        foregroundLane.release();
         // Free slots alone cannot admit another batch when the byte ceiling is full.
         releasePageOps();
         expect(admission.snapshot()).toMatchObject({ active: 1, queuedBatch: 1 });
@@ -367,7 +367,7 @@ describe('weighted browser worker admission', () => {
 
     it('runs an oversized interactive request alone after reclaiming idle workers', async () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 2);
-        const parked = await admission.acquireLane({ category: 'qpdf', estimateBytes: 64 * MIB });
+        const parked = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 64 * MIB });
         const reclaim = vi.fn(() => parked.release());
         parked.park(64 * MIB, reclaim);
         const running = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
@@ -377,7 +377,7 @@ describe('weighted browser worker admission', () => {
         const exclusive = await oversized;
         expect(reclaim).toHaveBeenCalledTimes(1);
         expect(admission.snapshot()).toMatchObject({ active: 1, activeResidentBytes: 600 * MIB, parkedResidentBytes: 0 });
-        const next = admission.acquireLane({ category: 'qpdf', estimateBytes: 1 });
+        const next = admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 1 });
         expect(admission.snapshot().queuedInteractive).toBe(1);
         exclusive.release();
         (await next).release();
@@ -387,14 +387,14 @@ describe('weighted browser worker admission', () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 2);
         const viewer = await admission.acquireLane({ category: 'djvu', estimateBytes: 128 * MIB });
         viewer.park(128 * MIB);
-        const oldest = await admission.acquireLane({ category: 'qpdf', estimateBytes: 64 * MIB });
+        const oldest = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 64 * MIB });
         const oldestReclaim = vi.fn(() => oldest.release());
         oldest.park(64 * MIB, oldestReclaim);
         const youngest = await admission.acquireLane({ category: 'pdf-image-combine', estimateBytes: 64 * MIB });
         const youngestReclaim = vi.fn(() => youngest.release());
         youngest.park(64 * MIB, youngestReclaim);
 
-        const qpdf = await admission.acquireLane({ category: 'qpdf', estimateBytes: 320 * MIB });
+        const foregroundLane = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 320 * MIB });
         expect(oldestReclaim).toHaveBeenCalledTimes(1);
         expect(youngestReclaim).not.toHaveBeenCalled();
         expect(viewer.state).toBe('parked');
@@ -414,7 +414,7 @@ describe('weighted browser worker admission', () => {
         await canceled;
         expect(youngest).toMatchObject({ state: 'parked', residentBytes: 64 * MIB, pinned: false });
 
-        qpdf.release();
+        foregroundLane.release();
         expect(await admission.acquireLane({ category: 'pdf-image-combine', estimateBytes: 80 * MIB, resume: youngest })).toBe(youngest);
         expect(admission.snapshot()).toMatchObject({ activeResidentBytes: 80 * MIB, parkedResidentBytes: 128 * MIB });
         youngest.report(400 * MIB);
@@ -430,11 +430,16 @@ describe('weighted browser worker admission', () => {
         vi.stubGlobal('window', fakeWindow);
         try {
             const admission = new BrowserHeavyWorkerAdmission(() => 1);
-            const parked = await admission.acquireLane({ category: 'qpdf', estimateBytes: 64 * MIB });
+            const parked = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 64 * MIB });
             parked.park(64 * MIB);
             const release = await admission.acquire({ category: 'page-ops', priority: 'interactive' });
             const controller = new AbortController();
-            const wait = admission.acquireLane({ category: 'qpdf', estimateBytes: 128 * MIB, resume: parked, signal: controller.signal });
+            const wait = admission.acquireLane({
+                category: 'panel-prewarm',
+                estimateBytes: 128 * MIB,
+                resume: parked,
+                signal: controller.signal,
+            });
             const rejection = expect(wait).rejects.toMatchObject(
                 interrupt === 'abort' ? { name: 'AbortError' } : { code: 'BROWSER_WORKER_RESET' },
             );
@@ -447,7 +452,7 @@ describe('weighted browser worker admission', () => {
             await rejection;
             expect(parked).toMatchObject({ state: 'parked', residentBytes: 64 * MIB, pinned: false });
             expect(admission.snapshot()).toMatchObject({ active: 0, queuedInteractive: 0, activeResidentBytes: 0 });
-            const next = await admission.acquireLane({ category: 'qpdf', estimateBytes: 128 * MIB, resume: parked });
+            const next = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 128 * MIB, resume: parked });
             expect(next).toBe(parked);
             expect(admission.snapshot()).toMatchObject({ active: 1, parkedResidentBytes: 0, activeResidentBytes: 128 * MIB });
             next.release();

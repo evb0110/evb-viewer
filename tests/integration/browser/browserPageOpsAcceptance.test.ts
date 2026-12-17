@@ -8,7 +8,6 @@ import { PDFDocument } from 'pdf-lib';
 import { chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { writeQpdfRangeFixture } from '../qpdfRangeFixture';
-import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 let server: Server;
@@ -19,7 +18,7 @@ let temporaryDirectory = '';
 const SERVED = {
     '/entry.js': 'entry.js',
     '/browserPageOps.worker.ts': 'page-ops-worker.js',
-    '/browserQpdfEngine.worker.ts': 'qpdf-worker.js',
+    '/engine.worker.ts': 'engine-worker.js',
     '/opfsStore.worker.ts': 'opfs-store-worker.js',
 } as const;
 
@@ -39,7 +38,7 @@ beforeAll(async () => {
     await Promise.all([
         bundle('tests/integration/browser/browserPageOpsAcceptanceEntry.ts', SERVED['/entry.js']),
         bundle('app/platform/browser-api/browserPageOps.worker.ts', SERVED['/browserPageOps.worker.ts']),
-        bundle('app/platform/browser-api/browserQpdfEngine.worker.ts', SERVED['/browserQpdfEngine.worker.ts']),
+        bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
         bundle('app/platform/browser/opfsStore.worker.ts', SERVED['/opfsStore.worker.ts']),
     ]);
     const files: Record<string, { path: string; type: string }> = {
@@ -50,8 +49,7 @@ beforeAll(async () => {
             path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
             type: 'application/wasm',
         },
-        [browserWasmPath('evb-qpdf.wasm')]: { path: loadStagedWasmFixture('public/wasm/evb-qpdf.wasm').path, type: 'application/wasm' },
-        [browserWasmPath('evb-qpdf.mjs')]: { path: resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs'), type: 'text/javascript' },
+        [browserWasmPath('evb-engine.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-engine.wasm'), type: 'application/wasm' },
         '/pdf.worker.mjs': { path: resolve(process.cwd(), 'node_modules/pdfjs-dist/build/pdf.worker.mjs'), type: 'text/javascript' },
     };
     server = createServer((request, response) => {
@@ -280,7 +278,7 @@ function runExternalPdfOracle(executable: string, args: string[]) {
     return result.stdout;
 }
 
-it('rewrites dense and sparse file-backed inputs through the real Browser qpdf worker and OPFS', async () => {
+it('rewrites dense and sparse file-backed inputs through the real browser document engine and OPFS', async () => {
     const dense = join(temporaryDirectory, 'dense-input.pdf');
     const sparse = join(temporaryDirectory, 'sparse-input.pdf');
     const oversized = join(temporaryDirectory, 'oversized-stream-input.pdf');
@@ -290,54 +288,59 @@ it('rewrites dense and sparse file-backed inputs through the real Browser qpdf w
         writeQpdfRangeFixture(oversized, 'Refused page', 227, 'stream'),
     ]);
 
-    const context = await chromium.launchPersistentContext(await mkdtemp(join(temporaryDirectory, 'qpdf-profile-')), { headless: true });
+    const context = await chromium.launchPersistentContext(await mkdtemp(join(temporaryDirectory, 'structure-profile-')), {
+        headless: true,
+    });
     try {
         const page = await context.newPage();
         await openHarness(page);
         await page.evaluate(() => {
             const input = document.createElement('input');
-            input.id = 'qpdf-inputs';
+            input.id = 'structure-inputs';
             input.type = 'file';
             input.multiple = true;
             document.body.append(input);
         });
-        await page.locator('#qpdf-inputs').setInputFiles([dense, sparse, oversized]);
-        interface IQpdfBrowserEvidence {
+        await page.locator('#structure-inputs').setInputFiles([dense, sparse, oversized]);
+        interface IStructureBrowserEvidence {
             inputSizes: number[];
-            exits: number[];
-            pageCount: string;
-            refusal: { code: string; message: string };
+            boot: { pageCount: number; warnings: string[] };
+            validation: { isValid: boolean; tool: string };
+            originalSize: number;
+            optimized: string;
+            signatures: boolean[];
+            refusal: string;
             refusedSize: number;
-            denseFromBytes: number[];
-            denseFromBlob: number[];
-            assembled: number[];
-            assembledAfterFailure: number[];
-            recovered: number[];
+            denseFromBytes: string;
+            denseFromBlob: string;
+            assembled: string;
+            assembledAfterFailure: string;
+            recovered: string;
         }
-        const evidence = await page.evaluate(async (): Promise<IQpdfBrowserEvidence> => {
-            const run = Reflect.get(globalThis, '__evbRunBrowserQpdfAcceptance');
+        const evidence = await page.evaluate(async (): Promise<IStructureBrowserEvidence> => {
+            const run = Reflect.get(globalThis, '__evbRunBrowserStructureAcceptance');
             return run();
         });
         expect(evidence.inputSizes[0]).toBeGreaterThan(32 * 64 * 1024);
         expect(evidence.inputSizes[1]).toBeGreaterThan(2 ** 31);
         expect(evidence.inputSizes[2]).toBeGreaterThan(2 ** 31);
-        expect(evidence.exits).toEqual([0, 0, 0, 0, 0]);
-        expect(evidence.pageCount).toBe('1\n');
-        expect(evidence.refusal).toMatchObject({
-            code: 'too-large',
-            message: expect.stringContaining('error decoding stream data for object 5 0'),
-        });
+        expect(evidence.boot).toEqual({ pageCount: 1, warnings: [] });
+        expect(evidence.signatures).toEqual([false, true]);
+        expect(evidence.validation).toMatchObject({ isValid: true, tool: 'native' });
+        expect(evidence.refusal).toMatch(/allocat|capacity|too large|address space/iu);
         expect(evidence.refusedSize).toBe(0);
         expect(evidence.assembledAfterFailure).toEqual(evidence.assembled);
 
+        expect(Buffer.byteLength(evidence.optimized, 'base64')).toBeLessThan(evidence.originalSize);
         const outputs = [
+            ['lossless', evidence.optimized, [301], 'Lossless frontier'],
             ['dense-bytes', evidence.denseFromBytes, [211], 'Dense page'],
             ['dense-blob', evidence.denseFromBlob, [211], 'Dense page'],
             ['assembled', evidence.assembled, [211, 223], 'Dense page\nSparse page'],
             ['recovered', evidence.recovered, [211], 'Dense page'],
         ] as const;
         for (const [name, bytes, widths, expectedText] of outputs) {
-            const data = Uint8Array.from(bytes);
+            const data = Buffer.from(bytes, 'base64');
             const pdf = await PDFDocument.load(data);
             expect(pdf.getPages().map((leaf) => leaf.getWidth())).toEqual(widths);
             const path = join(temporaryDirectory, `${name}.pdf`);

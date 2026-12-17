@@ -142,8 +142,8 @@ async function publishStaged(
         leaseId: crypto.randomUUID(),
         sha256: staged.sha256,
         validations: {
-            qpdfCheck: true,
-            qpdfResult: staged.validation,
+            structureCheck: true,
+            structureResult: staged.validation,
             tailCheck: false,
             semanticCheck: false,
             fsynced: false,

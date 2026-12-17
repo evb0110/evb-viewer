@@ -81,12 +81,12 @@ describe('browser OCR worker memory and lifecycle', () => {
             parkedResidentBytes: 0,
         });
 
-        const foreground = admission.acquireLane({ category: 'qpdf', estimateBytes: 490 * MIB });
+        const foreground = admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 490 * MIB });
         expect(admission.snapshot().queuedInteractive).toBe(1);
         expect(oldWorker.terminate).not.toHaveBeenCalled();
         oldWorker.terminate.mockImplementation(() => {
             expect(admission.snapshot()).toMatchObject({
-                activeByCategory: { ocr: 1, qpdf: 0 },
+                activeByCategory: { ocr: 1, 'panel-prewarm': 0 },
                 parkedResidentBytes: 100 * MIB,
                 queuedInteractive: 1,
             });
@@ -96,7 +96,7 @@ describe('browser OCR worker memory and lifecycle', () => {
         const foregroundLease = await foreground;
         expect(oldWorker.terminate).toHaveBeenCalledOnce();
         expect(otherWorker.terminate).not.toHaveBeenCalled();
-        expect(admission.snapshot()).toMatchObject({ activeByCategory: { ocr: 1, qpdf: 1 }, parkedResidentBytes: 0 });
+        expect(admission.snapshot()).toMatchObject({ activeByCategory: { ocr: 1, 'panel-prewarm': 1 }, parkedResidentBytes: 0 });
 
         otherWorker.reply(recognitionReply(otherWorker, 140));
         await expect(second).resolves.toEqual(result);
@@ -125,7 +125,7 @@ describe('browser OCR worker memory and lifecycle', () => {
             throw new Error('termination proof missing');
         });
         const pressure = new AbortController();
-        const blocked = admission.acquireLane({ category: 'qpdf', estimateBytes: 720 * MIB, signal: pressure.signal });
+        const blocked = admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 720 * MIB, signal: pressure.signal });
         expect(worker.terminate).toHaveBeenCalledOnce();
         expect(admission.snapshot()).toMatchObject({ queuedInteractive: 1, parkedResidentBytes: 100 * MIB });
         pressure.abort();
@@ -143,7 +143,7 @@ describe('browser OCR worker memory and lifecycle', () => {
     it('cancels a memory-queued OCR without posting, then discards replies for a superseded request', async () => {
         const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
         const { runBrowserOcrEngine } = await import('@app/platform/browser-api/browserOcrEngineClient');
-        const foreground = await admission.acquireLane({ category: 'qpdf', estimateBytes: 500 * MIB });
+        const foreground = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 500 * MIB });
         const queuedAbort = new AbortController();
         const queued = runBrowserOcrEngine(recognitionPayload(), queuedAbort.signal);
         expect(admission.snapshot().queuedBatch).toBe(1);
@@ -220,8 +220,8 @@ describe('browser OCR worker memory and lifecycle', () => {
         const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
         const { runBrowserOcrEngine } = await import('@app/platform/browser-api/browserOcrEngineClient');
 
-        // Block OCR admission with foreground QPDF memory reservation.
-        const foreground = await admission.acquireLane({ category: 'qpdf', estimateBytes: 500 * MIB });
+        // Block OCR admission with foreground memory reservation.
+        const foreground = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 500 * MIB });
         const sourceTile = makeBitmap();
         const tiledImage = { width: 100, height: 100, tiles: [sourceTile] };
 

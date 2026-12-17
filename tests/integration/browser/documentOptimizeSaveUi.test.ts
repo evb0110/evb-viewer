@@ -3,28 +3,15 @@ import { readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { PDFDocument, PDFName } from 'pdf-lib';
-import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { spawnSync } from 'node:child_process';
 import type { BrowserContext } from 'playwright';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import { openPdfFromChooser, lifecycle, waitForOpenFileReady, addNote, noteTexts } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     let temporaryDirectory: string;
     let persistentContext: BrowserContext | undefined;
-    let uninstallPageOpsQpdfLane: (() => void) | null = null;
-
-    beforeAll(() => {
-        uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-    });
-
-    afterAll(async () => {
-        await shutdownQpdfWasmWorkers();
-        uninstallPageOpsQpdfLane?.();
-        uninstallPageOpsQpdfLane = null;
-    });
-
     beforeEach(() => {
         temporaryDirectory = mkdtempSync(resolve(tmpdir(), 'evb-optimize-'));
     });
@@ -121,17 +108,11 @@ describe('browser document lifecycle UI', () => {
             await (await downloaded).saveAs(savedPath);
             const saved = readFileSync(savedPath);
             expect(await page.evaluate(() => Reflect.get(window, '__qp2OptimizeRequested'))).toBe(true);
-            expect(saved.toString('latin1')).toMatch(/\/Linearized\s/u);
+            expect(saved.toString('latin1')).toMatch(/\/ObjStm\b/u);
             expect(saved.length).toBeLessThan(await page.evaluate(() => Number(Reflect.get(window, '__qp2FrontierSize'))));
             expect(await page.evaluate(() => Reflect.get(window, '__qp2HasStage'))).toBe(true);
-            const check = await runDesktopQpdfWasm(
-                { command: 'check', inputPath: savedPath },
-                {
-                    allowedExitCodes: [0],
-                    commandLabel: 'qpdf(browser-saveas-check)',
-                },
-            );
-            expect(check.exitCode, check.stderr).toBe(0);
+            const check = spawnSync('qpdf', ['--check', savedPath], { encoding: 'utf8' });
+            expect(check.status, check.stderr).toBe(0);
             const reopened = await PDFDocument.load(saved);
             expect(reopened.getPageCount()).toBe(1);
             expect(noteTexts(reopened)).toContain('Accepted staged frontier');
@@ -145,7 +126,7 @@ describe('browser document lifecycle UI', () => {
                         sourceSha256: createHash('sha256').update(original).digest('hex'),
                         savedSha256: createHash('sha256').update(saved).digest('hex'),
                         qpdf: {
-                            status: check.exitCode,
+                            status: check.status,
                             stdout: check.stdout,
                             stderr: check.stderr,
                         },

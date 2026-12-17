@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TTranslateFn } from '@i18n-app';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import { BrowserQpdfEngineUnavailableError } from '@app/platform/browser-api/browserQpdfEngineClient';
+import { engineError } from '@contracts/engine';
 import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
 import {
     classifyDocumentOpenError,
@@ -19,9 +19,9 @@ describe('classifyDocumentOpenError', () => {
         expect(classifyDocumentOpenError(error, null, t)).toBe(key);
     });
 
-    it('explains unavailable qpdf document tools without calling the file invalid', () => {
+    it('explains unavailable browser document tools without calling the file invalid', () => {
         const t: TTranslateFn = (key, ..._args) => String(key);
-        expect(classifyDocumentOpenError(new BrowserQpdfEngineUnavailableError('Worker unavailable'), null, t)).toBe(
+        expect(classifyDocumentOpenError(engineError({ type: 'error', code: 'io', message: 'Worker unavailable' }), null, t)).toBe(
             'errors.browser.documentToolsUnavailable',
         );
     });

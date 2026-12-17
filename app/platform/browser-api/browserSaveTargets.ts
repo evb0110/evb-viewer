@@ -31,17 +31,15 @@ import {
     pickSaveTarget,
     writeBytesToHandle,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
-import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES } from '@pdf-core/pdfConformanceHelpers';
-import { isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate } from '@pdf-core/qpdfCommands';
-import { runBrowserQpdfCommand } from '@app/platform/browser-api/browserQpdfEngineClient';
+import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { sha256PdfSourceFile } from '@app/platform/browser-api/browserPageOpsCore';
 import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
 import { getBrowserProtectedSignedOriginal } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import { isStaleFileBlobError } from '@app/platform/browser-api/browserPdfRevision';
 import {
     analyzeBrowserPdfConformanceData,
-    validateBrowserPdfData,
     validateBrowserPdfFile,
     validateBrowserPdfLoadability,
 } from '@app/platform/browser-api/browserPdfValidation';
@@ -334,37 +332,24 @@ export async function saveWorkingBytesToSourceStructured(
 }
 
 /**
- * Desktop's structural finish: a qpdf lossless rewrite, kept only when it is
+ * Desktop's structural finish: a lossless rewrite, kept only when it is
  * a nonempty, strictly smaller copy that passes its own full check. Returns
- * null to publish `input` unchanged; qpdf works on a copy, so `input` stays
+ * null to publish `input` unchanged; the engine reads an immutable snapshot, so `input` stays
  * intact. Any other failure falls back to `input`. Abort always throws.
  * Callers decide eligibility before calling.
  */
-export async function finishBrowserPdfCandidate(
-    input: Uint8Array | Blob,
-    options: {
-        fileName: string;
-        signal?: AbortSignal;
-    },
-): Promise<Uint8Array | null> {
+export async function finishBrowserPdfCandidate(input: Blob, options: { fileName: string; signal?: AbortSignal }): Promise<Blob | null> {
     const { signal } = options;
-    const inputSize = input instanceof Blob ? input.size : input.byteLength;
     try {
         signal?.throwIfAborted();
-        const result = await runBrowserQpdfCommand('lossless-rewrite', input instanceof Blob ? input : input.slice(), {
-            timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
-            priority: 'batch',
-            ...(signal ? { signal } : {}),
-        });
+        const { output } = await runBrowserEngine({ kind: 'pdf-structure', options: { kind: 'lossless-rewrite' } }, [input], { signal });
         signal?.throwIfAborted();
-        const candidate = result.output;
-        // The cheap size gate runs before the candidate's full check.
-        if (!isQpdfSuccessExitCode(result.exitCode) || !candidate?.byteLength || candidate.byteLength >= inputSize) {
+        if (!output?.size || output.size >= input.size) {
             return null;
         }
-        const validation = await validateBrowserPdfData(candidate, options);
+        const validation = await validateBrowserPdfFile(output, options);
         signal?.throwIfAborted();
-        return shouldKeepPdfOptimizationCandidate(inputSize, candidate.byteLength, validation) ? candidate : null;
+        return validation.isValid ? output : null;
     } catch (error) {
         signal?.throwIfAborted();
         if (isAbortError(error)) {
@@ -496,7 +481,7 @@ export async function savePdfAsFromWorkingCopy(
     const staged =
         stagedOutput && !appended
             ? await readBrowserStoreStagedArtifact(browserDocumentStore, stagedOutput, {
-                  ...(publication ? {} : { maxBytes: BROWSER_QPDF_MAX_INPUT_BYTES }),
+                  ...(publication ? {} : { maxBytes: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES }),
                   sha256: async (blob) => (await sha256PdfSourceFile(blob, signal ? { signal } : {})).sha256,
               })
             : null;
@@ -581,27 +566,28 @@ export async function savePdfAsFromWorkingCopy(
     };
     if (!publication) {
         const size = input.size;
-        const withinQpdfLimit = size <= BROWSER_QPDF_MAX_INPUT_BYTES;
-        // Validate by range in the qpdf worker below the cutoff without materializing full-file
-        // buffers; a larger native edit was checked by the engine that appended it, and a larger
+        const withinEngineLimit = size <= BROWSER_PAGE_OPS_MAX_REQUEST_BYTES;
+        // Below the cutoff, the worker reads the snapshot without copying it in the window.
+        // A larger native edit was checked by the engine that appended it, and a larger
         // working copy is checked by the viewer reader.
-        let validation = withinQpdfLimit
+        let validation = withinEngineLimit
             ? await withFreshWorkingCopyBlob((blob) =>
                   validateBrowserPdfFile(blob, { fileName: saveTarget.saveName, ...(signal ? { signal } : {}) }),
               )
             : !appendedContent
               ? await withFreshWorkingCopyBlob((blob) => validateBrowserPdfLoadability(blob))
               : null;
-        // Damage the file already had is repaired once, by the qpdf rewrite a page edit's recovery uses.
+        // Damage the file already had is repaired once, by the structural rewrite a page edit's recovery uses.
         const repaired =
-            withinQpdfLimit && validation?.isValid === false
+            withinEngineLimit && validation?.isValid === false
                 ? await withFreshWorkingCopyBlob((blob) => repairBrowserPdfBytes(blob, signal)).catch(() => null)
                 : null;
-        let optimizationSource: Uint8Array | Blob | null = withinQpdfLimit ? input : null;
+        let optimizationSource: Blob | null = withinEngineLimit ? input : null;
+        signal?.throwIfAborted();
         if (repaired) {
             optimizationSource = repaired;
             published = repaired;
-            validation = await validateBrowserPdfData(repaired, { fileName: saveTarget.saveName, ...(signal ? { signal } : {}) });
+            validation = await validateBrowserPdfFile(repaired, { fileName: saveTarget.saveName, ...(signal ? { signal } : {}) });
         }
         if (validation && !validation.isValid) {
             throw new Error('Working copy is not a valid PDF');

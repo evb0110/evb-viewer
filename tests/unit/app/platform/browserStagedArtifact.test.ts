@@ -20,7 +20,7 @@ async function sha256OfBlob(blob: Blob) {
 
 function stagedValidations() {
     return {
-        qpdfCheck: false,
+        structureCheck: false,
         tailCheck: true,
         semanticCheck: true,
         fsynced: true,

@@ -1,28 +1,22 @@
-import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { PDF_PAGE_OPS_WASM_PATH } from '@app/platform/browser/pdfPageEngine';
 import { BrowserLogger } from '@app/utils/browserLogger';
 
 let prefetch: AbortController | null = null;
 
-/**
- * Downloads the engines every PDF open runs before its first page shows, the page engine and qpdf, into the HTTP
- * cache once the workspace is interactive, so an open's workers read them from the cache instead of the network.
- * Viewer chunks stay cold on the web (`warmupDesktopViewerChunks`); these engines are fetched on the owner's request.
- */
+/** Fetch the page engine once the workspace is interactive. */
 export function warmBrowserPdfOpenEngines() {
     if (prefetch) {
         return;
     }
     prefetch = new AbortController();
-    for (const path of [PDF_PAGE_OPS_WASM_PATH, browserWasmPath('evb-qpdf.wasm')]) {
-        void fetch(path, { priority: 'low', signal: prefetch.signal })
-            .then((response) => response.body?.pipeTo(new WritableStream()))
-            .catch((error: unknown) => {
-                if (!prefetch?.signal.aborted) {
-                    BrowserLogger.warn('browser-platform', 'An engine could not be fetched ahead of an open', { path, error });
-                }
-            });
-    }
+    const path = PDF_PAGE_OPS_WASM_PATH;
+    void fetch(path, { priority: 'low', signal: prefetch.signal })
+        .then((response) => response.body?.pipeTo(new WritableStream()))
+        .catch((error: unknown) => {
+            if (!prefetch?.signal.aborted) {
+                BrowserLogger.warn('browser-platform', 'An engine could not be fetched ahead of an open', { path, error });
+            }
+        });
 }
 
 /** An engine's worker downloads its module itself, so a download started for it ahead of time ends, or never starts. */

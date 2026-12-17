@@ -17,8 +17,8 @@ import {
     handleNormalizeBrowserAppendBaseError,
     normalizeBrowserPdfAppendBase,
     probeBrowserPdfSignedOrInconclusive,
-} from '@app/platform/browser-api/browserQpdfEngineClient';
-import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+} from '@app/platform/browser-api/browserPdfAppendBase';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 
@@ -65,7 +65,7 @@ function mapDecryptFailure(code: string, message: string) {
 }
 
 async function normalizeAppendBase(input: Blob, fileName: string) {
-    if (input.size === 0 || input.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+    if (input.size === 0 || input.size > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
         return null;
     }
     try {
