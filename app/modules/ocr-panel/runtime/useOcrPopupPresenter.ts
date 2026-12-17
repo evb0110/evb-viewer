@@ -1,4 +1,3 @@
-import { useBrowserToolPanelPrewarm } from '@app/composables/useBrowserToolPanelPrewarm';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentCommitReceipt } from '@contracts/documentRevision';
 import type { IDebugLogEntry } from '@contracts/electronApiCommon';
@@ -726,7 +725,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             get: () => toValue(view.open),
             set: view.setOpen,
         });
-        useBrowserToolPanelPrewarm('ocr', () => isOpen.value || isActive.value);
         watch(
             isOpen,
             (opened, wasOpen, onCleanup) => {

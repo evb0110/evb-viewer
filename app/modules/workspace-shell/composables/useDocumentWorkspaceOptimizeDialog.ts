@@ -1,5 +1,4 @@
 import { tryOnScopeDispose } from '@vueuse/core';
-import { useBrowserToolPanelPrewarm } from '@app/composables/useBrowserToolPanelPrewarm';
 import type {
     IPdfOptimizeCandidateResult,
     IPdfOptimizeDraftSample,
@@ -159,7 +158,6 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     const isOptimizeDialogSaving = ref(false);
     const optimizeNotice = shallowRef<IPdfOptimizeDialogNotice | null>(null);
     const isOptimizeDialogRunning = computed(() => optimizeRequestId.value !== null);
-    useBrowserToolPanelPrewarm('optimize', () => optimizeDialogOpen.value || isOptimizeDialogRunning.value);
     // Each session is a generation; work an earlier one started lands nowhere.
     // Hiding the dialog keeps the session, so a reveal shows the same run and
     // the dialog keeps its own form state.

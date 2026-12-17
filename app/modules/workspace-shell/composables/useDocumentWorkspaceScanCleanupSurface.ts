@@ -1,4 +1,3 @@
-import { useBrowserToolPanelPrewarm } from '@app/composables/useBrowserToolPanelPrewarm';
 import type { Ref } from 'vue';
 import type {
     IWorkspaceDocumentController,
@@ -30,7 +29,6 @@ export const useDocumentWorkspaceScanCleanupSurface = (options: IDocumentWorkspa
                 surfaceMode,
             }),
     });
-    useBrowserToolPanelPrewarm('scan-cleanup', () => options.isActive.value && surfaceMode.value === 'scan-cleanup');
     const scanCleanupSessionState = computed(() => documentView.viewState.value.scanCleanup ?? null);
     // Set once the lazily loaded cleanup surface has painted, so the reader
     // stays laid out underneath until then.

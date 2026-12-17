@@ -240,7 +240,6 @@ function getReferenceName(node) {
 export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     // First-party browser, Node, and CLI gateways.
     'app/platform/browser-api/browserRasterIoWasm.ts',
-    'app/platform/browser-api/browserToolPanelCompile.worker.ts',
     'app/platform/browser/loadWasmWithDeadline.ts',
     'app/platform/browser/nativeWasmThread.worker.ts',
     'app/platform/browser/nativeWasmThreadedTool.ts',

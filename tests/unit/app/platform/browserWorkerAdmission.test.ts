@@ -8,33 +8,6 @@ import {
 import type { IAcquireRendererHeavyWorkResult, IRendererHeavyWorkReclaimEvent } from '@contracts/systemPlatformFeature';
 
 describe('browserHeavyWorkerAdmission', () => {
-    it('keeps the interactive reserve free and reclaims an active panel prewarm on demand', () => {
-        const admission = new BrowserHeavyWorkerAdmission(() => 2);
-        const releaseBatch = admission.tryAcquire('ocr', 'batch')!;
-        expect(admission.tryAcquirePanelPrewarm(() => {})).toBeNull();
-        releaseBatch();
-
-        const prewarm = admission.tryAcquirePanelPrewarm(() => prewarm?.release());
-        expect(prewarm?.state).toBe('active');
-        expect(admission.tryAcquirePanelPrewarm(() => {})).toBeNull();
-        const releaseForeground = admission.tryAcquire('search')!;
-        expect(prewarm?.state).toBe('released');
-        expect(admission.snapshot()).toMatchObject({ active: 1, activeResidentBytes: 0 });
-        releaseForeground();
-    });
-
-    it('evicts a parked panel module when real weighted work needs its memory', async () => {
-        const admission = new BrowserHeavyWorkerAdmission(() => 2);
-        const drop = () => prewarm?.release();
-        const prewarm = admission.tryAcquirePanelPrewarm(drop);
-        prewarm?.park(64 * 1024 * 1024, drop);
-
-        const lane = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 512 * 1024 * 1024 });
-        expect(prewarm?.state).toBe('released');
-        expect(admission.snapshot()).toMatchObject({ active: 1, parkedResidentBytes: 0, parkedLanes: 0 });
-        lane.release();
-    });
-
     it('enforces the aggregate concurrency cap across OCR, scan cleanup, search, and page ops while reserving an interactive slot', async () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 3);
         const gates = [
@@ -341,14 +314,14 @@ describe('weighted browser worker admission', () => {
         expect(combine.residentBytes).toBe(512 * MIB);
 
         const djvu = admission.acquireLane({ category: 'djvu', priority: 'batch', estimateBytes: 64 * MIB });
-        const foregroundLane = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 256 * MIB });
+        const foregroundLane = await admission.acquireLane({ category: 'djvu', estimateBytes: 256 * MIB });
         const pageOps = admission.acquire({ category: 'page-ops', priority: 'interactive' });
         expect(admission.snapshot()).toMatchObject({
             limit: 3,
             residentBudgetBytes: 768 * MIB,
             activeResidentBytes: 768 * MIB,
             active: 3,
-            activeByCategory: { ocr: 1, 'pdf-image-combine': 1, 'panel-prewarm': 1, djvu: 0, 'page-ops': 0 },
+            activeByCategory: { ocr: 1, 'pdf-image-combine': 1, djvu: 1, 'page-ops': 0 },
             queuedBatch: 1,
             queuedInteractive: 1,
         });
@@ -367,7 +340,7 @@ describe('weighted browser worker admission', () => {
 
     it('runs an oversized interactive request alone after reclaiming idle workers', async () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 2);
-        const parked = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 64 * MIB });
+        const parked = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
         const reclaim = vi.fn(() => parked.release());
         parked.park(64 * MIB, reclaim);
         const running = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
@@ -377,7 +350,7 @@ describe('weighted browser worker admission', () => {
         const exclusive = await oversized;
         expect(reclaim).toHaveBeenCalledTimes(1);
         expect(admission.snapshot()).toMatchObject({ active: 1, activeResidentBytes: 600 * MIB, parkedResidentBytes: 0 });
-        const next = admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 1 });
+        const next = admission.acquireLane({ category: 'djvu', estimateBytes: 1 });
         expect(admission.snapshot().queuedInteractive).toBe(1);
         exclusive.release();
         (await next).release();
@@ -387,14 +360,14 @@ describe('weighted browser worker admission', () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 2);
         const viewer = await admission.acquireLane({ category: 'djvu', estimateBytes: 128 * MIB });
         viewer.park(128 * MIB);
-        const oldest = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 64 * MIB });
+        const oldest = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
         const oldestReclaim = vi.fn(() => oldest.release());
         oldest.park(64 * MIB, oldestReclaim);
         const youngest = await admission.acquireLane({ category: 'pdf-image-combine', estimateBytes: 64 * MIB });
         const youngestReclaim = vi.fn(() => youngest.release());
         youngest.park(64 * MIB, youngestReclaim);
 
-        const foregroundLane = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 320 * MIB });
+        const foregroundLane = await admission.acquireLane({ category: 'djvu', estimateBytes: 320 * MIB });
         expect(oldestReclaim).toHaveBeenCalledTimes(1);
         expect(youngestReclaim).not.toHaveBeenCalled();
         expect(viewer.state).toBe('parked');
@@ -430,12 +403,12 @@ describe('weighted browser worker admission', () => {
         vi.stubGlobal('window', fakeWindow);
         try {
             const admission = new BrowserHeavyWorkerAdmission(() => 1);
-            const parked = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 64 * MIB });
+            const parked = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
             parked.park(64 * MIB);
             const release = await admission.acquire({ category: 'page-ops', priority: 'interactive' });
             const controller = new AbortController();
             const wait = admission.acquireLane({
-                category: 'panel-prewarm',
+                category: 'djvu',
                 estimateBytes: 128 * MIB,
                 resume: parked,
                 signal: controller.signal,
@@ -452,7 +425,7 @@ describe('weighted browser worker admission', () => {
             await rejection;
             expect(parked).toMatchObject({ state: 'parked', residentBytes: 64 * MIB, pinned: false });
             expect(admission.snapshot()).toMatchObject({ active: 0, queuedInteractive: 0, activeResidentBytes: 0 });
-            const next = await admission.acquireLane({ category: 'panel-prewarm', estimateBytes: 128 * MIB, resume: parked });
+            const next = await admission.acquireLane({ category: 'djvu', estimateBytes: 128 * MIB, resume: parked });
             expect(next).toBe(parked);
             expect(admission.snapshot()).toMatchObject({ active: 1, parkedResidentBytes: 0, activeResidentBytes: 128 * MIB });
             next.release();

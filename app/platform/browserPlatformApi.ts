@@ -1,4 +1,3 @@
-import type { TBrowserToolPanel } from '@app/platform/browser/browserToolWasmPaths';
 import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
 import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
 import type { IPlatformApi } from '@contracts/platformApi';
@@ -278,7 +277,3 @@ export const browserPlatformApi = {
     host: browserHostCapability,
     agent: browserAgentCapability,
 } satisfies IPlatformApi;
-
-export async function warmBrowserToolPanelEngines(panel: TBrowserToolPanel, signal: AbortSignal) {
-    (await import('@app/platform/browser-api/warmBrowserToolPanelEngines')).warmBrowserToolPanelEngines(panel, signal);
-}

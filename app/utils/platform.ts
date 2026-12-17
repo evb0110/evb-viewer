@@ -2,8 +2,6 @@ import type { IPlatformApi } from '@contracts/platformApi';
 import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
 import { detectBrowserOnlyPlatform } from '@releaseSelection';
 
-import type { TBrowserToolPanel } from '@app/platform/browser/browserToolWasmPaths';
-
 declare const __EVB_ANDROID_SHELL__: boolean;
 
 let browserPlatformApi: IPlatformApi | null = null;
@@ -89,13 +87,4 @@ export function requestBrowserPdfOpenEnginePrewarm() {
         return;
     }
     void import('@app/platform/browserPlatformApi').then((platform) => platform.warmBrowserPdfOpenEngines()).catch(() => undefined);
-}
-
-export function requestBrowserToolPanelPrewarm(panel: TBrowserToolPanel, signal: AbortSignal) {
-    if (typeof window === 'undefined' || shouldPreferDesktopPlatform(window.location.pathname) || signal.aborted) {
-        return;
-    }
-    void import('@app/platform/browserPlatformApi')
-        .then((platform) => platform.warmBrowserToolPanelEngines(panel, signal))
-        .catch(() => undefined);
 }

@@ -55,7 +55,6 @@ const platformApi = createElectronPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({
     isInstalledAndroidApp: isAndroidAppMock,
     getPlatformAPI: () => platformApi,
-    requestBrowserToolPanelPrewarm: vi.fn(),
 }));
 
 vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
