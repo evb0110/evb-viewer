@@ -140,7 +140,7 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
                         const style = host ? window.getComputedStyle(host) : null;
                         const page = host?.querySelector<HTMLElement>('.page_container--rendered');
                         const pageRect = page?.getBoundingClientRect();
-                        const text = host?.querySelector<HTMLElement>('.textLayer')?.innerText ?? '';
+                        const text = host?.querySelector<HTMLElement>('.text-layer')?.innerText ?? '';
                         return Boolean(
                             host &&
                             rect &&

@@ -129,7 +129,7 @@ describe('pdfMetricsFont', () => {
         });
 
         const container = document.createElement('div');
-        container.className = 'text-layer textLayer';
+        container.className = 'text-layer';
         document.body.append(container);
 
         const textContent: IPdfTextContent = {
@@ -323,7 +323,7 @@ describe('pdfMetricsFont', () => {
         });
 
         const container = document.createElement('div');
-        container.className = 'text-layer textLayer';
+        container.className = 'text-layer';
         document.body.append(container);
 
         // 10pt glyphs (advance 600), 200 Tz (transform [20, 0, 0, 10, ...]),

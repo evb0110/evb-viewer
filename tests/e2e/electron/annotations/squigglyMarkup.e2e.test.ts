@@ -127,7 +127,7 @@ async function waitForRenderedTextSpans(page: Page, pageNumbers: readonly number
         await page.waitForFunction(
             (targetPageNumber: number) => {
                 const page = document.querySelector<HTMLElement>(`.page_container[data-page="${targetPageNumber}"]`);
-                const spans = Array.from(page?.querySelectorAll<HTMLElement>('.text-layer span, .textLayer span') ?? []).filter(
+                const spans = Array.from(page?.querySelectorAll<HTMLElement>('.text-layer span') ?? []).filter(
                     (span) => (span.textContent ?? '').trim().length > 0,
                 );
                 return spans.length >= 3;

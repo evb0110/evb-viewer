@@ -42,7 +42,7 @@ function selectionPageCandidates(range: Range, viewerContainer: HTMLElement | nu
     }
     return Array.from(viewerContainer.querySelectorAll<HTMLElement>('.page_container[data-page]')).flatMap(
         (pageContainer): ISelectionPageCandidate[] => {
-            const textLayer = pageContainer.querySelector<HTMLElement>('.text-layer, .textLayer');
+            const textLayer = pageContainer.querySelector<HTMLElement>('.text-layer');
             const pageNumber = Number(pageContainer.dataset.page);
             if (!textLayer || !Number.isSafeInteger(pageNumber) || pageNumber < 1) {
                 return [];

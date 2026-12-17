@@ -58,17 +58,13 @@
 }
 
 .pdfViewer .page_container:not(.page_container--rendered) .text-layer,
-.pdfViewer .page_container:not(.page_container--rendered) .textLayer,
-.pdfViewer .page_container:not(.page_container--rendered) .annotation-layer,
-.pdfViewer .page_container:not(.page_container--rendered) .annotationLayer {
+.pdfViewer .page_container:not(.page_container--rendered) .annotation-layer {
     opacity: 0;
     pointer-events: none;
 }
 
 .pdfViewer .page_container[data-page-mutation-preview='rotation'] .text-layer,
-.pdfViewer .page_container[data-page-mutation-preview='rotation'] .textLayer,
 .pdfViewer .page_container[data-page-mutation-preview='rotation'] .annotation-layer,
-.pdfViewer .page_container[data-page-mutation-preview='rotation'] .annotationLayer,
 .pdfViewer .page_container[data-page-mutation-preview='rotation'] .pdf-annotation-editor-layer {
     visibility: hidden;
     pointer-events: none;
@@ -169,23 +165,8 @@
 }
 
 .pdfViewer .text-layer {
-    position: absolute;
-    text-align: initial;
-    inset: 0;
-    overflow: clip;
-    opacity: 1;
-    line-height: 1;
-    text-size-adjust: none;
-    forced-color-adjust: none;
-    transform-origin: 0 0;
-    caret-color: CanvasText;
-    z-index: var(--app-z-pdf-text-layer);
     pointer-events: auto;
     user-select: text;
-
-    --min-font-size: 1;
-    --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
-    --min-font-size-inv: calc(1 / var(--min-font-size));
 
     span,
     br {
@@ -193,10 +174,6 @@
         color: transparent !important;
         text-shadow: none !important;
         /* stylelint-enable declaration-no-important */
-        position: absolute;
-        white-space: pre;
-        cursor: text;
-        transform-origin: 0% 0%;
     }
 
     > :not(.markedContent),
@@ -206,29 +183,8 @@
         transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv));
     }
 
-    .markedContent {
-        display: contents;
-    }
-
-    ::selection {
-        background: var(--app-pdf-text-selection-bg);
-    }
-
-    br::selection {
-        background: transparent;
-    }
-
     .end-of-content {
-        display: block;
-        position: absolute;
-        inset: 100% 0 0;
         z-index: var(--app-z-pdf-canvas-layer);
-        cursor: default;
-        user-select: none;
-    }
-
-    &.selecting .end-of-content {
-        top: 0;
     }
 }
 
@@ -271,12 +227,8 @@
    loading overlay covers the surface or a page has not been presented yet. */
 [data-pdf-viewer-host].is-loading-overlay-visible .annotation-layer .linkAnnotation,
 [data-pdf-viewer-host].is-loading-overlay-visible .annotation-layer .linkAnnotation > a,
-[data-pdf-viewer-host].is-loading-overlay-visible .annotationLayer .linkAnnotation,
-[data-pdf-viewer-host].is-loading-overlay-visible .annotationLayer .linkAnnotation > a,
 .pdfViewer .page_container:not(.page_container--rendered) .annotation-layer .linkAnnotation,
-.pdfViewer .page_container:not(.page_container--rendered) .annotation-layer .linkAnnotation > a,
-.pdfViewer .page_container:not(.page_container--rendered) .annotationLayer .linkAnnotation,
-.pdfViewer .page_container:not(.page_container--rendered) .annotationLayer .linkAnnotation > a {
+.pdfViewer .page_container:not(.page_container--rendered) .annotation-layer .linkAnnotation > a {
     visibility: hidden;
     pointer-events: none;
 }
@@ -328,9 +280,7 @@
    ancestor over a universal subject, so every DOM text change restyled the whole
    document (seconds per search on Android). */
 .pdfViewer.is-placement-tool .annotation-layer section:not(.linkAnnotation),
-.pdfViewer.is-placement-tool .annotation-layer section:not(.linkAnnotation) *,
-.pdfViewer.is-placement-tool .annotationLayer section:not(.linkAnnotation),
-.pdfViewer.is-placement-tool .annotationLayer section:not(.linkAnnotation) * {
+.pdfViewer.is-placement-tool .annotation-layer section:not(.linkAnnotation) * {
     /* stylelint-disable declaration-no-important -- css-important-allow: Placement tools keep native links clickable while letting clicks over non-link annotation sections reach the placement surface. */
     pointer-events: none !important;
     /* stylelint-enable declaration-no-important */
@@ -662,9 +612,7 @@
 }
 
 .pdfViewer.is-selection-markup-tool .text-layer,
-.pdfViewer.is-selection-markup-tool .textLayer,
-.pdfViewer.is-text-selection-mode .text-layer,
-.pdfViewer.is-text-selection-mode .textLayer {
+.pdfViewer.is-text-selection-mode .text-layer {
     /* stylelint-disable declaration-no-important -- css-important-allow: Selection modes must override cursor rules. */
     cursor: text !important;
     /* stylelint-enable declaration-no-important */
@@ -673,34 +621,19 @@
 /* A markup or text-selection drag starts on linked text too: pass pointer gestures through native links. */
 .pdfViewer.is-link-drag-selecting .annotation-layer .linkAnnotation,
 .pdfViewer.is-link-drag-selecting .annotation-layer .linkAnnotation *,
-.pdfViewer.is-link-drag-selecting .annotationLayer .linkAnnotation,
-.pdfViewer.is-link-drag-selecting .annotationLayer .linkAnnotation *,
 .pdfViewer.is-link-drag-selecting .text-layer .end-of-content,
-.pdfViewer.is-link-drag-selecting .textLayer .end-of-content,
 .pdfViewer.is-selection-markup-tool .annotation-layer .linkAnnotation,
 .pdfViewer.is-selection-markup-tool .annotation-layer .linkAnnotation *,
-.pdfViewer.is-selection-markup-tool .annotationLayer .linkAnnotation,
-.pdfViewer.is-selection-markup-tool .annotationLayer .linkAnnotation *,
 .pdfViewer.is-selection-markup-tool .annotation-layer .editorAnnotation,
 .pdfViewer.is-selection-markup-tool .annotation-layer .highlightAnnotation,
 .pdfViewer.is-selection-markup-tool .annotation-layer .underlineAnnotation,
 .pdfViewer.is-selection-markup-tool .annotation-layer .strikeoutAnnotation,
 .pdfViewer.is-selection-markup-tool .annotation-layer .squigglyAnnotation,
-.pdfViewer.is-selection-markup-tool .annotationLayer .editorAnnotation,
-.pdfViewer.is-selection-markup-tool .annotationLayer .highlightAnnotation,
-.pdfViewer.is-selection-markup-tool .annotationLayer .underlineAnnotation,
-.pdfViewer.is-selection-markup-tool .annotationLayer .strikeoutAnnotation,
-.pdfViewer.is-selection-markup-tool .annotationLayer .squigglyAnnotation,
 .pdfViewer.is-text-selection-mode .annotation-layer .editorAnnotation,
 .pdfViewer.is-text-selection-mode .annotation-layer .highlightAnnotation,
 .pdfViewer.is-text-selection-mode .annotation-layer .underlineAnnotation,
 .pdfViewer.is-text-selection-mode .annotation-layer .strikeoutAnnotation,
-.pdfViewer.is-text-selection-mode .annotation-layer .squigglyAnnotation,
-.pdfViewer.is-text-selection-mode .annotationLayer .editorAnnotation,
-.pdfViewer.is-text-selection-mode .annotationLayer .highlightAnnotation,
-.pdfViewer.is-text-selection-mode .annotationLayer .underlineAnnotation,
-.pdfViewer.is-text-selection-mode .annotationLayer .strikeoutAnnotation,
-.pdfViewer.is-text-selection-mode .annotationLayer .squigglyAnnotation {
+.pdfViewer.is-text-selection-mode .annotation-layer .squigglyAnnotation {
     /* stylelint-disable declaration-no-important -- css-important-allow: Text selection must pass through annotation hit targets. */
     pointer-events: none !important;
     cursor: text !important;

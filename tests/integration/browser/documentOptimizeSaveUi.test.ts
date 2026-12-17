@@ -156,7 +156,7 @@ describe('browser document lifecycle UI', () => {
             );
             const reopenedPage = await lifecycle.browser.newPage();
             await openPdfFromChooser(reopenedPage, savedPath);
-            await expect.poll(() => reopenedPage.locator('.textLayer').first().innerText()).toContain('Lossless frontier fixture');
+            await expect.poll(() => reopenedPage.locator('.text-layer').first().innerText()).toContain('Lossless frontier fixture');
             await reopenedPage.close();
             await addNote(page, 'After optimized adoption', {
                 x: 300,

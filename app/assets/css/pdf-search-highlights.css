@@ -10,19 +10,19 @@
     margin: 0;
 }
 
-.pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.appended {
+.pdfViewer .text-layer .pdf-search-highlight.appended {
     position: initial;
 }
 
-.pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.begin {
+.pdfViewer .text-layer .pdf-search-highlight.begin {
     border-radius: var(--app-search-highlight-radius) 0 0 var(--app-search-highlight-radius);
 }
 
-.pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.end {
+.pdfViewer .text-layer .pdf-search-highlight.end {
     border-radius: 0 var(--app-search-highlight-radius) var(--app-search-highlight-radius) 0;
 }
 
-.pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.middle {
+.pdfViewer .text-layer .pdf-search-highlight.middle {
     border-radius: 0;
 }
 
