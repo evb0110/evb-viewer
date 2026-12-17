@@ -6,6 +6,8 @@ export interface IAppFormFieldContext {
      * writes it here, so the label still names that control.
      */
     id: Ref<string>;
+    /** Id of the field's `<label>` when it renders one, so controls with their own inline label keep the field's accessible name. */
+    labelledBy: ComputedRef<string | undefined>;
     /** Ids of the hint, help or error text that describe the control. */
     describedBy: ComputedRef<string | undefined>;
     invalid: ComputedRef<boolean>;
@@ -38,6 +40,7 @@ export function useAppFormField(explicitId: () => string | undefined) {
     }
     return {
         id: computed(() => explicitId() ?? field?.id.value ?? fallbackId),
+        labelledBy: computed(() => field?.labelledBy?.value),
         describedBy: computed(() => field?.describedBy.value),
         invalid: computed(() => field?.invalid.value ?? false),
     };
