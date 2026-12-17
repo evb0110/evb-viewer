@@ -6,6 +6,7 @@ import {
     type IBrowserProtectedSignedOriginal,
 } from '@app/platform/browser/browserSignedOriginalProtection';
 import { containsPdfEncryptMarker } from '@pdf-core';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { isAbortError } from '@contracts/isAbortError';
 import { isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
 import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
@@ -84,6 +85,11 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
         throw new Error(`PDF password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
     }
     const { blob: initialBlob, token } = await browserDocumentStore.readableRevision(workingPath);
+    if (open !== undefined && initialBlob.size === 0) {
+        throw new DocumentOpenRefusalError('empty-pdf', 'The PDF file is empty (0 bytes)', {
+            ...(open.fileName === undefined ? {} : { fileName: open.fileName }),
+        });
+    }
     const decrypt = (source: Blob) => runBrowserPageOpsWorkerRequest('decrypt', { source, password: password ?? '' }, { dedicated: true });
     let res;
     try {

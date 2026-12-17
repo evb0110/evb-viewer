@@ -162,6 +162,10 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
     let wasEncrypted = false;
     let requiresSaveAsOnFirstSave = false;
     try {
+        const initialStat = entry.admission ?? (await statFileIdentity(readPath));
+        if (initialStat !== null && initialStat.size === 0n) {
+            throw new DocumentOpenRefusalError('empty-pdf', 'The PDF file is empty (0 bytes)');
+        }
         const encrypted = await isPdfFileEncrypted(readPath);
         let verifiedInitialProbe: { admission: TPdfAppendAdmission; stat: BigIntStats; digest: string } | null = null;
         let needsRewrite = false;
@@ -210,17 +214,20 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
                 } else if (encrypted && !wasEncrypted) {
                     reusableAdmission = (await probePdfAppendAdmission(staged, options.signal)) ?? undefined;
                 }
-                const willRewriteBase = wasEncrypted || needsRewrite || reusableAdmission?.verdict === 'repairable';
-                const sourceSignedOrInconclusive = willRewriteBase
-                    ? await isSourceSignedOrInconclusive(wasEncrypted ? staged : readPath, options.signal)
-                    : false;
+                // When decryption already produced unlocked bytes in `staged`, probe them
+                // before `normalizePdfAppendBase` can rewrite `staged` in place. For an
+                // unencrypted source, `readPath` stays intact, so probe it only after
+                // normalization succeeds to avoid spurious signature warnings on refused files.
+                const encryptedSignedOrInconclusive = wasEncrypted ? await isSourceSignedOrInconclusive(staged, options.signal) : false;
                 const normalized = await normalizePdfAppendBase(staged, staged, {
                     ...(options.signal ? { signal: options.signal } : {}),
                     ...(options.admitRewrite ? { admitRewrite: options.admitRewrite } : {}),
                     ...(reusableAdmission ? { initialAdmission: reusableAdmission } : {}),
                 });
-                if (wasEncrypted || normalized) {
-                    requiresSaveAsOnFirstSave = sourceSignedOrInconclusive;
+                if (wasEncrypted) {
+                    requiresSaveAsOnFirstSave = encryptedSignedOrInconclusive;
+                } else if (normalized) {
+                    requiresSaveAsOnFirstSave = await isSourceSignedOrInconclusive(readPath, options.signal);
                 }
             },
             'open',

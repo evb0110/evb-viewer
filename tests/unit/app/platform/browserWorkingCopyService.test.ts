@@ -1008,6 +1008,27 @@ describe('browser working-copy decryption', () => {
         }
     });
 
+    it('refuses a 0-byte PDF as empty-pdf during browser open without invoking the page-ops decrypt worker', async () => {
+        const { browserDocumentStore } = await loadService();
+        const { decryptBrowserWorkingCopy } = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
+        const emptyRef = await browserDocumentStore.createStoredDocument('empty.pdf', new Uint8Array(), PDF_SOURCE_OPTIONS);
+        const workerSpy = vi.fn();
+        pageOpsWorkerOverride.run = async (...args) => {
+            workerSpy(...args);
+            return { outcome: 'opened' as const };
+        };
+        try {
+            await expect(decryptBrowserWorkingCopy(emptyRef, undefined, { fileName: 'empty.pdf' })).rejects.toMatchObject({
+                name: 'DocumentOpenRefusalError',
+                code: 'empty-pdf',
+                fileName: 'empty.pdf',
+            });
+            expect(workerSpy).not.toHaveBeenCalled();
+        } finally {
+            pageOpsWorkerOverride.run = null;
+        }
+    });
+
     it('probes structural signature with conformance-repair retry and fails closed when inconclusive', async () => {
         const { probeBrowserPdfSignedOrInconclusive } = await import('@app/platform/browser-api/browserQpdfEngineClient');
         const { SerializableError } = await import('@contracts/serializableError');
