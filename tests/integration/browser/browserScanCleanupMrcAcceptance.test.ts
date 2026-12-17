@@ -1,36 +1,42 @@
-import { createHash } from 'node:crypto';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString } from 'pdf-lib';
 import type { Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage } from '@tests/helpers/scanCleanupMrcFixture';
+import type { JsonValue, ScanSummary } from '@contracts/engine.generated';
+import { verifyScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { createScanCleanupMrcPdf, type IScanCleanupMrcFixturePage } from '@tests/helpers/scanCleanupMrcFixture';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 /*
- * Browser Scan Cleanup's compact MRC reads and ink calibration in Chromium
- * through the app's real workers: page-ops ops 46/47/49 over a Blob by
- * `FileReaderSync` ranges, and cleanup ops 4/5 on Host A (a plain page) and
- * Host B (a cross-origin isolated page, threaded engine). Both hosts must read
- * the same layers, calibrate the same ink, and name the build they ran.
+ * Browser Scan Cleanup's compact MRC detection, preview, ink-calibrated B&W
+ * conversion, Auto compact preservation, and threshold behavior in real
+ * Chromium through the unified Rust document engine (`evb-engine.wasm` on a
+ * plain page and `evb-engine-threads.wasm` on a cross-origin isolated page).
  */
 
 const SERVED = {
     '/entry.js': 'entry.js',
-    '/browserPageOps.worker.ts': 'page-ops-worker.js',
-    '/browserScanCleanup.worker.ts': 'scan-cleanup-worker.js',
+    '/engine.worker.ts': 'engine-worker.js',
     '/nativeWasmThread.worker.ts': 'native-wasm-thread-worker.js',
 } as const;
-const WASM = ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-scan-cleanup-threads', 'evb-raster-io'] as const;
+const WASM = ['evb-engine', 'evb-engine-threads'] as const;
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const PAGE_COUNT = 15;
 const THIN_PAGES = new Set([6, 12]);
 const GLOBALS_PAGE = 15;
 
 let temporaryDirectory = '';
+let fixtureBytes: Uint8Array;
 const servers: Server[] = [];
 const origins = { plain: '', isolated: '' };
+const fetchedWasm: Record<'plain' | 'isolated', string[]> = { plain: [], isolated: [] };
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -49,8 +55,7 @@ beforeAll(async () => {
         });
     await Promise.all([
         bundle('tests/integration/browser/browserScanCleanupMrcAcceptanceEntry.ts', SERVED['/entry.js']),
-        bundle('app/platform/browser-api/browserPageOps.worker.ts', SERVED['/browserPageOps.worker.ts']),
-        bundle('app/platform/browser-api/browserScanCleanup.worker.ts', SERVED['/browserScanCleanup.worker.ts']),
+        bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
         bundle('app/platform/browser/nativeWasmThread.worker.ts', SERVED['/nativeWasmThread.worker.ts']),
     ]);
     const pages = Array.from({ length: PAGE_COUNT }, (_, index): IScanCleanupMrcFixturePage => {
@@ -60,7 +65,9 @@ beforeAll(async () => {
         }
         return THIN_PAGES.has(pageNumber) ? { mask: 'thin', maskDecode: 'inverted' } : { mask: 'thick' };
     });
-    await writeFile(join(temporaryDirectory, 'fixture.pdf'), (await createScanCleanupMrcPdf(pages)).bytes);
+    fixtureBytes = (await createScanCleanupMrcPdf(pages)).bytes;
+    await writeFile(join(temporaryDirectory, 'fixture.pdf'), fixtureBytes);
+
     const files: Record<string, { path: string; type: string }> = {
         ...Object.fromEntries(
             Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
@@ -73,20 +80,28 @@ beforeAll(async () => {
         ),
         '/fixture.pdf': { path: join(temporaryDirectory, 'fixture.pdf'), type: 'application/pdf' },
     };
+    const wasmByPath = new Map<string, string>(WASM.map((name) => [browserWasmPath(`${name}.wasm`), `${name}.wasm`]));
+
     for (const isolated of [false, true]) {
+        const hostKey = isolated ? 'isolated' : 'plain';
         // Isolation headers ride every response, as the hosted Web app and MV3 viewer send them.
         const headers: Record<string, string> = isolated
             ? { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }
             : {};
         const server = createServer((request, response) => {
-            const file = files[new URL(request.url ?? '/', 'http://localhost').pathname];
+            const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+            const wasmName = wasmByPath.get(pathname);
+            if (wasmName) {
+                fetchedWasm[hostKey].push(wasmName);
+            }
+            const file = files[pathname];
             if (!file) {
                 response.writeHead(200, { ...headers, 'content-type': 'text/html' });
                 response.end('<!doctype html><title>Scan Cleanup MRC acceptance</title><script type="module" src="/entry.js"></script>');
                 return;
             }
             void readFile(file.path).then((body) => {
-                response.writeHead(200, { ...headers, 'content-type': file.type });
+                response.writeHead(200, { ...headers, 'content-type': file.type, 'cache-control': 'no-store' });
                 response.end(body);
             });
         });
@@ -99,7 +114,7 @@ beforeAll(async () => {
             throw new Error('Scan Cleanup MRC acceptance harness did not bind a TCP port');
         }
         servers.push(server);
-        origins[isolated ? 'isolated' : 'plain'] = `http://127.0.0.1:${String(address.port)}`;
+        origins[hostKey] = `http://127.0.0.1:${String(address.port)}`;
     }
 });
 
@@ -108,17 +123,42 @@ afterAll(async () => {
     await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
-interface IAcceptanceResult {
+interface IMrcAcceptanceResult {
     crossOriginIsolated: boolean;
-    planned: number[];
-    accepted: number[];
-    digests: Record<string, { selection: string; background: string; foreground: string }>;
-    preview: { selectionEncoding: string; foreground: string; backgroundDpi: number; foregroundDpi: number } | null;
-    roles: string[];
-    engineSha256s: string[];
-    priorStatus: string | null;
-    pageInkConsistencies: unknown[];
-    calibrationMs: number;
+    detectionCount: number;
+    detectedPages: Array<{
+        pageNumber: number;
+        classification: string;
+        recommendedOutputMode: string | null;
+        sourceDpi: number | null;
+    }>;
+    preview: {
+        totalPages: number;
+        rawWidthPx: number;
+        rawHeightPx: number;
+        outputCount: number;
+        rawHeader: number[];
+        firstOutputHeader: number[];
+    };
+    bw: {
+        base64: string;
+        summary: ScanSummary | null;
+        resolvedPlanSha256: string | null;
+        diagnostics: JsonValue[];
+        ms: number;
+    };
+    auto: {
+        base64: string;
+        summary: ScanSummary | null;
+        resolvedPlanSha256: string | null;
+        diagnostics: JsonValue[];
+    };
+    threshold: {
+        thinBase64: string;
+        thickBase64: string;
+        thinPlanSha256: string | null;
+        thickPlanSha256: string | null;
+    };
 }
 
 async function runAcceptance(page: Page, origin: string) {
@@ -132,57 +172,137 @@ async function runAcceptance(page: Page, origin: string) {
         PAGE_COUNT,
     );
     expect(errors).toEqual([]);
-    return result as IAcceptanceResult;
+    return result as IMrcAcceptanceResult;
 }
 
-describe('browser Scan Cleanup compact MRC reads and ink calibration in Chromium', () => {
-    it('reads the same layers and calibrates the same ink on Host A and Host B, naming the build that ran', async () => {
+async function checkWithIndependentReaders(bytes: Uint8Array, name: string, expectedPages: number) {
+    const file = join(temporaryDirectory, name);
+    await writeFile(file, bytes);
+    const qpdf = spawnSync('qpdf', ['--check', file], { encoding: 'utf8' });
+    if (qpdf.error === undefined) {
+        expect(qpdf.status, qpdf.stderr + qpdf.stdout).toBe(0);
+    }
+    const info = execFileSync(resolveExternalPdfOracle('pdfinfo'), [file], { encoding: 'utf8' });
+    expect(info).toMatch(new RegExp(`Pages:\\s+${String(expectedPages)}\\b`, 'u'));
+}
+
+function readProvenanceHex(pdf: PDFDocument) {
+    const info = pdf.context.lookup(pdf.context.trailerInfo.Info, PDFDict);
+    const raw = info.get(PDFName.of('EVBScanCleanup'));
+    if (!(raw instanceof PDFHexString || raw instanceof PDFString)) {
+        throw new Error('Expected EVBScanCleanup provenance stamp in PDF Info dictionary');
+    }
+    return raw.decodeText();
+}
+
+function collectPageImageBits(pdf: PDFDocument) {
+    return pdf.getPages().map((page) => {
+        const xobjects = page.node.Resources()?.lookup(PDFName.of('XObject'));
+        const bits: Array<string | null> = [];
+        if (xobjects instanceof PDFDict) {
+            for (const ref of xobjects.values()) {
+                const stream = pdf.context.lookup(ref);
+                if (stream instanceof PDFRawStream && stream.dict.lookup(PDFName.of('Subtype'))?.toString() === '/Image') {
+                    bits.push(stream.dict.lookup(PDFName.of('BitsPerComponent'))?.toString() ?? null);
+                }
+            }
+        }
+        return bits;
+    });
+}
+
+describe('browser Scan Cleanup compact MRC detection, calibration, preservation and threshold in Chromium', () => {
+    it('runs compact MRC detection, preview, B&W calibration, Auto preservation and threshold controls through evb-engine on plain and isolated origins', async () => {
         const browser = await connectOrLaunchChromium();
         try {
-            const results: Record<'plain' | 'isolated', IAcceptanceResult> = {} as never;
-            for (const host of ['plain', 'isolated'] as const) {
-                const context = await browser.newContext();
-                try {
-                    results[host] = await runAcceptance(await context.newPage(), origins[host]);
-                } finally {
-                    await context.close();
-                }
+            const plainContext = await browser.newContext();
+            let plain: IMrcAcceptanceResult;
+            try {
+                plain = await runAcceptance(await plainContext.newPage(), origins.plain);
+            } finally {
+                await plainContext.close();
             }
-            const evidence = join(process.cwd(), '.devkit/browser-integration/scan-cleanup-mrc');
-            await mkdir(evidence, { recursive: true });
-            await writeFile(join(evidence, 'acceptance.json'), JSON.stringify(results, null, 2));
 
-            const expectedPages = Array.from({ length: PAGE_COUNT - 1 }, (_, index) => index + 1);
-            for (const host of ['plain', 'isolated'] as const) {
-                const result = results[host];
-                // The globals page is never planned; every other page's layers are read.
-                expect(result.planned).toEqual(expectedPages);
-                expect(result.accepted).toEqual(expectedPages);
-                for (const pageNumber of expectedPages) {
-                    const digest = result.digests[String(pageNumber)]!;
-                    expect(digest.foreground).toBe(sha256(SCAN_CLEANUP_MRC_FIXTURE.foreground));
-                    expect(digest.selection).toBe(
-                        sha256(THIN_PAGES.has(pageNumber) ? SCAN_CLEANUP_MRC_FIXTURE.thinMask : SCAN_CLEANUP_MRC_FIXTURE.thickMask),
-                    );
-                }
-                expect(result.preview).toEqual({
-                    selectionEncoding: 'raster',
-                    foreground: sha256(SCAN_CLEANUP_MRC_FIXTURE.foreground),
-                    backgroundDpi: 150,
-                    foregroundDpi: 300,
-                });
-                expect(result.priorStatus).toBe('calibrated');
-                expect(result.engineSha256s).toHaveLength(1);
+            const isolatedContext = await browser.newContext();
+            let isolated: IMrcAcceptanceResult;
+            try {
+                isolated = await runAcceptance(await isolatedContext.newPage(), origins.isolated);
+            } finally {
+                await isolatedContext.close();
             }
-            expect(results.plain.crossOriginIsolated).toBe(false);
-            expect(results.plain.roles).toEqual(['scanCleanup']);
-            expect(results.isolated.crossOriginIsolated).toBe(true);
-            expect(results.isolated.roles).toEqual(['scanCleanupThreads']);
-            expect(results.isolated.engineSha256s[0]).not.toBe(results.plain.engineSha256s[0]);
-            // Both builds read identical layers and reach the identical prior and per-page samples.
-            expect(results.isolated.digests).toEqual(results.plain.digests);
-            expect(results.isolated.pageInkConsistencies).toEqual(results.plain.pageInkConsistencies);
-            expect(results.plain.pageInkConsistencies.every((consistency) => consistency !== undefined && consistency !== null)).toBe(true);
+
+            const sourceSha256 = sha256(fixtureBytes);
+            expect(plain.crossOriginIsolated).toBe(false);
+            expect(isolated.crossOriginIsolated).toBe(true);
+            expect(fetchedWasm.plain).toContain('evb-engine.wasm');
+            expect(fetchedWasm.plain).not.toContain('evb-engine-threads.wasm');
+            expect(fetchedWasm.isolated).toContain('evb-engine-threads.wasm');
+
+            for (const [host, result] of [
+                ['plain', plain],
+                ['isolated', isolated],
+            ] as const) {
+                expect(result.detectionCount).toBe(PAGE_COUNT);
+                expect(result.detectedPages.map((entry) => entry.pageNumber)).toEqual(
+                    Array.from({ length: PAGE_COUNT }, (_, index) => index + 1),
+                );
+                expect(result.detectedPages.every((entry) => entry.sourceDpi === 300)).toBe(true);
+
+                expect(result.preview).toMatchObject({
+                    totalPages: PAGE_COUNT,
+                    outputCount: 1,
+                    rawHeader: PNG_MAGIC,
+                    firstOutputHeader: PNG_MAGIC,
+                });
+                expect(result.preview.rawWidthPx).toBeGreaterThan(0);
+                expect(result.preview.rawHeightPx).toBeGreaterThan(0);
+
+                // B&W conversion covers pages 1..14 trusted MRC ink calibration + page 15 /JBIG2Globals fallback.
+                expect(result.bw.summary).toMatchObject({ inputPages: PAGE_COUNT, outputPages: PAGE_COUNT });
+                expect(result.bw.diagnostics).toHaveLength(PAGE_COUNT);
+                for (const row of result.bw.diagnostics) {
+                    expect(row).toMatchObject({
+                        semanticMode: 'bw',
+                        representation: 'bilevel',
+                        sourceDpi: 300,
+                        sourceBackgroundDpi: 150,
+                    });
+                }
+                const bwBytes = Buffer.from(result.bw.base64, 'base64');
+                await checkWithIndependentReaders(bwBytes, `mrc-bw-${host}.pdf`, PAGE_COUNT);
+                const bwPdf = await PDFDocument.load(bwBytes);
+                expect(verifyScanCleanupProvenanceStampHex(readProvenanceHex(bwPdf), { expectedSourceSha256: sourceSha256 }).status).toBe(
+                    'valid',
+                );
+                const pageImageBits = collectPageImageBits(bwPdf);
+                expect(pageImageBits).toHaveLength(PAGE_COUNT);
+                for (const bits of pageImageBits) {
+                    expect(bits.length).toBeGreaterThan(0);
+                    expect(bits.every((value) => value === '1')).toBe(true);
+                }
+
+                // Auto mode preserves compact MRC without ballooning output size.
+                expect(result.auto.summary).toMatchObject({ inputPages: PAGE_COUNT, outputPages: PAGE_COUNT });
+                const autoBytes = Buffer.from(result.auto.base64, 'base64');
+                await checkWithIndependentReaders(autoBytes, `mrc-auto-${host}.pdf`, PAGE_COUNT);
+                const autoPdf = await PDFDocument.load(autoBytes);
+                expect(verifyScanCleanupProvenanceStampHex(readProvenanceHex(autoPdf), { expectedSourceSha256: sourceSha256 }).status).toBe(
+                    'valid',
+                );
+
+                // B&W thickness/threshold adjustment changes the resolved plan and output stream.
+                const thinBytes = Buffer.from(result.threshold.thinBase64, 'base64');
+                const thickBytes = Buffer.from(result.threshold.thickBase64, 'base64');
+                await checkWithIndependentReaders(thinBytes, `mrc-thin-${host}.pdf`, 1);
+                await checkWithIndependentReaders(thickBytes, `mrc-thick-${host}.pdf`, 1);
+                expect(result.threshold.thinPlanSha256).not.toBe(result.threshold.thickPlanSha256);
+                expect(sha256(thinBytes)).not.toBe(sha256(thickBytes));
+            }
+
+            // Serial and threaded engine builds produce identical detection and plan outcomes.
+            expect(isolated.detectedPages).toEqual(plain.detectedPages);
+            expect(isolated.bw.resolvedPlanSha256).toBe(plain.bw.resolvedPlanSha256);
+            expect(isolated.auto.resolvedPlanSha256).toBe(plain.auto.resolvedPlanSha256);
         } finally {
             await closeChromiumBrowser(browser);
         }

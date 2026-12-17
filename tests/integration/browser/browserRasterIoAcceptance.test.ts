@@ -9,12 +9,9 @@ import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrat
 let server: Server;
 let origin = '';
 let temporaryDirectory = '';
-let wasmResponseGate: Promise<void> | null = null;
-let wasmRequestCount = 0;
 
 const SERVED = {
     '/entry.js': 'entry.js',
-    '/browserScanCleanup.worker.ts': 'scan-cleanup-worker.js',
     '/engine.worker.ts': 'engine.js',
 } as const;
 
@@ -33,7 +30,6 @@ beforeAll(async () => {
         });
     await Promise.all([
         bundle('tests/integration/browser/browserRasterIoAcceptanceEntry.ts', SERVED['/entry.js']),
-        bundle('app/platform/browser-api/browserScanCleanup.worker.ts', SERVED['/browserScanCleanup.worker.ts']),
         bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
     ]);
     const files: Record<string, { path: string; type: string }> = {
@@ -41,10 +37,6 @@ beforeAll(async () => {
             Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
         [browserWasmPath('evb-engine.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-engine.wasm'), type: 'application/wasm' },
-        [browserWasmPath('evb-raster-io.wasm')]: {
-            path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'),
-            type: 'application/wasm',
-        },
     };
     server = createServer((request, response) => {
         const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/';
@@ -54,22 +46,13 @@ beforeAll(async () => {
             response.end('<!doctype html><title>Browser raster I/O acceptance</title><script type="module" src="/entry.js"></script>');
             return;
         }
-        const send = () =>
-            void readFile(file.path).then((body) => {
-                response.writeHead(200, {
-                    'content-type': file.type,
-                    'cache-control': 'no-store',
-                });
-                response.end(body);
+        void readFile(file.path).then((body) => {
+            response.writeHead(200, {
+                'content-type': file.type,
+                'cache-control': 'no-store',
             });
-        if (pathname === browserWasmPath('evb-raster-io.wasm')) {
-            wasmRequestCount += 1;
-            if (wasmResponseGate !== null) {
-                void wasmResponseGate.then(send);
-                return;
-            }
-        }
-        send();
+            response.end(body);
+        });
     });
     await new Promise<void>((resolveListen, rejectListen) => {
         server.once('error', rejectListen);
@@ -79,7 +62,7 @@ beforeAll(async () => {
     if (!address || typeof address === 'string') {
         throw new Error('Browser raster I/O acceptance harness did not bind a TCP port');
     }
-    origin = `http://127.0.0.1:${address.port}`;
+    origin = `http://127.0.0.1:${String(address.port)}`;
 });
 
 afterAll(async () => {
@@ -89,77 +72,50 @@ afterAll(async () => {
     await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
-describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)', () => {
-    it('runs W06-1 instant Canvas fallback on delayed Wasm delivery then Wasm fast PNG once ready, and W06-3 engine Deflate TIFF + dynamic split + K1 cancellation', async () => {
+describe('browser raster I/O acceptance through evb-engine in real Chromium', () => {
+    it('encodes exact Up-filtered PNG with pHYs DPI and staged Deflate multi-page TIFF with dynamic split and cancellation', async () => {
         const browser = await connectOrLaunchChromium();
         try {
-            // 1. W06-1: deterministic HTTP gate holds Wasm response until cold Canvas encode returns,
-            //    then releases Wasm and verifies the warm encode uses Rust Wasm.
-            const gate = Promise.withResolvers<void>();
-            wasmResponseGate = gate.promise;
-            wasmRequestCount = 0;
-            const pngContext = await browser.newContext();
+            const context = await browser.newContext();
             try {
-                const page = await pngContext.newPage();
+                const page = await context.newPage();
                 await page.goto(origin);
                 await page.waitForFunction(() => Boolean(Reflect.get(globalThis, '__evbRasterIoAcceptance')));
-                const coldResult = (await page.evaluate(() =>
+
+                const pngResult = (await page.evaluate(() =>
                     (
                         Reflect.get(globalThis, '__evbRasterIoAcceptance') as {
-                            startColdPreviewPngWhileWasmHeld: () => Promise<{
-                                coldColorType: number;
+                            enginePngRoundTrip: () => Promise<{
+                                signature: number[];
+                                firstFilter: number;
+                                hasPhysBeforeIdat: boolean;
+                                width: number;
+                                height: number;
                                 expectedHash: string;
-                                coldHash: string;
-                                coldPngBytes: number;
+                                decodedHash: string;
                             }>;
                         }
-                    ).startColdPreviewPngWhileWasmHeld(),
+                    ).enginePngRoundTrip(),
                 )) as {
-                    coldColorType: number;
+                    signature: number[];
+                    firstFilter: number;
+                    hasPhysBeforeIdat: boolean;
+                    width: number;
+                    height: number;
                     expectedHash: string;
-                    coldHash: string;
-                    coldPngBytes: number;
+                    decodedHash: string;
                 };
 
-                // Cold encode returned BEFORE the held Wasm HTTP response was released,
-                // proving it took the browser's Canvas encoder without waiting on Wasm.
-                expect(coldResult.coldColorType).toBe(6);
-                expect(coldResult.coldHash).toBe(coldResult.expectedHash);
+                expect(pngResult).toEqual({
+                    signature: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+                    firstFilter: 2,
+                    hasPhysBeforeIdat: true,
+                    width: 320,
+                    height: 240,
+                    expectedHash: pngResult.expectedHash,
+                    decodedHash: pngResult.expectedHash,
+                });
 
-                // Release the Wasm HTTP response and verify warm encode switches to Rust Wasm.
-                wasmResponseGate = null;
-                gate.resolve();
-                const warmResult = (await page.evaluate(() =>
-                    (
-                        Reflect.get(globalThis, '__evbRasterIoAcceptance') as {
-                            finishWarmPreviewPngAfterWasmReleased: () => Promise<{
-                                warmFilter: number;
-                                warmHash: string;
-                                warmPngBytes: number;
-                            }>;
-                        }
-                    ).finishWarmPreviewPngAfterWasmReleased(),
-                )) as {
-                    warmFilter: number;
-                    warmHash: string;
-                    warmPngBytes: number;
-                };
-
-                expect(wasmRequestCount).toBeGreaterThanOrEqual(1);
-                expect(warmResult.warmFilter).toBe(2);
-                expect(warmResult.warmHash).toBe(coldResult.expectedHash);
-            } finally {
-                wasmResponseGate = null;
-                gate.resolve();
-                await pngContext.close();
-            }
-
-            wasmResponseGate = null;
-            const tiffContext = await browser.newContext();
-            try {
-                const page = await tiffContext.newPage();
-                await page.goto(origin);
-                await page.waitForFunction(() => Boolean(Reflect.get(globalThis, '__evbRasterIoAcceptance')));
                 const tiffResult = (await page.evaluate(() =>
                     (
                         Reflect.get(globalThis, '__evbRasterIoAcceptance') as {
@@ -247,7 +203,7 @@ describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)'
 
                 expect(tiffResult.cancelErrorName).toBe('AbortError');
             } finally {
-                await tiffContext.close();
+                await context.close();
             }
         } finally {
             await closeChromiumBrowser(browser);
