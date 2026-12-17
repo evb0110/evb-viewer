@@ -7,18 +7,48 @@ RuleTester.describe = describe;
 RuleTester.it = it;
 const tester = new RuleTester({ cwd: process.cwd() });
 
+const SAVE_DOCUMENT_MEMBER_MESSAGE =
+    'Member-style saveDocument() calls are forbidden in production source regardless of receiver. Write PDFs through pdf-page-ops and the free-function document-store save.';
+const ANNOTATION_STORAGE_MESSAGE =
+    'Forbidden legacy annotationStorage member access (serializable, modifiedIds, resetModified, or resetModifiedIds) matched in source text (including scripts and comments) on annotationStorage or a recognized assignment alias. The EVB annotation store owns annotation state.';
+
 tester.run('pdfjs-read-only-surface', rules['pdfjs-read-only-surface']!, {
     valid: [
         { code: 'saveDocument(doc, {expected: 2});', filename: 'packages/document-store/fixture.ts' },
         { code: 'document.saveDocument();', filename: 'scripts/generate-interop-corpus.mjs' },
+        { code: 'pdfDocument.saveDocument();', filename: 'tests/unit/fixture.test.ts' },
+        { code: '// pdfDocument.saveDocument();', filename: 'app/fixture.ts' },
     ],
     invalid: [
         { code: 'pdfDocument.saveDocument();', filename: 'app/fixture.ts' },
         { code: 'state.pdfDoc.value?.saveDocument();', filename: 'electron/fixture.ts' },
         { code: '(await getDocument({data}).promise).saveDocument();', filename: 'landing/fixture.ts' },
+        { code: "pdfDocument['saveDocument']();", filename: 'app/fixture.ts' },
+        { code: 'unrelatedStore.saveDocument();', filename: 'packages/document-store/fixture.ts' },
     ].map((fixture) => ({
         ...fixture,
-        errors: [{ message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.' }],
+        errors: [{ message: SAVE_DOCUMENT_MEMBER_MESSAGE }],
+    })),
+});
+
+tester.run('annotation-storage-public-access', rules['annotation-storage-public-access']!, {
+    valid: [
+        { code: "annotationStorage.getValue('id', {});", filename: 'app/fixture.ts' },
+        { code: 'otherStorage.serializable;', filename: 'app/fixture.ts' },
+        { code: 'annotationStorage.serializable;', filename: 'tests/unit/fixture.test.ts' },
+        { code: 'const store = getStore(); store.modifiedIds;', filename: 'scripts/fixture.mjs' },
+    ],
+    invalid: [
+        { code: 'const data = annotationStorage.serializable;', filename: 'app/fixture.ts' },
+        { code: 'const ids = doc.annotationStorage?.modifiedIds;', filename: 'electron/fixture.ts' },
+        { code: "annotationStorage['resetModified']();", filename: 'packages/fixture.ts' },
+        { code: 'doc.annotationStorage.resetModifiedIds();', filename: 'scripts/fixture.mjs' },
+        { code: 'const store = doc.annotationStorage; store.modifiedIds;', filename: 'app/fixture.ts' },
+        { code: 'const store = doc?.annotationStorage; store?.resetModified();', filename: 'landing/fixture.ts' },
+        { code: '// annotationStorage.serializable stays forbidden in raw text', filename: 'server/fixture.ts' },
+    ].map((fixture) => ({
+        ...fixture,
+        errors: [{ message: ANNOTATION_STORAGE_MESSAGE }],
     })),
 });
 

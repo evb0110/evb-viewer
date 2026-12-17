@@ -238,10 +238,10 @@ fn write_annotation_name_index_with_chunk_limit(
                 continue;
             }
 
-            // Object number zero is a reserved page-presence marker for a
-            // direct annotation dictionary. It lets the renderer skip only
-            // pages that the structural scan proved have no annotations,
-            // without inventing a PDF.js identity for an unreferenced object.
+            // Object number zero with generation zero is a reserved page-presence
+            // marker for a direct (inline) annotation dictionary. It records presence
+            // so the renderer skips only pages proven to have no annotations, without
+            // fabricating an indirect object identity.
             if let Ok(annotation) = object.as_dict() {
                 writer.push(annotation_index_entry(page_index, 0, 0, annotation))?;
             }
