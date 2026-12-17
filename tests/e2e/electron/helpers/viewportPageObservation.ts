@@ -195,12 +195,19 @@ export async function waitForViewportQuiet(page: Page, quietMs = 600, timeoutMs 
             };
             const deadline = performance.now() + input.timeoutMs;
             let previousScrollTop = Number.NaN;
+            let previousScrollLeft = Number.NaN;
+            let previousClientWidth = Number.NaN;
             let quietSince = performance.now();
             while (performance.now() < deadline) {
                 await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-                const scrollTop = resolveViewport()?.scrollTop ?? -1;
-                if (scrollTop !== previousScrollTop) {
+                const viewport = resolveViewport();
+                const scrollTop = viewport?.scrollTop ?? -1;
+                const scrollLeft = viewport?.scrollLeft ?? -1;
+                const clientWidth = viewport?.clientWidth ?? -1;
+                if (scrollTop !== previousScrollTop || scrollLeft !== previousScrollLeft || clientWidth !== previousClientWidth) {
                     previousScrollTop = scrollTop;
+                    previousScrollLeft = scrollLeft;
+                    previousClientWidth = clientWidth;
                     quietSince = performance.now();
                 } else if (performance.now() - quietSince >= input.quietMs) {
                     return;

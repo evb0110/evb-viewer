@@ -896,6 +896,8 @@ export async function ensureSidebarOpen(page: Page, timeoutMs = DEFAULT_TIMEOUT_
             const wrapperRect = wrapper?.getBoundingClientRect();
             return (
                 !wrapper?.classList.contains('is-closed') &&
+                !wrapper?.classList.contains('is-sliding') &&
+                !wrapper?.classList.contains('is-resizing') &&
                 rect.width > 10 &&
                 rect.height > 10 &&
                 style.display !== 'none' &&
