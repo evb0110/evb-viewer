@@ -222,7 +222,7 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         gap: var(--app-space-lg);
         padding: var(--app-space-lg) var(--app-space-18xl) var(--app-space-lg) var(--app-space-6xl);
         font-size: var(--app-font-size-sm);
-        line-height: var(--app-line-height-xs);
+        line-height: var(--app-control-line-height-xs);
     }
 
     .app-select--xs {
@@ -290,7 +290,9 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         color: var(--app-text-dimmed);
     }
 
-    .app-select-content {
+    /* Reka wraps popper content in a positioning div that takes this
+       component's scope attribute, so rules for the content root are global. */
+    :global(.app-select-content) {
         display: flex;
         flex-direction: column;
         width: var(--reka-select-trigger-width);
@@ -308,11 +310,11 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         pointer-events: auto;
     }
 
-    .app-select-content[data-state='open'] {
+    :global(.app-select-content[data-state='open']) {
         animation: app-scale-in var(--app-duration-menu) var(--app-ease-out);
     }
 
-    .app-select-content[data-state='closed'] {
+    :global(.app-select-content[data-state='closed']) {
         animation: app-scale-out var(--app-duration-menu) var(--app-ease-out);
     }
 

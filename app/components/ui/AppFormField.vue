@@ -14,7 +14,7 @@
                 data-slot="labelWrapper"
             >
                 <label
-                    :for="fieldId"
+                    :for="controlId"
                     class="app-form-field__label"
                     data-slot="label"
                 >
@@ -77,9 +77,10 @@ const {
 
 const slots = useSlots();
 const fieldId = useId();
+const controlId = ref(fieldId);
 
 provideAppFormField({
-    id: computed(() => fieldId),
+    id: controlId,
     describedBy: computed(() => {
         const ids = [hint ? `${fieldId}-hint` : null, error ? `${fieldId}-error` : help ? `${fieldId}-help` : null].filter(Boolean);
         return ids.length > 0 ? ids.join(' ') : undefined;

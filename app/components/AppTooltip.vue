@@ -185,7 +185,9 @@ onUpdated(() => {
 }
 
 @layer app-primitives {
-    .app-tooltip-content {
+    /* Reka wraps popper content in a positioning div that takes this
+       component's scope attribute, so rules for the content root are global. */
+    :global(.app-tooltip-content) {
         display: flex;
         align-items: start;
         gap: var(--app-space-sm);
@@ -205,11 +207,11 @@ onUpdated(() => {
         pointer-events: auto;
     }
 
-    .app-tooltip-content[data-state='delayed-open'] {
+    :global(.app-tooltip-content[data-state='delayed-open']) {
         animation: app-scale-in var(--app-duration-menu) var(--app-ease-out);
     }
 
-    .app-tooltip-content[data-state='closed'] {
+    :global(.app-tooltip-content[data-state='closed']) {
         animation: app-scale-out var(--app-duration-menu) var(--app-ease-out);
     }
 

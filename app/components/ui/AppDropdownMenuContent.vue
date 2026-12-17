@@ -211,7 +211,9 @@ const contentOptions = computed(() => (sub ? { ...content } : { side: 'bottom', 
 
 <style scoped>
 @layer app-primitives {
-    .app-dropdown {
+    /* Reka wraps popper content in a positioning div that takes this
+       component's scope attribute, so rules for the content root are global. */
+    :global(.app-dropdown) {
         display: flex;
         flex-direction: column;
         min-width: var(--app-menu-min-width);
@@ -225,11 +227,11 @@ const contentOptions = computed(() => (sub ? { ...content } : { side: 'bottom', 
             var(--app-shadow-lg);
     }
 
-    .app-dropdown[data-state='open'] {
+    :global(.app-dropdown[data-state='open']) {
         animation: app-scale-in var(--app-duration-menu) var(--app-ease-out);
     }
 
-    .app-dropdown[data-state='closed'] {
+    :global(.app-dropdown[data-state='closed']) {
         animation: app-scale-out var(--app-duration-menu) var(--app-ease-out);
     }
 

@@ -37,9 +37,13 @@
                     class="app-radio-group__container"
                     data-slot="container"
                 >
+                    <!-- A card or table item is one big <label>; naming the radio by its
+                         label alone keeps the description out of its name. -->
                     <RadioGroupItem
                         :id="item.id"
                         :value="item.value"
+                        :aria-labelledby="item.label || slots.label ? `${item.id}-label` : undefined"
+                        :aria-describedby="item.description || slots.description ? `${item.id}-description` : undefined"
                         :disabled="item.disabled === true || disabled"
                         class="app-radio-group__base"
                         :class="{ 'app-radio': indicator !== 'hidden' }"
@@ -65,6 +69,7 @@
                     <component
                         :is="variant === 'list' ? 'label' : 'span'"
                         v-if="item.label || slots.label"
+                        :id="`${item.id}-label`"
                         :for="variant === 'list' ? item.id : undefined"
                         class="app-radio-group__label"
                         data-slot="label"
@@ -78,6 +83,7 @@
                     </component>
                     <p
                         v-if="item.description || slots.description"
+                        :id="`${item.id}-description`"
                         class="app-radio-group__description"
                         data-slot="description"
                     >

@@ -98,3 +98,11 @@ function isLocale(value: string): value is TLocale {
   return LOCALE_CODES.some((code) => code === value);
 }
 </script>
+
+<style scoped>
+/* The flag stays at text size, like the menu entries. */
+.language-switcher-trigger :deep([data-slot='leadingIcon']) {
+  width: 1rem;
+  height: 1rem;
+}
+</style>

@@ -15,6 +15,12 @@
     border: 0 solid;
   }
 
+  /* The app root is one stacking context, so dialogs, menus and toasts
+     portalled to <body> paint above every z-index inside the app. */
+  #__nuxt {
+    isolation: isolate;
+  }
+
   html,
   :host {
     line-height: 1.5;

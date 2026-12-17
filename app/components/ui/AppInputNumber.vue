@@ -166,13 +166,13 @@ const rootValueProps = computed(() => ({
     .app-input-number--sm .app-input-number__base {
         padding: var(--app-space-lg) var(--app-space-18xl);
         font-size: var(--app-font-size-sm);
-        line-height: var(--app-line-height-xs);
+        line-height: var(--app-control-line-height-xs);
     }
 
     .app-input-number--xs .app-input-number__base {
         padding: var(--app-space-sm) var(--app-space-17xl);
         font-size: var(--app-font-size-sm);
-        line-height: var(--app-line-height-xs);
+        line-height: var(--app-control-line-height-xs);
     }
 
     @media (width >= 48rem) {

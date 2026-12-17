@@ -423,6 +423,61 @@ it('keeps a localized preview without fetching the movie for reduced-motion visi
     }
 });
 
+it('paints the system or chosen theme from the first frame through hydration', async () => {
+    const context = await browser.newContext({ colorScheme: 'dark' });
+    try {
+        // Records the <html> theme from the moment the body starts parsing, so a
+        // wrong-theme first paint or a flip during hydration leaves an entry.
+        await context.addInitScript(() => {
+            const trail: string[] = [];
+            Reflect.set(window, '__themeTrail', trail);
+            const record = () => {
+                if (!document.body) {
+                    return;
+                }
+                const classes = document.documentElement.classList;
+                const theme = classes.contains('dark') ? 'dark' : classes.contains('light') ? 'light' : 'none';
+                if (trail.at(-1) !== theme) {
+                    trail.push(theme);
+                }
+            };
+            new MutationObserver(record).observe(document, {
+                subtree: true,
+                childList: true,
+                attributes: true,
+                attributeFilter: ['class'],
+            });
+        });
+        const page = await context.newPage();
+        const themeTrail = () => page.evaluate(() => Reflect.get(window, '__themeTrail'));
+
+        // No saved choice: the server renders no theme, the page follows the system.
+        await page.goto(origin + '/');
+        const toggle = page.getByRole('button', { name: 'Switch to light mode', exact: true });
+        await toggle.waitFor();
+        expect(await themeTrail()).toEqual(['dark']);
+        await page.goto(origin + '/docs');
+        await page.waitForLoadState('networkidle');
+        expect(await themeTrail()).toEqual(['dark']);
+
+        // An explicit choice outranks the system and survives reloads, on the
+        // server-rendered home page and on prerendered pages alike.
+        await page.goto(origin + '/');
+        await toggle.click();
+        await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).waitFor();
+        expect((await context.cookies()).find((cookie) => cookie.name === 'nuxt-color-mode')?.value).toBe('light');
+        const home = await page.goto(origin + '/');
+        expect(await home!.text()).toMatch(/<html[^>]*class="light"/u);
+        await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).waitFor();
+        expect(await themeTrail()).toEqual(['light']);
+        await page.goto(origin + '/docs');
+        await page.waitForLoadState('networkidle');
+        expect(await themeTrail()).toEqual(['light']);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps the guide and its navigation inside a narrow viewport even with wide shortcut tables', async () => {
     const context = await browser.newContext({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
     try {

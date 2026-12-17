@@ -14,7 +14,11 @@
                 :id="field.id.value"
                 :model-value="modelValue"
                 :disabled="disabled"
-                :aria-describedby="field.describedBy.value"
+                :aria-labelledby="variant === 'card' && (label || slots.label) ? `${field.id.value}-label` : undefined"
+                :aria-describedby="
+                    [field.describedBy.value, description ? `${field.id.value}-description` : undefined].filter(Boolean).join(' ') ||
+                    undefined
+                "
                 class="app-checkbox__base"
                 data-slot="base"
                 v-bind="$attrs"
@@ -42,6 +46,7 @@
             <component
                 :is="variant === 'card' ? 'span' : 'label'"
                 v-if="label || slots.label"
+                :id="`${field.id.value}-label`"
                 :for="variant === 'card' ? undefined : field.id.value"
                 class="app-checkbox__label"
                 data-slot="label"
@@ -50,6 +55,7 @@
             </component>
             <p
                 v-if="description"
+                :id="`${field.id.value}-description`"
                 class="app-checkbox__description"
                 data-slot="description"
             >

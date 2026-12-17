@@ -1018,6 +1018,10 @@ function getLanguageModelStateIcon(state: string) {
     margin-block-end: var(--app-space-3xl);
 }
 
+.ocr-layout-select {
+    width: 100%;
+}
+
 .ocr-segmented :deep([data-slot='fieldset']) {
     width: 100%;
 }

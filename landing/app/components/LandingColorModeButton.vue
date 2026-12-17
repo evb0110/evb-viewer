@@ -37,12 +37,14 @@ const isDark = computed(() => value.value === 'dark');
   height: 1.25rem;
 }
 
+/* The whole selector sits inside :global(); Vue drops whatever follows a
+   leading :global(.dark). */
 .landing-color-mode-button__icon--dark,
-:global(.dark) .landing-color-mode-button__icon--light {
+:global(.dark .landing-color-mode-button__icon--light) {
   display: none;
 }
 
-:global(.dark) .landing-color-mode-button__icon--dark {
+:global(.dark .landing-color-mode-button__icon--dark) {
   display: inline-block;
 }
 </style>

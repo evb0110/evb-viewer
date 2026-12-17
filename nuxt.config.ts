@@ -142,6 +142,9 @@ export default defineNuxtConfig({
     app: {
         ...(isClientShellBuild ? { buildAssetsDir: '/assets/' } : {}),
         head: {
+            // Fixes the cascade-layer order before any stylesheet; a layer's
+            // first appearance sets its rank, whichever sheet loads first.
+            style: [{ key: 'cascade-layers', innerHTML: '@layer app-reset, app-primitives;', tagPriority: 'critical' }],
             htmlAttrs: {
                 lang: DEFAULT_LOCALE,
                 dir: 'ltr',

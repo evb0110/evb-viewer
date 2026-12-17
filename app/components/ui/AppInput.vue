@@ -53,6 +53,7 @@ const {
     highlight = false,
     icon = undefined,
     disabled = false,
+    autofocus = false,
     class: rootClass = undefined,
 } = defineProps<{
     /** Classes the wrapper takes; other attributes go to the `<input>`. */
@@ -65,12 +66,23 @@ const {
     highlight?: boolean;
     icon?: string | undefined;
     disabled?: boolean;
+    /**
+     * Focuses the field once it mounts. The native attribute only works on
+     * page load, not in a dialog or panel that opens later.
+     */
+    autofocus?: boolean;
 }>();
 
 const modelValue = defineModel<string>({ required: true });
 const slots = useSlots();
 const field = useAppFormField(() => id);
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef');
+
+onMounted(() => {
+    if (autofocus) {
+        inputRef.value?.focus();
+    }
+});
 
 function onInput(event: Event) {
     if (event.target instanceof HTMLInputElement) {
@@ -135,7 +147,7 @@ defineExpose({ inputRef });
     .app-input--xs .app-input__base {
         padding: var(--app-space-sm) var(--app-space-3xl);
         font-size: var(--app-font-size-sm);
-        line-height: var(--app-line-height-xs);
+        line-height: var(--app-control-line-height-xs);
     }
 
     .app-input--sm .app-input__base,
@@ -145,12 +157,12 @@ defineExpose({ inputRef });
 
     .app-input--sm .app-input__base {
         font-size: var(--app-font-size-sm);
-        line-height: var(--app-line-height-xs);
+        line-height: var(--app-control-line-height-xs);
     }
 
     .app-input--md .app-input__base {
         font-size: var(--app-font-size-base);
-        line-height: var(--app-line-height-sm);
+        line-height: var(--app-control-line-height-sm);
     }
 
     .app-input--xl .app-input__base {

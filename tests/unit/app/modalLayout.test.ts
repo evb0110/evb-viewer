@@ -8,6 +8,7 @@ import PdfCropDialog from '@app/modules/pdf-viewer/components/PdfCropDialog.vue'
 import PdfExportScopeDialog from '@app/modules/pdf-viewer/components/PdfExportScopeDialog.vue';
 import PdfPrintDialog from '@app/modules/pdf-viewer/components/PdfPrintDialog.vue';
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
+import AppInput from '@app/components/ui/AppInput.vue';
 import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 
 vi.mock('vue-i18n', async () => {
@@ -37,8 +38,9 @@ const input = defineComponent({
     },
 });
 
-function mountDialog(dialog: Component, props: Record<string, unknown> = {}) {
+function mountDialog(dialog: Component, props: Record<string, unknown> = {}, controls: Record<string, Component> = {}) {
     const host = document.createElement('div');
+    document.body.append(host);
     const app = createApp(dialog, props);
     app.component('AppModal', modal);
     app.component(
@@ -59,12 +61,20 @@ function mountDialog(dialog: Component, props: Record<string, unknown> = {}) {
             },
         }),
     );
-    app.component('AppInput', input);
-    app.component('AppInputNumber', input);
-    app.component('AppRadioGroup', defineComponent({ setup: () => () => null }));
-    app.component('AppIcon', defineComponent({ setup: () => () => null }));
+    for (const [name, component] of Object.entries({
+        AppInput: input,
+        AppInputNumber: input,
+        AppRadioGroup: defineComponent({ setup: () => () => null }),
+        AppIcon: defineComponent({ setup: () => () => null }),
+        ...controls,
+    })) {
+        app.component(name, component);
+    }
     app.mount(host);
-    onTestFinished(() => app.unmount());
+    onTestFinished(() => {
+        app.unmount();
+        host.remove();
+    });
     return host;
 }
 
@@ -146,6 +156,14 @@ it('allows an unbroken filename to wrap in the password prompt', () => {
     expect(readFileSync('app/modules/workspace-shell/components/DocumentPasswordDialog.vue', 'utf8')).toMatch(
         /\.password-text \{[^}]*overflow-wrap: anywhere;/u,
     );
+});
+
+it('puts the caret in the password field when the prompt opens', () => {
+    const prompt = useDocumentPasswordPrompt();
+    const request = prompt.requestPassword('locked.pdf');
+    onTestFinished(() => prompt.closePasswordPrompt(request));
+    const host = mountDialog(DocumentPasswordDialog, {}, { AppInput });
+    expect(document.activeElement).toBe(host.querySelector('input[type="password"]'));
 });
 
 it('wraps shared footer actions while preserving the fixed modal scroll gutter', () => {

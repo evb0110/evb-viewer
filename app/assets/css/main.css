@@ -226,12 +226,19 @@
     --app-font-size-3xs: 0.5rem;
     --app-font-size-2xs: 0.625rem;
     --app-font-size-kbd-md: 0.6875rem;
+
+    /* Unitless, so smaller text inside a row (a shortcut hint, a badge)
+       takes a proportionally shorter line instead of the row's full one. */
     --app-font-size-xs: 0.75rem;
-    --app-line-height-xs: 1rem;
+    --app-line-height-xs: calc(1 / 0.75);
     --app-font-size-sm: 0.875rem;
-    --app-line-height-sm: 1.25rem;
+    --app-line-height-sm: calc(1.25 / 0.875);
     --app-font-size-base: 1rem;
-    --app-line-height-base: 1.5rem;
+    --app-line-height-base: 1.5;
+
+    /* Fixed line boxes for compact field text. */
+    --app-control-line-height-xs: 1rem;
+    --app-control-line-height-sm: 1.25rem;
     --app-space-17xl: 1.75rem;
     --app-space-18xl: 2rem;
     --app-space-19xl: 2.25rem;
@@ -258,19 +265,13 @@
     --app-kbd-min-width-sm: 16px;
     --app-kbd-min-width-md: 20px;
 
-    /* Semantic surface, text and border roles (light). */
-    --app-text-dimmed: var(--app-color-neutral-400);
-    --app-text-muted: var(--app-color-neutral-500);
+    /* Semantic roles beyond the core set app-shell-critical.css owns
+       (text, text-muted, text-dimmed, bg, bg-muted, bg-elevated,
+       bg-inverted, border). */
     --app-text-toned: var(--app-color-neutral-600);
-    --app-text: var(--app-color-neutral-700);
     --app-text-highlighted: var(--app-color-neutral-900);
     --app-text-inverted: #ffffff;
-    --app-bg: #ffffff;
-    --app-bg-muted: var(--app-color-neutral-50);
-    --app-bg-elevated: var(--app-color-neutral-100);
     --app-bg-accented: var(--app-color-neutral-200);
-    --app-bg-inverted: var(--app-color-neutral-900);
-    --app-border: var(--app-color-neutral-200);
     --app-border-muted: var(--app-color-neutral-200);
     --app-border-accented: var(--app-color-neutral-300);
     --app-border-inverted: var(--app-color-neutral-900);
@@ -280,18 +281,10 @@
 }
 
 .dark {
-    --app-text-dimmed: var(--app-color-neutral-500);
-    --app-text-muted: var(--app-color-neutral-400);
     --app-text-toned: var(--app-color-neutral-300);
-    --app-text: var(--app-color-neutral-200);
     --app-text-highlighted: #ffffff;
     --app-text-inverted: var(--app-color-neutral-900);
-    --app-bg: var(--app-color-neutral-900);
-    --app-bg-muted: var(--app-color-neutral-800);
-    --app-bg-elevated: var(--app-color-neutral-800);
     --app-bg-accented: var(--app-color-neutral-700);
-    --app-bg-inverted: #ffffff;
-    --app-border: var(--app-color-neutral-800);
     --app-border-muted: var(--app-color-neutral-700);
     --app-border-accented: var(--app-color-neutral-700);
     --app-border-inverted: #ffffff;

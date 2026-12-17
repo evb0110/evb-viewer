@@ -53,7 +53,9 @@ const contentOptions = computed(() => ({ side: 'bottom' as const, sideOffset: 8,
 
 <style scoped>
 @layer app-primitives {
-    .app-popover {
+    /* Reka wraps popper content in a positioning div that takes this
+       component's scope attribute, so rules for the content root are global. */
+    :global(.app-popover) {
         transform-origin: var(--reka-popover-content-transform-origin);
         border-radius: var(--app-radius-md);
         background-color: var(--app-bg);
@@ -63,15 +65,15 @@ const contentOptions = computed(() => ({ side: 'bottom' as const, sideOffset: 8,
         pointer-events: auto;
     }
 
-    .app-popover:focus {
+    :global(.app-popover:focus) {
         outline: none;
     }
 
-    .app-popover[data-state='open'] {
+    :global(.app-popover[data-state='open']) {
         animation: app-scale-in var(--app-duration-menu) var(--app-ease-out);
     }
 
-    .app-popover[data-state='closed'] {
+    :global(.app-popover[data-state='closed']) {
         animation: app-scale-out var(--app-duration-menu) var(--app-ease-out);
     }
 }

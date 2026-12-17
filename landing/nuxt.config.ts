@@ -57,6 +57,15 @@ export default defineNuxtConfig({
 
     devtools: { enabled: false },
 
+    app: {
+        head: {
+            // Fixes the cascade-layer order before any stylesheet: server
+            // rendering inlines component styles ahead of reset.css, and a
+            // layer's first appearance sets its rank.
+            style: [{ key: 'cascade-layers', innerHTML: '@layer app-reset, base, app-primitives;', tagPriority: 'critical' }],
+        },
+    },
+
     devServer: { port: 3777 },
 
     typescript: {

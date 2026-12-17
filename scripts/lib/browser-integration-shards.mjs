@@ -119,7 +119,7 @@ export function listEsbuildOnlyBrowserSpecs() {
     return listBrowserSpecs().filter((file) => isEsbuildOnlyBrowserSpec(file));
 }
 
-export function listNuxtUiBrowserSpecs() {
+export function listNuxtAppBrowserSpecs() {
     return listBrowserSpecs().filter((file) => !isEsbuildOnlyBrowserSpec(file));
 }
 

@@ -8,7 +8,7 @@ import {
     LANDING_BROWSER_ENTRY_TEST,
     listBrowserSpecs,
     listEsbuildOnlyBrowserSpecs,
-    listNuxtUiBrowserSpecs,
+    listNuxtAppBrowserSpecs,
     selectBrowserShardSpecs,
 } from './lib/browser-integration-shards.mjs';
 import { nuxtOutputDirectory, readBuildEnvironment } from './lib/build-environment.mjs';
@@ -731,7 +731,7 @@ async function runSupervisedCli() {
     const shardNumber = process.env.EVB_BROWSER_INTEGRATION_SHARD;
     if (specsJson !== undefined || shardNumber !== undefined) {
         const defaultSpecsForMode =
-            mode === 'esbuild' ? listEsbuildOnlyBrowserSpecs() : mode === 'nuxt' ? listNuxtUiBrowserSpecs() : listBrowserSpecs();
+            mode === 'esbuild' ? listEsbuildOnlyBrowserSpecs() : mode === 'nuxt' ? listNuxtAppBrowserSpecs() : listBrowserSpecs();
         const effectiveSpecsJson = specsJson ?? JSON.stringify(defaultSpecsForMode);
         const effectiveShard = shardNumber ?? '1';
         const files = selectBrowserShardSpecs(effectiveSpecsJson, effectiveShard, {
@@ -758,7 +758,7 @@ async function runSupervisedCli() {
             return true;
         });
         if (!hasExplicitFilter) {
-            args.push(...(mode === 'esbuild' ? listEsbuildOnlyBrowserSpecs() : listNuxtUiBrowserSpecs()));
+            args.push(...(mode === 'esbuild' ? listEsbuildOnlyBrowserSpecs() : listNuxtAppBrowserSpecs()));
         }
     }
 
