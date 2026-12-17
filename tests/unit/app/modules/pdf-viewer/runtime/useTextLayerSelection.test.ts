@@ -126,7 +126,7 @@ function createPageSelectionHarness(
     pageCanvas.append(selectionLayer);
 
     const textLayer = document.createElement('div');
-    textLayer.className = 'text-layer textLayer';
+    textLayer.className = 'text-layer';
     if (options.mainRotation !== undefined) {
         textLayer.setAttribute('data-main-rotation', String(options.mainRotation));
     }
@@ -642,7 +642,7 @@ describe('useTextLayerSelection', () => {
         const page = createPageSelectionHarness([{ text: 'Initial', rect: { left: 50, top: 100, width: 100, height: 16 } }]);
         const stagedContainer = page.pageContainer.cloneNode(false) as HTMLDivElement;
         const incomingTextLayer = document.createElement('div');
-        incomingTextLayer.className = 'text-layer textLayer';
+        incomingTextLayer.className = 'text-layer';
         const span = document.createElement('span');
         const textNode = document.createTextNode('Staged word');
         span.appendChild(textNode);

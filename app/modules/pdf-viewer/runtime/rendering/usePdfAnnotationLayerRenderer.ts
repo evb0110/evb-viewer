@@ -56,7 +56,7 @@ function resolveTextLayerCaretAt(viewer: HTMLElement, x: number, y: number): ICa
     if (!element || !viewer.contains(element) || element.closest('.end-of-content')) {
         return null;
     }
-    return element.closest('.text-layer, .textLayer') ? candidate : null;
+    return element.closest('.text-layer') ? candidate : null;
 }
 
 function applyTextSelectionRange(selection: Selection, anchor: ICaretPoint, focus: ICaretPoint) {

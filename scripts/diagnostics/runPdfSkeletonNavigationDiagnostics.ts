@@ -161,7 +161,7 @@ async function collectNavigationDiagnosticsSnapshot(session: IElectronE2ESession
                     hasPreview: previewCount > 0,
                     canvasCount,
                     previewCount,
-                    textSpanCount: container.querySelectorAll('.text-layer span, .textLayer span').length,
+                    textSpanCount: container.querySelectorAll('.text-layer span').length,
                     rectTop: rect.top,
                     rectBottom: rect.bottom,
                     rectHeight: rect.height,

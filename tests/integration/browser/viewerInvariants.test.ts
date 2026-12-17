@@ -132,7 +132,7 @@ describe('continuous DjVu navigation in Chromium', () => {
                     },
                 ],
             });
-            const evidenceDirectory = resolve(process.cwd(), '.devkit/b03-long-djvu');
+            const evidenceDirectory = join(temporaryDirectory, 'b03-long-djvu');
             await mkdir(evidenceDirectory, { recursive: true });
             const observations: unknown[] = [];
             const browser = await connectOrLaunchChromium();

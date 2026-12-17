@@ -382,13 +382,10 @@ watch(
     flex-shrink: 0;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .sidebar-close {
-        justify-content: center;
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .sidebar-close {
+    justify-content: center;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
 }
 
 .sidebar-overlay-title {
@@ -397,12 +394,9 @@ watch(
     overflow-wrap: anywhere;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .sidebar-overlay-title {
-        font-size: var(--app-compact-title-size);
-        line-height: 1.2;
-    }
+html[data-shell-layout='compact'] .sidebar-overlay-title {
+    font-size: var(--app-compact-title-size);
+    line-height: 1.2;
 }
 
 /* Keep the viewer's crop and snip overlays below the open sidebar. */
@@ -424,10 +418,7 @@ watch(
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .workspace-main.is-overlay .sidebar-wrapper {
-        padding-block-start: env(safe-area-inset-top, 0);
-    }
+html[data-shell-layout='compact'] .workspace-main.is-overlay .sidebar-wrapper {
+    padding-block-start: env(safe-area-inset-top, 0);
 }
 </style>

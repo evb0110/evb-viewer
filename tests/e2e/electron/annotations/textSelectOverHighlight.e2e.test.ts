@@ -18,9 +18,7 @@ import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/v
 
 async function lineDragPoints(page: Page, text: string) {
     return page.evaluate((expected: string) => {
-        const spans = Array.from(
-            document.querySelectorAll<HTMLElement>('.editor-pane.is-active .textLayer span, .editor-pane.is-active .text-layer span'),
-        );
+        const spans = Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active .text-layer span'));
         const span = spans.find((candidate) => candidate.textContent?.includes(expected));
         const node = span?.firstChild;
         if (!(node instanceof Text)) {

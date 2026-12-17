@@ -36,6 +36,10 @@ const slots = useSlots();
 
 <style scoped>
 .document-panel-empty-state {
+    --app-panel-empty-max-width: 22rem;
+}
+
+.document-panel-empty-state {
     display: flex;
     flex: 1 1 auto;
     min-height: 0;
@@ -43,14 +47,14 @@ const slots = useSlots();
     align-items: center;
     justify-content: center;
     gap: var(--app-space-3xl);
-    padding: var(--app-panel-empty-padding);
+    padding: var(--app-space-16xl);
     text-align: center;
     color: var(--app-text-muted);
 }
 
 .document-panel-empty-state__icon {
-    width: var(--app-panel-empty-icon-size);
-    height: var(--app-panel-empty-icon-size);
+    width: var(--app-control-height-xs);
+    height: var(--app-control-height-xs);
     color: var(--app-text-dimmed);
 }
 

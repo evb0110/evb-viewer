@@ -18,6 +18,8 @@ function mountPresentation() {
         isSharingPdf: ref(false),
         isDjvuMode: ref(false),
         isPageOperationInProgress: ref(false),
+        isLoading: ref(false),
+        surfaceMode: ref<'reader' | 'scan-cleanup'>('reader'),
     };
     const nuxtState = new Map<string, unknown>();
     vi.stubGlobal('useState', (key: string, initialValue?: () => unknown) => {
@@ -65,7 +67,8 @@ function mountPresentation() {
         tabId: 'presented',
         openSurface: createDocumentOpenSurfaceSession(),
         pageOps: { isPageOperationInProgress: owners.isPageOperationInProgress },
-        view: { isLoading: ref(false), showSidebar: ref(true), totalPages: ref(3), currentPage: ref(1) },
+        scanCleanup: { surfaceMode: owners.surfaceMode },
+        view: { isLoading: owners.isLoading, showSidebar: ref(true), totalPages: ref(3), currentPage: ref(1) },
         search: { cleanupSidebarResizeListeners: vi.fn() },
     });
     let presentation!: ReturnType<typeof useWorkspacePresentation>;
@@ -140,5 +143,15 @@ describe('workspace presentation under the mutation lock', () => {
         expect(presentation.toolbarDocumentBusyForDisplay.value).toBe(true);
         expect(presentation.toolbarControlsDisabled.value).toBe(true);
         expect(presentation.canToggleSidebar.value).toBe(false);
+    });
+
+    it('treats document open as settled when Scan Cleanup owns the surface without reader paint', async () => {
+        const { presentation, owners } = mountPresentation();
+        owners.isLoading.value = true;
+        expect(presentation.isOpeningDocumentForDisplay.value).toBe(true);
+
+        owners.surfaceMode.value = 'scan-cleanup';
+        expect(presentation.isOpeningDocumentForDisplay.value).toBe(false);
+        await expect(presentation.waitForDocumentOpenSettled()).resolves.toBeUndefined();
     });
 });

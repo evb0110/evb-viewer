@@ -26,6 +26,14 @@ const THEME_CLASS_BODY =
 // with its settings, and the startup overlay covers the window until then.
 const DEFAULT_THEME_CLASS_BODY = `document.documentElement.classList.add(${JSON.stringify(DEFAULT_SETTINGS.theme)})`;
 
+// Seed compact layout before first paint on browser shells (web, Android,
+// Chrome extension) so phones never flash desktop chrome; useCompactViewport
+// owns updates after boot.
+const COMPACT_SHELL_MEDIA_QUERY = '(max-width: 640px), (pointer: coarse) and (max-height: 500px)';
+const COMPACT_LAYOUT_BODY =
+    `try{if(window.matchMedia&&window.matchMedia(${JSON.stringify(COMPACT_SHELL_MEDIA_QUERY)}).matches)` +
+    "document.documentElement.setAttribute('data-shell-layout','compact')}catch{}";
+
 export interface IStaticDocumentHeadOptions {
     pathname: string;
     siteUrl: string;
@@ -108,7 +116,7 @@ export function buildStaticBootScriptTag(pathname: string) {
     const normalized = normalizeStaticDocumentPathname(pathname);
     const body = isElectronPathname(normalized)
         ? `(()=>{${SESSION_STORAGE_SHIM_BODY};${DEFAULT_THEME_CLASS_BODY}})();`
-        : `(()=>{${SESSION_STORAGE_SHIM_BODY};${THEME_CLASS_BODY}})();`;
+        : `(()=>{${SESSION_STORAGE_SHIM_BODY};${THEME_CLASS_BODY};${COMPACT_LAYOUT_BODY}})();`;
     return `<script>${body}</script>`;
 }
 

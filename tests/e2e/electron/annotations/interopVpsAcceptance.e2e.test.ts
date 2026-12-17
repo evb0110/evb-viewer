@@ -101,7 +101,7 @@ async function expectImportedCanonicalKinds(page: Page) {
                 .sort();
             const staticLayer = document.querySelector<HTMLElement>(
                 '.editor-pane.is-active .page_container[data-page="1"] .annotation-layer, ' +
-                    '.editor-pane.is-active .page_container[data-page="1"] .annotationLayer',
+                    '.editor-pane.is-active .page_container[data-page="1"] .annotation-layer',
             );
             const staticNonLinkAnnotationCount = Array.from(
                 staticLayer?.querySelectorAll<HTMLElement>('[data-annotation-id]') ?? [],

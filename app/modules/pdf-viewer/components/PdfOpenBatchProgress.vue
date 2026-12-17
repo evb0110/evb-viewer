@@ -101,6 +101,10 @@ const emit = defineEmits<{
 
 <style scoped>
 .batch-progress {
+    --app-empty-state-margin: 2rem;
+}
+
+.batch-progress {
     width: min(100%, var(--app-content-width-md));
     margin: var(--app-empty-state-margin) auto;
     border: 1px solid var(--app-border);

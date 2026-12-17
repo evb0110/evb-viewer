@@ -65,6 +65,14 @@ const indicatorStyle = computed(() =>
 </script>
 
 <style scoped>
+.app-progress-bar {
+    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 10%, transparent);
+}
+
+html.dark .app-progress-bar {
+    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 14%, transparent);
+}
+
 .app-progress-bar__track {
     position: relative;
     overflow: hidden;
