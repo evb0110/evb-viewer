@@ -1,4 +1,5 @@
-import type { IDocumentNavigationRequest, IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
+import type { IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
+import type { IDocumentNavigationRequest } from '@app/modules/document-viewer/public/navigation';
 
 export function getRequestPage(request: IDocumentNavigationRequest | undefined, fallback: number) {
     const target = request?.target;

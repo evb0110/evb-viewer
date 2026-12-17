@@ -1,5 +1,7 @@
 import type { InjectionKey, Ref } from 'vue';
-import { pdfDocumentAnnotationsKey, pdfDocumentSessionSlotKey, usePageContextMenu } from '@app/modules/pdf-viewer/public';
+import { pdfDocumentSessionSlotKey } from '@app/modules/pdf-viewer/public/documentSession';
+import { usePageContextMenu } from '@app/modules/pdf-viewer/public/viewerState';
+import { pdfDocumentAnnotationsKey } from '@app/modules/pdf-viewer/public/annotations';
 import { usePageAnnotationActions } from '@app/modules/workspace-shell/composables/usePageAnnotationActions';
 import { useAnnotationContextMenu } from '@app/modules/workspace-shell/composables/useAnnotationContextMenu';
 import { useViewAnnotationTool } from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
@@ -8,7 +10,7 @@ import { scanCleanupSourceIdentityKey } from '@app/modules/scan-cleanup/public/s
 import { useDjvuProjectionActions } from '@app/modules/workspace-shell/composables/useDjvuProjectionActions';
 import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import { useWorkspaceSearchSidebar } from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
-import { createPdfDocumentSearchSession } from '@app/modules/pdf-viewer/public';
+import { createPdfDocumentSearchSession } from '@app/modules/pdf-viewer/public/search';
 import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import type { IPageSearchOptions } from '@app/modules/workspace-shell/composables/usePageSearch';
 import { usePageShortcuts } from '@app/modules/workspace-shell/composables/usePageShortcuts';
@@ -27,12 +29,10 @@ import type {
 import { runDetached } from '@app/utils/asyncGuard';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { useWorkspaceDocumentDriverBinding } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
-import {
-    createDocumentPageSourceSearchBackend,
-    useDocumentSidebarCapabilitySession,
-    type IDocumentOpenSurfaceSession,
-    type IDocumentSourceCapabilities,
-} from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentSourceCapabilities } from '@app/modules/document-viewer/public/pageSource';
+import { createDocumentPageSourceSearchBackend } from '@app/modules/document-viewer/public/search';
+import { useDocumentSidebarCapabilitySession } from '@app/modules/document-viewer/public/sidebar';
 import { useDocumentSearchSession } from '@app/modules/workspace-shell/composables/useDocumentSearchSession';
 import { usePageFileOperations } from '@app/modules/workspace-shell/composables/usePageFileOperations';
 import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';

@@ -1,5 +1,5 @@
 import { startBrowserExtensionLaunch } from '@app/platform/browserExtensionLaunch';
-import { browserPlatformApi, openBrowserExtensionLaunchDocument, warmBrowserPdfOpenEngines } from '@app/platform/browserPlatformApi';
+import { browserPlatformApi, openBrowserExtensionLaunchDocument } from '@app/platform/browserPlatformApi';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 import {
@@ -9,7 +9,6 @@ import {
     setBrowserPlatformApi,
     shouldPreferDesktopPlatform,
 } from '@app/utils/platform';
-import { scheduleIdleWork } from '@app/utils/scheduleIdleWork';
 
 // The hosted build binds its platform implementation once, before any page
 // mounts, so every caller reads one plain object without a post-entry chunk hop.
@@ -38,13 +37,6 @@ export default defineNuxtPlugin({
                         BrowserLogger.warn('browser-platform', 'Bundle health check failed', error),
                     );
                 });
-                scheduleIdleWork(
-                    () =>
-                        warmBrowserPdfOpenEngines().catch((error: unknown) =>
-                            BrowserLogger.warn('browser-platform', 'The PDF engines could not be prefetched', error),
-                        ),
-                    { timeoutMs: 2_000 },
-                );
             }
             if (extensionLaunch && isBrowserExtensionPage()) {
                 void openBrowserExtensionLaunchDocument(extensionLaunch).catch((error: unknown) => {

@@ -1,7 +1,7 @@
 import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 import { summarizeViewerMetrics } from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';

@@ -5,7 +5,7 @@ import type { InjectionKey, Ref } from 'vue';
 import { tryOnScopeDispose, useEventListener } from '@vueuse/core';
 import type { ICropSelectionResult } from '@app/types/crop';
 import type { TPdfViewRotation } from '@contracts/shared';
-import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public';
+import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public/regionGeometry';
 import {
     getRectHeight,
     getRectWidth,
@@ -13,7 +13,7 @@ import {
     toLocalRect,
     createKeyboardSelection as createKeyboardSelectionInBounds,
     updateKeyboardSelection as updateKeyboardSelectionInBounds,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/regionGeometry';
 import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {
     type ISnipPointerPayload,

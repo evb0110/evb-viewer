@@ -1,5 +1,5 @@
-import type { IClientRect } from '@app/modules/document-viewer/public';
-import { intersectClientRects, unionClientRects } from '@app/modules/document-viewer/public';
+import type { IClientRect } from '@app/modules/document-viewer/public/regionGeometry';
+import { intersectClientRects, unionClientRects } from '@app/modules/document-viewer/public/regionGeometry';
 import type {
     ICanvasSource,
     ICaptureFragment,

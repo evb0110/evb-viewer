@@ -8,9 +8,6 @@ import { PDF_IMAGE_COMBINE_HOST_ABI_VERSION } from '@contracts/pdfImageCombineHo
 
 const NativeWebAssembly = WebAssembly;
 const wasmGlobalMockBase = { Memory: NativeWebAssembly.Memory };
-const loggerWarn = vi.hoisted(() => vi.fn());
-
-vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { warn: loggerWarn } }));
 
 function createFetchMock() {
     return vi.fn(async () => new Response(new ArrayBuffer(8)));
@@ -718,6 +715,7 @@ describe('tryCombineImageInputsWithWasm', () => {
             ...wasmGlobalMockBase,
             instantiate: vi.fn(async () => ({ instance: { exports: wasmMock.exports } })),
         });
+        const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
 
         const result = await tryCombineImageInputsWithWasm([
@@ -735,10 +733,11 @@ describe('tryCombineImageInputsWithWasm', () => {
             },
         });
         expect(wasmMock.free).toHaveBeenCalledTimes(1);
-        expect(loggerWarn).toHaveBeenCalledWith('browser-wasm', 'PDF image combine WASM failed', {
+        expect(consoleWarn).toHaveBeenCalledWith('[browser-wasm] PDF image combine WASM failed', {
             error: 'wasm failed',
             code: 'corrupt-xref',
         });
+        consoleWarn.mockRestore();
     });
 
     it.each(['allocation', 'combine'])('allows the next image import after a WASM %s trap', async (phase) => {

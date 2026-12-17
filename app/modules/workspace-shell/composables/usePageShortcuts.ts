@@ -1,6 +1,6 @@
 import type { Ref } from 'vue';
 import { useEventListener } from '@vueuse/core';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { TAnnotationTool } from '@app/types/annotations';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { TPdfViewMode, TFitMode } from '@contracts/shared';

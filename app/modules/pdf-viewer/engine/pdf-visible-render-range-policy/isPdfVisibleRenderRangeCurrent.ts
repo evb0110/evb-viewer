@@ -2,7 +2,7 @@ import { clampPageNumber, requirePageNumber } from '@contracts/pageNumbers';
 
 import type { TPdfViewMode } from '@contracts/shared';
 import type { IPageRange } from '@app/types/pdfUi';
-import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public/layout';
 
 function isFinitePageRange(range: IPageRange) {
     return Number.isFinite(range.start) && Number.isFinite(range.end) && range.start <= range.end;

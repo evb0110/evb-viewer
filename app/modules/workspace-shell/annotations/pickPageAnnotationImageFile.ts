@@ -1,7 +1,7 @@
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import { parseDocumentRef } from '@contracts/documentRef';
 import { getDocumentFilesCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
-import { PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS } from '@app/platform/browser-api/public';
+import { PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS } from '@app/platform/browser-api/public/imageResources';
 import { extensionForImageMimeType } from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
 
 function mimeTypeFromPath(path: string) {

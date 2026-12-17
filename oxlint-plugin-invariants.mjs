@@ -2325,7 +2325,7 @@ const noShellIdentityBranching = {
             return {};
         }
         const report = (node) => context.report({ node, messageId: 'shell' });
-        const allowUa = file === 'app/platform/browser/browserPickedFileCopies.ts' || file === 'app/utils/performanceProfile.ts';
+        const allowUa = file === 'app/platform/browser/browserPickedFileCopies.ts' || file === 'app/utils/browserEngine.ts';
         const identity = new Set(['Capacitor', '__EVB_ANDROID_SHELL__', 'EVB_ANDROID_BUILD']);
         function checkLiteral(node) {
             const text = getLiteralValue(node);

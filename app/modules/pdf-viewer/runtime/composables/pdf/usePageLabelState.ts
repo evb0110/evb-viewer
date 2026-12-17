@@ -12,7 +12,7 @@ import {
     normalizePageLabelRanges,
     PAGE_LABEL_DENSE_READ_MAX_PAGES,
     PAGE_LABEL_SMALL_COMPATIBILITY_MAX_PAGES,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/pageLabels';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { runGuardedTask } from '@app/utils/asyncGuard';
 import { readPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';

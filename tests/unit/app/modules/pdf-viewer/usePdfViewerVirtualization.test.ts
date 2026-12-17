@@ -7,7 +7,8 @@ import {
 } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
 import { getLeadingSpacerHeightForPage, getPageHeight, getPageTop } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import { applyPagePlaceholderStyles } from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
-import { getLayoutRowTop, getPageRowBoundsForViewMode, resolveLayoutPhysicalScrollOrigin } from '@app/modules/document-viewer/public';
+import { getLayoutRowTop, resolveLayoutPhysicalScrollOrigin } from '@app/modules/document-viewer/public';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public/layout';
 import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
 import { requirePageNumber } from '@contracts/pageNumbers';

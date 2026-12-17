@@ -1,7 +1,7 @@
 import type { TPageNumber } from '@contracts/pageNumbers';
 
 import type { IPdfPageMetric, TPdfSource } from '@app/types/pdfUi';
-import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import { pdfSourcesMatch } from '@app/modules/pdf-viewer/runtime/pdfSourcesMatch';
 
 function diagnosePdfLoadedOpeningPageGeometry(

@@ -5,11 +5,8 @@ import { requirePageNumber } from '@contracts/pageNumbers';
 import { AnnotationMode } from '@app/types/pdfDocument';
 import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import { toPdfHiddenAnnotationIds } from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
-import type {
-    IWorkspaceSurfaceBudgetController,
-    IDocumentPageRenderRequest,
-    IDocumentRenderLease,
-} from '@app/modules/document-viewer/public';
+import type { IWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
+import type { IDocumentPageRenderRequest, IDocumentRenderLease } from '@app/modules/document-viewer/public/pageSource';
 import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import {
     isCanvasContextLost,

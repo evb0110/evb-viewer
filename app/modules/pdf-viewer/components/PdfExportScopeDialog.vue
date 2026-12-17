@@ -57,7 +57,7 @@
 <script setup lang="ts">
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { whenever } from '@vueuse/core';
-import { type TDocumentPageLabelLookup, getVisiblePageLabel } from '@app/modules/document-viewer/public';
+import { type TDocumentPageLabelLookup, getVisiblePageLabel } from '@app/modules/document-viewer/public/pageLabels';
 import { parsePrintPageRangeSelectionInput } from '@app/utils/pdfPrintShared';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
 import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';

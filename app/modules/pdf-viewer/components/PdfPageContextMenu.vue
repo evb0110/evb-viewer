@@ -171,7 +171,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatPageIndicatorWithOptions, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import { formatPageIndicatorWithOptions, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 import PdfContextMenuBase from '@app/modules/pdf-viewer/components/PdfContextMenuBase.vue';
 import type { IPageContextMenuState } from '@app/types/pdfContextMenu';
 

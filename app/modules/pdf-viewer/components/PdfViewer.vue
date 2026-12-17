@@ -96,11 +96,8 @@ import * as initialPageSkeletonGeometry from '@app/modules/pdf-viewer/runtime/li
 import { observePdfOpeningPageGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/observePdfOpeningPageGeometry';
 import type { IPdfViewerProps, IPdfViewerEmit } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
 import { usePdfViewerFeatureController } from '@app/modules/pdf-viewer/runtime/usePdfViewerFeatureController';
-import {
-    createDocumentViewerRuntime,
-    injectDocumentViewerRuntime,
-    createDocumentOpenGenerationErrorLatch,
-} from '@app/modules/document-viewer/public';
+import { createDocumentOpenGenerationErrorLatch } from '@app/modules/document-viewer/public';
+import { createDocumentViewerRuntime, injectDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import {
     isPdfViewportPageError,
     shouldShowPdfViewportPageSkeleton,

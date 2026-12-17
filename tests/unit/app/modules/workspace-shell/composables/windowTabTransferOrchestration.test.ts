@@ -30,7 +30,7 @@ import {
 import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import { createDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import type { IDocumentViewPort } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
 import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 import { cast } from '@tests/helpers/cast';

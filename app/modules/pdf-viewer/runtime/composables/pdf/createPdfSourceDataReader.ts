@@ -2,7 +2,7 @@ import type { Ref } from 'vue';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { toTransferableUint8Array } from '@app/platform/browser-api/public';
+import { toTransferableUint8Array } from '@app/platform/browser-api/public/transferableBytes';
 import { readDocumentBytes } from '@app/utils/documentBytes';
 import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import { isNativeDocumentRef } from '@app/utils/documentRef';

@@ -6,14 +6,10 @@ import {
     type IPageIdentityDelta,
 } from '@contracts/electronApiPageOps';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import {
-    createPdfPageNavigationRequest,
-    createPdfReloadWaiter,
-    resolvePdfReloadPage,
-    type IDocumentViewerExpose,
-    type usePageContextMenu,
-} from '@app/modules/pdf-viewer/public';
-import { whenDocumentOpeningPlaced, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { createPdfReloadWaiter, resolvePdfReloadPage } from '@app/modules/pdf-viewer/public/documentSession';
+import { createPdfPageNavigationRequest, type usePageContextMenu } from '@app/modules/pdf-viewer/public/viewerState';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
+import { whenDocumentOpeningPlaced, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import type { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import type { useWorkspaceSearchSidebar } from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
 import { remapViewNavigationHistoryState } from '@app/modules/workspace-shell/composables/useViewNavigationHistory';

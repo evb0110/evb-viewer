@@ -232,7 +232,7 @@ import { resolveScanCleanupEffectiveOutputMode } from '@contracts/scan-cleanup/e
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { getScanCleanupPageOverride, isScanCleanupPageOverrideInherited } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
-import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import {
     isScanCleanupPageFlagged,
     resolveScanCleanupPageFindingEvidence,

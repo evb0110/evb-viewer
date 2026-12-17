@@ -3,7 +3,8 @@ import type { TPageNumber } from '@contracts/pageNumbers';
 
 import type { Ref } from 'vue';
 import { markStartupMetricOnce } from '@app/utils/startupMetrics';
-import type { IDocumentViewerRuntime, IDocumentOpenSurfaceRenderOwner } from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceRenderOwner } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import type { IPdfCanvasDomCommit } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import { isPdfInitialVisualCanvasReady } from '@app/modules/pdf-viewer/runtime/lifecycle/isPdfInitialVisualCanvasReady';
 import { commitPdfPageSkeletonGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfInitialPageSkeletonGeometry';

@@ -54,7 +54,9 @@
                 v-show="shellMenusShown"
                 class="shell-toolbar-menu shell-toolbar-menu--start"
             >
+                <!-- The desktop window menu replaces it; mounting it there would only load recent files. -->
                 <ToolbarAppMenu
+                    v-if="isBrowserShellRoute"
                     v-model:open="shellToolbarAppMenuOpen"
                     :has-pdf="shellToolbarHasPdf"
                     :save-label="shellToolbarSnapshot.localPdfSaveKey ? t(shellToolbarSnapshot.localPdfSaveKey) : undefined"

@@ -3,7 +3,7 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IResolvedSearchMatchOptions, ISearchMatchOptions } from '@contracts/search';
 import type { TPdfSidebarTab } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import { reconcileDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import { reconcileDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import { getSearchCapability } from '@app/utils/getSearchCapability';

@@ -1,11 +1,12 @@
 import type { Ref } from 'vue';
-import { clampPdfManualZoom } from '@app/modules/pdf-viewer/public';
+import { clampPdfManualZoom } from '@app/modules/pdf-viewer/public/viewerState';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { ISettingsData, TPdfViewMode, TPdfViewRotation, TPdfZoomState } from '@contracts/shared';
 import type { IAnnotationSettings } from '@app/types/annotations';
 import type { IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
-import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
-import { getPageRowBoundsForViewMode, resolveWholePageRowFit, stepDocumentZoom } from '@app/modules/document-viewer/public';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
+import { getPageRowBoundsForViewMode, resolveWholePageRowFit } from '@app/modules/document-viewer/public/layout';
+import { stepDocumentZoom } from '@app/modules/document-viewer/public/zoom';
 import type { TPageNumber } from '@contracts/pageNumbers';
 
 type TSavedView = Pick<IWorkspaceCheckpointTab, 'zoom' | 'zoomMode' | 'continuousScroll' | 'viewMode' | 'viewRotation'>;

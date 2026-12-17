@@ -9,7 +9,6 @@ import {
 import {
     buildPageLayoutMetrics,
     createPdfViewportGeometryFromLayout,
-    doesPdfFitHeightReserveHorizontalScrollbar,
     getLayoutContentHeight,
     getLayoutContentWidth,
     getLayoutPageWidth,
@@ -17,12 +16,15 @@ import {
     getLayoutRowScale,
     getLayoutRowTop,
     normalizePageMetrics,
+    readArrivedViewportClientSize,
+} from '@app/modules/document-viewer/public';
+import {
+    doesPdfFitHeightReserveHorizontalScrollbar,
     resolveFitAvailableHeight,
     resolveFitHeightRowScale,
     resolvePdfFitHeightTrackOverflowSummary,
     resolveWholePageRowFit,
-    readArrivedViewportClientSize,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/layout';
 
 describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
     it('computes exact per-row Fit Height scales, tops, heights, and unified content width on mixed sizes', () => {

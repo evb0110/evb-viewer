@@ -10,7 +10,7 @@ import { deriveSelectedTextForParsedHighlights } from '@app/modules/pdf-viewer/r
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFailureToast } from '@app/composables/useFailureToast';
-import { isBrowserFullReadTooLargeError, isBrowserWorkerResetError } from '@app/platform/browser-api/public';
+import { isBrowserFullReadTooLargeError, isBrowserWorkerResetError } from '@app/platform/browser-api/public/errors';
 import type { InjectionKey, Ref } from 'vue';
 import type {
     IAnnotationCommentSummary,

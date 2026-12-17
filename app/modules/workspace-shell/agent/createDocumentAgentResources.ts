@@ -1,7 +1,8 @@
 import type { Ref } from 'vue';
 import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus } from '@app/types/annotations';
 import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
-import { isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import { normalizeMarkerRect } from '@app/modules/pdf-viewer/public/annotationGeometry';
+import { isNoteEligibleComment, annotationIdForSummary } from '@app/modules/pdf-viewer/public/annotations';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { parseAgentResourceUri } from '@contracts/agentResourceUri';
 

@@ -240,7 +240,11 @@ const browserShellApi: IPlatformApi['shell'] = {
 
 /** Prepares the engines a PDF open waits on, after startup; see `warmBrowserPdfOpenEngines`. */
 export async function warmBrowserPdfOpenEngines() {
-    (await import('@app/platform/browser-api/warmBrowserPdfOpenEngines')).warmBrowserPdfOpenEngines();
+    try {
+        (await import('@app/platform/browser-api/warmBrowserPdfOpenEngines')).warmBrowserPdfOpenEngines();
+    } catch (error) {
+        BrowserLogger.warn('browser-platform', 'The PDF engines could not be prefetched', error);
+    }
 }
 
 /**

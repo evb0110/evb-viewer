@@ -9,7 +9,7 @@ import type {
     IPdfViewerNativeMaterializationRequest,
     IPdfViewerSaveTransactionDescriptors,
     IPdfViewerSaveTransactionResult,
-} from '@app/modules/pdf-viewer/public';
+} from '@app/modules/pdf-viewer/public/save';
 import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
 import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';

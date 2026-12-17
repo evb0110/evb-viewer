@@ -1,7 +1,8 @@
 import { whenever } from '@vueuse/core';
 import type { TSharePdfState } from '@app/types/workspaceExpose';
-import { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/public';
-import { isDocumentOpenEmptySurfaceTransition, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/public/viewerState';
+import { isDocumentOpenEmptySurfaceTransition } from '@app/modules/document-viewer/public/openSurface';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import type { TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 import { emitAutomationEvent } from '@app/modules/workspace-shell/automation/automationReadinessEvents';

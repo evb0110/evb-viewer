@@ -1,4 +1,5 @@
-import { useBookmarkState, useOpeningPageState, usePageLabelState, type createPdfReloadWaiter } from '@app/modules/pdf-viewer/public';
+import type { createPdfReloadWaiter } from '@app/modules/pdf-viewer/public/documentSession';
+import { useBookmarkState, useOpeningPageState, usePageLabelState } from '@app/modules/pdf-viewer/public/viewerState';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import type { Ref } from 'vue';
 import { isEqual } from 'es-toolkit/predicate';

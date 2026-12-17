@@ -2,8 +2,9 @@ import type { ComputedRef, Ref } from 'vue';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import type { IWorkspaceOpenFailure, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import type { IDocumentNavigationTicket, IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {
     identityHasDocument,

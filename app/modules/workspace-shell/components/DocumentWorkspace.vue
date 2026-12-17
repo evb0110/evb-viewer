@@ -239,7 +239,7 @@ import { createDocumentWorkspaceAutomationHandlers } from '@app/modules/workspac
 import { useWorkspaceDocumentLifecycle } from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycle';
 import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import { DjvuConversionOverlay } from '@app/modules/djvu-viewer/public/component-exports/djvuConversionOverlay';
-import { createDocumentOpenSurfaceSession, documentOpenSurfaceSessionKey } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession, documentOpenSurfaceSessionKey } from '@app/modules/document-viewer/public/openSurface';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { TPdfViewMode } from '@contracts/shared';

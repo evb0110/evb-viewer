@@ -9,7 +9,8 @@ import { createExplicitPageSelection } from '@contracts/pageNumbers';
 import { pageSelectionCount } from '@app/utils/pdfPageSelection';
 import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
 import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import { createDocumentOpenSurfaceSession, type IDocumentPageSource } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import { cast } from '@tests/helpers/cast';
 

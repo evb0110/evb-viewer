@@ -21,14 +21,14 @@ import type {
 import { pick } from 'es-toolkit';
 import { isAbortError } from '@contracts/isAbortError';
 import { getDocumentMutationErrorPayload, isStaleRevisionError } from '@contracts/documentMutationErrors';
-import type { IPdfViewerSaveTransactionResult, INativePdfMutationProjection } from '@app/modules/pdf-viewer/public';
+import type { IPdfViewerSaveTransactionResult, INativePdfMutationProjection } from '@app/modules/pdf-viewer/public/save';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { toPdfDateString } from '@app/utils/pdfDate';
 import { getDocumentFilesCapability, getDocumentPdfCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
 import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
-import { committedAffectedPageIndices } from '@app/modules/pdf-viewer/public';
+import { committedAffectedPageIndices } from '@app/modules/pdf-viewer/public/save';
 import type {
     TWorkspaceFailureSurface,
     TWorkspaceSaveFailureReason,

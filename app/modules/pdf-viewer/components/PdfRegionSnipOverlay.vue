@@ -89,7 +89,7 @@
 import type { CSSProperties, ComponentPublicInstance } from 'vue';
 import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
 import { hasElectronAPI } from '@app/utils/platform';
-import type { ILocalRect } from '@app/modules/document-viewer/public';
+import type { ILocalRect } from '@app/modules/document-viewer/public/regionGeometry';
 import {
     usePdfRegionSelectionOverlay,
     type IRegionSelectionOverlayBaseProps,

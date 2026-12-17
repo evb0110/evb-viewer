@@ -110,20 +110,24 @@ import {
 import { getHostCapability } from '@app/utils/getHostCapability';
 import { createDocumentViewerExposeForwarder } from '@app/modules/workspace-shell/viewers/createDocumentViewerExposeForwarder';
 import {
-    createDocumentViewerRuntime,
-    documentViewerRuntimeKey,
-    DocumentViewportHost,
     injectDocumentOpenSurfaceSession,
     isDocumentOpenEmptySurfaceTransition,
     resolveDocumentOpenSurfaceViewportPolicy,
+} from '@app/modules/document-viewer/public/openSurface';
+import {
+    createDocumentViewerRuntime,
+    documentViewerRuntimeKey,
+    DocumentViewportHost,
     createDocumentOpeningPageFrame,
-    observeDocumentViewportWheelInteraction,
     resolveDocumentPinchZoomDeltaPx,
-} from '@app/modules/document-viewer/public';
-import type { TDocumentPageSourceKind, IDocumentWheelInteraction } from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/viewerRuntime';
+import { observeDocumentViewportWheelInteraction } from '@app/modules/document-viewer/public/viewportWritePort';
+import type { TDocumentPageSourceKind } from '@app/modules/document-viewer/public/pageSource';
+import type { IDocumentWheelInteraction } from '@app/modules/document-viewer/public/viewerRuntime';
 import DocumentViewerFlingBackdrop from '@app/modules/workspace-shell/components/DocumentViewerFlingBackdrop.vue';
-import { createPdfPageNavigationRequest, usePdfOpeningDimensionRoundStep } from '@app/modules/pdf-viewer/public';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import { usePdfOpeningDimensionRoundStep } from '@app/modules/pdf-viewer/public/outputScale';
+import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/public/viewerState';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
 
 defineOptions({ inheritAttrs: false });
 

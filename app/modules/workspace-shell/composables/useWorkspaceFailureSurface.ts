@@ -1,4 +1,4 @@
-import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/public';
+import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { TTranslateFn } from '@i18n-app';
 import type { IPdfPersistFailure } from '@app/types/pdfUi';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';

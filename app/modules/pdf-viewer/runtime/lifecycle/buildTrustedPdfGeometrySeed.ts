@@ -1,5 +1,5 @@
 import type { TPageNumber } from '@contracts/pageNumbers';
-import type { IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public/openSurface';
 
 import type { IPdfPageMetric } from '@app/types/pdfUi';
 

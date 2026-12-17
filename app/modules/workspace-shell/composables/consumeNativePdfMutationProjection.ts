@@ -2,8 +2,8 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
 import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
-import type { IPdfViewerSaveTransactionDescriptors, INativePdfMutationProjection } from '@app/modules/pdf-viewer/public';
-import { NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/public';
+import type { IPdfViewerSaveTransactionDescriptors, INativePdfMutationProjection } from '@app/modules/pdf-viewer/public/save';
+import { NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/public/save';
 import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import { toPdfDateString } from '@app/utils/pdfDate';
 

@@ -217,7 +217,7 @@ async function main() {
         await promoteCiBrowserWasm(projectRoot, projectRoot);
     }
     if (!process.argv.includes('--skip-app-build')) {
-        buildWorkspace('chrome-extension', version.appVersion, consumeTransfer);
+        await buildWorkspace('chrome-extension', version.appVersion, consumeTransfer);
     }
     if (!existsSync(path.join(nuxtPublicRoot, 'index.html'))) {
         throw new Error(`No workspace build at ${path.relative(projectRoot, nuxtPublicRoot)}; run without --skip-app-build`);

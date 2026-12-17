@@ -17,7 +17,7 @@ import {
     createStaticBrowserImagePreview,
     PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
     probeBrowserImageFile,
-} from '@app/platform/browser-api/public';
+} from '@app/platform/browser-api/public/imageResources';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import {
     rotateAnnotationPlacementRect,

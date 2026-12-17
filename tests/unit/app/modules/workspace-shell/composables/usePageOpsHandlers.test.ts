@@ -10,7 +10,7 @@ import {
     pageSelectionCount,
     requirePageNumber,
 } from '@pdf-core/pdfPageSelection';
-import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import { createDocumentViews, type IDocumentViewPort } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
@@ -159,7 +159,7 @@ function buildMoveDelta(move: TPageMoveOperation): IPageIdentityDelta {
     };
 }
 
-vi.mock('@app/modules/pdf-viewer/public', () => ({
+vi.mock('@app/modules/pdf-viewer/public/viewerState', () => ({
     usePageOperations: (options: {
         reloadWorkingCopyIntoHistory: (opts?: { pageIdentityDelta?: IPageIdentityDelta }) => Promise<boolean>;
     }) => {

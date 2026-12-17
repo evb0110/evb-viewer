@@ -2,7 +2,7 @@ import { clamp } from 'es-toolkit/math';
 import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core';
 import type { IAnnotationNotePosition } from '@app/types/annotationNoteWindow';
 import { isTextMarkupSubtype } from '@app/services/pdf/annotationSubtype';
-import { normalizeMarkerRect, escapeCssAttr } from '@app/modules/pdf-viewer/public';
+import { normalizeMarkerRect, escapeCssAttr } from '@app/modules/pdf-viewer/public/annotationGeometry';
 import { NOTE_WINDOW, resolveNoteWindowAnchorZIndex } from '@app/constants/pdfLayout';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { createRafBurstScheduler } from '@app/modules/workspace-shell/scheduling/createRafBurstScheduler';

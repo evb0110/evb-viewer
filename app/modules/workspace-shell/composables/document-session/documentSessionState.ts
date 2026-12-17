@@ -6,7 +6,7 @@ import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import { isPathPdfSource, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
+import { isPathPdfSource, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public/documentSession';
 import { getDocumentRefBaseName } from '@app/utils/documentRef';
 
 export type TPdfConformanceAnalysisState =

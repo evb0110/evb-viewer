@@ -1,4 +1,4 @@
-import type { IClientRect } from '@app/modules/document-viewer/public';
+import type { IClientRect } from '@app/modules/document-viewer/public/regionGeometry';
 
 export interface ICanvasSource {
     canvas: HTMLCanvasElement;

@@ -33,11 +33,8 @@
 </template>
 
 <script setup lang="ts">
-import {
-    formatPageIndicatorWithOptions,
-    type IDocumentSearchMatch,
-    type TDocumentPageLabelLookup,
-} from '@app/modules/document-viewer/public';
+import { formatPageIndicatorWithOptions, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
+import type { IDocumentSearchMatch } from '@app/modules/document-viewer/public/search';
 
 const { t } = useTypedI18n();
 

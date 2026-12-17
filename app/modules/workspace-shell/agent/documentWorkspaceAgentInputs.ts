@@ -2,7 +2,7 @@ import type { IShapePoint, TAnnotationTool, TDrawableShapeType } from '@app/type
 import { ANNOTATION_TOOLS, DRAWABLE_SHAPE_TOOLS } from '@app/types/annotations';
 import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
-import type { TAgentTextMarkupKind } from '@app/modules/pdf-viewer/public';
+import type { TAgentTextMarkupKind } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { TWorkspaceAgentSidebarTab } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
 
 const AGENT_SIDEBAR_TABS = [
