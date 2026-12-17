@@ -274,7 +274,7 @@ describe('normalizeRendererLogEntry', () => {
                 category: 'operation',
                 error: {
                     name: 'RangeError',
-                    message: 'Invalid page in /Users/evb/private/document.pdf',
+                    message: 'Invalid page in /Users/example/private/document.pdf',
                     stack: 'RangeError: Invalid page\n at navigation.ts:115:32',
                     unrelated: { large: true },
                 },
@@ -286,7 +286,7 @@ describe('normalizeRendererLogEntry', () => {
             message: expect.stringContaining('Invalid page'),
             stack: expect.stringContaining('navigation.ts:115:32'),
         });
-        expect(JSON.stringify(entry.data)).not.toContain('/Users/evb/private/document.pdf');
+        expect(JSON.stringify(entry.data)).not.toContain('/Users/example/private/document.pdf');
     });
 
     it('redacts secrets and local paths before serializing renderer log fields', async () => {
@@ -294,22 +294,22 @@ describe('normalizeRendererLogEntry', () => {
         const entry = normalizeRendererLogEntry({
             level: 'info',
             section: 'search',
-            message: 'authorization: secret-token opened /Users/evb/private/report.pdf',
+            message: 'authorization: secret-token opened /Users/example/private/report.pdf',
             data: {
-                fileUrl: 'file:///Users/evb/private/report.pdf',
+                fileUrl: 'file:///Users/example/private/report.pdf',
                 bearer: 'Bearer abc.def.ghi',
-                nested: { path: '/Users/evb/private/nested.pdf' },
+                nested: { path: '/Users/example/private/nested.pdf' },
             },
         });
 
         expect(entry.message).toContain('[redacted-secret]');
         expect(entry.message).toContain('/Users/[redacted]');
         expect(entry.message).not.toContain('secret-token');
-        expect(entry.message).not.toContain('/Users/evb/private');
+        expect(entry.message).not.toContain('/Users/example/private');
         expect(JSON.stringify(entry.data)).toContain('file://[redacted]');
         expect(JSON.stringify(entry.data)).toContain('Bearer [redacted]');
         expect(JSON.stringify(entry.data)).not.toContain('abc.def.ghi');
-        expect(JSON.stringify(entry.data)).not.toContain('/Users/evb/private/report.pdf');
+        expect(JSON.stringify(entry.data)).not.toContain('/Users/example/private/report.pdf');
     });
 
     it('redacts URL secrets while preserving renderer log routing details', async () => {

@@ -179,7 +179,7 @@ const LEGACY_PROJECT_FIXTURE_DIR = resolve(process.cwd(), '.devkit', 'test-pdfs'
 const PROJECT_ROOT_FIXTURE_DIR = resolve(process.cwd(), '.devkit');
 const LARGE_PDF_FIXTURE_ENV_VAR = 'EVB_E2E_LARGE_PDF_FIXTURE';
 const LARGE_PDF_REQUIRE_ENV_VAR = 'EVB_E2E_REQUIRE_LARGE_PDF_FIXTURE';
-const DEFAULT_LARGE_PDF_FIXTURE = 'large-pdf-fixtures/turkish-english-lexicon-letter-bookmarks.pdf';
+const DEFAULT_LARGE_PDF_FIXTURE = 'large-pdf-fixtures/large-bookmarked-annotations.pdf';
 // A sparse document above half a gibibyte, so the working copy, geometry, and
 // range-backed Rust viewer paths run on a file larger than the renderer may
 // hold in memory.

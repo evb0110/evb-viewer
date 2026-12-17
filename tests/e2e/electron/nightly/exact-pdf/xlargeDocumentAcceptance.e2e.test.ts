@@ -14,7 +14,7 @@ import {
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
 import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
-import { EXACT_PDF_FIXTURE_MANIFEST, stageExactPdfFixture, type TExactPdfFixtureCopyMode } from '@scripts/ci/stageExactPdfFixture';
+import { loadExactPdfFixtureProfile, stageExactPdfFixture, type TExactPdfFixtureCopyMode } from '@scripts/ci/stageExactPdfFixture';
 import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
 import { runElectronE2ETeardown } from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
 import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
@@ -31,7 +31,7 @@ import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient'
 /**
  * Opt in explicitly with:
  *
- * EVB_E2E_XLARGE_PDF_FIXTURE=.devkit/fixtures/zaliznyak-three-distinct-copy-2646-pages.pdf \
+ * EVB_E2E_XLARGE_PDF_FIXTURE=.devkit/fixtures/xlarge-2646-pages.pdf \
  *   bash scripts/test-electron-e2e-headless.sh --no-build e2e-xlarge-pdf tests/e2e/electron/xlargeDocumentAcceptance.e2e.test.ts --reporter verbose
  *
  * The fixture gate below uses filesystem metadata, SHA-256, and qpdf page
@@ -44,12 +44,13 @@ const execFileAsync = promisify(execFile);
 const XLARGE_FIXTURE_ENV = 'EVB_E2E_XLARGE_PDF_FIXTURE';
 const XLARGE_ARTIFACT_ENV = 'EVB_E2E_XLARGE_PDF_ARTIFACT';
 const XLARGE_MIN_BYTES = 2_147_483_648;
-const XLARGE_FIXTURE_EXPECTATION = EXACT_PDF_FIXTURE_MANIFEST.xlargeZaliznyak2646;
-const XLARGE_KNOWN_FIXTURE_BYTES = XLARGE_FIXTURE_EXPECTATION.bytes;
-const XLARGE_PAGE_COUNT = XLARGE_FIXTURE_EXPECTATION.pages;
+// The identity comes from the machine-local exact-fixture manifest; see
+// scripts/ci/stageExactPdfFixture.ts. It is read only when the lane opts in.
+const XLARGE_FIXTURE_PROFILE = 'xlarge-2646p';
+const XLARGE_PAGE_COUNT = 2_646;
 const XLARGE_FIRST_PAGE = 1;
 const XLARGE_MIDDLE_PAGE = 1_323;
-const XLARGE_LAST_PAGE = 2_646;
+const XLARGE_LAST_PAGE = XLARGE_PAGE_COUNT;
 const XLARGE_RENDER_PAGES = [XLARGE_FIRST_PAGE, XLARGE_MIDDLE_PAGE, XLARGE_LAST_PAGE] as const;
 const XLARGE_HEARTBEAT_INTERVAL_MS = 100;
 // CI telemetry recorded a 9,231.1 ms maximum heartbeat gap in this lane.
@@ -69,6 +70,14 @@ const XLARGE_RSS_SAMPLE_INTERVAL_MS = 250;
 
 const configuredFixture = process.env[XLARGE_FIXTURE_ENV]?.trim() ?? '';
 const xlargeDescribe = configuredFixture ? describe : describe.skip;
+const xlargeFixtureExpectation = configuredFixture ? loadExactPdfFixtureProfile(XLARGE_FIXTURE_PROFILE) : null;
+
+function requireXlargeFixtureExpectation() {
+    if (xlargeFixtureExpectation === null) {
+        throw new Error(`${XLARGE_FIXTURE_ENV} must be set before the xlarge lane reads its fixture identity`);
+    }
+    return xlargeFixtureExpectation;
+}
 
 const defaultArtifactPath = resolve(process.cwd(), '.devkit', 'test', 'electron-e2e-artifacts', 'xlarge-document-acceptance.json');
 const artifactPath = resolve(process.env[XLARGE_ARTIFACT_ENV]?.trim() || defaultArtifactPath);
@@ -381,7 +390,7 @@ function createTelemetry(): IXlargeAcceptanceTelemetry {
             stagedPath: null,
             sourceBytes: null,
             stagedBytes: null,
-            knownFixtureBytes: XLARGE_KNOWN_FIXTURE_BYTES,
+            knownFixtureBytes: requireXlargeFixtureExpectation().bytes,
             requiredMinimumBytes: XLARGE_MIN_BYTES,
             requiredPageCount: XLARGE_PAGE_COUNT,
             pageCount: null,
@@ -570,8 +579,8 @@ async function stageFixture(sourcePath: string): Promise<IStagedFixture> {
     const stagedPath = join(stagingDirectory, 'acceptance.pdf');
     try {
         const staged = await stageExactPdfFixture({
-            expectedIdentity: XLARGE_FIXTURE_EXPECTATION,
-            maxBytes: XLARGE_KNOWN_FIXTURE_BYTES,
+            expectedIdentity: requireXlargeFixtureExpectation(),
+            maxBytes: requireXlargeFixtureExpectation().bytes,
             outputPath: stagedPath,
             sourcePath,
             timeoutMs: 15 * 60_000,

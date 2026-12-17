@@ -140,9 +140,16 @@ function violationSubjects(violations: IViolation[]) {
     return violations.map(({ subject }) => subject);
 }
 
-async function runPolicyCli(arguments_: string[], cwd: string): Promise<number | null> {
+async function runPolicyCli(
+    arguments_: string[],
+    cwd: string,
+    privateDenylistPath = join(cwd, '.git', 'no-private-denylist'),
+): Promise<number | null> {
     try {
-        await execFileAsync(process.execPath, [policyScript, ...arguments_], { cwd });
+        await execFileAsync(process.execPath, [policyScript, ...arguments_], {
+            cwd,
+            env: { ...process.env, EVB_PRIVATE_DENYLIST: privateDenylistPath },
+        });
         return 0;
     } catch (error) {
         const code = (error as { code?: unknown }).code;
@@ -538,5 +545,40 @@ describe('fuzz corpus gitattributes protection', () => {
             }
         }
         expect(nonBinarySeeds).toEqual([]);
+    });
+});
+
+describe('private denylist', () => {
+    it.concurrent('blocks staged paths and added lines that name a private term, and allows removing it', async () => {
+        const repository = await createRepository('evb-private-denylist-');
+        const denylistPath = join(repository, '.git', 'private-denylist.txt');
+        try {
+            await writeFile(denylistPath, '# private names\nSecret Lexicon\nhidden-author\n', 'utf8');
+            await commit(repository, 'Clean base', { 'app/index.ts': 'export const app = true;\n' });
+
+            await writeFiles(repository, { 'tests/fixtures/hidden-author-p12.png': 'png\n' });
+            await runGit(repository, ['add', '--all']);
+            expect(await runPolicyCli(['--staged'], repository, denylistPath)).toBe(1);
+            await runGit(repository, ['reset', '--quiet']);
+            await runGit(repository, ['clean', '-fdq']);
+
+            await writeFiles(repository, { 'app/index.ts': 'export const title = "the secret lexicon";\n' });
+            await runGit(repository, ['add', '--all']);
+            expect(await runPolicyCli(['--staged'], repository, denylistPath)).toBe(1);
+            expect(await runPolicyCli(['--staged'], repository)).toBe(0);
+
+            await runGit(repository, ['commit', '--quiet', '--no-verify', '-m', 'Legacy name']);
+            await writeFiles(repository, { 'app/index.ts': 'export const title = "a neutral title";\n' });
+            await runGit(repository, ['add', '--all']);
+            expect(await runPolicyCli(['--staged'], repository, denylistPath)).toBe(0);
+
+            await writeFiles(repository, { 'tests/fixtures/hidden-author-p12.png': 'png\n' });
+            await runGit(repository, ['add', '--all']);
+            await runGit(repository, ['commit', '--quiet', '--no-verify', '-m', 'Legacy fixture']);
+            await runGit(repository, ['mv', 'tests/fixtures/hidden-author-p12.png', 'tests/fixtures/dense-page.png']);
+            expect(await runPolicyCli(['--staged'], repository, denylistPath)).toBe(0);
+        } finally {
+            await removeRepository(repository);
+        }
     });
 });

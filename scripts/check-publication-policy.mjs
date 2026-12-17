@@ -1,6 +1,8 @@
 import { getCliErrorMessage } from './lib/cli-error.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describeForbiddenArtifactPath } from './lib/local-artifact-policy.mjs';
 
@@ -11,6 +13,8 @@ const PUBLISHABLE_REF_PREFIXES = ['refs/heads/', 'refs/tags/'];
 // Keep each `git` invocation well inside the platform argument limit while
 // still batching a full-history scan into a handful of processes.
 const COMMIT_BATCH_SIZE = 400;
+
+const PRIVATE_DENYLIST_ENV = 'EVB_PRIVATE_DENYLIST';
 
 /** @typedef {{commit: string, paths: string[]}} ICommitPaths */
 /** @typedef {{content: string, oid: string, ref: string}} ITagObject */
@@ -346,7 +350,7 @@ function rejectViolations(violations) {
     if (violations.length === 0) {
         return;
     }
-    console.error('Push blocked: local-only artifacts or invalid ref destinations were found.');
+    console.error('Push blocked: local-only artifacts, private names, or invalid ref destinations were found.');
     for (const { matches, subject } of violations) {
         console.error(`  ${subject}: ${matches.join(', ')}`);
     }
@@ -355,6 +359,66 @@ function rejectViolations(violations) {
             'and retry. Published history is not rewritten.',
     );
     process.exitCode = 1;
+}
+
+/**
+ * Reads the optional machine-local denylist of private names (book titles,
+ * authors, library folders) that must never reach the public repository. The
+ * list stays outside git on purpose: a tracked list would publish the very
+ * names it protects. One case-insensitive term per line; `#` starts a comment.
+ */
+/** @param {NodeJS.ProcessEnv} [env] @returns {string[]} */
+export function readPrivateDenylist(env = process.env) {
+    const listPath = env[PRIVATE_DENYLIST_ENV]?.trim() || join(homedir(), '.config', 'evb-viewer', 'private-denylist.txt');
+    let text;
+    try {
+        text = readFileSync(listPath, 'utf8');
+    } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+            return [];
+        }
+        throw error;
+    }
+    return text
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line !== '' && !line.startsWith('#'));
+}
+
+/**
+ * Finds denylisted terms in the added or modified paths and the added lines of
+ * a change. Deleted paths and removed lines are the remedy, so they never match.
+ */
+/** @param {{paths: string[], patch: string}} change @param {string[]} terms @returns {string[]} */
+export function findDenylistedTerms({ paths, patch }, terms) {
+    if (terms.length === 0) {
+        return [];
+    }
+    const addedLines = patch.split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++ '));
+    const haystack = [...paths, ...addedLines].join('\n').toLowerCase();
+    return terms.filter((term) => haystack.includes(term.toLowerCase()));
+}
+
+/** @param {string[]} revisionArguments @param {string} cwd @returns {{paths: string[], patch: string}} */
+function readChange(revisionArguments, cwd) {
+    return {
+        paths: runGit([...revisionArguments, '--name-only', '-z', '--no-renames', '--diff-filter=d'], cwd)
+            .split('\0')
+            .filter(Boolean),
+        patch: runGit([...revisionArguments, '--no-color', '--no-renames', '--unified=0'], cwd),
+    };
+}
+
+/** @param {string[]} commits @param {string[]} terms @param {string} cwd @returns {IViolation[]} */
+function findHistoryDenylistViolations(commits, terms, cwd) {
+    if (terms.length === 0) {
+        return [];
+    }
+    return commits.flatMap((commit) => {
+        const change = readChange(['show', '--format=', '--diff-merges=first-parent', commit], cwd);
+        const matches = findDenylistedTerms(change, terms).map((term) => `private denylist term "${term}"`);
+        return matches.length > 0 ? [{ matches, subject: commit }] : [];
+    });
 }
 
 // `git diff --cached` compares against the empty tree when HEAD is unborn, so
@@ -372,15 +436,21 @@ export function findStagedArtifactViolations(cwd = process.cwd()) {
 
 /** @param {string} cwd @returns {void} */
 function runStagedCheck(cwd) {
-    const matches = [...new Set(findStagedArtifactViolations(cwd))];
+    const denylistMatches = findDenylistedTerms(readChange(['diff', '--cached'], cwd), readPrivateDenylist()).map(
+        (term) => `private denylist term "${term}" in staged changes`,
+    );
+    const matches = [...new Set([...findStagedArtifactViolations(cwd), ...denylistMatches])];
     if (matches.length === 0) {
         return;
     }
-    console.error('Commit blocked: staged local-only artifacts must never enter the history.');
+    console.error('Commit blocked: staged local-only artifacts or private names must never enter the history.');
     for (const match of matches) {
         console.error(`  ${match}`);
     }
-    console.error('Unstage the file (`git restore --staged <path>`); it is ignored for a reason.');
+    console.error(
+        'Unstage local-only files (`git restore --staged <path>`) and replace private names ' +
+            'with neutral, trait-based ones before committing.',
+    );
     process.exitCode = 1;
 }
 
@@ -414,7 +484,12 @@ export function main(arguments_ = process.argv.slice(2), cwd = process.cwd()) {
         throw new Error('--pre-push requires the remote name');
     }
     const work = collectPrePushWork(readFileSync(0, 'utf8'), [remoteName, arguments_[prePushIndex + 2]], cwd);
-    rejectViolations(findPushPolicyViolations(work.commits, cwd, work));
+    rejectViolations(
+        mergeViolations([
+            findPushPolicyViolations(work.commits, cwd, work),
+            findHistoryDenylistViolations(work.commits, readPrivateDenylist(), cwd),
+        ]),
+    );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

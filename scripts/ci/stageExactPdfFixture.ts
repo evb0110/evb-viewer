@@ -11,13 +11,15 @@ import {
     type TQpdfEmscriptenFactory,
 } from '@node-runtime/qpdfWasmRunner';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { copyFile, mkdir, rename, stat, unlink } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { dirname, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import * as v from 'valibot';
 
 export type TExactPdfFixtureCopyMode = 'clone' | 'stream';
 
@@ -67,31 +69,49 @@ export interface IStageExactPdfFixtureOptions extends IExactPdfIdentityOptions, 
 }
 
 /**
- * These are the only large-PDF identities admitted by the exact-fixture lane.
- * The local 882-page artifact is retained because it is the fixture used by
- * the existing developer and Linux E2E runs. Hosted CI does not run the
- * exact-fixture lane, so each local run selects its profile explicitly.
+ * Exact-fixture identities live in a machine-local manifest, never in git:
+ * the fixtures are private documents and their hashes would identify them.
+ * Hosted CI does not run the exact-fixture lane, so each local run selects a
+ * profile explicitly and the manifest stays next to the fixture it describes.
  */
-export const EXACT_PDF_FIXTURE_MANIFEST = Object.freeze({
-    auditedZaliznyak882: {
-        bytes: 722_176_299,
-        pages: 882,
-        profile: 'auditedZaliznyak882',
-        sha256: '4f5c6a438f19a0b19faff37882be6f0bc9199fbf6ba5d0694ab25d4d32ce897b',
-    },
-    localZaliznyak882: {
-        bytes: 722_178_517,
-        pages: 882,
-        profile: 'localZaliznyak882',
-        sha256: '1660bced91f628b9acbb2fc0f9dac29fe783a3f43d26231d8f3b0c73133b21b6',
-    },
-    xlargeZaliznyak2646: {
-        bytes: 2_168_527_413,
-        pages: 2_646,
-        profile: 'xlargeZaliznyak2646',
-        sha256: '5609c151c1cec881da4b97ec7028250574f8f0ee67540dcdc8808cc7b8ab0aea',
-    },
-} satisfies Record<string, IExactPdfFixtureExpectation>);
+export const EXACT_PDF_FIXTURE_MANIFEST_ENV = 'EVB_EXACT_FIXTURE_MANIFEST';
+const DEFAULT_EXACT_PDF_FIXTURE_MANIFEST_PATH = join(homedir(), '.config', 'evb-viewer', 'exact-pdf-fixtures.json');
+
+const exactPdfFixtureManifestSchema = v.object({
+    profiles: v.record(
+        v.string(),
+        v.object({
+            bytes: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+            pages: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+            sha256: v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/u)),
+        }),
+    ),
+});
+
+function readExactPdfFixtureManifest(env: NodeJS.ProcessEnv) {
+    const manifestPath = env[EXACT_PDF_FIXTURE_MANIFEST_ENV]?.trim() || DEFAULT_EXACT_PDF_FIXTURE_MANIFEST_PATH;
+    let raw: unknown;
+    try {
+        raw = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    } catch (error) {
+        throw new Error(
+            `Exact fixture manifest ${manifestPath} is unreadable. Set ${EXACT_PDF_FIXTURE_MANIFEST_ENV} ` +
+                'to a machine-local JSON file of the form {"profiles": {"<name>": {"bytes", "pages", "sha256"}}}',
+            { cause: error },
+        );
+    }
+    return v.parse(exactPdfFixtureManifestSchema, raw).profiles;
+}
+
+/** Resolve one named profile from the machine-local exact-fixture manifest. */
+export function loadExactPdfFixtureProfile(profile: string, env: NodeJS.ProcessEnv = process.env): IExactPdfFixtureExpectation {
+    const profiles = readExactPdfFixtureManifest(env);
+    const identity = profiles[profile];
+    if (identity === undefined) {
+        throw new Error(`Unknown exact fixture profile '${profile}'. Expected one of ${Object.keys(profiles).join(', ')}`);
+    }
+    return { ...identity, profile };
+}
 
 const EXACT_FIXTURE_OPT_IN_REQUIRED = 'EXACT_FIXTURE_OPT_IN_REQUIRED';
 
@@ -570,32 +590,18 @@ export async function stageExactPdfFixture(options: IStageExactPdfFixtureOptions
     }
 }
 
-type TExactPdfFixtureProfileName = keyof typeof EXACT_PDF_FIXTURE_MANIFEST;
-
-function isExactPdfFixtureProfileName(value: string): value is TExactPdfFixtureProfileName {
-    return Object.hasOwn(EXACT_PDF_FIXTURE_MANIFEST, value);
-}
-
 export function resolveExactPdfFixtureExpectation(env: NodeJS.ProcessEnv = process.env): IExactPdfFixtureExpectation {
     const configuredProfile = env.EVB_EXACT_FIXTURE_PROFILE?.trim();
     if (configuredProfile === undefined || configuredProfile === '') {
         throw Object.assign(
             new Error(
                 'Exact fixture opt-in boundary: a runner must set EVB_EXACT_FIXTURE_PROFILE ' +
-                    `to one of ${Object.keys(EXACT_PDF_FIXTURE_MANIFEST).join(', ')}; ` +
+                    `to a profile in the ${EXACT_PDF_FIXTURE_MANIFEST_ENV} manifest; ` +
                     'fixture absence cannot produce a green exact-fixture lane',
             ),
             { code: EXACT_FIXTURE_OPT_IN_REQUIRED },
         );
     }
-    const profileName = configuredProfile;
-    if (!isExactPdfFixtureProfileName(profileName)) {
-        throw new Error(
-            `Unknown EVB_EXACT_FIXTURE_PROFILE '${profileName}'. ` +
-                `Expected one of ${Object.keys(EXACT_PDF_FIXTURE_MANIFEST).join(', ')}`,
-        );
-    }
-    const profile = EXACT_PDF_FIXTURE_MANIFEST[profileName];
 
     const identityOverrideKeys = ['EVB_EXACT_FIXTURE_BYTES', 'EVB_EXACT_FIXTURE_PAGES', 'EVB_EXACT_FIXTURE_SHA256'] as const;
     const identityOverrides = identityOverrideKeys.filter((key) => {
@@ -605,7 +611,7 @@ export function resolveExactPdfFixtureExpectation(env: NodeJS.ProcessEnv = proce
     if (identityOverrides.length > 0) {
         throw new Error(`Exact fixture identity override is not supported: ${identityOverrides.join(', ')}`);
     }
-    return profile;
+    return loadExactPdfFixtureProfile(configuredProfile, env);
 }
 
 function readArgument(argv: string[], name: string) {

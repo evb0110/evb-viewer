@@ -67,7 +67,7 @@ describe('useDirtyTabCloseDialog', () => {
     });
 
     it('keeps a native window close prompt open when tabs change underneath it', async () => {
-        const { dialog, removeTab } = createHarness([createDirtyTab('target', 'Zaliznyak.pdf', 'generation-1')]);
+        const { dialog, removeTab } = createHarness([createDirtyTab('target', 'Large Lexicon.pdf', 'generation-1')]);
 
         const decision = dialog.requestDirtyWindowCloseConfirmation();
         expect(dialog.dirtyTabCloseDialogMode.value).toBe('window');
@@ -80,7 +80,7 @@ describe('useDirtyTabCloseDialog', () => {
     });
 
     it('dismisses when the tab now holds another document', async () => {
-        const target = createDirtyTab('target', 'Zaliznyak.pdf', 'generation-1');
+        const target = createDirtyTab('target', 'Large Lexicon.pdf', 'generation-1');
         const other = createDirtyTab('other', 'Other.pdf', 'generation-1');
         const { dialog } = createHarness([target, other]);
 
