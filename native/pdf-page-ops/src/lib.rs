@@ -80,6 +80,7 @@ mod split_catalog;
 mod split_navigation;
 mod split_output;
 mod split_pages;
+pub mod structure;
 mod synthesized_appearance;
 mod terminal_xref;
 mod text_box_appearance;

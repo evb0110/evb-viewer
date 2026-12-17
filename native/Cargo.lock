@@ -416,6 +416,7 @@ dependencies = [
  "sha2",
  "skrifa",
  "subsetter",
+ "ts-rs",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-normalization",
