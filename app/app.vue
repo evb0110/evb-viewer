@@ -136,11 +136,6 @@ const route = useRoute();
 const standaloneWebAppEnabled = useRuntimeConfig().public.standaloneWebAppEnabled;
 const showStandaloneWebAppMetadata = computed(() => standaloneWebAppEnabled && !isElectronRoutePath(route.path));
 useDocumentTheme(() => settings.value.theme);
-const localeHead = useLocaleHead({
-    dir: true,
-    lang: true,
-    seo: true,
-});
 const DEV_RELOAD_EVENT_KEY = 'evb-viewer:dev:last-vite-reload-event';
 const fatalRuntimeTitle = computed(() =>
     fatalRuntimeError.value?.kind === 'startup' ? t('errors.runtime.startupTitle') : t('errors.runtime.title'),
@@ -348,25 +343,19 @@ watch(
 
 useHead(() => ({
     htmlAttrs: {
-        ...localeHead.value.htmlAttrs,
+        lang: locale.value,
         dir: 'ltr',
         'data-shell-runtime': isElectronRoutePath(route.path) ? 'desktop' : 'browser',
         'data-platform': uiHostSnapshot.value.platform,
         style: `--app-ui-scale: ${uiEffectiveScale.value};`,
     },
-    meta: [
-        ...(localeHead.value.meta ?? []),
-        ...(showStandaloneWebAppMetadata.value
-            ? [
-                  { name: 'apple-mobile-web-app-capable', content: 'yes' },
-                  { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' },
-              ]
-            : []),
-    ],
-    link: [
-        ...(localeHead.value.link ?? []),
-        ...(showStandaloneWebAppMetadata.value ? [{ rel: 'manifest' as const, href: '/manifest.webmanifest' }] : []),
-    ],
+    meta: showStandaloneWebAppMetadata.value
+        ? [
+              { name: 'apple-mobile-web-app-capable', content: 'yes' },
+              { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' },
+          ]
+        : [],
+    link: showStandaloneWebAppMetadata.value ? [{ rel: 'manifest' as const, href: '/manifest.webmanifest' }] : [],
 }));
 
 function dispatchAppReady() {

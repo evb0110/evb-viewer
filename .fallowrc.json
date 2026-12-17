@@ -57,11 +57,6 @@
     "@iconify-json/circle-flags",
     "@iconify-json/ph",
     "@iconify/utils",
-    "@intlify/core",
-    "@intlify/core-base",
-    "@intlify/message-compiler",
-    "@intlify/shared",
-    "@intlify/utils",
     // Nuxt resolves this virtual server alias for the root landing tests.
     "@landing/server",
     "@vue/devtools-api",

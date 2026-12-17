@@ -709,7 +709,7 @@ tester.run('ts-interface-naming', rules['ts-interface-naming']!, {
             filename: 'packages/contracts/fixture.ts',
         },
         {
-            code: 'declare module "vue-i18n" { export interface DefineLocaleMessage { a: string; } }',
+            code: 'declare module "vue" { export interface ComponentCustomProperties { a: string; } }',
             filename: 'landing/app/types/fixture.ts',
         },
         {

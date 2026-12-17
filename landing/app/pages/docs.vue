@@ -124,10 +124,9 @@
             <li>{{ t('docs.chromeExtension.li1') }}</li>
             <li>{{ t('docs.chromeExtension.li2') }}</li>
             <li>{{ t('docs.chromeExtension.li3') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.chromeExtension.li4"
               tag="li"
-              scope="global"
             >
               <template #extensionsUrl><code>chrome://extensions</code></template>
               <template #allowFileUrls
@@ -136,7 +135,7 @@
               <template #allowIncognito
                 ><code>{{ t('docs.chromeExtension.allowIncognitoLabel') }}</code></template
               >
-            </i18n-t>
+            </LandingTranslation>
           </ul>
           <div class="section-actions">
             <LandingButton
@@ -178,13 +177,12 @@
             {{ t('docs.unsigned.intro') }}
           </p>
           <ul class="docs-list">
-            <i18n-t
+            <LandingTranslation
               keypath="docs.unsigned.li1"
               tag="li"
-              scope="global"
             >
               <template #repo><code>evb0110/evb-viewer</code></template>
-            </i18n-t>
+            </LandingTranslation>
             <li>{{ t('docs.unsigned.li2') }}</li>
           </ul>
           <p
@@ -192,34 +190,31 @@
           >
           <ul class="docs-list">
             <li>{{ t('docs.unsigned.macosLi1') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.unsigned.macosLi2"
               tag="li"
-              scope="global"
             >
               <template #open><code>Open</code></template>
-            </i18n-t>
-            <i18n-t
+            </LandingTranslation>
+            <LandingTranslation
               keypath="docs.unsigned.macosLi3"
               tag="li"
-              scope="global"
             >
               <template #openAnyway><code>Open Anyway</code></template>
-            </i18n-t>
+            </LandingTranslation>
           </ul>
           <p
             ><strong>{{ t('docs.unsigned.windowsHeading') }}</strong></p
           >
           <ul class="docs-list">
             <li>{{ t('docs.unsigned.windowsLi1') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.unsigned.windowsLi2"
               tag="li"
-              scope="global"
             >
               <template #moreInfo><code>More info</code></template>
               <template #runAnyway><code>Run anyway</code></template>
-            </i18n-t>
+            </LandingTranslation>
             <li>{{ t('docs.unsigned.windowsLi3') }}</li>
           </ul>
           <p
@@ -227,13 +222,12 @@
           >
           <ul class="docs-list">
             <li>{{ t('docs.unsigned.linuxLi1') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.unsigned.linuxLi2"
               tag="li"
-              scope="global"
             >
               <template #command><code>sudo apt install ./EVB-Viewer-*.deb</code></template>
-            </i18n-t>
+            </LandingTranslation>
             <li>{{ t('docs.unsigned.linuxLi3') }}</li>
           </ul>
         </section>
@@ -246,13 +240,12 @@
           <h2>{{ t('docs.unsigned.androidHeading') }}</h2>
           <ul class="docs-list">
             <li>{{ t('docs.unsigned.androidSource') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.unsigned.androidVerify"
               tag="li"
-              scope="global"
             >
               <template #command><code>apksigner verify --print-certs EVB-Viewer-*-android-arm64.apk</code></template>
-            </i18n-t>
+            </LandingTranslation>
             <li>{{ t('docs.unsigned.androidInstall') }}</li>
             <li>{{ t('docs.unsigned.androidUpdates') }}</li>
             <li>{{ t('docs.unsigned.androidOcr') }}</li>
@@ -264,44 +257,40 @@
           class="docs-section"
         >
           <h2>{{ t('docs.openCombine.heading') }}</h2>
-          <i18n-t
+          <LandingTranslation
             keypath="docs.openCombine.intro"
             tag="p"
-            scope="global"
           >
             <template #menuPath
               ><code>{{ t('docs.commands.openFile') }}</code></template
             >
-          </i18n-t>
+          </LandingTranslation>
           <ul class="docs-list">
             <li>{{ t('docs.openCombine.li1') }}</li>
             <li>{{ t('docs.openCombine.li2') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.openCombine.li3"
               tag="li"
-              scope="global"
             >
               <template #example><code>report-combined.pdf</code></template>
-            </i18n-t>
+            </LandingTranslation>
             <li>{{ t('docs.openCombine.li4') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.openCombine.li5"
               tag="li"
-              scope="global"
             >
               <template #openRecent
                 ><code>{{ t('docs.commands.openRecent') }}</code></template
               >
-            </i18n-t>
-            <i18n-t
+            </LandingTranslation>
+            <LandingTranslation
               keypath="docs.openCombine.convertIntro"
               tag="li"
-              scope="global"
             >
               <template #menuPath
                 ><code>{{ t('docs.commands.convertToPdf') }}</code></template
               >
-            </i18n-t>
+            </LandingTranslation>
           </ul>
         </section>
 
@@ -351,19 +340,17 @@
             <li>{{ t('docs.ocrExport.li2') }}</li>
             <li>{{ t('docs.ocrExport.li3') }}</li>
             <li>{{ t('docs.ocrExport.li4') }}</li>
-            <i18n-t
+            <LandingTranslation
               keypath="docs.ocrExport.li5"
               tag="li"
-              scope="global"
             >
               <template #command
                 ><code>{{ t('docs.commands.exportDocx') }}</code></template
               >
-            </i18n-t>
-            <i18n-t
+            </LandingTranslation>
+            <LandingTranslation
               keypath="docs.ocrExport.li6"
               tag="li"
-              scope="global"
             >
               <template #exportImages
                 ><code>{{ t('docs.commands.exportImages') }}</code></template
@@ -371,17 +358,16 @@
               <template #exportTiff
                 ><code>{{ t('docs.commands.exportMultiPageTiff') }}</code></template
               >
-            </i18n-t>
-            <i18n-t
+            </LandingTranslation>
+            <LandingTranslation
               keypath="docs.ocrExport.li7"
               tag="li"
-              scope="global"
             >
               <template #captureRegion
                 ><code>{{ t('docs.commands.captureRegion') }}</code></template
               >
               <template #esc><code>Esc</code></template>
-            </i18n-t>
+            </LandingTranslation>
           </ul>
         </section>
 

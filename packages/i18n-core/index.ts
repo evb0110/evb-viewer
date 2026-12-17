@@ -7,11 +7,9 @@ export { PRIVACY_MESSAGES, type IPrivacyMessages, type IPrivacySectionMessages }
 export {
     formatTranslationLeaf,
     getNestedTranslationLeaf,
-    isLocaleMessageSource,
     isPluralMessage,
     normalizeTranslationParams,
     plural,
-    type ILocaleMessageSource,
     type IPluralMessage,
     type TMessageInterpolationValue,
     type TMessageParams,
@@ -29,6 +27,12 @@ export type {
     TTranslationParamsFromSchema,
 } from '@i18n-core/schemaTypes';
 
-export type { ILocaleComposerMethods, TTypedI18nComposer } from '@i18n-core/createTypedI18nComposer';
-
-export { createTypedI18nComposer } from '@i18n-core/createTypedI18nComposer';
+export {
+    createLocaleRuntime,
+    splitMessageTemplate,
+    type ILocaleRuntime,
+    type ILocaleRuntimeOptions,
+    type IValueCell,
+    type TLocaleMessages,
+    type TMessageTemplatePart,
+} from '@i18n-core/localeRuntime';

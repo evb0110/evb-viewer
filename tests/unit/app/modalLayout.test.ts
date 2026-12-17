@@ -11,11 +11,7 @@ import DocumentPasswordDialog from '@app/modules/workspace-shell/components/Docu
 import AppInput from '@app/components/ui/AppInput.vue';
 import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 
-vi.mock('vue-i18n', async () => {
-    const { ref } = await import('vue');
-    const { default: messages } = await import('@i18n-app/messages/en');
-    return { useI18n: () => ({ locale: ref('en'), getLocaleMessage: () => messages }) };
-});
+vi.mock('@app/utils/appLocaleRuntime', async (importOriginal) => importOriginal());
 
 const modal = defineComponent({
     setup(_, { slots }) {

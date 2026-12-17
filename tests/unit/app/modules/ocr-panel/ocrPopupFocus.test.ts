@@ -9,7 +9,6 @@ import { requireRequestId, type IOcrLanguage } from '@contracts/shared';
 import { LOCALE_MESSAGES } from '@i18n-app';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computed, createApp, defineComponent, effectScope, h, nextTick, ref, type EffectScope } from 'vue';
-import { createI18n } from 'vue-i18n';
 import type { IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress } from '@app/utils/ocr/ocrTypes';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
@@ -36,7 +35,7 @@ function resolveEnglishMessage(key: string, params?: Record<string, unknown>): s
 
 vi.mock('@app/composables/useCompactViewport', () => ({ useCompactViewport: () => ({ isCompactViewport: ref(false) }) }));
 vi.mock('@app/composables/useOcr', () => ({ useOcr: useOcrMock }));
-vi.mock('vue-i18n', async (importOriginal) => importOriginal());
+vi.mock('@app/utils/appLocaleRuntime', async (importOriginal) => importOriginal());
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
@@ -62,6 +61,7 @@ vi.mock('@app/utils/platform', () => ({
 vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 const { useOcrPopupPresenter } = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
 const { default: OcrPopup } = await import('@app/modules/ocr-panel/components/OcrPopup.vue');
+const { default: AppTranslation } = await import('@app/components/AppTranslation.vue');
 
 const ModalStub = defineComponent({
     props: {
@@ -212,13 +212,7 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
                 }),
         }),
     );
-    app.use(
-        createI18n<[{ ocr: { processingPages: string } }], 'en', false>({
-            legacy: false,
-            locale: 'en',
-            messages: { en: { ocr: { processingPages: LOCALE_MESSAGES.en.ocr.processingPages } } },
-        }),
-    );
+    app.component('AppTranslation', AppTranslation);
     app.component('AppModal', ModalStub);
     app.component('AppButton', ButtonStub);
     app.component('AppIcon', SlotPassthroughStub);

@@ -23,13 +23,15 @@ async function loadEnTranslationKeys(): Promise<ReadonlySet<string>> {
     return keys;
 }
 
-vi.mock('vue-i18n', async () => {
+// Component tests read translation keys instead of English copy, and an
+// unknown key fails the test. Tests that need real messages opt back in with
+// `vi.mock('@app/utils/appLocaleRuntime', (importOriginal) => importOriginal())`.
+vi.mock('@app/utils/appLocaleRuntime', async () => {
     const [{ ref }, enTranslationKeys] = await Promise.all([import('vue'), loadEnTranslationKeys()]);
-    const translate: TTranslateFn = (key, ...args) => {
+    const translate = (key: string, rawParams?: number | Record<string, unknown>) => {
         if (!enTranslationKeys.has(key)) {
             throw new Error(`Unknown i18n key in test: "${key}"`);
         }
-        const rawParams = args[0];
         if (typeof rawParams === 'number') {
             return `${key}:${rawParams}`;
         }
@@ -38,13 +40,15 @@ vi.mock('vue-i18n', async () => {
         }
         return key;
     };
-    const i18nComposer = {
+    const appTranslate: TTranslateFn = (key, ...args) => translate(key, args[0]);
+    const appLocaleRuntime = {
         locale: ref<TLocale>('en'),
-        t: translate,
-        setLocale: async (_locale: TLocale) => {},
-        loadLocaleMessages: async (_locale: TLocale) => {},
+        getLocaleMessage: () => ({}),
+        loadLocaleMessages: async () => {},
+        setLocale: async () => {},
+        translate,
     };
-    return { useI18n: () => i18nComposer };
+    return { appLocaleRuntime, appTranslate };
 });
 
 function installDefaultNuxtGlobals() {

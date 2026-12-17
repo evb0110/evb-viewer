@@ -58,16 +58,8 @@ import {
 } from '@app/platform/browser-api/documentsMenuCapability';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
-import type { TLocale, TTranslateFn, TTranslationKey } from '@i18n-app';
-import {
-    DEFAULT_LOCALE,
-    formatTranslationLeaf,
-    getNestedTranslationLeaf,
-    isLocaleMessageSource,
-    normalizeTranslationParams,
-} from '@i18n-core';
-import { readNuxtI18nLocale } from '@app/utils/createPluginTranslate';
-import { readBrowserInitialSettingsSnapshot } from '@app/utils/browserSettingsPersistence';
+import type { TTranslationKey } from '@i18n-app';
+import { appTranslate } from '@app/utils/appLocaleRuntime';
 
 interface ICreateBrowserDocumentsCapabilityOptions {
     externalDocuments?: () => IExternalDocuments | undefined;
@@ -109,26 +101,6 @@ function hasSelectedPagesForExtract(pages: TPageOpsPageSelection) {
     return pages.ranges.some((range) => range.endPage >= range.startPage);
 }
 
-function getBrowserLocale(): TLocale {
-    const composer: unknown = typeof tryUseNuxtApp === 'function' ? tryUseNuxtApp()?.$i18n : undefined;
-    return readNuxtI18nLocale(composer) ?? readBrowserInitialSettingsSnapshot().locale;
-}
-
-// Read messages from the already-loaded vue-i18n composer so resolving this capability
-// does not download every locale pack.
-const translateBrowserMessage: TTranslateFn = (key, ...args) => {
-    const params = normalizeTranslationParams(args[0]);
-    const locale = getBrowserLocale();
-    const composer: unknown = typeof tryUseNuxtApp === 'function' ? tryUseNuxtApp()?.$i18n : undefined;
-    const leaf = isLocaleMessageSource(composer)
-        ? (getNestedTranslationLeaf(composer.getLocaleMessage(locale), key) ??
-          getNestedTranslationLeaf(composer.getLocaleMessage(DEFAULT_LOCALE), key) ??
-          key)
-        : key;
-
-    return formatTranslationLeaf(leaf, params, locale);
-};
-
 const BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS = {
     documents: 'browser.filePicker.documents',
     images: 'browser.filePicker.images',
@@ -141,9 +113,9 @@ const BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS = {
 
 export function createBrowserDocumentsCapability(options: ICreateBrowserDocumentsCapabilityOptions): IBrowserDocumentCapabilities {
     configureBrowserFilePickerMessages({
-        saveExtensionMismatch: (extensions: string) => translateBrowserMessage('errors.browser.saveExtensionMismatch', { extensions }),
+        saveExtensionMismatch: (extensions: string) => appTranslate('errors.browser.saveExtensionMismatch', { extensions }),
     });
-    configureBrowserFilePickerDescriptions((key) => translateBrowserMessage(BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS[key]));
+    configureBrowserFilePickerDescriptions((key) => appTranslate(BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS[key]));
 
     let loadedFileCapability: TLoadedDocumentsFileCapability | null = null;
     let fileCapabilityPromise: Promise<TLoadedDocumentsFileCapability> | null = null;

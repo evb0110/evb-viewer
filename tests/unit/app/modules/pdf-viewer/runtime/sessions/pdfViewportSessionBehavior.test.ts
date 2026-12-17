@@ -47,16 +47,7 @@ import { cast } from '@tests/helpers/cast';
 // Nuxt supplies these globals when the renderer owns its failure presenter.
 const toasts: Array<Parameters<IFailureToastTarget['add']>[0]> = [];
 vi.stubGlobal('useToast', () => ({ add: (toast: Parameters<IFailureToastTarget['add']>[0]) => toasts.push(toast) }));
-vi.mock('vue-i18n', async () => {
-    const { default: messages } = await import('@i18n-app/messages/en');
-    return {
-        useI18n: () => ({
-            locale: ref('en'),
-            t: (key: string) => key,
-            getLocaleMessage: () => messages,
-        }),
-    };
-});
+vi.mock('@app/utils/appLocaleRuntime', async (importOriginal) => importOriginal());
 afterAll(() => vi.unstubAllGlobals());
 
 vi.mock('@app/utils/browserLogger', () => ({

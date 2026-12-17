@@ -90,7 +90,6 @@ vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () 
     useOcrTextContent: () => ({ clearCache: vi.fn() }),
 }));
 
-vi.stubGlobal('useI18n', () => ({ t: (key: string) => key }));
 vi.stubGlobal('window', {
     ...globalThis,
     electronAPI: electronApi,

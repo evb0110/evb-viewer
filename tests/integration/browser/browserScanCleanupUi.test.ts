@@ -223,15 +223,10 @@ async function exerciseBwThreshold(page: Page) {
     // sets its column: the closed row and the Reset button stay inside the rail.
     const footer = page.locator('[data-settings-footer="document"]');
     for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
-        await page.evaluate(
-            async ({ locale, messages }) => {
-                const i18n = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__').$nuxt.$i18n;
-                i18n.setLocaleMessage(locale, messages);
-                await i18n.setLocale(locale);
-                await document.fonts.ready;
-            },
-            { locale, messages },
-        );
+        await page.evaluate(async (locale) => {
+            await Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__').$nuxt.$localeRuntime.setLocale(locale);
+            await document.fonts.ready;
+        }, locale);
         await expect
             .poll(
                 () =>
@@ -269,7 +264,7 @@ async function exerciseBwThreshold(page: Page) {
         });
     }
     await page.evaluate(async () => {
-        await Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__').$nuxt.$i18n.setLocale('en');
+        await Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__').$nuxt.$localeRuntime.setLocale('en');
     });
     await expect.poll(() => advanced.count()).toBe(1);
     for (let width = 240; width < railWidth; width += 16) {

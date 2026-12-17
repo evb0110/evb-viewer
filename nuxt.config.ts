@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LOCALE } from './packages/i18n-core/localeCodes';
-import { LOCALE_DEFINITIONS } from './packages/i18n-core/localeDefinitions';
 import { BROWSER_WASM_IMMUTABLE_CACHE } from './scripts/stage-browser-wasm.mjs';
 import {
     isVercelBuildOutput,
@@ -201,7 +200,6 @@ export default defineNuxtConfig({
     },
 
     modules: [
-        '@nuxtjs/i18n',
         // Bundles the icons listed under `icons` and registers <AppIcon>.
         './packages/icons/nuxtModule',
         // Register the shared control gallery only in Nuxt dev mode so production
@@ -388,19 +386,6 @@ export default defineNuxtConfig({
                 strictVModel: true,
             },
         },
-    },
-
-    i18n: {
-        restructureDir: 'app',
-        locales: LOCALE_DEFINITIONS.map(({ code, name, language }) => ({
-            code,
-            name,
-            language,
-        })),
-        defaultLocale: DEFAULT_LOCALE,
-        baseUrl: buildEnv.NUXT_PUBLIC_SITE_URL || 'https://web.evb-viewer.com',
-        strategy: 'no_prefix',
-        detectBrowserLanguage: false,
     },
 
     // Validated against each @iconify-json collection when Nuxt loads; no icon
