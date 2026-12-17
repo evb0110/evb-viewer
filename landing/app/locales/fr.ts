@@ -375,7 +375,7 @@ export default {
             colArch: 'Configuration requise',
             colInstallers: 'Installation',
             web: 'Application web',
-            webArch: 'Chrome ou Edge 111+, Firefox 114+, Safari 16.4+',
+            webArch: 'Chrome ou Edge 128+, Firefox 125+, Safari 17.4+',
             webInstallers: 'Aucune installation',
             unsupportedNote:
                 'Windows 7, 8 et 8.1 ainsi que les Mac Intel ne sont pas pris en charge. Dans les navigateurs sans accès au système de fichiers, comme Firefox et Safari, l’enregistrement télécharge une copie.',

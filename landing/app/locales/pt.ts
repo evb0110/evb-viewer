@@ -372,7 +372,7 @@ export default {
             colArch: 'Requisitos',
             colInstallers: 'Instalação',
             web: 'Aplicação web',
-            webArch: 'Chrome ou Edge 111+, Firefox 114+, Safari 16.4+',
+            webArch: 'Chrome ou Edge 128+, Firefox 125+, Safari 17.4+',
             webInstallers: 'Sem instalação',
             unsupportedNote:
                 'O Windows 7, 8 e 8.1 e os Mac com Intel não são suportados. Em navegadores sem acesso ao sistema de ficheiros, como o Firefox e o Safari, guardar transfere uma cópia.',
