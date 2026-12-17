@@ -374,6 +374,38 @@ describe('pdfViewportGeometry', () => {
         });
         expect(scroll63Left.left).toBeCloseTo(page1MinLeft, 4);
     });
+
+    it('keeps a zoomed-out page on the viewport edges it filled before the zoom', () => {
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: Array.from({ length: 3 }, () => ({ width: 600, height: 800 })),
+            totalPages: 3,
+            viewMode: 'single',
+            scale: 1,
+            gap: 20,
+            paddingTop: 20,
+            paddingBottom: 20,
+        })!;
+        const geometry = createPdfViewportGeometryFromLayout(layout, { width: 700, height: 1_000, paddingInline: 20 }, 0, 0);
+        const page2 = geometry.pageRects[1]!;
+        const centrePoint = (pageYFraction: number) =>
+            ({
+                page: 2,
+                pageXFraction: 0.5,
+                pageYFraction,
+                viewportXFraction: 0.5,
+                viewportYFraction: 0.5,
+                affinity: 'center',
+            }) as const;
+
+        // The centre point alone pulls page 1 in above page 2.
+        expect(resolveScrollForAnchor(geometry, centrePoint(0.3)).top).toBe(page2.top + 240 - 500);
+        // Page 2 filled the top edge: its top stays at the gutter.
+        expect(resolveScrollForAnchor(geometry, centrePoint(0.3), { top: true, bottom: false }).top).toBe(page2.top - 20);
+        // Page 2 filled the bottom edge: its bottom stays at the bottom gutter.
+        expect(resolveScrollForAnchor(geometry, centrePoint(0.8), { top: false, bottom: true }).top).toBe(page2.top + 800 + 20 - 1_000);
+        // Page 2 filled the viewport and now fits: it sits at the top, as page navigation places it.
+        expect(resolveScrollForAnchor(geometry, centrePoint(0.8), { top: true, bottom: true }).top).toBe(page2.top - 20);
+    });
 });
 
 function createPhysicalScrollLayout(mixedHeights: boolean, scale = 2) {

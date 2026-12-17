@@ -3,6 +3,7 @@ import { useTimeoutFn } from '@vueuse/core';
 import type { IDocumentZoomAnchor, IDocumentZoomPageLayout } from '@app/modules/document-viewer/zoomAnchor';
 import {
     captureDocumentZoomAnchor,
+    holdDocumentZoomAnchorEdges,
     resolveDocumentZoomAnchorScroll,
     resolveRetainedDocumentZoomAnchor,
 } from '@app/modules/document-viewer/zoomAnchor';
@@ -93,6 +94,14 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
     const captureLiveAnchor = (layouts = options.pageLayouts.value) => {
         const container = readLiveContainer();
         return container ? captureAnchor(container, layouts) : null;
+    };
+
+    /** A zoom or fit keeps the centre point and the viewport edges its page fills. */
+    const captureLiveZoomAnchor = (layouts: readonly IDocumentZoomPageLayout[]) => {
+        const container = readLiveContainer();
+        return container
+            ? holdDocumentZoomAnchorEdges(options.readViewport?.(container) ?? container, layouts, captureAnchor(container, layouts))
+            : null;
     };
 
     /** A placement landed: take the point from the live box. Without one the point stays. */
@@ -376,7 +385,7 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
                     (queued || activeLayoutTransaction !== null || isResizeTransitionActive.value || resizedSinceRead
                         ? readingPoint
                         : null) ??
-                    captureLiveAnchor(previousLayouts),
+                    captureLiveZoomAnchor(previousLayouts),
                 epoch,
             );
             // Project the semantic point before the DOM adopts the new geometry.

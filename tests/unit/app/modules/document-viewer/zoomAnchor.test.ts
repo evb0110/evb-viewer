@@ -1,7 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { captureDocumentZoomAnchor, resolveDocumentZoomAnchorScroll } from '@app/modules/document-viewer/zoomAnchor';
+import {
+    captureDocumentZoomAnchor,
+    holdDocumentZoomAnchorEdges,
+    resolveDocumentZoomAnchorScroll,
+} from '@app/modules/document-viewer/zoomAnchor';
 
 describe('document zoom anchor', () => {
+    it('keeps a page that filled the viewport top at the top when zooming out', () => {
+        const zoomedIn = Array.from({ length: 3 }, (_, index) => ({ top: 20 + index * 2_020, width: 1_500, height: 2_000 }));
+        const zoomedOut = Array.from({ length: 3 }, (_, index) => ({ top: 20 + index * 520, width: 375, height: 500 }));
+        // Page 2's top sits at the gutter, as page navigation leaves it.
+        const atPageTop = { clientHeight: 800, clientWidth: 1_000, scrollLeft: 250, scrollTop: 2_020 };
+        const anchor = holdDocumentZoomAnchorEdges(atPageTop, zoomedIn, captureDocumentZoomAnchor(atPageTop, zoomedIn));
+        expect(anchor).toMatchObject({ pageIndex: 1, edgeHold: { top: true, bottom: true } });
+        expect(resolveDocumentZoomAnchorScroll(atPageTop, zoomedOut, anchor)?.top).toBe(520);
+
+        // Page 2 shows above page 3, which ends above the bottom gutter: page 3
+        // fills no edge, and the centre point stays at the centre.
+        const smallest = Array.from({ length: 3 }, (_, index) => ({ top: 20 + index * 270, width: 188, height: 250 }));
+        const betweenPages = { ...atPageTop, scrollTop: 820 };
+        const centred = holdDocumentZoomAnchorEdges(betweenPages, zoomedOut, captureDocumentZoomAnchor(betweenPages, zoomedOut));
+        expect(centred).toMatchObject({ pageIndex: 2, yRatio: 0.32 });
+        expect(centred).not.toHaveProperty('edgeHold');
+        expect(resolveDocumentZoomAnchorScroll(betweenPages, smallest, centred)?.top).toBeCloseTo(560 + 80 - 400, 6);
+    });
+
     it('preserves the page-relative viewport center across reflow', () => {
         const viewport = {
             clientHeight: 400,
