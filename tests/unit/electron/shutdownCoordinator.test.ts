@@ -261,13 +261,13 @@ describe('shutdown coordinator', () => {
         expect(deleteRecoveryArtifacts).toHaveBeenCalledTimes(request === 'Quit' ? 1 : 0);
     });
 
-    it('holds graceful quit without shutting services down when assistant preservation times out', async () => {
+    it('holds graceful quit without shutting services down when a retryable preservation step times out', async () => {
         vi.useFakeTimers();
         const cleanup = vi.fn();
         const phases = createShutdownPhaseRunners(createLogger(), {
             createPreservationSteps: (context) => [
                 {
-                    label: 'assistant-history-preservation',
+                    label: 'retryable-preservation',
                     timeoutMs: 1,
                     onFailure: () => {
                         context.retryablePreservationFailure = true;
@@ -435,7 +435,7 @@ describe('main process termination signals', () => {
             dirtyWorkingCopyPaths: string[];
             flushedWorkingCopyPaths: string[];
         }>;
-        preserveAssistant: () => Promise<void>;
+        shutdownPdfPersistence?: () => Promise<void>;
         runStartup?: (options: IRunInitSequenceOptions) => Promise<void>;
         userDataPath?: string;
     }
@@ -480,6 +480,9 @@ describe('main process termination signals', () => {
             initializeAppTempNamespace: vi.fn(),
         }));
         vi.doMock('@electron/utils/cleanupStaleAppTempNamespaces', () => ({ cleanupStaleAppTempNamespaces: vi.fn() }));
+        vi.doMock('@electron/utils/cleanupLegacyAssistantChatStorage', () => ({
+            cleanupLegacyAssistantChatStorage: vi.fn(async () => ({ removed: false })),
+        }));
         vi.doMock('@electron/updates', () => ({
             configureUpdateInstallShutdown: vi.fn(),
             initializeUpdates: vi.fn(),
@@ -492,7 +495,6 @@ describe('main process termination signals', () => {
             shutdownSaveFlushRequiresRetryableQuit: () => false,
         }));
         vi.doMock('@electron/features/agent/public', () => ({
-            preserveAssistantStateForShutdownIfLoaded: stubs.preserveAssistant,
             shutdownAgentAssistantIfLoaded: vi.fn(),
             shutdownLocalMcpServer: vi.fn(),
             syncAgentMcpServerWithSettings: vi.fn(),
@@ -511,7 +513,7 @@ describe('main process termination signals', () => {
             sweepStalePdfAnnotationParseArtifacts: vi.fn(),
             sweepStaleDefaultAppTempPdfs: vi.fn(),
             sweepStaleOcrTempArtifacts: vi.fn(),
-            shutdownSerializedPdfPersistence: vi.fn(),
+            shutdownSerializedPdfPersistence: stubs.shutdownPdfPersistence ?? vi.fn(),
         }));
         await import('@electron/bootstrap/mainProcess');
         return () => {
@@ -529,6 +531,7 @@ describe('main process termination signals', () => {
                 '@electron/utils/createLogger',
                 '@electron/utils/appTempDir',
                 '@electron/utils/cleanupStaleAppTempNamespaces',
+                '@electron/utils/cleanupLegacyAssistantChatStorage',
                 '@electron/updates',
                 '@electron/platform-ipc/registerIpcHandlers',
                 '@electron/bootstrap/requestShutdownSaveFlush',
@@ -559,7 +562,6 @@ describe('main process termination signals', () => {
             createCoordinator: createShutdownCoordinator,
             fixtureApp: { exit: vi.fn(), quit: vi.fn() },
             flushRendererSave: async () => ({ dirtyWorkingCopyPaths: [], flushedWorkingCopyPaths: [] }),
-            preserveAssistant: async () => {},
             userDataPath,
             runStartup: async (options) => {
                 options.onPrimaryInstanceReady();
@@ -584,12 +586,12 @@ describe('main process termination signals', () => {
     });
 
     it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
-        'writes the renderer checkpoint on SIGTERM while assistant preservation stalls',
+        'writes the renderer checkpoint on SIGTERM while a later preservation step stalls',
         async () => {
             vi.useFakeTimers();
             const checkpointDir = mkdtempSync(join(tmpdir(), 'evb-shutdown-'));
             const checkpoint = join(checkpointDir, 'checkpoint.json');
-            const assistant = createDeferred();
+            const pdfPersistence = createDeferred();
             const restore = await importMainProcessWithStubs({
                 createCoordinator: createShutdownCoordinator,
                 fixtureApp: {
@@ -603,7 +605,7 @@ describe('main process termination signals', () => {
                         flushedWorkingCopyPaths: [],
                     };
                 },
-                preserveAssistant: () => assistant.promise,
+                shutdownPdfPersistence: () => pdfPersistence.promise,
             });
             try {
                 const processEvents: EventEmitter = process;
@@ -611,7 +613,7 @@ describe('main process termination signals', () => {
                 await vi.advanceTimersByTimeAsync(1_000);
                 expect(existsSync(checkpoint)).toBe(true);
             } finally {
-                assistant.resolve();
+                pdfPersistence.resolve();
                 await vi.advanceTimersByTimeAsync(0);
                 restore();
                 vi.clearAllTimers();
