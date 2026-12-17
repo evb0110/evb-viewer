@@ -251,3 +251,4 @@ export {
     type IPdfSemanticAnchor,
     type IPdfViewportGeometry,
 } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
+export { holdPageEdges, readPageEdgeHold, type IPageEdgeHold } from '@app/modules/document-viewer/layout/pageEdgeHold';

@@ -2,7 +2,7 @@ import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
 
 import { clamp } from 'es-toolkit/math';
-import { resolveScrollForPageRect, type IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
+import { readPageEdgeHold, resolveScrollForPageRect, type IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
 import { getRequestAnchor } from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
 
 type TViewportSize = Readonly<{
@@ -12,6 +12,16 @@ type TViewportSize = Readonly<{
 
 function getMountedPageElement(container: HTMLElement, pageNumber: TPageNumber) {
     return container.querySelector<HTMLElement>(`.page_container[data-page="${String(Math.max(1, Math.trunc(pageNumber)))}"]`);
+}
+
+/** The viewport edges the mounted page fills now, read from the DOM before a layout change. */
+export function readMountedPageEdgeHold(container: HTMLElement, pageNumber: TPageNumber, gutter: number) {
+    const rect = getMountedPageElement(container, pageNumber)?.getBoundingClientRect();
+    if (!rect || rect.height <= 0 || container.clientHeight <= 0) {
+        return null;
+    }
+    const clientTop = container.getBoundingClientRect().top + container.clientTop;
+    return readPageEdgeHold({ top: rect.top - clientTop, height: rect.height }, container.clientHeight, gutter);
 }
 
 export function hasMeasurableMountedPage(container: HTMLElement, pageNumber: TPageNumber) {

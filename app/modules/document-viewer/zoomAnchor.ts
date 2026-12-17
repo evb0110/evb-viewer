@@ -1,4 +1,5 @@
 import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { holdPageEdges, readPageEdgeHold, type IPageEdgeHold } from '@app/modules/document-viewer/layout/pageEdgeHold';
 
 export interface IDocumentZoomPageLayout {
     left?: number;
@@ -25,6 +26,8 @@ export interface IDocumentZoomAnchor {
     yRatio: number;
     /** The box the anchor was taken in, when the viewport is a laid-out element. */
     viewportBox?: IDocumentZoomViewportBox;
+    /** The viewport edges the page filled when a zoom or fit took this point; placing it keeps them filled. */
+    edgeHold?: IPageEdgeHold;
 }
 
 type TDocumentZoomViewport = Pick<HTMLElement, 'clientHeight' | 'clientWidth' | 'scrollLeft' | 'scrollTop'> &
@@ -142,6 +145,19 @@ export function captureDocumentZoomAnchor(
     };
 }
 
+/** The anchor of a zoom or fit: the page keeps filling the viewport edges it fills now. */
+export function holdDocumentZoomAnchorEdges(
+    container: TDocumentZoomViewport,
+    layouts: readonly IDocumentZoomPageLayout[],
+    anchor: IDocumentZoomAnchor | null,
+): IDocumentZoomAnchor | null {
+    const layout = anchor ? layouts[anchor.pageIndex] : undefined;
+    const edgeHold =
+        layout &&
+        readPageEdgeHold({ top: layout.top - container.scrollTop, height: layout.height }, container.clientHeight, DOCUMENT_PAGE_GUTTER_PX);
+    return anchor && edgeHold ? { ...anchor, edgeHold } : anchor;
+}
+
 export function resolveDocumentZoomAnchorScroll(
     container: TDocumentZoomViewport,
     layouts: readonly IDocumentZoomPageLayout[],
@@ -173,9 +189,13 @@ export function resolveDocumentZoomAnchorScroll(
         anchor.viewportY === undefined
             ? box.clientHeight * (anchor.viewportYRatio ?? 0.5)
             : Math.min(container.clientHeight, Math.max(0, anchor.viewportY));
+    const top = layout.top + layout.height * anchor.yRatio - viewportY;
     return {
         left: Math.max(0, left + layout.width * anchor.xRatio - viewportX),
-        top: Math.max(0, layout.top + layout.height * anchor.yRatio - viewportY),
+        top: Math.max(
+            0,
+            anchor.edgeHold ? holdPageEdges(top, layout, container.clientHeight, DOCUMENT_PAGE_GUTTER_PX, anchor.edgeHold) : top,
+        ),
     };
 }
 

@@ -16,6 +16,7 @@ import {
     resolveScrollForAnchor,
     type IPdfSemanticAnchor,
     type IPdfViewportGeometry,
+    type IPageEdgeHold,
     captureDocumentViewportResizeAnchor,
     createWheelFlipGate,
     canScrollWithinPageBounds,
@@ -46,6 +47,7 @@ import { runGuardedTask } from '@app/utils/asyncGuard';
 import { getRequestAnchor, getRequestPage } from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
 import {
     hasMeasurableMountedPage,
+    readMountedPageEdgeHold,
     resolvePagedAnchorFromViewport,
     resolvePagedScrollForAnchor,
 } from '@app/modules/pdf-viewer/runtime/navigation/pdfMountedPageViewportGeometry';
@@ -86,6 +88,8 @@ interface IPdfSinglePageWheelEvent {
  */
 interface IPdfPendingRelayout {
     anchor: IPdfSemanticAnchor | null;
+    /** The edges the reading page filled when a zoom or fit took its centre point. */
+    edgeHold: IPageEdgeHold | null;
     transform: (anchor: IPdfSemanticAnchor) => IPdfSemanticAnchor;
     documentRevision: number;
     interactionEpoch: number;
@@ -273,12 +277,12 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         );
     }
 
-    function resolveScrollForViewport(snapshot: IPdfViewportGeometry, anchor: IPdfSemanticAnchor) {
+    function resolveScrollForViewport(snapshot: IPdfViewportGeometry, anchor: IPdfSemanticAnchor, edgeHold?: IPageEdgeHold | null) {
         const container = options.viewerContainer.value;
         if (container && !options.continuousScroll.value) {
             return resolvePagedScrollForAnchor(container, readViewportSize(container), anchor, options.scaledMargin.value);
         }
-        return resolveScrollForAnchor(snapshot, anchor);
+        return resolveScrollForAnchor(snapshot, anchor, edgeHold);
     }
 
     function resolveNavigationScrollForViewport(snapshot: IPdfViewportGeometry, anchor: IPdfSemanticAnchor) {
@@ -771,6 +775,18 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     }
 
     /**
+     * A zoom or fit keeps the centre point (R3), but the reading page keeps
+     * filling the viewport edges it fills now, so zooming out shows more of
+     * that page before a neighbour comes in. Paged mode shows no neighbour.
+     */
+    function readRelayoutEdgeHold(page: number) {
+        const container = options.viewerContainer.value;
+        return container && options.continuousScroll.value
+            ? readMountedPageEdgeHold(container, toBoundedPageNumber(page), options.scaledMargin.value)
+            : null;
+    }
+
+    /**
      * Every layout change goes through here: zoom, fit, view mode, rotation
      * and viewport resize. The anchor is taken before the change, while the
      * DOM still shows the old layout, and placed once Vue has patched the
@@ -792,13 +808,16 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         }
         if (!pendingRelayout && isNavigationRuntimeReady()) {
             const { promise, resolve } = Promise.withResolvers<TPdfRelayoutReceipt>();
+            const capturesCentre = typeof anchor === 'function' || !anchor;
+            const pendingAnchor =
+                currentNavigationTicket() !== null || viewportAuthority.activeIntent.value !== null
+                    ? null
+                    : capturesCentre
+                      ? captureRelayoutAnchor()
+                      : anchor;
             pendingRelayout = {
-                anchor:
-                    currentNavigationTicket() !== null || viewportAuthority.activeIntent.value !== null
-                        ? null
-                        : typeof anchor === 'function'
-                          ? captureRelayoutAnchor()
-                          : (anchor ?? captureRelayoutAnchor()),
+                anchor: pendingAnchor,
+                edgeHold: capturesCentre && pendingAnchor ? readRelayoutEdgeHold(pendingAnchor.page) : null,
                 transform: (point) => point,
                 documentRevision: options.getDocumentRevision(),
                 interactionEpoch,
@@ -880,7 +899,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             // The navigation this change belonged to ended before the flush.
             return { outcome: 'superseded' };
         }
-        const commit = placeAnchor(pending.anchor, 'relayout');
+        const commit = placeAnchor(pending.anchor, 'relayout', pending.edgeHold);
         return commit
             ? {
                   outcome: 'placed',
@@ -890,7 +909,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     }
 
     /** Writes the anchor's scroll for the current layout and projects the visible range. */
-    function writeAnchor(anchor: IPdfSemanticAnchor, reason: string, preferMountedPage = false) {
+    function writeAnchor(anchor: IPdfSemanticAnchor, reason: string, preferMountedPage = false, edgeHold: IPageEdgeHold | null = null) {
         const container = options.viewerContainer.value;
         const snapshot = refreshGeometry();
         if (!container || !snapshot) {
@@ -899,7 +918,9 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         const applied = options.viewportWritePort.apply(container, {
             intent: options.viewportWritePort.beginIntent(`pdf-${reason}-${String(++intentSequence)}`),
             reason,
-            ...(preferMountedPage ? resolveNavigationScrollForViewport(snapshot, anchor) : resolveScrollForViewport(snapshot, anchor)),
+            ...(preferMountedPage
+                ? resolveNavigationScrollForViewport(snapshot, anchor)
+                : resolveScrollForViewport(snapshot, anchor, edgeHold)),
         });
         options.updateVisibleRange(container, options.numPages.value);
         return applied
@@ -921,13 +942,17 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         return placeAnchor(point, kind) !== null;
     }
 
-    function placeAnchor(point: IPdfSemanticAnchor, kind: 'relayout' | 'document-restore' | 'navigate') {
+    function placeAnchor(
+        point: IPdfSemanticAnchor,
+        kind: 'relayout' | 'document-restore' | 'navigate',
+        edgeHold: IPageEdgeHold | null = null,
+    ) {
         if (!isNavigationRuntimeReady()) {
             return null;
         }
         // A point carried through a page edit can name a deleted final page.
         const anchor = { ...point, page: toBoundedPageNumber(point.page) };
-        const written = writeAnchor(anchor, kind, kind === 'navigate');
+        const written = writeAnchor(anchor, kind, kind === 'navigate', edgeHold);
         if (!written) {
             return null;
         }
@@ -941,9 +966,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 width: snapshot.viewportWidth,
                 height: snapshot.viewportHeight,
             };
-            // A pointer anchor keeps its point under the pointer; the
-            // committed reading point is the viewport centre (R3).
-            if (anchor.affinity !== 'start' && (anchor.viewportXFraction !== 0.5 || anchor.viewportYFraction !== 0.5)) {
+            // A pointer anchor keeps its point under the pointer, and a held
+            // page edge can move the anchor off the centre; the committed
+            // reading point is the viewport centre (R3).
+            if (anchor.affinity !== 'start' && (edgeHold || anchor.viewportXFraction !== 0.5 || anchor.viewportYFraction !== 0.5)) {
                 committed = resolveAnchorForViewport(snapshot, anchor.page);
             }
         }

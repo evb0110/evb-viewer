@@ -161,6 +161,8 @@ describe('useDocumentViewportLayoutLifecycle', () => {
 
         // The mode watcher captures page 251 from the previous fit-width
         // geometry and projects it before the DOM adopts the new layout.
+        // Page 251 filled the viewport, so Fit Height shows all of it at the
+        // top: 20 + 250 * 530 - 20.
         void pageLayouts.value;
         mode.value = 'fit-height';
         await nextTick();
@@ -171,10 +173,10 @@ describe('useDocumentViewportLayoutLifecycle', () => {
         lifecycle.preserveLayoutMutation(() => {
             metricRevision.value += 1;
         });
-        expect(viewport.scrollTop).toBeCloseTo(132_398.9, 1);
+        expect(viewport.scrollTop).toBeCloseTo(132_500, 1);
         frames.splice(0).forEach((callback) => callback(0));
 
-        expect(viewport.scrollTop).toBeCloseTo(132_398.9, 1);
+        expect(viewport.scrollTop).toBeCloseTo(132_500, 1);
         scope.stop();
     });
 

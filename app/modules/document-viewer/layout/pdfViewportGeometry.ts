@@ -13,6 +13,7 @@ import {
     getLayoutRowHeight,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import { createLazyIndexedCollection } from '@app/modules/document-viewer/virtualization/pageVirtualization';
+import { holdPageEdges, type IPageEdgeHold } from '@app/modules/document-viewer/layout/pageEdgeHold';
 
 import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
 
@@ -275,7 +276,8 @@ export function resolveVisibleHorizontalScrollBounds(geometry: IPdfViewportGeome
     };
 }
 
-export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: IPdfSemanticAnchor) {
+/** The scroll that shows `anchor`, keeping its page on the edges `edgeHold` names. */
+export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: IPdfSemanticAnchor, edgeHold?: IPageEdgeHold | null) {
     const rect = geometry.pageRects[clamp(anchor.page, 1, geometry.pageRects.length) - 1];
     if (!rect) {
         return {
@@ -283,11 +285,13 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
             top: 0,
         };
     }
+    const page = {
+        ...rect,
+        top: rect.top - geometry.physicalScrollOrigin,
+    };
+    const contentHeight = Math.max(geometry.viewportHeight, geometry.physicalScrollHeight);
     const scroll = resolveScrollForPageRect(
-        {
-            ...rect,
-            top: rect.top - geometry.physicalScrollOrigin,
-        },
+        page,
         anchor,
         {
             width: geometry.viewportWidth,
@@ -295,14 +299,21 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
         },
         {
             width: geometry.contentWidth,
-            height: Math.max(geometry.viewportHeight, geometry.physicalScrollHeight),
+            height: contentHeight,
         },
         geometry.insetTop,
     );
-    const horizontalBounds = resolveVisibleHorizontalScrollBounds(geometry, scroll.top, anchor.page);
+    const top = edgeHold
+        ? clamp(
+              holdPageEdges(scroll.top, page, geometry.viewportHeight, geometry.insetTop, edgeHold),
+              0,
+              Math.max(0, contentHeight - geometry.viewportHeight),
+          )
+        : scroll.top;
+    const horizontalBounds = resolveVisibleHorizontalScrollBounds(geometry, top, anchor.page);
     return {
         left: clamp(scroll.left, horizontalBounds.minLeft, horizontalBounds.maxLeft),
-        top: scroll.top,
+        top,
     };
 }
 
