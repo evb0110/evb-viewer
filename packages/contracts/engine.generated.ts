@@ -16,9 +16,11 @@ export type ExportFile = { suffix: string, offset: number, length: number, };
 
 export type ExportFormat = "jpeg" | "png" | "tiff" | "multipage-tiff" | "zip";
 
-export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, maxPartBytes?: number, components?: Array<string>, };
+export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, print?: boolean, maxPartBytes?: number, components?: Array<string>, };
 
-export type ExportReport = { files: Array<ExportFile>, };
+export type ExportPageSize = { widthPts: number, heightPts: number, };
+
+export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportPageSize>, };
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 

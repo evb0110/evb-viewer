@@ -53,10 +53,21 @@ pub struct ExportOptions {
     desktop: bool,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
+    print: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     max_part_bytes: Option<u32>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     components: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPageSize {
+    pub width_pts: f64,
+    pub height_pts: f64,
 }
 
 #[derive(Serialize)]
@@ -69,8 +80,12 @@ pub struct ExportFile {
 
 #[derive(Serialize, Default)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct ExportReport {
     files: Vec<ExportFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    page_sizes: Option<Vec<ExportPageSize>>,
 }
 
 impl ExportReport {
@@ -85,6 +100,10 @@ impl ExportReport {
 }
 
 impl ExportOptions {
+    pub(super) fn is_print(&self) -> bool {
+        self.print.unwrap_or(false)
+    }
+
     fn pages(&self, count: u32) -> Result<Vec<u32>> {
         let len = self.page_numbers.as_ref().map_or(count as usize, Vec::len);
         if len == 0 || len > 100_000 {
@@ -121,6 +140,12 @@ impl ExportOptions {
 }
 
 pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<ExportReport> {
+    if options.is_print()
+        && (!matches!(options.source, ExportSource::Pdf)
+            || !matches!(options.format, ExportFormat::Jpeg | ExportFormat::Png))
+    {
+        return Err("Print raster export supports PDF to JPEG or PNG only".into());
+    }
     match &options.source {
         ExportSource::Pdf if inputs == 1 => pdf::export(host, options),
         ExportSource::Djvu => {
@@ -280,7 +305,13 @@ fn encode(options: &ExportOptions, size: RasterSize, mut rgba: Vec<u8>) -> Resul
             writer.finish()?;
         }
         ExportFormat::Jpeg | ExportFormat::Zip => {
-            let quality = if options.desktop { 75 } else { 92 };
+            let quality = if options.is_print() {
+                90
+            } else if options.desktop {
+                75
+            } else {
+                92
+            };
             let mut encoder = Encoder::new(&mut bytes, quality);
             encoder.set_density(PixelDensity {
                 density: (size.dpi_x.try_into()?, size.dpi_y.try_into()?),
@@ -350,4 +381,86 @@ fn export_display_annotations() {
         let i = (125 * image.width() + x) * 3;
         assert_eq!(image.data()[i..i + 3], color, "x={x}");
     }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn export_print_annotations_layers_and_jfif_density() {
+    use evb_raster_io::{decode_png, DecodeLimits};
+    use serde_json::json;
+    use std::{fs, path::Path};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let policy_pdf = root.join("tests/fixtures/pdf-raster/policy.pdf");
+
+    // 1. PNG print export verifies exact print-intent pixels and physical page size at 180 DPI.
+    let scratch_png =
+        std::env::temp_dir().join(format!("evb-export-print-png-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch_png);
+    let request_png = json!({
+        "inputs": [&policy_pdf],
+        "scratch": &scratch_png,
+        "job": { "kind": "image-export", "options": { "source": "pdf", "format": "png", "desktop": true, "print": true } }
+    });
+    let event = serde_json::to_value(crate::run(
+        &serde_json::to_vec(&request_png).unwrap(),
+        &crate::Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let result = &event["result"];
+    let bytes = fs::read(scratch_png.join(result["output"].as_str().unwrap())).unwrap();
+    fs::remove_dir_all(&scratch_png).unwrap();
+    assert_eq!(
+        result["report"]["pageSizes"],
+        json!([{"widthPts": 100.0, "heightPts": 40.0}])
+    );
+    let image = decode_png(
+        &bytes[..],
+        DecodeLimits {
+            max_pixels: 100_000,
+            max_dimension: 500,
+            max_compressed_bytes: 100_000,
+        },
+    )
+    .unwrap()
+    .rgb;
+    assert_eq!((image.width(), image.height()), (250, 100));
+    // Print intent: Print-only OCG blue, display-only annot white, printable red, NoView+Print red.
+    for (x, color) in [
+        (24, [0, 0, 255]),
+        (75, [255, 255, 255]),
+        (135, [255, 0, 0]),
+        (198, [255, 0, 0]),
+    ] {
+        let i = (75 * image.width() + x) * 3;
+        assert_eq!(image.data()[i..i + 3], color, "x={x}");
+    }
+
+    // 2. JPEG print export carries JFIF APP0 180x180 DPI density.
+    let scratch_jpg =
+        std::env::temp_dir().join(format!("evb-export-print-jpg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch_jpg);
+    let request_jpg = json!({
+        "inputs": [&policy_pdf],
+        "scratch": &scratch_jpg,
+        "job": { "kind": "image-export", "options": { "source": "pdf", "format": "jpeg", "desktop": true, "print": true } }
+    });
+    let event = serde_json::to_value(crate::run(
+        &serde_json::to_vec(&request_jpg).unwrap(),
+        &crate::Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let result = &event["result"];
+    let jpeg = fs::read(scratch_jpg.join(result["output"].as_str().unwrap())).unwrap();
+    fs::remove_dir_all(&scratch_jpg).unwrap();
+    assert!(jpeg.len() >= 18);
+    assert_eq!(&jpeg[0..4], &[0xff, 0xd8, 0xff, 0xe0]);
+    assert_eq!(&jpeg[6..11], b"JFIF\0");
+    assert_eq!(jpeg[13], 1); // DPI units
+    assert_eq!(u16::from_be_bytes([jpeg[14], jpeg[15]]), 180);
+    assert_eq!(u16::from_be_bytes([jpeg[16], jpeg[17]]), 180);
 }

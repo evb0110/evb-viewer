@@ -473,7 +473,11 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
         // General PDF fallback: display-intent single-page slice rendered by `evb-pdf-tile`.
         #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
         {
-            let slice = crate::page_slice(&mut self.viewer, page_number, true)?;
+            let slice = crate::page_slice(
+                &mut self.viewer,
+                page_number,
+                evb_pdf_reader::pdf_source::viewer::appearances::Intent::Display,
+            )?;
             self.viewer.finish_request();
             let [x1, y1, x2, y2] = page.view;
             let matrix = match rotation {
