@@ -133,7 +133,7 @@ interface IContextMenuSection {
 type TTabContextMenuItem =
     | { type: 'separator' }
     | {
-          'data-tab-command': string;
+          attributes: { 'data-tab-command': string };
           label: string;
           icon: string;
           onSelect: () => void;
@@ -415,7 +415,7 @@ const contextMenuItems = computed(() => {
 
         items.push(
             ...section.actions.map((action) => ({
-                'data-tab-command': action.key,
+                attributes: { 'data-tab-command': action.key },
                 label: action.label,
                 icon: action.icon,
                 onSelect: () => runContextCommand(action.command),

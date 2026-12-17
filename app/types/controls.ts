@@ -46,6 +46,8 @@ export interface IAppMenuItem {
     /** Names the `#<slot>`, `#<slot>-leading`, `#<slot>-label` and `#<slot>-trailing` templates that render this item. */
     slot?: string | undefined;
     class?: string | undefined;
+    /** Extra attributes for the item element, such as `data-*` automation hooks. */
+    attributes?: Readonly<Record<string, string>> | undefined;
     children?: readonly IAppMenuItem[] | readonly (readonly IAppMenuItem[])[] | undefined;
     onSelect?: ((event: Event) => void) | undefined;
     onUpdateChecked?: ((checked: boolean) => void) | undefined;

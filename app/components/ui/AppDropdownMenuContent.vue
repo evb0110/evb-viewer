@@ -60,7 +60,7 @@
                                 class="app-dropdown__item"
                                 :class="[item.color && `app-dropdown__item--${item.color}`, item.class]"
                                 :disabled="item.disabled === true"
-                                v-bind="item.label === undefined ? {} : { textValue: item.label }"
+                                v-bind="{ ...item.attributes, ...(item.label === undefined ? {} : { textValue: item.label }) }"
                                 data-slot="item"
                             >
                                 <AppDropdownMenuItemBody
@@ -107,7 +107,7 @@
                             :class="[item.color && `app-dropdown__item--${item.color}`, item.class]"
                             :model-value="item.checked === true"
                             :disabled="item.disabled === true"
-                            v-bind="item.label === undefined ? {} : { textValue: item.label }"
+                            v-bind="{ ...item.attributes, ...(item.label === undefined ? {} : { textValue: item.label }) }"
                             data-slot="item"
                             @update:model-value="item.onUpdateChecked?.($event === true)"
                             @select="item.onSelect?.($event)"
@@ -136,7 +136,7 @@
                             class="app-dropdown__item"
                             :class="[item.color && `app-dropdown__item--${item.color}`, item.class]"
                             :disabled="item.disabled === true"
-                            v-bind="item.label === undefined ? {} : { textValue: item.label }"
+                            v-bind="{ ...item.attributes, ...(item.label === undefined ? {} : { textValue: item.label }) }"
                             data-slot="item"
                             @select="item.onSelect?.($event)"
                         >
