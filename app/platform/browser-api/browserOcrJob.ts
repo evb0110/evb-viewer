@@ -1,42 +1,4 @@
-import type { IPdfDocument, IPdfPage, IPdfViewport } from '@app/types/pdfDocument';
-import type { TBrowserOcrImage, TBrowserOcrRecognizeImagePayload } from '@contracts/browserOcrEngine';
-import { limitAsync } from 'es-toolkit/promise';
-import { assembleBrowserPdfRasterPpm } from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
-import {
-    analyzeBrowserOcrLayout,
-    analyzeBrowserOcrTableGridInWorker,
-    BrowserOcrCanonicalRasterLostError,
-    BrowserOcrEngineUnavailableError,
-    detectBrowserOcrOrientationInWorker,
-    getBrowserOcrRecognizeLaneCount,
-    preprocessBrowserOcrRaster,
-    releaseBrowserOcrCanonicalRaster,
-    resolveBrowserOcrLanes,
-    runBrowserOcrEngine,
-    takeBrowserOcrCanonicalRaster,
-} from '@app/platform/browser-api/browserOcrEngineClient';
-import { cropPnmBytes, rotatePnmQuarterTurns } from '@ocr-core/ppmRaster';
-import { createBrowserOcrCheckpointStore } from '@app/platform/browser-api/browserOcrCheckpoints';
-import { ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
-import { getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi, renderBrowserOcrRaster } from '@app/platform/browser-api/browserOcrRaster';
-import { openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
-import { tryRenderBrowserOcrRustRaster } from '@app/platform/browser-api/browserOcrRustRaster';
-import {
-    isRepeatHybridVisibility,
-    openBrowserEvbStrippedPdfForPages,
-    readBrowserOcrVisibility,
-    resolveBrowserPagePaintedBoxes,
-} from '@app/platform/browser-api/browserOcrVisibility';
-import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
-import { getPdfPageWithAbort } from '@app/platform/browser-api/pdfPageAbort';
-import { awaitWithAbort } from '@app/utils/asyncHelpers';
-import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import { appendPdfMutationsToStoreFile } from '@app/platform/browser/browserStorePort';
-import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
-import { BrowserLogger } from '@app/utils/browserLogger';
-import { getErrorMessage } from '@app/utils/error';
-import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
-import { isBrowserPageOpsWasmFailure, type IOcrTextLayerInstructions } from '@contracts/browserPageOpsWorker';
+import { assertNever } from '@contracts/assertNever';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type {
@@ -44,56 +6,55 @@ import type {
     IOcrModelDownloadProgress,
     IOcrProgress,
     IOcrSearchablePdfOptions,
-    IOcrSearchablePdfPage,
     TOcrProgressPhase,
     TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
+import { isAbortError } from '@contracts/isAbortError';
 import {
-    EARLY_PRINT_MODEL_CODES,
-    OCR_LANGUAGE_MODEL_BYTES,
-    type TOcrLanguageCode,
-    type TOcrModelCode,
-    withOcrModelSublanguages,
-} from '@contracts/ocrLanguages';
-import { ocrAffineFromMatrix } from '@contracts/ocrStructuredPageLayer';
-import { requirePageNumber } from '@contracts/pageNumbers';
+    buildEngineOcrOptions,
+    filterValidOcrModelCodes,
+    getOcrPageSelectionCount,
+    parseValidOcrSha256,
+    toOcrDiagnostics,
+} from '@contracts/ocrJob';
+import { type TOcrModelCode, withOcrModelSublanguages } from '@contracts/ocrLanguages';
 import { assertOcrPageSelectionWithinDocument } from '@contracts/ocrRequestValidation';
-import { getOcrPageSelectionCount, iterateOcrPageRequestBatches } from '@ocr-core/ocrPageSelection';
-import { createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode } from '@contracts/scan-cleanup/ocrPreprocessing';
-import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
-import { canReadEarlyPrintForSelection } from '@ocr-core/multilingualFusion';
-import { resolveOcrExtractionDpi, resolveOcrPageDpi } from '@ocr-core/ocrRenderDpi';
-import { probePdfPageTextAndBoxes } from '@ocr-core/paintedTextBoxes';
-import {
-    OcrFatalJobError,
-    OcrJobMessages,
-    recognizeOcrPages,
-    type IOcrPageRaster,
-    type IOcrRenderPageOptions,
-} from '@ocr-core/recognizeOcrPages';
-import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
-import { readPdfPageText, type TPdfPageTextResult } from '@pdf-core/pdfPageText';
+import { ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import { openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
+import { runBrowserEngine } from './runBrowserEngine';
+import { BROWSER_DOCUMENT_CHUNK_SIZE, browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
+import { isInstalledAndroidApp } from '@app/utils/platform';
 
 export interface IBrowserOcrJobInput {
     sourceRef: TDocumentRef;
-    /** The normalized selection; it expands into pages only once the document holds them all. */
+    /** The normalized selection; the engine validates and selects pages against the pinned document. */
     selection: TOcrSearchablePdfPages;
     options: IOcrSearchablePdfOptions;
     signal: AbortSignal;
     emit: (progress: Omit<IOcrProgress, 'requestId'>) => void;
 }
 
+export type TBrowserOcrStagedOutput =
+    | {
+          kind: 'append';
+          /** Lease of the incremental text layer appended to the document's file, uncommitted. */
+          lease: string;
+      }
+    | {
+          kind: 'document';
+          /** Transient stored document holding a full rewritten searchable PDF until commit or discard. */
+          stagedRef: TDocumentRef;
+      };
+
 export type TBrowserOcrJobOutcome =
     | {
-          /** The text layer appended to the document's file, uncommitted, under `lease`. */
           kind: 'written';
-          lease: string;
-          /**
-           * The document's length with the layer, and the SHA-256 digest of the
-           * appended layer (raw revision bytes for a single chunk, or the composite
-           * SHA-256 over colon-joined per-chunk SHA-256 digests when streamed across
-           * multiple chunks).
-           */
+          stage: TBrowserOcrStagedOutput;
           length: number;
           sha256: string;
           sourceRevisionToken: TDocumentRevisionToken;
@@ -121,27 +82,18 @@ export class BrowserOcrJobError extends Error {
     }
 }
 
-/**
- * A full site store stays full for every page, so a model a page could not
- * keep ends the job instead of failing that page or its early-print reread.
- */
-function endJobWhenStorageFull<TArgs extends unknown[], TResult>(run: (...args: TArgs) => Promise<TResult>) {
-    return async (...args: TArgs): Promise<TResult> => {
-        try {
-            return await run(...args);
-        } catch (error) {
-            throw isBrowserOcrStorageFullError(error)
-                ? new OcrFatalJobError(getErrorMessage(error), { code: 'OCR_STORAGE_QUOTA_EXCEEDED', cause: error })
-                : error;
-        }
-    };
-}
-
 const MIN_BROWSER_OCR_PREP_CONCURRENCY = 2;
 const MAX_BROWSER_OCR_PREP_CONCURRENCY = 4;
+const APPEND_PREFIX_SAMPLE_BYTES = 4096;
+const TRANSIENT_OCR_PDF_OUTPUT = {
+    mimeType: 'application/pdf',
+    saveKind: 'pdf',
+    kind: 'output',
+    retention: 'transient',
+} as const;
 
 /**
- * Bounds browser OCR page probing and model downloads to 2–4 concurrent tasks:
+ * Bounds browser OCR model downloads to 2–4 concurrent tasks:
  * 2 on constrained/low-memory hosts (mobile, low tier, <= 4 GiB, or <= 4 cores),
  * scaling up to 4 on higher-tier hosts to prevent memory and connection spikes.
  */
@@ -180,117 +132,76 @@ function throwIfAborted(signal: AbortSignal) {
     }
 }
 
-/**
- * Runs `worker` over `items` with at most `concurrency` active tasks,
- * preserving exact input ordering in the returned array and stopping sibling
- * lanes cleanly on abort or first error.
- */
-async function runBounded<TItem, TResult>(
-    items: readonly TItem[],
-    concurrency: number,
-    signal: AbortSignal,
-    worker: (item: TItem, index: number, workerSignal: AbortSignal) => Promise<TResult>,
-): Promise<TResult[]> {
-    throwIfAborted(signal);
-    if (items.length === 0) {
-        return [];
+function bytesEqual(left: Uint8Array, right: Uint8Array) {
+    if (left.byteLength !== right.byteLength) {
+        return false;
     }
-    const results = new Array<TResult>(items.length);
-    const localAbort = new AbortController();
-    const workerSignal = AbortSignal.any([signal, localAbort.signal]);
-    let nextIndex = 0;
-    let firstError: unknown;
-    let hasError = false;
-    const laneCount = Math.max(1, Math.min(Math.floor(concurrency), items.length));
-
-    await Promise.all(
-        Array.from({ length: laneCount }, async () => {
-            while (!hasError && !workerSignal.aborted) {
-                const index = nextIndex;
-                if (index >= items.length) {
-                    return;
-                }
-                nextIndex += 1;
-                try {
-                    results[index] = await worker(items[index]!, index, workerSignal);
-                } catch (error) {
-                    if (!hasError) {
-                        hasError = true;
-                        firstError = error;
-                        localAbort.abort(error);
-                    }
-                    return;
-                }
-            }
-        }),
-    );
-
-    throwIfAborted(signal);
-    if (hasError) {
-        throw firstError;
-    }
-    return results;
-}
-
-/**
- * Use the job resolution if the page's image inventory is incomplete.
- */
-async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: AbortSignal) {
-    try {
-        return await awaitWithAbort(readBrowserOcrPageSourceDpi(page), signal);
-    } catch (error) {
-        throwIfAborted(signal);
-        BrowserLogger.warn('ocr', 'Source DPI inspection failed for a page; using the job resolution', {
-            pageNumber,
-            error: getErrorMessage(error),
-        });
-        return undefined;
-    }
-}
-
-/**
- * Reads whole-page text (`textBox: 'media'` + opt-in `/ActualText`) through
- * the shared OCR text probe so browser and extension OCR follow the
- * desktop whole-page baseline. Cropped-only authored text now keeps its page
- * out of browser/extension OCR across all supersession policies (including
- * `replace-all`), matching desktop. Failure is returned as a discriminated
- * `unavailable` status and never treated as an empty page.
- */
-function probePageTextForOcr(page: IPdfPage, signal: AbortSignal): Promise<TPdfPageTextResult> {
-    return awaitWithAbort(
-        readPdfPageText(page, {
-            purpose: 'ocr-probe',
-            signal,
-        }),
-        signal,
-    );
-}
-function releaseBrowserOcrImage(image: TBrowserOcrImage) {
-    if (!(image instanceof Uint8Array)) {
-        for (const tile of image.tiles) {
-            tile.close();
+    for (let index = 0; index < left.byteLength; index += 1) {
+        if (left[index] !== right[index]) {
+            return false;
         }
     }
+    return true;
+}
+
+async function isIncrementalAppendOnSource(source: Blob, output: Blob, signal: AbortSignal): Promise<boolean> {
+    const base = source.size;
+    if (base <= 0 || output.size <= base) {
+        return false;
+    }
+    const sampleLength = Math.min(APPEND_PREFIX_SAMPLE_BYTES, base);
+    const [sourceHead, outputHead] = await Promise.all([
+        awaitWithAbort(source.slice(0, sampleLength).arrayBuffer(), signal),
+        awaitWithAbort(output.slice(0, sampleLength).arrayBuffer(), signal),
+    ]);
+    if (!bytesEqual(new Uint8Array(sourceHead), new Uint8Array(outputHead))) {
+        return false;
+    }
+    if (base <= sampleLength) {
+        return true;
+    }
+    const [sourceTail, outputTail] = await Promise.all([
+        awaitWithAbort(source.slice(base - sampleLength, base).arrayBuffer(), signal),
+        awaitWithAbort(output.slice(base - sampleLength, base).arrayBuffer(), signal),
+    ]);
+    return bytesEqual(new Uint8Array(sourceTail), new Uint8Array(outputTail));
+}
+
+async function sha256OfBlob(blob: Blob, signal: AbortSignal) {
+    const buffer = await awaitWithAbort(blob.arrayBuffer(), signal);
+    throwIfAborted(signal);
+    return sha256Hex(new Uint8Array(buffer));
+}
+
+function toBrowserModelError(error: unknown, signal: AbortSignal): unknown {
+    if (signal.aborted || isAbortError(error)) {
+        return error;
+    }
+    if (isBrowserOcrStorageFullError(error)) {
+        return new BrowserOcrJobError('OCR_STORAGE_QUOTA_EXCEEDED', getErrorMessage(error));
+    }
+    return new BrowserOcrJobError('OCR_MODEL_DOWNLOAD_FAILED', getErrorMessage(error));
 }
 
 /**
- * One browser OCR job: existing-text selection, then the models of the pages
- * that need recognition, then for each page a range-backed Rust scan raster
- * (with general Rust page rendering as a fallback) read by WebAssembly Tesseract with the desktop's
- * arguments, and one Rust pass that appends the searchable layer to the
- * document as an incremental revision. A job whose pages all keep their text
- * downloads no model. The document is pinned to one revision; the result is
- * rejected if the document changes meanwhile.
+ * One browser/Android OCR job:
+ * 1. Preflight via `runBrowserEngine` with `selectOnly: true` to discover which
+ *    pages need OCR and which models are needed without downloading models for
+ *    skipped pages.
+ * 2. Download/verify required models (failing the job on failure) and eligible
+ *    optional early-print models (isolated so an optional download failure
+ *    never fails the job).
+ * 3. Run the shared Rust `evb-engine` `ocr` job (`[source]` on installed
+ *    Android where the native service stages models by name, `[source,
+ *    ...modelBlobs]` on Web).
+ * 4. Stage the resulting searchable PDF on the pinned document revision.
  */
 export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBrowserOcrJobOutcome> {
     const { signal, emit } = input;
-    const errors = new OcrJobMessages<string>();
-    const diagnostics = new OcrJobMessages<IOcrDiagnostic>();
     let totalPages = getOcrPageSelectionCount(input.selection);
     let processedCount = 0;
-    let lastPhase: TOcrProgressPhase = 'preparing';
+
     const stage = (phase: TOcrProgressPhase, extra: Partial<IOcrProgress> = {}) => {
-        lastPhase = phase;
         emit({
             currentPage: 0,
             processedCount,
@@ -302,12 +213,60 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
     };
 
     stage('preparing');
-    // The document is read by range, from the revision read now; the layer is appended to that revision.
     const pinnedSource = await openBrowserPdfRevision(input.sourceRef);
     throwIfAborted(signal);
 
-    const prepConcurrency = resolveBrowserOcrPrepConcurrency();
-    const maxConcurrentDownloads = Math.max(1, Math.floor(prepConcurrency));
+    // Preflight skips model downloads when existing text already satisfies every selected page.
+    const preflightOptions = buildEngineOcrOptions(input.selection, input.options, [], { selectOnly: true });
+    const preflight = await pinnedSource.withBlob(
+        (source) => runBrowserEngine<'ocr'>({ kind: 'ocr', options: preflightOptions }, [source], { signal }),
+        signal,
+    );
+    throwIfAborted(signal);
+    await pinnedSource.assertCurrent();
+
+    if (preflight.report.pageCount > 0) {
+        assertOcrPageSelectionWithinDocument(input.selection, preflight.report.pageCount);
+    }
+
+    const preflightDiagnostics = toOcrDiagnostics(preflight.report.diagnostics);
+    if (preflight.report.outcome === 'no-pages-to-process') {
+        return {
+            kind: 'nothing-written',
+            targeted: false,
+            errors: [...preflight.report.errors],
+            diagnostics: preflightDiagnostics,
+            omittedCount: preflight.report.omittedCount,
+        };
+    }
+    if (preflight.report.outcome === 'no-text-recognized') {
+        return {
+            kind: 'nothing-written',
+            targeted: true,
+            errors: [...preflight.report.errors],
+            diagnostics: preflightDiagnostics,
+            omittedCount: preflight.report.omittedCount,
+        };
+    }
+    if (preflight.report.outcome === 'failed') {
+        return {
+            kind: 'nothing-written',
+            targeted: true,
+            errors: preflight.report.errors.length > 0 ? [...preflight.report.errors] : ['No page was recognized'],
+            diagnostics: preflightDiagnostics,
+            omittedCount: preflight.report.omittedCount,
+        };
+    }
+
+    if (preflight.report.requestedPages > 0) {
+        totalPages = preflight.report.requestedPages;
+    }
+
+    const neededModels = withOcrModelSublanguages(filterValidOcrModelCodes(preflight.report.neededModels));
+    const neededModelSet = new Set<TOcrModelCode>(neededModels);
+    const optionalModels = filterValidOcrModelCodes(preflight.report.optionalModels).filter((code) => !neededModelSet.has(code));
+
+    const maxConcurrentDownloads = Math.max(1, Math.floor(resolveBrowserOcrPrepConcurrency()));
     let runningDownloads = 0;
     const waitingDownloads: Array<() => void> = [];
     let focusedDownload: symbol | null = null;
@@ -384,746 +343,222 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         }
     };
 
-    /**
-     * Ensures `codes` through the job-scoped download coordinator so concurrent
-     * calls (initial model prep or per-code early-print downloads) share one
-     * `prepConcurrency` budget and keep `model-prep` progress focused on one
-     * active download at a time without interleaving language labels.
-     */
-    const ensureModelsBounded = async (
-        codes: readonly TOcrModelCode[],
-        downloadSignal: AbortSignal,
-        { announceStart = true }: { announceStart?: boolean } = {},
-    ) => {
-        if (codes.length === 0) {
-            return;
-        }
-        if (announceStart) {
-            stage('model-prep', { languageCode: codes[0]! });
-        }
-        await runBounded(codes, prepConcurrency, downloadSignal, (code, _index, laneSignal) => ensureSingleModelBounded(code, laneSignal));
-    };
-
-    // Text queries reject incomplete pages. Inventory and painting have their own admission rules.
-    const probePdf = await loadBrowserPdfDocument(pinnedSource, { signal });
-    let stagedLease: string | null = null;
-    let outcome: TBrowserOcrJobOutcome;
-    const renderDpi = input.options.renderDpi;
-    const sourceDpiByPage = new Map<number, number>();
-    const queue: Array<IOcrSearchablePdfPage & { paintedTextBoxes?: readonly TPdfOcrNormalizedBox[] }> = [];
-    let finestSourceDpi: number | null = null;
-    const pageViewports = new Map<number, IPdfViewport>();
-    try {
-        // A page past the document's end is refused before the selection expands
-        // or any model downloads for it.
-        assertOcrPageSelectionWithinDocument(input.selection, probePdf.numPages);
-        const pages = [...iterateOcrPageRequestBatches(input.selection)].flat();
-
-        stage('pdf-prep');
-        const visibility = await readBrowserOcrVisibility(
-            pinnedSource.getBlob(),
-            pages.map((page) => page.pageNumber),
-            signal,
+    if (neededModels.length > 0) {
+        stage('model-prep', { languageCode: neededModels[0] });
+        const localAbort = new AbortController();
+        const requiredSignal = AbortSignal.any([signal, localAbort.signal]);
+        let firstError: unknown;
+        let hasError = false;
+        await Promise.all(
+            neededModels.map(async (code) => {
+                try {
+                    await ensureSingleModelBounded(code, requiredSignal);
+                } catch (error) {
+                    if (!hasError) {
+                        hasError = true;
+                        firstError = error;
+                        localAbort.abort(error);
+                    }
+                }
+            }),
         );
-        if (visibility.warning) {
-            errors.push(visibility.warning);
-        }
-        const strippedPdf = await openBrowserEvbStrippedPdfForPages(pinnedSource.getBlob(), pages, visibility.visibility, signal);
-        let probedPages;
-        try {
-            probedPages = await runBounded(pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
-                throwIfAborted(probeSignal);
-                // A page the reader cannot open reads as unknown text, never as an empty page.
-                let page: IPdfPage | null = null;
-                try {
-                    page = await getPdfPageWithAbort(probePdf, request.pageNumber, probeSignal);
-                } catch {
-                    throwIfAborted(probeSignal);
-                }
-                try {
-                    throwIfAborted(probeSignal);
-                    const textProbe: TPdfPageTextResult = page
-                        ? await probePageTextForOcr(page, probeSignal)
-                        : {
-                              status: 'unavailable',
-                              reason: 'extraction-failed',
-                              message: 'Could not open the page for text extraction',
-                          };
-                    throwIfAborted(probeSignal);
-                    const pageVisibility = visibility.visibility.get(request.pageNumber);
-                    let paintedBoxes: TPdfOcrNormalizedBox[] | undefined;
-                    if (pageVisibility?.paintedText === true && pageVisibility.unsupported === null) {
-                        const fallbackBoxes =
-                            page !== null && !isRepeatHybridVisibility(pageVisibility)
-                                ? (await awaitWithAbort(probePdfPageTextAndBoxes(page, ''), probeSignal)).boxes
-                                : undefined;
-                        paintedBoxes = await resolveBrowserPagePaintedBoxes(
-                            pageVisibility,
-                            strippedPdf,
-                            request.pageNumber,
-                            fallbackBoxes,
-                            probeSignal,
-                        );
-                    }
-                    const viewport = page?.getViewport({ scale: 1 });
-                    if (viewport) {
-                        pageViewports.set(request.pageNumber, viewport);
-                    }
-                    return { request, text: textProbe.status === 'available' ? textProbe.text : undefined, paintedBoxes };
-                } finally {
-                    page?.cleanup();
-                }
-            });
-        } finally {
-            await strippedPdf?.loadingTask.destroy().catch(() => {});
-        }
-        // One selection over every page reports runs of pages once, not page by page.
-        const selection = selectOcrPagesByExistingText({
-            pages,
-            supersessionPolicy: input.options.supersessionPolicy ?? 'missing-only',
-            visibility: visibility.visibility,
-            texts: new Map(probedPages.flatMap(({ request, text }) => (text === undefined ? [] : [[request.pageNumber, text] as const]))),
-            textBoxes: new Map(probedPages.map(({ request, paintedBoxes }) => [request.pageNumber, paintedBoxes])),
-        });
-        errors.push(...selection.warnings);
-        diagnostics.push(...selection.diagnostics);
-        queue.push(...selection.pages);
-    } finally {
-        await probePdf.loadingTask.destroy().catch(() => {});
-    }
-
-    // Progress counts the pages being recognized, perhaps none: a kept page is not one.
-    if (totalPages !== queue.length) {
-        totalPages = queue.length;
-        stage(lastPhase);
-    }
-    throwIfAborted(signal);
-    let renderPdf: Promise<IPdfDocument> | undefined;
-    const getRenderPdf = (loadSignal: AbortSignal) => {
-        throwIfAborted(loadSignal);
-        renderPdf ??= loadBrowserPdfDocument(pinnedSource, { signal });
-        return awaitWithAbort(renderPdf, loadSignal);
-    };
-    try {
-        // Inspect queued pages' dominant image DPI on the tolerant document so
-        // non-fatal Form/shading errors do not truncate operator lists before
-        // calculating render resolution and lane sizing.
-        if (queue.length > 0 && renderDpi === undefined) {
-            stage('dpi-inspection');
-            const dpiPdf = await getRenderPdf(signal);
-            const inspectedDpis = await runBounded(queue, prepConcurrency, signal, async (request, _index, probeSignal) => {
-                throwIfAborted(probeSignal);
-                let page: IPdfPage | null = null;
-                try {
-                    page = await getPdfPageWithAbort(dpiPdf, request.pageNumber, probeSignal);
-                } catch {
-                    throwIfAborted(probeSignal);
-                }
-                try {
-                    throwIfAborted(probeSignal);
-                    if (!page) {
-                        return { pageNumber: request.pageNumber, sourceDpi: undefined };
-                    }
-                    const viewport = page.getViewport({ scale: 1 });
-                    if (!pageViewports.has(request.pageNumber)) {
-                        pageViewports.set(request.pageNumber, viewport);
-                    }
-                    const sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal);
-                    return { pageNumber: request.pageNumber, sourceDpi };
-                } finally {
-                    page?.cleanup();
-                }
-            });
-            for (const inspected of inspectedDpis) {
-                if (inspected.sourceDpi !== undefined) {
-                    sourceDpiByPage.set(inspected.pageNumber, inspected.sourceDpi);
-                    finestSourceDpi = Math.max(finestSourceDpi ?? 0, inspected.sourceDpi);
-                }
-            }
-        }
-        // Only the pages left to recognize need models; none, and nothing downloads.
-        const modelCodes = withOcrModelSublanguages(queue.flatMap((page) => page.languages) as TOcrModelCode[]);
-        try {
-            await ensureModelsBounded(modelCodes, signal);
-        } catch (error) {
-            throwIfAborted(signal);
-            throw new BrowserOcrJobError(
-                isBrowserOcrStorageFullError(error) ? 'OCR_STORAGE_QUOTA_EXCEEDED' : 'OCR_MODEL_DOWNLOAD_FAILED',
-                getErrorMessage(error),
-            );
-        }
         throwIfAborted(signal);
-        const extractionDpi = resolveOcrExtractionDpi(renderDpi ?? finestSourceDpi);
-        const cleanupMode =
-            input.options.preprocessingMode === undefined ? undefined : getOcrScanCleanupMode(input.options.preprocessingMode);
-        // Each page renders at its own resolution, so the largest raster is the
-        // largest area times its own DPI squared, not the job's.
-        let maxPagePixels = 0;
-        for (const { pageNumber } of queue) {
-            const pageDpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(pageNumber));
-            const viewport = pageViewports.get(pageNumber);
-            maxPagePixels = Math.max(maxPagePixels, (viewport ? viewport.width * viewport.height : 0) * (pageDpi / 72) ** 2);
+        if (hasError) {
+            throw toBrowserModelError(firstError, signal);
         }
-        // A lane may read an all-Latin early-print page again with its rereading
-        // models; each lane holds at most one page-owned raster across all of
-        // its passes.
-        const laneModelCodes = queue.some((page) => canReadEarlyPrintForSelection(page.languages as readonly TOcrLanguageCode[]))
-            ? withOcrModelSublanguages([...modelCodes, ...EARLY_PRINT_MODEL_CODES])
-            : modelCodes;
-        const { lanes, preprocessLanes } = resolveBrowserOcrLanes(
-            maxPagePixels,
-            laneModelCodes.reduce((bytes, code) => bytes + OCR_LANGUAGE_MODEL_BYTES[code], 0),
-            cleanupMode,
+    }
+
+    const readyOptionalModels: TOcrModelCode[] = [];
+    if (optionalModels.length > 0) {
+        const optionalResults = await Promise.all(
+            optionalModels.map(async (code) => {
+                try {
+                    await ensureSingleModelBounded(code, signal);
+                    return code;
+                } catch (error) {
+                    if (signal.aborted || isAbortError(error)) {
+                        throw error;
+                    }
+                    if (isBrowserOcrStorageFullError(error)) {
+                        throw new BrowserOcrJobError('OCR_STORAGE_QUOTA_EXCEEDED', getErrorMessage(error));
+                    }
+                    BrowserLogger.warn('ocr', 'Optional early-print OCR model unavailable; continuing without it', {
+                        code,
+                        error: getErrorMessage(error),
+                    });
+                    return null;
+                }
+            }),
         );
-        // On the 1-lane path (single job lane + single recognition worker), give that worker
-        // ownership of one canonical page raster and reuse it across recognition passes on the
-        // page without cloning/re-packing full-page bitmaps/PNMs on every pass. Multi-lane
-        // scheduling and worker affinity remain completely unchanged when >1 worker lane is active.
-        const useCanonicalWorkerRaster = lanes === 1 && getBrowserOcrRecognizeLaneCount() === 1;
-        interface ICanonicalPageRaster {
-            rasterId: string;
-            pageNumber: number;
-            dpi: number;
-            mode: 'raw' | 'cleaned';
-            widthPx: number;
-            heightPx: number;
-            preprocessInverseKey: string;
-            originallyPnm: boolean;
-            localImage: TBrowserOcrImage | null;
-            inWorker: boolean;
+        throwIfAborted(signal);
+        for (const code of optionalResults) {
+            if (code !== null) {
+                readyOptionalModels.push(code);
+            }
         }
-        let nextCanonicalRasterSeq = 0;
-        const canonicalJobPrefix = `ocr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-        const canonicalRasters = new WeakMap<TBrowserOcrImage, ICanonicalPageRaster>();
-        const registerPageRaster = (
-            pageNumber: number,
-            dpi: number,
-            mode: 'raw' | 'cleaned',
-            raster: IOcrPageRaster<TBrowserOcrImage>,
-        ): IOcrPageRaster<TBrowserOcrImage> => {
-            if (useCanonicalWorkerRaster) {
-                canonicalRasters.set(raster.image, {
-                    rasterId: `${canonicalJobPrefix}-p${pageNumber}-r${++nextCanonicalRasterSeq}`,
-                    pageNumber,
-                    dpi,
-                    mode,
-                    widthPx: raster.width,
-                    heightPx: raster.height,
-                    preprocessInverseKey: JSON.stringify(raster.preprocessInverse ?? null),
-                    originallyPnm: raster.image instanceof Uint8Array,
-                    localImage: raster.image,
-                    inWorker: false,
-                });
-            }
-            return raster;
-        };
-        // Lanes share the preprocessing workers this job's memory affords. A
-        // threaded cleanup engine splits the cores among the pages in flight:
-        // each lane renders, preprocesses and recognizes its page in turn.
-        const pagesInFlight = Math.min(lanes, queue.length);
-        const preprocess = limitAsync(
-            (payload: Parameters<typeof preprocessBrowserOcrRaster>[0], preprocessSignal: AbortSignal) =>
-                preprocessBrowserOcrRaster(payload, preprocessSignal, pagesInFlight),
-            Math.max(1, preprocessLanes),
-        );
-        // Canonical recovery must repeat the first paint at each resolution.
-        const engines = new Map<string, 'scan' | 'tile'>();
-        const renderRawPageRaster = async (
-            pageNumber: number,
-            dpi: number,
-            pageSignal: AbortSignal,
-        ): Promise<{ width: number; height: number; image: TBrowserOcrImage }> => {
-            throwIfAborted(pageSignal);
-            const key = `${pageNumber}:${dpi}`;
-            const engine = engines.get(key);
-            const viewport = pageViewports.get(pageNumber);
-            if (engine !== 'tile' && viewport?.clone) {
-                const raster = await tryRenderBrowserOcrRustRaster(
-                    pinnedSource,
-                    pageNumber,
-                    dpi,
-                    viewport.clone({ scale: dpi / 72 }),
-                    pageSignal,
-                );
-                if (raster) {
-                    engines.set(key, 'scan');
-                    return raster;
-                }
-                if (engine === 'scan') {
-                    throw new Error('Canonical Rust OCR raster could not be reproduced');
-                }
-            }
-            engines.set(key, 'tile');
-            throwIfAborted(pageSignal);
-            const pdf = await getRenderPdf(pageSignal);
-            const page = await getPdfPageWithAbort(pdf, pageNumber, pageSignal);
+    }
+
+    const androidNative = isInstalledAndroidApp();
+    let readyModels: TOcrModelCode[];
+    const modelBlobs: Blob[] = [];
+
+    if (androidNative) {
+        // Android's native engine service resolves and stages verified models by name.
+        readyModels = [...neededModels, ...readyOptionalModels];
+    } else {
+        readyModels = [];
+        for (const code of neededModels) {
             try {
-                const size = getBrowserOcrRasterSize(page, dpi);
-                return {
-                    ...size,
-                    image: (await renderBrowserOcrRaster(page, dpi, pageSignal)).image,
-                };
-            } finally {
-                page.cleanup();
-            }
-        };
-        /**
-         * Renders the page and, when the run sets a preprocessing mode, cleans
-         * it as desktop does: 'off' still normalizes polarity. A cleaned page
-         * of the rendered size is recognized and its words are mapped back
-         * through the inverse transform; otherwise the rendered page is, with
-         * a diagnostic.
-         */
-        const renderPageInternal = async (
-            pageNumber: number,
-            dpi: number,
-            pageSignal: AbortSignal,
-            options?: { modeOverride?: 'raw' | 'cleaned'; detectOrientation?: boolean },
-        ): Promise<IOcrPageRaster<TBrowserOcrImage>> => {
-            throwIfAborted(pageSignal);
-            const rendered = await renderRawPageRaster(pageNumber, dpi, pageSignal);
-            const size = { width: rendered.width, height: rendered.height };
-            const effectiveCleanupMode = options?.modeOverride === 'raw' ? undefined : cleanupMode;
-            if (effectiveCleanupMode === undefined) {
-                return registerPageRaster(pageNumber, dpi, 'raw', rendered);
-            }
-            const failed = (reason: string): IOcrDiagnostic => ({
-                code: 'OCR_PREPROCESSING_FAILED',
-                severity: 'warning',
-                pageNumber: requirePageNumber(pageNumber),
-                message: `OCR preprocessing failed; using raw page render: ${reason}`,
-            });
-            const detectOrientation = options?.detectOrientation === true;
-            let cleaned;
-            try {
-                cleaned = await preprocess(
-                    {
-                        image: rendered.image,
-                        mode: effectiveCleanupMode,
-                        dpi,
-                        ...(detectOrientation ? { detectOrientation: true } : {}),
-                    },
-                    pageSignal,
-                );
+                const bytes = await readCachedOcrModel(code, signal);
+                throwIfAborted(signal);
+                readyModels.push(code);
+                modelBlobs.push(new Blob([bytes], { type: 'application/octet-stream' }));
             } catch (error) {
-                throwIfAborted(pageSignal);
-                if (options?.modeOverride === 'cleaned') {
+                throw toBrowserModelError(error, signal);
+            }
+        }
+        for (const code of readyOptionalModels) {
+            try {
+                const bytes = await readCachedOcrModel(code, signal);
+                throwIfAborted(signal);
+                readyModels.push(code);
+                modelBlobs.push(new Blob([bytes], { type: 'application/octet-stream' }));
+            } catch (error) {
+                if (signal.aborted || isAbortError(error)) {
                     throw error;
                 }
-                // The engine stopped or ran out of time with the raster; render it again.
-                const fallbackRendered = await renderRawPageRaster(pageNumber, dpi, pageSignal);
-                return registerPageRaster(pageNumber, dpi, 'raw', {
-                    ...fallbackRendered,
-                    diagnostic: failed(getErrorMessage(error)),
-                });
-            }
-            if (cleaned.failure !== undefined) {
-                if (options?.modeOverride === 'cleaned') {
-                    releaseBrowserOcrImage(cleaned.image);
-                    throw new Error(`Canonical preprocessed OCR raster could not be reproduced: ${cleaned.failure}`);
+                if (isBrowserOcrStorageFullError(error)) {
+                    throw new BrowserOcrJobError('OCR_STORAGE_QUOTA_EXCEEDED', getErrorMessage(error));
                 }
-                return registerPageRaster(pageNumber, dpi, 'raw', {
-                    ...size,
-                    image: cleaned.image,
-                    diagnostic: failed(cleaned.failure),
+                BrowserLogger.warn('ocr', 'Cached optional early-print OCR model could not be read; continuing without it', {
+                    code,
+                    error: getErrorMessage(error),
                 });
             }
-            if (cleaned.preprocessedSize !== undefined) {
-                if (options?.modeOverride === 'cleaned') {
-                    releaseBrowserOcrImage(cleaned.image);
-                    throw new Error('Canonical preprocessed OCR raster geometry diverged during recovery');
-                }
-                return registerPageRaster(pageNumber, dpi, 'raw', {
-                    ...size,
-                    image: cleaned.image,
-                    diagnostic: createOcrPreprocessingGeometryDiagnostic(requirePageNumber(pageNumber), cleaned, cleaned.preprocessedSize),
-                });
-            }
-            return registerPageRaster(pageNumber, dpi, 'cleaned', {
-                ...size,
-                image: cleaned.image,
-                ...(cleaned.inverseMatrix ? { preprocessInverse: ocrAffineFromMatrix(cleaned.inverseMatrix) } : {}),
-                ...(detectOrientation && cleaned.orientation !== undefined ? { orientation: cleaned.orientation } : {}),
-            });
-        };
-        const renderPage = (pageNumber: number, dpi: number, pageSignal: AbortSignal, renderOptions?: IOcrRenderPageOptions) =>
-            renderPageInternal(pageNumber, dpi, pageSignal, {
-                detectOrientation: renderOptions?.detectOrientation === true,
-            });
-        const refreshCanonicalRaster = async (entry: ICanonicalPageRaster, refreshSignal: AbortSignal) => {
-            // Re-render in the EXACT same coordinate space (raw vs cleaned) that pass 1 used;
-            // never silently fall back to raw for a cleaned page or clean a previously raw page.
-            const fresh = await renderPageInternal(entry.pageNumber, entry.dpi, refreshSignal, {
-                modeOverride: entry.mode,
-                detectOrientation: false,
-            });
-            canonicalRasters.delete(fresh.image);
-            const freshInverseKey = JSON.stringify(fresh.preprocessInverse ?? null);
-            if (fresh.width !== entry.widthPx || fresh.height !== entry.heightPx || freshInverseKey !== entry.preprocessInverseKey) {
-                releaseBrowserOcrImage(fresh.image);
-                throw new Error('Canonical OCR raster geometry changed during recovery');
-            }
-            let recoveredImage: TBrowserOcrImage = fresh.image;
-            if (entry.originallyPnm && !(recoveredImage instanceof Uint8Array)) {
-                // Preserve PNM representation so downstream `cropRaster` column rereads stay eligible
-                // after recovering a raw-fallback PNM page.
-                recoveredImage = assembleBrowserPdfRasterPpm(recoveredImage);
-            }
-            if (entry.localImage !== null) {
-                releaseBrowserOcrImage(entry.localImage);
-            }
-            entry.rasterId = `${canonicalJobPrefix}-p${entry.pageNumber}-r${++nextCanonicalRasterSeq}`;
-            entry.localImage = recoveredImage;
-            entry.inWorker = false;
-        };
-        const durablePort =
-            typeof browserDocumentStore.stores === 'function'
-                ? ((await browserDocumentStore.stores().catch(() => null))?.durable?.port ?? null)
-                : null;
-        const checkpoints = await createBrowserOcrCheckpointStore(durablePort);
-        try {
-            let lastProcessingPage = 0;
-            let lastProcessingActive: readonly number[] = [];
-            let earlyPrintDownloadsInFlight = 0;
-            const progress = (currentPage: number, active: readonly number[]) => {
-                lastProcessingPage = currentPage;
-                lastProcessingActive = [...active];
-                // Keep an active Early Print model download visible while sibling pages report progress.
-                if (earlyPrintDownloadsInFlight > 0 && lastPhase === 'model-prep') {
-                    return;
-                }
-                stage('processing', {
-                    currentPage,
-                    activePages: [...active],
-                });
-            };
-            const targeted = queue.length > 0;
-            const result = await recognizeOcrPages({
-                pages: queue,
-                extractionDpi,
-                sourceDpiByPage,
-                options: input.options,
-                lanes,
-                signal,
-                renderPage,
-                detectOrientation: async (pageNumber, raster, orientationSignal) => {
-                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
-                    const image = entry?.localImage ?? raster.image;
-                    const orientationResult = await detectBrowserOcrOrientationInWorker(
-                        { image, sourcePageIndex: Math.max(0, pageNumber - 1) },
-                        orientationSignal,
-                        pagesInFlight,
-                        { copyImage: true },
-                    );
-                    return orientationResult.prediction;
-                },
-                rotateRaster: async (_pageNumber, raster, clockwiseDegrees) => {
-                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
-                    const sourceImage = entry?.localImage ?? raster.image;
-                    let pnm: Uint8Array;
-                    if (sourceImage instanceof Uint8Array) {
-                        pnm = sourceImage;
-                    } else {
-                        const copiedTiles = await Promise.all(sourceImage.tiles.map((tile) => createImageBitmap(tile)));
-                        pnm = assembleBrowserPdfRasterPpm({
-                            width: sourceImage.width,
-                            height: sourceImage.height,
-                            tiles: copiedTiles,
-                        });
-                    }
-                    const rotated = rotatePnmQuarterTurns(pnm, clockwiseDegrees);
-                    return rotated === null ? null : { image: rotated.bytes, width: rotated.width, height: rotated.height };
-                },
-                analyzeLayout: async (pageNumber, raster, layoutSignal) => {
-                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
-                    if (!entry) {
-                        const layoutResult = await analyzeBrowserOcrLayout(
-                            { image: raster.image, sourcePageIndex: Math.max(0, pageNumber - 1) },
-                            layoutSignal,
-                            pagesInFlight,
-                            { copyImage: true },
-                        );
-                        return layoutResult.analysis;
-                    }
-                    if (entry.inWorker) {
-                        const reclaimed = await takeBrowserOcrCanonicalRaster(entry.rasterId, layoutSignal);
-                        entry.inWorker = false;
-                        if (reclaimed !== null) {
-                            entry.localImage = reclaimed;
-                        } else {
-                            await refreshCanonicalRaster(entry, layoutSignal);
-                        }
-                    }
-                    if (entry.localImage === null) {
-                        await refreshCanonicalRaster(entry, layoutSignal);
-                    }
-                    const layoutImage = entry.localImage!;
-                    // Originally-tiled pages do not run `cropRaster`, so transfer the reclaimed
-                    // canonical PPM directly to layout analysis without copying.
-                    const keepForCrop = entry.originallyPnm;
-                    try {
-                        const layoutResult = await analyzeBrowserOcrLayout(
-                            { image: layoutImage, sourcePageIndex: Math.max(0, pageNumber - 1) },
-                            layoutSignal,
-                            pagesInFlight,
-                            {
-                                copyImage: keepForCrop,
-                                ...(keepForCrop
-                                    ? {}
-                                    : {
-                                          onImageTransferred: () => {
-                                              entry.localImage = null;
-                                          },
-                                      }),
-                            },
-                        );
-                        return layoutResult.analysis;
-                    } finally {
-                        if (!keepForCrop) {
-                            entry.localImage = null;
-                        }
-                    }
-                },
-                analyzeTableGrid: async (pageNumber, raster, tableBbox, words, tableSignal) => {
-                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
-                    let tableImage: TBrowserOcrImage = raster.image;
-                    if (entry) {
-                        if (entry.inWorker) {
-                            const reclaimed = await takeBrowserOcrCanonicalRaster(entry.rasterId, tableSignal);
-                            entry.inWorker = false;
-                            if (reclaimed !== null) {
-                                entry.localImage = reclaimed;
-                            } else {
-                                await refreshCanonicalRaster(entry, tableSignal);
-                            }
-                        }
-                        if (entry.localImage === null) {
-                            await refreshCanonicalRaster(entry, tableSignal);
-                        }
-                        tableImage = entry.localImage!;
-                    }
-                    const gridResult = await analyzeBrowserOcrTableGridInWorker(
-                        {
-                            image: tableImage,
-                            sourcePageIndex: Math.max(0, pageNumber - 1),
-                            tableBbox: [tableBbox[0], tableBbox[1], tableBbox[2], tableBbox[3]],
-                            words: words.map((w) => ({ bbox: [w.bbox[0], w.bbox[1], w.bbox[2], w.bbox[3]] })),
-                        },
-                        tableSignal,
-                        pagesInFlight,
-                        { copyImage: true },
-                    );
-                    return gridResult.grid;
-                },
-                cropRaster: async (_pageNumber, raster, cropPx) => {
-                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
-                    if (entry) {
-                        if (!entry.originallyPnm || !(entry.localImage instanceof Uint8Array)) {
-                            return null;
-                        }
-                        const cropped = cropPnmBytes(entry.localImage, cropPx);
-                        return cropped === null
-                            ? null
-                            : { image: cropped.bytes, left: cropped.left, top: cropped.top, width: cropped.width, height: cropped.height };
-                    }
-                    if (!(raster.image instanceof Uint8Array)) {
-                        return null;
-                    }
-                    const cropped = cropPnmBytes(raster.image, cropPx);
-                    return cropped === null
-                        ? null
-                        : { image: cropped.bytes, left: cropped.left, top: cropped.top, width: cropped.width, height: cropped.height };
-                },
-                // Multi-lane and non-canonical requests defer image copying behind worker admission;
-                // 1-lane page rasters transfer canonical ownership once and reuse it across passes.
-                runEngine: endJobWhenStorageFull(
-                    async (
-                        request: { image: TBrowserOcrImage; passes: TBrowserOcrRecognizeImagePayload['passes'] },
-                        engineSignal: AbortSignal,
-                    ) => {
-                        const entry = useCanonicalWorkerRaster ? canonicalRasters.get(request.image) : undefined;
-                        if (!entry) {
-                            return await runBrowserOcrEngine(request, engineSignal, { copyImage: true });
-                        }
-                        if (entry.inWorker) {
-                            try {
-                                return await runBrowserOcrEngine({ cachedRasterId: entry.rasterId, passes: request.passes }, engineSignal);
-                            } catch (error) {
-                                const recoverableWorkerLoss =
-                                    (typeof BrowserOcrCanonicalRasterLostError === 'function' &&
-                                        error instanceof BrowserOcrCanonicalRasterLostError) ||
-                                    (!engineSignal.aborted &&
-                                        typeof BrowserOcrEngineUnavailableError === 'function' &&
-                                        error instanceof BrowserOcrEngineUnavailableError);
-                                if (!recoverableWorkerLoss) {
-                                    throw error;
-                                }
-                                entry.inWorker = false;
-                                await refreshCanonicalRaster(entry, engineSignal);
-                            }
-                        }
-                        if (entry.localImage === null) {
-                            await refreshCanonicalRaster(entry, engineSignal);
-                        }
-                        const imageToTransfer = entry.localImage!;
-                        let transferred = false;
-                        try {
-                            return await runBrowserOcrEngine(
-                                {
-                                    image: imageToTransfer,
-                                    retainRasterId: entry.rasterId,
-                                    passes: request.passes,
-                                },
-                                engineSignal,
-                                {
-                                    copyImage: false,
-                                    onImageTransferred: () => {
-                                        transferred = true;
-                                        entry.localImage = null;
-                                        entry.inWorker = true;
-                                    },
-                                },
-                            );
-                        } catch (error) {
-                            if (transferred) {
-                                entry.inWorker = false;
-                            } else if (entry.localImage === imageToTransfer) {
-                                // `runBrowserOcrEngine` with `copyImage: false` closes tiles on abort/failure.
-                                entry.localImage = null;
-                            }
-                            throw error;
-                        }
-                    },
-                ),
-                releaseRaster: (_pageNumber, raster) => {
-                    const entry = useCanonicalWorkerRaster ? canonicalRasters.get(raster.image) : undefined;
-                    if (entry) {
-                        canonicalRasters.delete(raster.image);
-                        if (entry.inWorker) {
-                            entry.inWorker = false;
-                            releaseBrowserOcrCanonicalRaster(entry.rasterId);
-                        }
-                        if (entry.localImage !== null) {
-                            releaseBrowserOcrImage(entry.localImage);
-                            entry.localImage = null;
-                        }
-                        return;
-                    }
-                    releaseBrowserOcrImage(raster.image);
-                },
-                prepareEarlyPrintModels: endJobWhenStorageFull(
-                    async (codes: readonly TOcrModelCode[], earlyPrintSignal: AbortSignal = signal) => {
-                        // Only switch to `model-prep` if a model actually downloads; restore
-                        // `processing` immediately once downloads settle (success or fallback)
-                        // so the reread never stays stuck showing model preparation.
-                        earlyPrintDownloadsInFlight += 1;
-                        try {
-                            await ensureModelsBounded(codes, earlyPrintSignal, { announceStart: false });
-                        } finally {
-                            earlyPrintDownloadsInFlight -= 1;
-                            if (earlyPrintDownloadsInFlight === 0 && lastPhase === 'model-prep' && !earlyPrintSignal.aborted) {
-                                progress(lastProcessingPage, lastProcessingActive);
-                            }
-                        }
-                    },
-                ),
-                readModel: endJobWhenStorageFull((code: TOcrModelCode) => readCachedOcrModel(code, signal)),
-                acceptPage: (page) => checkpoints.stagePage(page),
-                onPageStart: progress,
-                onPageDone: (pageNumber, active, processed) => {
-                    processedCount = processed;
-                    progress(pageNumber, active);
-                },
-            });
-            errors.push(...result.errors.items);
-            diagnostics.push(...result.diagnostics.items);
-            // Messages dropped here or already by recognition's own bounded collectors.
-            const omittedCount = errors.omitted + diagnostics.omitted + result.errors.omitted + result.diagnostics.omitted;
+        }
+    }
 
-            if (checkpoints.getPageCount() === 0) {
-                outcome = {
-                    kind: 'nothing-written',
-                    targeted,
-                    errors: errors.items,
-                    diagnostics: diagnostics.items,
-                    omittedCount,
-                };
-            } else {
-                stage('merging');
-                throwIfAborted(signal);
-                let writtenLength: number | undefined;
-                let writtenSha256: string | undefined;
-                let failure: string | undefined;
+    stage('processing');
+    const runOptions = buildEngineOcrOptions(input.selection, input.options, readyModels);
+    const { output, report } = await pinnedSource.withBlob(
+        (source) =>
+            runBrowserEngine<'ocr'>({ kind: 'ocr', options: runOptions }, androidNative ? [source] : [source, ...modelBlobs], {
+                signal,
+                onProgress: (completed, total) => {
+                    const effectiveTotal = total > 0 ? total : totalPages;
+                    totalPages = effectiveTotal;
+                    processedCount = Math.min(Math.max(0, completed), effectiveTotal);
+                    emit({
+                        currentPage: processedCount,
+                        processedCount,
+                        totalPages: effectiveTotal,
+                        phase: 'processing',
+                        ...(effectiveTotal > 0 ? { phaseProgress: Math.round((processedCount / effectiveTotal) * 100) } : {}),
+                        status: 'running',
+                    });
+                },
+            }),
+        signal,
+    );
+    throwIfAborted(signal);
+    await pinnedSource.assertCurrent();
+
+    const diagnostics = toOcrDiagnostics(report.diagnostics);
+    switch (report.outcome) {
+        case 'no-pages-to-process':
+            return {
+                kind: 'nothing-written',
+                targeted: false,
+                errors: [...report.errors],
+                diagnostics,
+                omittedCount: report.omittedCount,
+            };
+        case 'no-text-recognized':
+            return {
+                kind: 'nothing-written',
+                targeted: true,
+                errors: [...report.errors],
+                diagnostics,
+                omittedCount: report.omittedCount,
+            };
+        case 'failed':
+            return {
+                kind: 'nothing-written',
+                targeted: true,
+                errors: report.errors.length > 0 ? [...report.errors] : ['No page was recognized'],
+                diagnostics,
+                omittedCount: report.omittedCount,
+            };
+        case 'selected':
+            throw new Error('OCR engine returned selection-only outcome');
+        case 'written': {
+            if (!output) {
+                throw new Error('OCR engine did not return a searchable PDF');
+            }
+            stage('merging');
+            throwIfAborted(signal);
+            const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, signal));
+            throwIfAborted(signal);
+
+            const incremental = await isIncrementalAppendOnSource(pinnedSource.getBlob(), output, signal);
+            throwIfAborted(signal);
+
+            if (incremental) {
+                const expectedBase = pinnedSource.size;
                 const lease = await browserDocumentStore.stageAppend(input.sourceRef, pinnedSource.token, async (file, base) => {
-                    let currentLength = base;
-                    const chunkHashes: string[] = [];
-                    for await (const chunk of checkpoints.iterateChunks({ signal, consume: true })) {
-                        throwIfAborted(signal);
-                        const instructions: IOcrTextLayerInstructions = {
-                            pages: chunk.pageNumbers.map((pageNumber, source) => ({ pageNumber, source })),
-                        };
-                        const appendResult = await appendPdfMutationsToStoreFile(
-                            file,
-                            currentLength,
-                            {
-                                instructions,
-                                pageLayers: chunk.pageLayers,
-                            },
-                            signal,
-                        );
-                        throwIfAborted(signal);
-                        if (isBrowserPageOpsWasmFailure(appendResult)) {
-                            failure = appendResult.error.message;
-                            return null;
-                        }
-                        currentLength = appendResult.length;
-                        chunkHashes.push(appendResult.sha256);
-                    }
-                    if (chunkHashes.length === 0 || currentLength <= base) {
+                    if (base !== expectedBase || output.size <= base) {
                         return null;
                     }
-                    writtenLength = currentLength;
-                    writtenSha256 =
-                        chunkHashes.length === 1 ? chunkHashes[0]! : await sha256Hex(new TextEncoder().encode(chunkHashes.join(':')));
+                    for (let offset = base; offset < output.size; offset += BROWSER_DOCUMENT_CHUNK_SIZE) {
+                        throwIfAborted(signal);
+                        const end = Math.min(offset + BROWSER_DOCUMENT_CHUNK_SIZE, output.size);
+                        const chunk = new Uint8Array(await awaitWithAbort(output.slice(offset, end).arrayBuffer(), signal));
+                        throwIfAborted(signal);
+                        await file.writeAt(offset, chunk);
+                    }
                     throwIfAborted(signal);
-                    return currentLength;
+                    return output.size;
                 });
-                stagedLease = lease;
-                if (lease === null || writtenLength === undefined || writtenSha256 === undefined) {
-                    throw new Error(`Writing the searchable layer failed: ${failure ?? 'nothing was written'}`);
+                if (signal.aborted) {
+                    if (lease !== null) {
+                        await browserDocumentStore.discardAppend(input.sourceRef, lease).catch(() => undefined);
+                    }
+                    throwIfAborted(signal);
                 }
-                outcome = {
-                    kind: 'written',
-                    lease,
-                    length: writtenLength,
-                    sha256: writtenSha256,
-                    sourceRevisionToken: pinnedSource.token,
-                    errors: errors.items,
-                    diagnostics: diagnostics.items,
-                    omittedCount,
-                };
+                if (lease !== null) {
+                    return {
+                        kind: 'written',
+                        stage: { kind: 'append', lease },
+                        length: output.size,
+                        sha256,
+                        sourceRevisionToken: pinnedSource.token,
+                        errors: [...report.errors],
+                        diagnostics,
+                        omittedCount: report.omittedCount,
+                    };
+                }
             }
-        } finally {
-            await checkpoints.cleanup().catch(async (cleanupError: unknown) => {
-                if (stagedLease !== null) {
-                    const leaseToDiscard = stagedLease;
-                    stagedLease = null;
-                    await browserDocumentStore.discardAppend(input.sourceRef, leaseToDiscard).catch(() => undefined);
-                }
-                return Promise.reject(cleanupError);
+
+            const stagedRef = await browserDocumentStore.createStoredDocument(getBrowserDocumentFileName(input.sourceRef), output, {
+                ...TRANSIENT_OCR_PDF_OUTPUT,
+                memoryFallback: !(await browserDocumentStore.keepsFiles()),
             });
+            if (signal.aborted) {
+                await browserDocumentStore.remove(stagedRef).catch(() => undefined);
+                throwIfAborted(signal);
+            }
+            return {
+                kind: 'written',
+                stage: { kind: 'document', stagedRef },
+                length: output.size,
+                sha256,
+                sourceRevisionToken: pinnedSource.token,
+                errors: [...report.errors],
+                diagnostics,
+                omittedCount: report.omittedCount,
+            };
         }
-    } finally {
-        const openedRenderPdf = await renderPdf?.catch(() => null);
-        await openedRenderPdf?.loadingTask.destroy().catch(() => {});
+        default:
+            return assertNever(report.outcome);
     }
-    if (signal.aborted) {
-        if (stagedLease !== null) {
-            const leaseToDiscard = stagedLease;
-            stagedLease = null;
-            await browserDocumentStore.discardAppend(input.sourceRef, leaseToDiscard).catch(() => undefined);
-        }
-        throwIfAborted(signal);
-    }
-    return outcome;
 }

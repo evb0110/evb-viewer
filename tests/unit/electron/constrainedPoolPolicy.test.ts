@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveDesktopWasmLaneIdleTtlMs, resolveDesktopWasmMaxLanes } from '@electron/native-tools/desktopWasmWorkerPool';
 import { resolveDjvuEngineIdleTtlMs } from '@electron/features/djvu/main/djvuEnginePool';
 import { resolveDjvuMetadataTimeoutMs } from '@electron/features/djvu/main/metadata';
-import { resolveOcrEngineIdleTtlMs } from '@electron/features/ocr/main/ocrEnginePool';
 import { resolvePdfPageRenderTimeoutMs, resolvePdfPageTextLayerTimeoutMs } from '@app/constants/timeouts';
 import { armPageStageDeadline } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import { createPdfRenderSupervisor } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
@@ -40,10 +39,6 @@ describe('constrained host pool caps, TTLs, and 2x timeout scaling', () => {
         expect(resolveDjvuEngineIdleTtlMs(2 * GIB)).toBe(10_000);
         expect(resolveDjvuEngineIdleTtlMs(4 * GIB)).toBe(20_000);
         expect(resolveDjvuEngineIdleTtlMs(8 * GIB)).toBe(60_000);
-
-        expect(resolveOcrEngineIdleTtlMs(2 * GIB)).toBe(10_000);
-        expect(resolveOcrEngineIdleTtlMs(4 * GIB)).toBe(20_000);
-        expect(resolveOcrEngineIdleTtlMs(8 * GIB)).toBe(60_000);
     });
 
     it('doubles DjVu metadata and PDF stage timeouts on <=4 GiB while preserving >4 GiB, continuation refresh, and hidden suspension', async () => {

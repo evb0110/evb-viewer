@@ -1,7 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 import { createBrowserPdfBoxRaster } from '@app/platform/browser-api/browserPdfRaster';
-import { getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi } from '@app/platform/browser-api/browserOcrRaster';
 import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
 import { cast } from '@tests/helpers/cast';
 
@@ -14,7 +13,6 @@ function makePdfPageStub(options: {
     cropHeight?: number;
     rotation?: number | undefined;
     userUnit?: number | undefined;
-    sourceDpi?: number | undefined;
 }) {
     const userUnit = options.userUnit ?? 1;
     const rotation = options.rotation ?? 0;
@@ -55,13 +53,12 @@ function makePdfPageStub(options: {
                 },
             };
         },
-        getSourceDpi: async () => options.sourceDpi,
         cleanup: () => undefined,
     });
 }
 
 describe('browser vs desktop UserUnit raster & policy parity', () => {
-    it('matches desktop physical raster dimensions for createBrowserPdfBoxRaster and getBrowserOcrRasterSize', () => {
+    it('matches desktop physical raster dimensions for createBrowserPdfBoxRaster', () => {
         const cases: Array<{ pageSize: IPdfPageSize; dpi: number }> = [
             {
                 pageSize: {
@@ -131,29 +128,6 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
             expect(subBox.y).toBe(box.y + 18);
             expect(subBox.width).toBe(64);
             expect(subBox.height).toBe(48);
-
-            const ocrSize = getBrowserOcrRasterSize(cast<Parameters<typeof getBrowserOcrRasterSize>[0]>(pageStub), dpi);
-            expect(ocrSize).toEqual({
-                width: desktopRaster.widthPx,
-                height: desktopRaster.heightPx,
-            });
         }
-    });
-
-    it('keeps physical UserUnit-adjusted source DPI in browser OCR without getOperatorList', async () => {
-        const getOperatorList = vi.fn(() => {
-            throw new Error('getOperatorList must not be called');
-        });
-        // 600x600 image drawn into a 200x200 user-space box => physical 108 DPI at UserUnit=2.
-        const page = cast<Parameters<typeof readBrowserOcrPageSourceDpi>[0]>({
-            getViewport: () => ({ width: 400, height: 400, userUnit: 2 }),
-            getSourceDpi: vi.fn(async () => 108),
-            getOperatorList,
-            cleanup: () => undefined,
-        });
-
-        await expect(readBrowserOcrPageSourceDpi(page)).resolves.toBe(108);
-
-        expect(getOperatorList).not.toHaveBeenCalled();
     });
 });

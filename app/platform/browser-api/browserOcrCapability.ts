@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import type {
     IOcrCompleteResult,
     IOcrDiagnostic,
@@ -9,6 +10,7 @@ import type {
     TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
 import { isAbortError } from '@contracts/isAbortError';
+import { getOcrPageSelectionCount } from '@contracts/ocrJob';
 import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
 import { AVAILABLE_OCR_LANGUAGES, type IOcrLanguage, withOcrModelSublanguages } from '@contracts/ocrLanguages';
 import { createJobId, type TRequestId } from '@contracts/shared';
@@ -16,13 +18,13 @@ import { isBrowserLegacyDocumentRef, requireDocumentRef, type TDocumentRef } fro
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { createEpochMs } from '@contracts/timestamps';
 import { normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError } from '@contracts/ocrRequestValidation';
-import { getOcrPageSelectionCount } from '@ocr-core/ocrPageSelection';
-import { isOcrFatalJobError } from '@ocr-core/recognizeOcrPages';
 import { hasCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import type { TBrowserOcrStagedOutput } from '@app/platform/browser-api/browserOcrJob';
 import { onBrowserWorkingCopyClose } from '@app/platform/browser-api/browserWorkingCopyClose';
 import { canUseBrowserOcr, findBrowserOcrUnsupportedReason } from '@app/utils/browserOcrSupport';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { getErrorMessage } from '@app/utils/error';
+import { markSearchablePdf } from '@app/utils/managedDocuments';
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 
 export { canUseBrowserOcr };
@@ -32,11 +34,10 @@ type TCompleteListener = (result: IOcrCompleteResult) => void;
 
 interface IBrowserOcrStagedResult {
     requestId: TRequestId;
-    /** Unique per-result receipt returned as `pdfPath`, binding apply and ack to this exact lease. */
+    /** Unique per-result receipt returned as `pdfPath`, binding apply and ack to this exact staged output. */
     resultRef: TDocumentRef;
     sourceRef: TDocumentRef;
-    /** The lease of the text layer appended to the document's file, uncommitted. */
-    lease: string;
+    stage: TBrowserOcrStagedOutput;
     sourceRevisionToken: TDocumentRevisionToken;
     committed?: boolean;
     discarding?: Promise<void>;
@@ -51,8 +52,22 @@ const activeJobsByDocument = new Map<TDocumentRef, TRequestId>();
 // Results waiting to be applied, indexed by owning document (each record also carries its unique receipt).
 const stagedResults = new Map<TDocumentRef, IBrowserOcrStagedResult>();
 
-function createOcrResultReceiptRef(sourceRef: TDocumentRef, lease: string): TDocumentRef {
-    return requireDocumentRef(`${sourceRef}#ocr-result=${encodeURIComponent(lease)}`);
+function createOcrResultReceiptRef(sourceRef: TDocumentRef, stage: TBrowserOcrStagedOutput): TDocumentRef {
+    const token = stage.kind === 'append' ? stage.lease : stage.stagedRef;
+    return requireDocumentRef(`${sourceRef}#ocr-result=${encodeURIComponent(token)}`);
+}
+
+async function releaseStagedOutput(sourceRef: TDocumentRef, stage: TBrowserOcrStagedOutput) {
+    switch (stage.kind) {
+        case 'append':
+            await browserDocumentStore.discardAppend(sourceRef, stage.lease);
+            return;
+        case 'document':
+            await browserDocumentStore.remove(stage.stagedRef);
+            return;
+        default:
+            return assertNever(stage);
+    }
 }
 
 /** The workspace localizes these codes; the message stays the code so the user sees only that text. */
@@ -94,7 +109,7 @@ function emitComplete(result: IOcrCompleteResult) {
     }
 }
 
-/** Validates the request with the desktop's rules; the job expands its pages once the document bounds them. */
+/** Validates the request with the desktop's rules; the engine expands its pages once the document bounds them. */
 function prepareRequest(selection: unknown, renderDpiOrOptions: unknown) {
     return {
         selection: normalizeOcrPageSelection(selection),
@@ -102,7 +117,7 @@ function prepareRequest(selection: unknown, renderDpiOrOptions: unknown) {
     };
 }
 
-/** Ends a result that will not be applied: its layer is cut unless a commit took it. */
+/** Ends a result that will not be applied: its staged output goes unless a commit took it. */
 async function discardStagedResult(ref: TDocumentRef) {
     const staged = stagedResults.get(ref);
     if (!staged) {
@@ -114,7 +129,7 @@ async function discardStagedResult(ref: TDocumentRef) {
     }
     const discarding = (async () => {
         try {
-            await browserDocumentStore.discardAppend(ref, staged.lease);
+            await releaseStagedOutput(ref, staged.stage);
         } finally {
             if (stagedResults.get(ref) === staged) {
                 stagedResults.delete(ref);
@@ -163,6 +178,34 @@ function nothingWrittenResult(
     };
 }
 
+function classifyBrowserOcrErrorCode(error: unknown): TOcrErrorCode {
+    if (error instanceof OcrPayloadValidationError) {
+        return error.code;
+    }
+    if (error instanceof Error && 'code' in error) {
+        const code = error.code;
+        if (
+            error.name === 'BrowserOcrJobError' &&
+            (code === 'OCR_BROWSER_UNSUPPORTED' || code === 'OCR_MODEL_DOWNLOAD_FAILED' || code === 'OCR_STORAGE_QUOTA_EXCEEDED')
+        ) {
+            return code;
+        }
+        if (code === 'storage-full' || code === 'OCR_STORAGE_QUOTA_EXCEEDED') {
+            return 'OCR_STORAGE_QUOTA_EXCEEDED';
+        }
+        if (code === 'OCR_DOCUMENT_TOO_LARGE') {
+            return 'OCR_DOCUMENT_TOO_LARGE';
+        }
+        if (code === 'invalid-request') {
+            return 'OCR_INVALID_PAYLOAD';
+        }
+    }
+    if (isStorageQuotaError(error)) {
+        return 'OCR_STORAGE_QUOTA_EXCEEDED';
+    }
+    return 'OCR_INTERNAL_ERROR';
+}
+
 async function runJob(
     requestId: TRequestId,
     sourceRef: TDocumentRef,
@@ -170,15 +213,12 @@ async function runJob(
     options: IOcrSearchablePdfOptions,
     controller: AbortController,
 ) {
-    // The job counts the pages it recognizes, not the selection; the terminal
-    // event reports the last counts it gave.
     const counts = {
         processedCount: 0,
         totalPages: getOcrPageSelectionCount(selection),
     };
     let terminal: IOcrCompleteResult;
     try {
-        // The job brings PDF rendering and the engine client; load them on first use.
         const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
         const outcome = await runBrowserOcrJob({
             sourceRef,
@@ -197,25 +237,25 @@ async function runJob(
         if (outcome.kind === 'nothing-written') {
             terminal = nothingWrittenResult(requestId, outcome);
         } else {
-            let leaseOwned = false;
-            const resultRef = createOcrResultReceiptRef(sourceRef, outcome.lease);
+            let stageOwned = false;
+            const resultRef = createOcrResultReceiptRef(sourceRef, outcome.stage);
             try {
                 controller.signal.throwIfAborted();
-                // A document has one pending append: a result it replaces goes.
+                // A document has one pending OCR output: a result it replaces goes.
                 await discardStagedResult(sourceRef);
                 controller.signal.throwIfAborted();
                 const staged: IBrowserOcrStagedResult = {
                     requestId,
                     resultRef,
                     sourceRef,
-                    lease: outcome.lease,
+                    stage: outcome.stage,
                     sourceRevisionToken: outcome.sourceRevisionToken,
                 };
                 stagedResults.set(sourceRef, staged);
-                leaseOwned = true;
+                stageOwned = true;
             } finally {
-                if (!leaseOwned) {
-                    await browserDocumentStore.discardAppend(sourceRef, outcome.lease).catch(() => undefined);
+                if (!stageOwned) {
+                    await releaseStagedOutput(sourceRef, outcome.stage).catch(() => undefined);
                 }
             }
             terminal = {
@@ -233,19 +273,7 @@ async function runJob(
     } catch (error) {
         const canceled = controller.signal.aborted || isAbortError(error);
         const message = canceled ? 'OCR was canceled' : getErrorMessage(error);
-        const code: TOcrErrorCode =
-            error instanceof OcrPayloadValidationError
-                ? error.code
-                : error instanceof Error &&
-                    error.name === 'BrowserOcrJobError' &&
-                    'code' in error &&
-                    LOCALIZED_BROWSER_ERROR_CODES.has(error.code as TOcrErrorCode)
-                  ? (error.code as TOcrErrorCode)
-                  : isStorageQuotaError(error)
-                    ? 'OCR_STORAGE_QUOTA_EXCEEDED'
-                    : isOcrFatalJobError(error) && error.code !== undefined
-                      ? error.code
-                      : 'OCR_INTERNAL_ERROR';
+        const code = classifyBrowserOcrErrorCode(error);
         terminal = {
             requestId,
             success: false,
@@ -285,9 +313,8 @@ async function readCatalog<T>(requestId: TRequestId | undefined, read: (signal: 
 }
 
 /**
- * Applies a completed OCR result to the document it was recognized from: the
- * layer appended to that document's revision becomes its next revision, when
- * the document is still at that revision and nothing else was appended since.
+ * Applies a completed OCR result to the document it was recognized from,
+ * verifying that the document is still at the revision OCR read.
  */
 export async function commitBrowserOcrResult(
     workingCopyPath: TDocumentRef,
@@ -301,7 +328,21 @@ export async function commitBrowserOcrResult(
     if (expectedDocumentRevisionToken === undefined || expectedDocumentRevisionToken !== staged.sourceRevisionToken) {
         throw new Error('The document changed after OCR read it');
     }
-    await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, staged.lease, { ocrApplied: true });
+    switch (staged.stage.kind) {
+        case 'append':
+            await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, staged.stage.lease, {
+                ocrApplied: true,
+            });
+            break;
+        case 'document': {
+            const output = await browserDocumentStore.readableBlob(staged.stage.stagedRef);
+            await browserDocumentStore.write(workingCopyPath, output, { expectedDocumentRevisionToken });
+            markSearchablePdf(workingCopyPath, true);
+            break;
+        }
+        default:
+            return assertNever(staged.stage);
+    }
     staged.committed = true;
 
     return true;
