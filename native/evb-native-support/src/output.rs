@@ -73,6 +73,8 @@ struct DestinationSnapshot {
     sample: Vec<u8>,
     #[cfg(unix)]
     changed: (i64, i64),
+    #[cfg(unix)]
+    mode: u32,
 }
 
 /// Keeps one regular-file revision admitted across a path-backed native operation.
@@ -598,6 +600,11 @@ fn destination_snapshot_from_metadata(
             use std::os::unix::fs::MetadataExt;
             (metadata.ctime(), metadata.ctime_nsec())
         },
+        #[cfg(unix)]
+        mode: {
+            use std::os::unix::fs::MetadataExt;
+            metadata.mode()
+        },
     }
 }
 
@@ -609,7 +616,7 @@ fn destination_snapshots_match(left: &DestinationSnapshot, right: &DestinationSn
         && {
             #[cfg(unix)]
             {
-                left.changed == right.changed
+                left.changed == right.changed && left.mode == right.mode
             }
             #[cfg(not(unix))]
             {
@@ -1345,6 +1352,8 @@ mod tests {
             sample: b"baseline-sample".to_vec(),
             #[cfg(unix)]
             changed: (1_700_000_000, 500_000),
+            #[cfg(unix)]
+            mode: 0o100644,
         };
 
         let reference = baseline();
@@ -1374,6 +1383,10 @@ mod tests {
             let mut diff_changed = baseline();
             diff_changed.changed = (1_700_000_000, 500_001);
             assert!(!destination_snapshots_match(&reference, &diff_changed));
+
+            let mut diff_mode = baseline();
+            diff_mode.mode = 0o100600;
+            assert!(!destination_snapshots_match(&reference, &diff_mode));
         }
     }
 

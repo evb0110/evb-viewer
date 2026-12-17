@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -51,7 +51,7 @@ describe('qpdf replay receipt', () => {
     });
 
     beforeEach(async () => {
-        tempRoot = await mkdtemp(join(tmpdir(), 'evb-qpdf-receipt-'));
+        tempRoot = await realpath(await mkdtemp(join(tmpdir(), 'evb-qpdf-receipt-')));
         scratchRoot = join(tempRoot, 'replay-scratch');
         await mkdir(scratchRoot);
     });

@@ -368,6 +368,10 @@ describe('browser document lifecycle UI', () => {
                         exact: true,
                     })
                     .click();
+                await expect.poll(readView, { timeout: 15_000 }).toMatchObject({
+                    indicator: '4',
+                    landscape: true,
+                });
                 // An ordinary Save of a note writes the reader's own bytes; the view stays theirs.
                 await page
                     .getByRole('button', {
@@ -376,7 +380,9 @@ describe('browser document lifecycle UI', () => {
                     })
                     .click();
                 await page
-                    .locator('.workspace-host[data-workspace-active="true"] .page_container[data-page="4"]')
+                    .locator(
+                        '.workspace-host[data-workspace-active="true"] .page_container--rendered[data-page="4"]:not([aria-busy="true"])',
+                    )
                     .first()
                     .click({
                         position: {

@@ -348,6 +348,7 @@ class DjvuEnginePool {
     private responseDirPromise: Promise<string> | null = null;
     private responseDirPath: string | null = null;
     private nextId = 1;
+    private pendingStarts = 0;
     private largeRenderActive = false;
     private closed = false;
 
@@ -359,7 +360,9 @@ class DjvuEnginePool {
         this.resolveEngineDirFn = resolveEngineDirFn;
         this.unregisterFamilyIdlePolicy = registerDesktopEngineFamilyIdleLanePolicy('djvu', {
             hasProtectedLanes: () =>
-                this.waiters.length > 0 || [...this.workers].some((entry) => !entry.ending && !entry.exited && entry.busy),
+                this.pendingStarts > 0 ||
+                this.waiters.length > 0 ||
+                [...this.workers].some((entry) => !entry.ending && !entry.exited && entry.busy),
             hasReclaimableIdleLanes: () => [...this.workers].some((entry) => !entry.ending && !entry.exited && !entry.busy),
             reclaimIdleLanes: () => {
                 for (const entry of [...this.workers]) {
@@ -696,32 +699,40 @@ class DjvuEnginePool {
                         }
                         return idle;
                     }
-                    if (this.workers.size < getPoolSize()) {
-                        const startDescriptor = await raceWithAbortSignal(this.buildLaneStartDescriptor(), signal);
-                        if (signal?.aborted) {
-                            throw abortErrorFromSignal(signal);
-                        }
-                        if (this.closed) {
-                            throw new Error('The DjVu engine pool was shut down');
-                        }
-                        if (serializeLargeRender && this.largeRenderActive) {
-                            continue;
-                        }
-                        if (this.workers.size >= getPoolSize()) {
-                            continue;
-                        }
-                        const lane = this.openLane(startDescriptor, {
-                            ...(signal === undefined ? {} : { signal }),
-                        });
-                        const entry = this.createPoolEntry(lane);
-                        entry.lastDjvuPath = djvuPath;
-                        reservedPlaceholder = entry;
-                        startingSlot = true;
+                    if (this.workers.size + this.pendingStarts < getPoolSize()) {
+                        this.pendingStarts += 1;
                         if (serializeLargeRender) {
                             this.largeRenderActive = true;
                         }
+                        let entry: IDjvuPoolWorker;
+                        let promoted = false;
                         try {
-                            await raceWithAbortSignal(lane.ready, signal);
+                            const startDescriptor = await raceWithAbortSignal(this.buildLaneStartDescriptor(), signal);
+                            if (signal?.aborted) {
+                                throw abortErrorFromSignal(signal);
+                            }
+                            if (this.closed) {
+                                throw new Error('The DjVu engine pool was shut down');
+                            }
+                            const lane = this.openLane(startDescriptor, {
+                                ...(signal === undefined ? {} : { signal }),
+                            });
+                            entry = this.createPoolEntry(lane);
+                            promoted = true;
+                        } finally {
+                            this.pendingStarts -= 1;
+                            if (!promoted) {
+                                if (serializeLargeRender) {
+                                    this.largeRenderActive = false;
+                                }
+                                this.wakeWaiters();
+                            }
+                        }
+                        entry.lastDjvuPath = djvuPath;
+                        reservedPlaceholder = entry;
+                        startingSlot = true;
+                        try {
+                            await raceWithAbortSignal(entry.lane.ready, signal);
                         } catch (error) {
                             const { terminationAttempt, exitProof } = this.endWorker(entry);
                             if (serializeLargeRender) {

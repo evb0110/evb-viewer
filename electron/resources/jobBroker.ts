@@ -2001,5 +2001,5 @@ export function getConfiguredMainJobBroker() {
 export const mainJobBroker = new JobBroker(MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES, {
     maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
     interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
-    readSystemMemoryInfo,
+    readSystemMemoryInfo: () => readSystemMemoryInfo(),
 });

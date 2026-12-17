@@ -27,4 +27,14 @@ runs:
                 packages+=("emulator" "system-images;android-35;default;x86_64")
                 echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
               fi
-              sdkmanager --install "${packages[@]}"
+              for attempt in 1 2 3; do
+                if sdkmanager --install "${packages[@]}"; then
+                  exit 0
+                fi
+                if (( attempt == 3 )); then
+                  exit 1
+                fi
+                echo "::warning::sdkmanager install attempt ${attempt} failed; clearing partial download intermediates before retrying" >&2
+                rm -rf "$ANDROID_HOME/.downloadIntermediates" "$ANDROID_HOME/.temp"
+                sleep $((attempt * 5))
+              done
