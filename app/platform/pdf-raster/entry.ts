@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     PDF_RASTER_READY_MESSAGE_TYPE,
@@ -15,7 +16,7 @@ import {
 } from '@contracts/pdfRasterJob';
 import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
 import { createBrowserPdfBoxRaster, openRangePdfDocument, streamBrowserPdfRasterTiles } from '@app/platform/browser-api/public';
-import { AnnotationMode, type IPdfDocument, type IPdfPage } from '@app/types/pdfDocument';
+import type { IPdfDocument, IPdfPage, TPdfPagePaintAnnotations } from '@app/types/pdfDocument';
 import { normalizePdfPageRotation } from '@pdf-core/popplerPageGeometry';
 
 interface IRangeInterval {
@@ -35,16 +36,16 @@ class PdfRasterRendererError extends Error {
     }
 }
 
-function mapAnnotationMode(mode: TPdfRasterAnnotationMode) {
+function mapRasterAnnotations(mode: TPdfRasterAnnotationMode): TPdfPagePaintAnnotations {
     switch (mode) {
         case 'disable':
-            return AnnotationMode.DISABLE;
+            return 'exclude';
         case 'enable':
-            return AnnotationMode.ENABLE;
         case 'enable-forms':
-            return AnnotationMode.ENABLE_FORMS;
         case 'enable-storage':
-            return AnnotationMode.ENABLE_STORAGE;
+            return 'include';
+        default:
+            return assertNever(mode, 'Unsupported PDF raster annotation mode');
     }
 }
 
@@ -648,7 +649,7 @@ function startPdfRasterRenderer() {
             sinkBegun = true;
 
             await streamBrowserPdfRasterTiles(pdfPage, boxRaster.viewport, signal, {
-                annotationMode: mapAnnotationMode(message.annotations),
+                annotations: mapRasterAnnotations(message.annotations),
                 intent: message.intent,
                 layerPolicy,
                 maxPixels: limits.maxPixels,

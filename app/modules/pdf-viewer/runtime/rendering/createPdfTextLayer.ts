@@ -42,13 +42,6 @@ interface IPageBounds {
     readonly pageHeight: number;
 }
 
-interface IRawDimsLike {
-    readonly pageX?: number;
-    readonly pageY?: number;
-    readonly pageWidth?: number;
-    readonly pageHeight?: number;
-}
-
 const DEFAULT_FONT_ASCENT = 0.8;
 const DEFAULT_FONT_FAMILY = 'sans-serif';
 const MEASURE_FONT_SIZE_PX = 30;
@@ -109,7 +102,7 @@ function resolvePageBounds(viewport: IPdfViewport): IPageBounds {
         }
     }
 
-    const rawDims = viewport.rawDims as IRawDimsLike | undefined;
+    const rawDims = viewport.rawDims;
     if (
         rawDims &&
         isFiniteNumber(rawDims.pageWidth) &&

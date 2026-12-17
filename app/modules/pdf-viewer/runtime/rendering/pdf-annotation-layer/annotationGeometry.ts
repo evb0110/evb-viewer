@@ -48,13 +48,6 @@ export type TQuadClipShape =
           readonly points: readonly INormalizedPoint[];
       };
 
-interface IRawDimsLike {
-    readonly pageX?: number;
-    readonly pageY?: number;
-    readonly pageWidth?: number;
-    readonly pageHeight?: number;
-}
-
 export function isFiniteNumber(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value);
 }
@@ -117,7 +110,7 @@ export function resolvePageBounds(viewport: IPdfViewport, page?: IPdfPage): IPag
         return fromViewBox;
     }
 
-    const rawDims = viewport.rawDims as IRawDimsLike | undefined;
+    const rawDims = viewport.rawDims;
     if (
         rawDims &&
         isFiniteNumber(rawDims.pageWidth) &&

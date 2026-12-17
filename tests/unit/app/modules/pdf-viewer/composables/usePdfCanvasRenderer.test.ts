@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Ref } from 'vue';
 import type { IPdfPage, TPdfPageRenderOptions } from '@app/types/pdfDocument';
 import type { IPdfLayerRenderResult } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import { AnnotationMode } from '@app/types/pdfDocument';
 import {
     isNativeCanvas2dContextLost,
     tryDownsamplePdfDrawing,
@@ -156,7 +155,7 @@ describe('usePdfCanvasRenderer', () => {
             prepared.resolve(undefined);
             const result = await raster;
             expect(result?.paintsAnnotations).toBe(true);
-            expect(pdfPage.render).toHaveBeenCalledWith(expect.objectContaining({ annotationMode: AnnotationMode.ENABLE }));
+            expect(pdfPage.render).toHaveBeenCalledWith(expect.objectContaining({ annotations: 'include' }));
         } finally {
             prepared.resolve(undefined);
             await raster;
@@ -509,7 +508,7 @@ describe('usePdfCanvasRenderer', () => {
         const renderContexts = cast<Array<[Record<string, unknown>]>>(pdfPage.render.mock.calls);
         expect(renderContexts[0]?.[0]).toEqual(
             expect.objectContaining({
-                annotationMode: AnnotationMode.ENABLE,
+                annotations: 'include',
                 hiddenAnnotationIds: new Set(['12R', '7R']),
             }),
         );

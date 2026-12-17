@@ -1,4 +1,4 @@
-import type { IPdfPage, IPdfViewport, TPdfPageRenderOptions } from '@app/types/pdfDocument';
+import type { IPdfPage, IPdfViewport, TPdfPagePaintAnnotations, TPdfPagePaintIntent, TPdfPageRenderOptions } from '@app/types/pdfDocument';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import { createPpmRaster, writePpmTile } from '@ocr-core/ppmRaster';
 import { BROWSER_PDF_RENDER_TILE_PX as RENDER_TILE_PX, type IBrowserPdfRasterTiles } from '@contracts/browserPdfRaster';
@@ -25,8 +25,8 @@ export type TStreamBrowserPdfRasterTilesOptions = Omit<IBrowserPdfRasterOptions,
     );
 
 export interface IBrowserPdfRasterOptions {
-    annotationMode: number;
-    intent?: 'display' | 'print';
+    annotations: TPdfPagePaintAnnotations;
+    intent?: TPdfPagePaintIntent;
     layerPolicy?: TPdfPageRenderOptions['layerPolicy'];
     box?: TPdfPageRenderOptions['box'];
     maxPixels: number;
@@ -187,13 +187,9 @@ export async function streamBrowserPdfRasterTiles(
                               },
                           }
                         : {}),
-                    // A raster for an engine does not paint the screen. Hidden
-                    // tabs receive no animation frames.
-                    useRequestAnimationFrame: false,
                     viewport,
                     transform: [1, 0, 0, 1, -(region.x + left), -(region.y + top)],
-                    background: 'rgb(255,255,255)',
-                    annotationMode: options.annotationMode,
+                    annotations: options.annotations,
                     ...(options.intent === undefined ? {} : { intent: options.intent }),
                     layerPolicy: options.layerPolicy,
                     box: options.box,
@@ -258,7 +254,7 @@ export async function renderBrowserPdfRaster(
     const tiles: ImageBitmap[] = [];
     try {
         await streamBrowserPdfRasterTiles(page, viewport, signal, {
-            annotationMode: options.annotationMode,
+            annotations: options.annotations,
             ...(options.intent === undefined ? {} : { intent: options.intent }),
             layerPolicy: options.layerPolicy,
             box: options.box,

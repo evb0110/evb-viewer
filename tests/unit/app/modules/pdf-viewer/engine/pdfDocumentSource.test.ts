@@ -479,7 +479,7 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
                 expect(renderSpy).not.toHaveBeenCalled();
             } else {
                 expect(drawImage).not.toHaveBeenCalled();
-                expect(renderSpy).toHaveBeenCalledWith(expect.objectContaining({ annotationMode: 3 }));
+                expect(renderSpy).toHaveBeenCalledWith(expect.objectContaining({ annotations: 'include' }));
             }
             expect(pageCleanup).toHaveBeenCalledOnce();
             lease.release();

@@ -44,7 +44,7 @@ const state = vi.hoisted(() => ({
     cleanedPages: 0,
     openedDocuments: 0,
     destroyedDocuments: 0,
-    renders: [] as Array<{ scale: number; annotationMode: number; width?: number; height?: number }>,
+    renders: [] as Array<{ scale: number; annotations: 'include' | 'exclude'; width?: number; height?: number }>,
     /** Bytes the canvas encoder returns for a preview of this size; a real PNG when null. */
     previewPngBytes: null as null | ((width: number, height: number) => number),
     pdfaLevel: null as string | null,
@@ -244,9 +244,9 @@ vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
         _page: unknown,
         viewport: { width: number; height: number; scale: number },
         _signal: AbortSignal,
-        options: { annotationMode: number; region?: { width: number; height: number } },
+        options: { annotations: 'include' | 'exclude'; region?: { width: number; height: number } },
     ) => {
-        state.renders.push({ scale: viewport.scale, annotationMode: options.annotationMode });
+        state.renders.push({ scale: viewport.scale, annotations: options.annotations });
         const width = options.region?.width ?? Math.ceil(viewport.width);
         const height = options.region?.height ?? Math.ceil(viewport.height);
         const header = new TextEncoder().encode(`P6\n${width} ${height}\n255\n`);
@@ -259,13 +259,13 @@ vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
         viewport: { scale: number },
         signal: AbortSignal,
         options: {
-            annotationMode: number;
+            annotations: 'include' | 'exclude';
             region: { width: number; height: number };
             onTile: (tile: unknown, canvas: HTMLCanvasElement) => Promise<void>;
         },
     ) => {
         const { width, height } = options.region;
-        state.renders.push({ scale: viewport.scale, annotationMode: options.annotationMode, width, height });
+        state.renders.push({ scale: viewport.scale, annotations: options.annotations, width, height });
         await state.holdPreview?.(signal);
         signal.throwIfAborted();
         const canvas = {
@@ -432,14 +432,13 @@ describe('browser Optimize PDF candidates', () => {
 
     it('captures one bounded source page and rejects a stale revision without staging, rewriting, or picking', async () => {
         const { browserOptimizeMethods: methods } = await import('@app/platform/browser-api/browserOptimizeMethods');
-        const { AnnotationMode } = await import('@app/types/pdfDocument');
         const request = createRequestId('draft');
         const revision = requireDocumentRevisionToken(state.revision);
 
         const sample = await methods.capturePdfOptimizeDraftSample(WORKING, 2, request, revision);
         expect(sample).toMatchObject({ pageNumber: 2, height: 768, width: 593 });
         expect(decodePng(sample!.png)).toMatchObject({ height: 768, width: 593 });
-        expect(state.renders).toEqual([expect.objectContaining({ height: 768, annotationMode: AnnotationMode.DISABLE })]);
+        expect(state.renders).toEqual([expect.objectContaining({ height: 768, annotations: 'exclude' })]);
         expect(state.cleanedPages).toBe(1);
         expect(state.destroyedDocuments).toBe(1);
 

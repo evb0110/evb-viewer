@@ -2,7 +2,6 @@ import type { TPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/
 import type { IUsePdfPageRendererOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import type { IPdfPage } from '@app/types/pdfDocument';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import { AnnotationMode } from '@app/types/pdfDocument';
 import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import { toPdfHiddenAnnotationIds } from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
 import type { IWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
@@ -158,7 +157,7 @@ export async function renderPdfDocumentThumbnail(options: {
                     }
                     const hiddenAnnotationIds = toPdfHiddenAnnotationIds(options.hiddenAnnotationIds);
                     const renderOptions = {
-                        annotationMode: AnnotationMode.ENABLE_STORAGE,
+                        annotations: 'include' as const,
                         canvas: prepared.canvas,
                         canvasContext: prepared.context,
                         viewport: prepared.viewport,
