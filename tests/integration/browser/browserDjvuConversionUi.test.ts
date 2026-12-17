@@ -8,6 +8,7 @@ import {
     lifecycle,
     expectTouchButtonRows,
     openPdfFromChooser,
+    setViewportSizeAndSettle,
     settleActiveOpen,
     waitForOpenFileReady,
     collectConsoleProblems,
@@ -407,14 +408,13 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
         expect(handled).toBe(true);
         await dialog.waitFor({ state: 'hidden' });
         // 844x390 physical pixels at 200% zoom expose a 422x195 CSS viewport.
-        await page.setViewportSize({ width: 422, height: 195 });
+        await setViewportSizeAndSettle(page, { width: 422, height: 195 });
         await convert.tap();
         await dialog.waitFor({ state: 'visible' });
         const primary = dialog.getByRole('button', { name: 'Convert', exact: true });
         await primary.scrollIntoViewIfNeeded();
-        const landscapePrimary = await primary.boundingBox();
-        expect(landscapePrimary!.height).toBeGreaterThanOrEqual(48);
-        expect(landscapePrimary!.width).toBeGreaterThanOrEqual(48);
+        await expect.poll(async () => (await primary.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
+        await expect.poll(async () => (await primary.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(48);
         expect(
             await primary.evaluate((element) => {
                 const rect = element.getBoundingClientRect();
@@ -424,7 +424,7 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
         ).toBe(true);
         await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
         await dialog.waitFor({ state: 'hidden' });
-        await page.setViewportSize({ width: 360, height: 786 });
+        await setViewportSizeAndSettle(page, { width: 360, height: 786 });
         expect(await image.isVisible()).toBe(true);
         const firstPage = page.locator('[data-document-page-number="1"]').first();
         await expect
