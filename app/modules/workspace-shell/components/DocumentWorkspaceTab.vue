@@ -274,8 +274,11 @@ const hasOpeningVisualSurface = computed(() => {
     const toolbar = documentView.value?.toolbarSnapshot.value;
     return Boolean(toolbar?.hasOpeningPageShell || toolbar?.initialVisualReady);
 });
+const isScanCleanupSurface = computed(() => documentView.value?.viewState.value.surfaceMode === 'scan-cleanup');
 const hasExtensionLaunchCard = computed(() => extensionLaunchCard.value !== null);
-const showOpeningIndicator = computed(() => isOpening.value && !hasExtensionLaunchCard.value && !hasOpeningVisualSurface.value);
+const showOpeningIndicator = computed(
+    () => isOpening.value && !hasExtensionLaunchCard.value && !hasOpeningVisualSurface.value && !isScanCleanupSurface.value,
+);
 const openingIndicatorLabel = computed(() => {
     const fileName = snapshot.value.openingLabel ?? snapshot.value.activeTransaction?.target?.fileName ?? null;
     return fileName ? t('emptyState.openingFile', { name: fileName }) : t('emptyState.openingDocument');
