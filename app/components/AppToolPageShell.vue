@@ -101,6 +101,10 @@ function close() {
 
 <style scoped>
 .tool-page {
+    --app-measure-readable: 44rem;
+}
+
+.tool-page {
     display: flex;
     flex: 1;
     min-width: 0;
@@ -114,7 +118,7 @@ function close() {
 .tool-page-header {
     display: flex;
     align-items: flex-start;
-    gap: var(--app-tool-page-header-gap);
+    gap: var(--app-space-10xl);
     border-bottom: 1px solid var(--app-border);
     background: color-mix(in oklab, var(--app-bg) 86%, var(--app-start-bg) 14%);
     padding: var(--app-tool-page-padding);
@@ -127,9 +131,9 @@ function close() {
 .tool-page-kicker {
     display: flex;
     align-items: center;
-    gap: var(--app-tool-page-kicker-gap);
+    gap: var(--app-space-xl);
     color: var(--app-text-muted);
-    font-size: var(--app-tool-page-kicker-font-size);
+    font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-semibold);
 }
 
@@ -139,9 +143,9 @@ function close() {
 }
 
 .tool-page-title {
-    margin: var(--app-tool-page-title-margin-top) 0 0;
+    margin: var(--app-space-xs) 0 0;
     color: var(--app-text-highlighted);
-    font-size: var(--app-tool-page-title-font-size);
+    font-size: var(--app-text-size-title-lg);
     font-weight: var(--app-font-weight-heading);
     letter-spacing: 0;
     line-height: var(--app-line-height-snug);
@@ -149,9 +153,9 @@ function close() {
 
 .tool-page-description {
     max-width: var(--app-measure-readable);
-    margin: var(--app-tool-page-description-margin-top) 0 0;
+    margin: var(--app-space-md) 0 0;
     color: var(--app-text-muted);
-    font-size: var(--app-tool-page-description-font-size);
+    font-size: var(--app-text-size-ui);
     line-height: var(--app-line-height-body);
 }
 
@@ -169,33 +173,31 @@ function close() {
 
 /* On a phone the header is the page's top app bar: Back where the reader keeps
    its menu icon, a title sized like the other page titles, and the 16px margin. */
-@media (width <= 640px), (pointer: coarse) and (height <= 500px) {
-    .tool-page-header {
-        align-items: center;
-        gap: var(--app-space-sm);
-        min-block-size: var(--app-compact-topbar-height);
-        padding: 0 var(--app-space-sm);
-        background: var(--app-toolbar-bg);
-    }
+html[data-shell-layout='compact'] .tool-page-header {
+    align-items: center;
+    gap: var(--app-space-sm);
+    min-block-size: var(--app-compact-topbar-height);
+    padding: 0 var(--app-space-sm);
+    background: var(--app-toolbar-bg);
+}
 
-    .tool-page-header > .tool-page-heading:first-child {
-        padding-inline-start: calc(var(--app-compact-page-inset) - var(--app-space-sm));
-    }
+html[data-shell-layout='compact'] .tool-page-header > .tool-page-heading:first-child {
+    padding-inline-start: calc(var(--app-compact-page-inset) - var(--app-space-sm));
+}
 
-    .tool-page-header :deep(button) {
-        justify-content: center;
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .tool-page-header :deep(button) {
+    justify-content: center;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+}
 
-    .tool-page-title {
-        margin: 0;
-        font-size: var(--app-compact-title-size);
-        line-height: 1.2;
-    }
+html[data-shell-layout='compact'] .tool-page-title {
+    margin: 0;
+    font-size: var(--app-compact-title-size);
+    line-height: 1.2;
+}
 
-    .tool-page-body {
-        padding-inline: var(--app-compact-page-inset);
-    }
+html[data-shell-layout='compact'] .tool-page-body {
+    padding-inline: var(--app-compact-page-inset);
 }
 </style>

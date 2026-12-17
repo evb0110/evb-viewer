@@ -579,11 +579,8 @@ function handleConvert() {
     font-size: var(--app-text-size-body-sm);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .convert-info {
-        grid-template-columns: minmax(0, 1fr) fit-content(45%);
-    }
+html[data-shell-layout='compact'] .convert-info {
+    grid-template-columns: minmax(0, 1fr) fit-content(45%);
 }
 
 .convert-info-row {
@@ -595,12 +592,9 @@ function handleConvert() {
     color: var(--app-text-muted);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .convert-info-label {
-        hyphens: auto;
-        overflow-wrap: anywhere;
-    }
+html[data-shell-layout='compact'] .convert-info-label {
+    hyphens: auto;
+    overflow-wrap: anywhere;
 }
 
 .convert-info-value {
@@ -616,15 +610,12 @@ function handleConvert() {
     color: var(--app-text);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .convert-info-row:not(.convert-file-row) > .convert-info-value {
-        text-align: end;
-    }
+html[data-shell-layout='compact'] .convert-info-row:not(.convert-file-row) > .convert-info-value {
+    text-align: end;
+}
 
-    html[data-shell-runtime='browser'] .convert-file-row > * {
-        grid-column: 1 / -1;
-    }
+html[data-shell-layout='compact'] .convert-file-row > * {
+    grid-column: 1 / -1;
 }
 
 .convert-preset-label {
@@ -637,12 +628,9 @@ function handleConvert() {
     color: var(--app-text);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .convert-preset-label {
-        flex-wrap: wrap;
-        gap: var(--app-space-xs) var(--app-space-sm);
-    }
+html[data-shell-layout='compact'] .convert-preset-label {
+    flex-wrap: wrap;
+    gap: var(--app-space-xs) var(--app-space-sm);
 }
 
 .convert-preset-dpi {
@@ -655,11 +643,8 @@ function handleConvert() {
     flex-shrink: 0;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .convert-preset-badge {
-        font-size: var(--app-text-size-caption);
-    }
+html[data-shell-layout='compact'] .convert-preset-badge {
+    font-size: var(--app-text-size-caption);
 }
 
 .convert-preset-description {
@@ -690,15 +675,12 @@ function handleConvert() {
     font-weight: var(--app-font-weight-medium);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .convert-advanced-toggle {
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .convert-advanced-toggle {
+    min-block-size: var(--app-compact-touch-target);
+}
 
-    html[data-shell-runtime='browser'] .convert-advanced-content :deep([data-slot='item']) {
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .convert-advanced-content :deep([data-slot='item']) {
+    min-block-size: var(--app-compact-touch-target);
 }
 
 .convert-advanced-icon {

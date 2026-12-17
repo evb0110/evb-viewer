@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 
 import { readFileSync } from 'node:fs';
-import { createApp, defineComponent, h, nextTick, type Component } from 'vue';
+import { createApp, defineComponent, effectScope, h, nextTick, ref, type Component } from 'vue';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { useOpenModalState } from '@app/composables/useOpenModalState';
 import { materializePageSelection } from '@pdf-core/pdfPageSelection';
 import PdfCropDialog from '@app/modules/pdf-viewer/components/PdfCropDialog.vue';
 import PdfExportScopeDialog from '@app/modules/pdf-viewer/components/PdfExportScopeDialog.vue';
@@ -167,4 +168,43 @@ it('wraps shared footer actions while preserving the fixed modal scroll gutter',
     expect(modalSource).toMatch(/class="app-modal__footer app-scroll-region--balanced"/u);
     expect(modalSource).toMatch(/\.app-modal__footer \{[^}]*flex-shrink: 0;[^}]*flex-wrap: wrap;/u);
     expect(modalSource).toMatch(/\.app-modal__header,\s*\.app-modal__footer \{[^}]*overflow: hidden;/u);
+});
+
+it('tracks nested modal open counts and clears html[data-modal-open] on close or dispose', () => {
+    const { hasOpenModal, openModalCount, trackModalOpen } = useOpenModalState();
+    const outerOpen = ref(false);
+    const innerOpen = ref(false);
+
+    const outerScope = effectScope();
+    const innerScope = effectScope();
+    onTestFinished(() => {
+        innerScope.stop();
+        outerScope.stop();
+    });
+
+    outerScope.run(() => trackModalOpen(() => outerOpen.value));
+    innerScope.run(() => trackModalOpen(() => innerOpen.value));
+
+    expect(hasOpenModal.value).toBe(false);
+    expect(openModalCount.value).toBe(0);
+    expect(document.documentElement.hasAttribute('data-modal-open')).toBe(false);
+
+    outerOpen.value = true;
+    expect(hasOpenModal.value).toBe(true);
+    expect(openModalCount.value).toBe(1);
+    expect(document.documentElement.hasAttribute('data-modal-open')).toBe(true);
+
+    innerOpen.value = true;
+    expect(openModalCount.value).toBe(2);
+    expect(document.documentElement.hasAttribute('data-modal-open')).toBe(true);
+
+    // Disposing a mounted modal while open decrements its count cleanly.
+    innerScope.stop();
+    expect(openModalCount.value).toBe(1);
+    expect(document.documentElement.hasAttribute('data-modal-open')).toBe(true);
+
+    outerOpen.value = false;
+    expect(hasOpenModal.value).toBe(false);
+    expect(openModalCount.value).toBe(0);
+    expect(document.documentElement.hasAttribute('data-modal-open')).toBe(false);
 });

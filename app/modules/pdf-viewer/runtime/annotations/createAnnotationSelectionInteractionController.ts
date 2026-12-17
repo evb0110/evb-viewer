@@ -39,7 +39,7 @@ function selectionCaretFromPoint(event: PointerEvent): ISelectionCaret | null {
     }
     const element =
         position.offsetNode.nodeType === Node.ELEMENT_NODE ? (position.offsetNode as Element) : position.offsetNode.parentElement;
-    const layer = element?.closest<HTMLElement>('.text-layer, .textLayer') ?? null;
+    const layer = element?.closest<HTMLElement>('.text-layer') ?? null;
     return layer
         ? {
               layer,
@@ -140,7 +140,7 @@ export function createAnnotationSelectionInteractionController(options: ICreateA
             return;
         }
         const target = event.target instanceof Element ? event.target : event.target.parentElement;
-        const textLayer = target?.closest<HTMLElement>('.text-layer, .textLayer');
+        const textLayer = target?.closest<HTMLElement>('.text-layer');
         if (textLayer && viewerContainer.contains(textLayer)) {
             options.selectionCache.beginSelectionGesture();
             selectionPointerId = isSelectionMarkupTool(options.annotationTool.value) ? event.pointerId : null;

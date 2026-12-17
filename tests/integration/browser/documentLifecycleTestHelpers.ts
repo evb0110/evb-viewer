@@ -86,6 +86,34 @@ export async function readPersistedDocumentBytes(page: Page, ref: string, sha256
     );
 }
 
+export async function waitForAnimationFrames(page: Page, frames = 2) {
+    await page.evaluate(
+        (count) =>
+            new Promise<void>((resolveFrames) => {
+                let remaining = count;
+                const step = () => {
+                    remaining -= 1;
+                    if (remaining <= 0) {
+                        resolveFrames();
+                        return;
+                    }
+                    requestAnimationFrame(step);
+                };
+                requestAnimationFrame(step);
+            }),
+        frames,
+    );
+}
+
+export async function setViewportSizeAndSettle(page: Page, size: { width: number; height: number }) {
+    await page.setViewportSize(size);
+    const hasDocument = await page.evaluate(() => document.URL !== 'about:blank');
+    if (hasDocument) {
+        await expect.poll(() => page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))).toEqual(size);
+    }
+    await waitForAnimationFrames(page, 2);
+}
+
 export async function expectTouchButtonRows(buttons: Locator, count: number) {
     const boxes = await buttons.evaluateAll((elements) =>
         elements.map((element) => {

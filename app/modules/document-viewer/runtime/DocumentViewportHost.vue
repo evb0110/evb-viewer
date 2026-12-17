@@ -230,7 +230,7 @@ function isInteractiveTouchTarget(target: EventTarget | null) {
     return (
         target instanceof Element &&
         target.closest(
-            'a, button, input, textarea, select, [contenteditable="true"], .annotationLayer a, .pdf-annotation-editor-layer, .pdf-note-annotation',
+            'a, button, input, textarea, select, [contenteditable="true"], .pdf-annotation-editor-layer, .pdf-note-annotation',
         ) !== null
     );
 }

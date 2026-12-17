@@ -362,14 +362,6 @@ defineExpose({
     }
 }
 
-@media (forced-colors: active) {
-    .picker-trigger:focus-visible,
-    .speed-segment:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-}
-
 /* A phone-width window stacks the levels under the list, as T3 Code does. */
 @media (width < 40rem) {
     .model-picker {

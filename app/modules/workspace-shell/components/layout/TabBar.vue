@@ -603,6 +603,31 @@ function runContextCommand(command: TTabContextCommand) {
 </script>
 
 <style scoped>
+.tab-bar {
+    --app-tab-action-icon-size: 14px;
+    --app-tab-dirty-dot-size: 0.4375rem;
+    --app-tab-new-radius: 0.75rem;
+    --app-tab-max-width: 12.5rem;
+    --app-tab-active-overlap: -1px;
+    --app-tab-busy-mark-size: 0.625rem;
+    --app-tab-busy-mark-stroke: 0.09375rem;
+    --app-tab-list-start-padding: 0.25rem;
+    --app-tab-divider: color-mix(in oklab, var(--app-border) 55%, transparent);
+    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 55%, var(--app-bg) 45%);
+    --app-tab-active-bg: var(--app-bg);
+    --app-tab-active-radius: 0.5rem;
+    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 86%, var(--app-text-muted) 14%);
+    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 60%, var(--app-text-muted) 40%);
+    --app-editor-pane-active-tabbar-glow: transparent;
+}
+
+html.dark .tab-bar {
+    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 93%, var(--app-text) 7%);
+    --app-tab-active-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
+    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 80%, var(--app-text-muted) 20%);
+    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 50%, var(--app-text-muted) 50%);
+}
+
 .tab-action-icon {
     width: var(--app-tab-action-icon-size);
     height: var(--app-tab-action-icon-size);
@@ -840,11 +865,6 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     opacity: 1;
     outline: 2px solid var(--app-toolbar-focus-ring);
     outline-offset: 2px;
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: 2px;
-    }
 }
 
 .tab.is-dirty .tab-close:disabled,
@@ -897,14 +917,6 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     box-shadow: inset 0 0 0 2px var(--app-text);
 }
 
-.tab:focus-visible,
-.tab-new:focus-visible {
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-}
-
 .tab-bar:has(.is-dragging) .tab-list {
     overflow: visible;
 }
@@ -924,10 +936,7 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     pointer-events: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .tab-bar {
-        display: none;
-    }
+html[data-shell-layout='compact'] .tab-bar {
+    display: none;
 }
 </style>

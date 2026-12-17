@@ -9,7 +9,7 @@ const ELEMENT_NODE = 1;
 
 const TEXT_NODE = 3;
 
-const PDF_TEXT_LAYER_SELECTOR = '.text-layer, .textLayer';
+const PDF_TEXT_LAYER_SELECTOR = '.text-layer';
 
 interface IClearPdfSelectionForLayerTeardownOptions {
     target?: HTMLElement | null;

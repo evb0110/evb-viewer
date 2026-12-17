@@ -97,6 +97,40 @@ function onSave() {
 
 <style scoped>
 .status-bar {
+    --app-statusbar-padding: 0.3rem 0.75rem;
+    --app-statusbar-path-max-width: 32rem;
+    --app-statusbar-metrics-gap: 0.875rem;
+    --app-statusbar-divider-offset: -0.5rem;
+    --app-statusbar-divider-height: 0.76rem;
+    --app-statusbar-folder-icon-size: 0.82rem;
+    --app-statusbar-save-dot-size: 0.56rem;
+    --app-statusbar-pulse-opacity: 0.72;
+    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 72%, var(--app-bg) 28%);
+    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-bg) 36%, var(--app-border) 64%);
+    --app-status-save-dot-dirty-bg: oklch(76% 0.16 74deg);
+    --app-status-save-dot-dirty-ring: oklch(52% 0.09 64deg);
+    --app-status-save-dot-clean-bg: oklch(64% 0.16 147deg);
+    --app-status-save-dot-clean-ring: oklch(44% 0.11 147deg);
+    --app-status-save-dot-saving-bg: oklch(61% 0.18 259deg);
+    --app-status-save-dot-saving-ring: oklch(43% 0.1 259deg);
+    --app-status-save-dot-failed-bg: oklch(58% 0.2 27deg);
+    --app-status-save-dot-failed-ring: oklch(41% 0.13 27deg);
+}
+
+html.dark .status-bar {
+    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 80%, var(--app-bg) 20%);
+    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-border) 72%, transparent 28%);
+    --app-status-save-dot-dirty-bg: oklch(78% 0.15 74deg);
+    --app-status-save-dot-dirty-ring: oklch(60% 0.1 66deg);
+    --app-status-save-dot-clean-bg: oklch(69% 0.15 147deg);
+    --app-status-save-dot-clean-ring: oklch(53% 0.1 147deg);
+    --app-status-save-dot-saving-bg: oklch(68% 0.16 259deg);
+    --app-status-save-dot-saving-ring: oklch(51% 0.1 259deg);
+    --app-status-save-dot-failed-bg: oklch(65% 0.19 27deg);
+    --app-status-save-dot-failed-ring: oklch(48% 0.12 27deg);
+}
+
+.status-bar {
     height: var(--app-statusbar-height);
     min-height: var(--app-statusbar-height);
     display: flex;
@@ -198,7 +232,7 @@ function onSave() {
     background: transparent;
     color: var(--app-text-dimmed);
     padding: 0;
-    border-radius: var(--app-statusbar-folder-radius);
+    border-radius: var(--app-radius-xs);
     cursor: default;
     transition:
         color var(--app-transition-standard),

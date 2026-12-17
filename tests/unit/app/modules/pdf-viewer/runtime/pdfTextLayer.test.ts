@@ -48,7 +48,7 @@ function createTextLayerContainer(withInheritedScale = false): {
         host.style.setProperty('--total-scale-factor', '1.5');
     }
     const container = document.createElement('div');
-    container.className = 'text-layer textLayer';
+    container.className = 'text-layer';
     host.append(container);
     document.body.append(host);
     return { host, container };

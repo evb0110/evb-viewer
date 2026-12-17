@@ -116,7 +116,7 @@ async function readRecentOpenDomState(session: IElectronE2ESession, sourcePath: 
                 ),
             ).some(isVisible);
             const hasRenderedContent = Array.from(
-                viewer?.querySelectorAll<HTMLElement>('.page_canvas canvas, .text-layer span, .textLayer span') ?? [],
+                viewer?.querySelectorAll<HTMLElement>('.page_canvas canvas, .text-layer span') ?? [],
             ).some(isVisible);
 
             return {
@@ -157,9 +157,7 @@ async function expectReadingPlace(session: IElectronE2ESession, pageNumber: numb
                 rect &&
                 rect.bottom > viewport.top &&
                 rect.top < viewport.bottom &&
-                container
-                    ?.querySelector('.textLayer, .text-layer')
-                    ?.textContent?.includes(`E2E Multi Page Fixture ${expected.pageNumber}/40`) &&
+                container?.querySelector('.text-layer')?.textContent?.includes(`E2E Multi Page Fixture ${expected.pageNumber}/40`) &&
                 zoom === expected.zoomLabel,
             );
         },

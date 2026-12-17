@@ -1,3 +1,14 @@
+.toolbar-menu-panel {
+    --app-toolbar-overflow-badge-offset-top: -0.125rem;
+    --app-toolbar-overflow-badge-offset-inline-end: -0.3125rem;
+    --app-toolbar-overflow-badge-font-size: 0.5625rem;
+    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 82%, var(--app-border) 18%);
+}
+
+.dark .toolbar-menu-panel {
+    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 68%, var(--app-border) 32%);
+}
+
 /* Toolbar dropdowns (app, overflow, save and tab menus). AppDropdownMenu
    marks each part with data-slot; the panel class scopes this look to them. */
 .toolbar-menu-panel {
@@ -63,14 +74,14 @@
 }
 
 .toolbar-menu-panel [data-slot='item'].is-active {
-    background-color: var(--app-toolbar-menu-item-active-bg);
-    border-color: var(--app-toolbar-menu-item-active-border);
+    background-color: var(--app-toolbar-control-active-bg);
+    border-color: var(--app-toolbar-control-active-border);
     color: var(--app-text);
 }
 
 .toolbar-menu-panel [data-slot='item'].is-active:hover:not([data-disabled]) {
-    background-color: var(--app-toolbar-menu-item-active-hover-bg);
-    border-color: var(--app-toolbar-menu-item-active-hover-border);
+    background-color: var(--app-toolbar-control-active-hover-bg);
+    border-color: var(--app-toolbar-control-active-hover-border);
 }
 
 .toolbar-menu-panel [data-slot='itemLeadingIcon'],

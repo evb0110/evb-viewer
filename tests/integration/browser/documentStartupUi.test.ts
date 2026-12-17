@@ -12,6 +12,7 @@ import {
     addNote,
     noteTexts,
     settleActiveOpen,
+    waitForAnimationFrames,
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
@@ -72,7 +73,7 @@ describe('browser document lifecycle UI', () => {
                 };
             };
             await openPdfFromChooser(page, await makePdf('Before deployment'));
-            await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('Before deployment');
+            await expect.poll(() => active.locator('.text-layer').first().textContent()).toContain('Before deployment');
             await settleActiveOpen(page);
             await addNote(page, 'Unsaved across deployment', {
                 x: 100,
@@ -100,7 +101,7 @@ describe('browser document lifecycle UI', () => {
             await coldPage.getByRole('button', { name: 'Open File', exact: true }).first().click();
             await (await coldChooser).setFiles(await makePdf('Cold tile', true));
             await coldPage.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
-            await expect.poll(() => coldPage.locator('.textLayer').first().textContent()).toContain('Cold tile');
+            await expect.poll(() => coldPage.locator('.text-layer').first().textContent()).toContain('Cold tile');
             await coldPage.close();
             await page
                 .getByRole('button', {
@@ -117,7 +118,7 @@ describe('browser document lifecycle UI', () => {
                 .first()
                 .click();
             await (await chooser).setFiles(await makePdf('After deployment', true));
-            await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('After deployment');
+            await expect.poll(() => active.locator('.text-layer').first().textContent()).toContain('After deployment');
             await active.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await settleActiveOpen(page);
             expect(requests).toContainEqual({ path: reader, afterDeployment: false });
@@ -125,7 +126,7 @@ describe('browser document lifecycle UI', () => {
             expect(new Set(requests.map(({ path }) => path))).toEqual(new Set([reader, tile]));
             expect(await page.evaluate(() => Reflect.get(window, '__pdfDeploymentDocument'))).toBe(documentToken);
             await firstTab.click();
-            await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('Before deployment');
+            await expect.poll(() => active.locator('.text-layer').first().textContent()).toContain('Before deployment');
             await active.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             expect(await firstTab.getAttribute('class')).toContain('is-dirty');
             const download = page.waitForEvent('download');
@@ -215,7 +216,7 @@ describe('browser document lifecycle UI', () => {
                 await openPdfFromChooser(page, resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'));
                 const active = page.locator('.workspace-host[data-workspace-active="true"]');
                 await settleActiveOpen(page);
-                await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('Hello Arabic world');
+                await expect.poll(() => active.locator('.text-layer').first().textContent()).toContain('Hello Arabic world');
                 await page.waitForFunction(() => {
                     const canvas = document.querySelector<HTMLCanvasElement>(
                         '.workspace-host[data-workspace-active="true"] .page_container[data-page="1"][data-page-raster="current"] canvas',
@@ -430,13 +431,15 @@ describe('browser document lifecycle UI', () => {
             await blockedLink.waitFor({ state: 'visible' });
             const blockedCountBefore = openedCount;
             await blockedLink.click();
-            await page.waitForTimeout(300);
+            await expect
+                .poll(() => problems)
+                .toEqual([
+                    expect.stringContaining(
+                        '[pdf-annotation-layer] Blocked unsupported annotation link {pageNumber: 2, url: ftp://example.com/disallowed}',
+                    ),
+                ]);
+            await waitForAnimationFrames(page, 2);
             expect(openedCount).toBe(blockedCountBefore);
-            expect(problems).toEqual([
-                expect.stringContaining(
-                    '[pdf-annotation-layer] Blocked unsupported annotation link {pageNumber: 2, url: ftp://example.com/disallowed}',
-                ),
-            ]);
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
             await verifyNativePdfLinks();
         } finally {
@@ -717,17 +720,11 @@ describe('browser document lifecycle UI', () => {
 
             // Dragging across linked text in Select mode selects text without navigating,
             // and dragging >5px then returning near start also suppresses navigation.
-            await page1
-                .locator('.text-layer span, .textLayer span')
-                .filter({ hasText: 'Read Chapter Two' })
-                .first()
-                .waitFor({ state: 'visible' });
+            await page1.locator('.text-layer span').filter({ hasText: 'Read Chapter Two' }).first().waitFor({ state: 'visible' });
             const linkedSpanRect = await page.evaluate(() => {
-                const span = Array.from(
-                    document.querySelectorAll<HTMLElement>(
-                        '.page_container[data-page="1"] .text-layer span, .page_container[data-page="1"] .textLayer span',
-                    ),
-                ).find((candidate) => candidate.textContent?.includes('Read Chapter Two'));
+                const span = Array.from(document.querySelectorAll<HTMLElement>('.page_container[data-page="1"] .text-layer span')).find(
+                    (candidate) => candidate.textContent?.includes('Read Chapter Two'),
+                );
                 const rect = span?.getBoundingClientRect();
                 if (!rect) {
                     throw new Error('Missing text span under Read Chapter Two link');
@@ -751,7 +748,7 @@ describe('browser document lifecycle UI', () => {
             await page.mouse.move(linkedSpanRect.left + 48, linkedSpanRect.midY, { steps: 6 });
             await page.mouse.move(linkedSpanRect.left + 9, linkedSpanRect.midY, { steps: 6 });
             await page.mouse.up();
-            await page.waitForTimeout(200);
+            await waitForAnimationFrames(page, 2);
             expect(await readPageIndicator()).toBe('1');
 
             const chapterTwoBox = await page1
@@ -772,7 +769,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.waitForTimeout(250);
+            await waitForAnimationFrames(page, 2);
             expect(await readPageIndicator()).toBe('2');
             await page2
                 .getByRole('link', {
@@ -780,7 +777,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.waitForTimeout(250);
+            await waitForAnimationFrames(page, 2);
             expect(await readPageIndicator()).toBe('2');
 
             // Inset quad link gets a scoped SVG clipPath and paints a visible interior focus fill on keyboard Tab.

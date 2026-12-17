@@ -485,10 +485,27 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .combine-page {
+    --app-start-dropzone-border: color-mix(in oklab, var(--app-border) 78%, var(--app-primary) 22%);
+    --app-start-dropzone-bg: color-mix(in oklab, var(--app-bg) 96%, var(--app-primary) 4%);
+    --app-combine-rail-min-width: 20rem;
+    --app-combine-dropzone-min-height: 22rem;
+    --app-combine-empty-dropzone-min-height: 22.5rem;
+    --app-combine-workbench-min-height: 28rem;
+    --app-combine-compact-dropzone-padding: var(--app-space-5xl) var(--app-space-8xl) var(--app-space-5xl) var(--app-space-9xl);
+    --app-combine-compact-dropzone-icon-size: 1.15rem;
+    --app-combine-compact-copy-gap: 0.05rem;
+}
+
+html.dark .combine-page {
+    --app-start-dropzone-border: color-mix(in oklab, var(--app-border) 70%, var(--app-primary) 30%);
+    --app-start-dropzone-bg: color-mix(in oklab, var(--app-bg-elevated) 78%, var(--app-primary) 8%);
+}
+
+.combine-page {
     display: grid;
     align-items: stretch;
-    gap: var(--app-combine-page-gap);
-    width: min(100%, var(--app-combine-page-max-width));
+    gap: var(--app-start-main-gap);
+    width: min(100%, var(--app-content-width-xl));
     height: 100%;
     min-height: 0;
     margin: 0 auto;
@@ -496,7 +513,7 @@ onBeforeUnmount(() => {
 
 .combine-page.is-empty {
     grid-template-columns: minmax(0, 1fr);
-    width: min(100%, var(--app-combine-empty-page-max-width));
+    width: min(100%, var(--app-content-width-lg));
 }
 
 .combine-page.has-files {
@@ -519,8 +536,8 @@ onBeforeUnmount(() => {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--app-combine-dropzone-gap);
-    padding: var(--app-combine-dropzone-padding);
+    gap: var(--app-space-12xl);
+    padding: var(--app-space-15xl);
     border-style: dashed;
     border-color: var(--app-start-dropzone-border);
     background: var(--app-start-dropzone-bg);
@@ -552,15 +569,15 @@ onBeforeUnmount(() => {
 }
 
 .combine-dropzone-icon {
-    width: var(--app-combine-dropzone-icon-size);
-    height: var(--app-combine-dropzone-icon-size);
+    width: var(--app-control-height-sm);
+    height: var(--app-control-height-sm);
 }
 
 .combine-dropzone-copy {
     display: flex;
     max-width: var(--app-content-width-xs);
     flex-direction: column;
-    gap: var(--app-combine-dropzone-copy-gap);
+    gap: var(--app-space-md);
 }
 
 .combine-dropzone-copy h2 {
@@ -700,7 +717,7 @@ onBeforeUnmount(() => {
         flex-direction: row;
         align-items: center;
         justify-content: flex-start;
-        gap: var(--app-combine-compact-dropzone-gap);
+        gap: var(--app-space-8xl);
         padding: var(--app-combine-compact-dropzone-padding);
         text-align: left;
     }
@@ -754,54 +771,51 @@ onBeforeUnmount(() => {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .combine-page {
-        &.has-files {
-            grid-template-columns: minmax(0, 1fr);
-            grid-template-rows: minmax(0, 1fr);
-        }
+html[data-shell-layout='compact'] .combine-page {
+    &.has-files {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
 
-        &.has-files .combine-dropzone {
-            display: none;
-        }
+    &.has-files .combine-dropzone {
+        display: none;
+    }
 
-        &.is-empty .combine-dropzone {
-            min-height: 0;
-        }
+    &.is-empty .combine-dropzone {
+        min-height: 0;
+    }
 
-        &.is-empty .combine-dropzone-art {
-            display: none;
-        }
+    &.is-empty .combine-dropzone-art {
+        display: none;
+    }
 
-        .combine-workbench {
-            min-height: 0;
-        }
+    .combine-workbench {
+        min-height: 0;
+    }
 
-        .combine-list-header {
-            flex-direction: row;
-        }
+    .combine-list-header {
+        flex-direction: row;
+    }
 
-        .combine-list-actions {
-            flex: 1;
-        }
+    .combine-list-actions {
+        flex: 1;
+    }
 
-        & :deep(button:not([role='switch'])) {
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
-        }
+    & :deep(button:not([role='switch'])) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
 
-        .combine-actions {
-            position: static;
-        }
+    .combine-actions {
+        position: static;
+    }
 
-        .combine-actions-buttons {
-            width: 100%;
-        }
+    .combine-actions-buttons {
+        width: 100%;
+    }
 
-        .combine-actions-buttons :deep(button) {
-            flex: 1;
-        }
+    .combine-actions-buttons :deep(button) {
+        flex: 1;
     }
 }
 </style>

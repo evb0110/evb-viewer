@@ -81,7 +81,7 @@ function createLayerHost(withInheritedScale = false): { host: HTMLDivElement; di
         host.style.setProperty('--total-scale-factor', '1.5');
     }
     const div = document.createElement('div');
-    div.className = 'annotation-layer annotationLayer';
+    div.className = 'annotation-layer';
     host.append(div);
     document.body.append(host);
     return { host, div };
