@@ -481,19 +481,6 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 },
             },
             {
-                label: 'assistant-history-preservation',
-                onFailure: () => {
-                    context.retryablePreservationFailure = true;
-                },
-                run: async () => {
-                    if (!loadedSubsystems.has('agent')) {
-                        return;
-                    }
-                    const { preserveAssistantStateForShutdownIfLoaded } = await import('@electron/features/agent/public');
-                    await preserveAssistantStateForShutdownIfLoaded();
-                },
-            },
-            {
                 label: 'main-operation-shutdown',
                 run: () => {
                     mainOperationShutdownStarted = true;
@@ -831,6 +818,10 @@ void runInitSequence({
     cleanupStaleAppTempNamespaces: async () => {
         const { cleanupStaleAppTempNamespaces } = await import('@electron/utils/cleanupStaleAppTempNamespaces');
         return cleanupStaleAppTempNamespaces();
+    },
+    cleanupLegacyAssistantChatStorage: async () => {
+        const { cleanupLegacyAssistantChatStorage } = await import('@electron/utils/cleanupLegacyAssistantChatStorage');
+        return cleanupLegacyAssistantChatStorage();
     },
     cleanupStaleWorkingCopyDirectories: async () => {
         await flushPendingWorkspaceCheckpointSave();

@@ -35,11 +35,13 @@ export const useAssistantChatScope = (options: IUseAssistantChatScopeOptions) =>
         const documentRef = tabDocument.originalPath;
         const documentBackend = resolveDocumentRefBackend(documentRef);
         const documentIdentity = identity.revisionInfo;
+        const scopeToken = documentInstanceId ?? documentSessionKey;
         return {
             kind: 'document',
-            // Saved chats are looked up by this key after a relaunch, and every
-            // open mints a new document session key, so the key follows the file.
-            key: documentRef ? `document:${documentBackend ?? 'unknown'}:${documentRef}` : `tab:${tabId}`,
+            // Conversations are tab-owned and ephemeral: the key tracks this
+            // open tab's document activation so Save As keeps the live thread
+            // while reopening the file or opening it in another tab starts fresh.
+            key: scopeToken ? `tab:${tabId}:${scopeToken}` : `tab:${tabId}`,
             title: tabDocument.fileName ?? documentRef ?? null,
             tabId,
             ...(documentSessionKey ? { documentSessionKey } : {}),
