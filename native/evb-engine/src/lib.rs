@@ -4,6 +4,7 @@
 mod android;
 #[cfg(not(target_family = "wasm"))]
 mod files;
+mod image_export;
 mod page;
 mod pdf;
 mod protocol;
@@ -157,7 +158,9 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::Search(_) => String::from("search"),
         Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) => "result".to_string(),
-        Job::DjvuToPdf(_) | Job::Optimize(_) | Job::ImagesToPdf(_) => identity(&host, request)?,
+        Job::DjvuToPdf(_) | Job::Optimize(_) | Job::ImagesToPdf(_) | Job::ImageExport(_) => {
+            identity(&host, request)?
+        }
     };
     host.files.prepare(&id)?;
     let outcome = match &request.job {
@@ -207,6 +210,9 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         }
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::Search(options) => Outcome::Search(evb_pdf_search::job::run(&host, options)?),
+        Job::ImageExport(options) => {
+            Outcome::ImageExport(image_export::run(&host, options, request.inputs.len())?)
+        }
         Job::ImagesToPdf(options) => {
             if request.inputs.len() != options.names.len() {
                 return Err("Each image needs one file name".into());

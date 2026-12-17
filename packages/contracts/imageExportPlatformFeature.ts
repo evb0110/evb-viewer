@@ -7,8 +7,8 @@ import { parseRequestId, requireRequestId, type TRequestId } from '@contracts/sh
 import * as v from 'valibot';
 
 const MAX_COLLECTION_ITEMS = 100_000;
-/** Must match IMAGE_EXPORT_MAX_OUTPUT_PATHS in the main image-export resource limits. */
-const IMAGE_EXPORT_MAX_OUTPUT_PATHS = 100_000;
+/** A job can publish at most one file per selected page. */
+const IMAGE_EXPORT_MAX_OUTPUT_PATHS = MAX_COLLECTION_ITEMS;
 const IMAGE_EXPORT_REQUEST_ID_MAX_LENGTH = 128;
 
 const documentRefSchema = v.pipe(

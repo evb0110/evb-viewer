@@ -32,6 +32,7 @@ pub enum Job {
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     Search(evb_pdf_search::job::SearchTask),
     ImagesToPdf(ImageOptions),
+    ImageExport(crate::image_export::ExportOptions),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,6 +126,7 @@ pub enum Outcome {
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     Search(evb_pdf_search::job::SearchReport),
     ImagesToPdf(ImageReport),
+    ImageExport(crate::image_export::ExportReport),
 }
 
 #[derive(Serialize)]
