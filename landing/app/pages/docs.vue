@@ -670,3 +670,11 @@ function scrollToBookmark(id: string) {
   }
 }
 </script>
+
+<style scoped>
+/* A long action label wraps inside a narrow column instead of overflowing. */
+.docs-wrapping-action :deep([data-slot='label']) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+</style>
