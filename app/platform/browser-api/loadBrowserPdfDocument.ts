@@ -1,8 +1,11 @@
 import { openPdfEngineDocument } from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
 import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { runBrowserPdfOperation } from '@app/platform/browser-api/browserPdfOperation';
 import { openBrowserPdfRevision, type TBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { isMatchingPdfViewerDataResult, PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA } from '@contracts/pdfViewerData';
+import * as v from 'valibot';
 
 export interface ILoadBrowserPdfDocumentOptions {
     signal?: AbortSignal;
@@ -10,7 +13,7 @@ export interface ILoadBrowserPdfDocumentOptions {
 }
 
 /**
- * Each worker request reads the same immutable Blob by range. OPFS can
+ * Each engine request reads the same immutable Blob by range. OPFS can
  * invalidate a File handle even while its pinned document revision survives.
  */
 export async function loadBrowserPdfDocument(stored: string | Blob | TBrowserPdfRevision, options: ILoadBrowserPdfDocumentOptions = {}) {
@@ -55,9 +58,19 @@ export async function loadBrowserPdfDocument(stored: string | Blob | TBrowserPdf
         return await openPdfEngineDocument({
             controller,
             read: (query) =>
-                withSource(signal, (blob) =>
-                    runBrowserPageOpsWorkerRequest('readViewerData', { source: blob, query }, { requireWorker: true, signal }),
-                ),
+                withSource(signal, async (blob) => {
+                    const parsedQuery = v.parse(PDF_VIEWER_QUERY_SCHEMA, query, { abortEarly: true });
+                    const { report } = await runBrowserPdfOperation(
+                        { operation: 'readViewerData', afterPage: 0, payload: parsedQuery },
+                        [blob],
+                        { signal },
+                    );
+                    const parsed = v.parse(PDF_VIEWER_DATA_SCHEMA, report.data, { abortEarly: true });
+                    if (!isMatchingPdfViewerDataResult(parsedQuery, parsed)) {
+                        throw Object.assign(new Error('Document engine returned malformed output'), { code: 'invalid-request' });
+                    }
+                    return parsed;
+                }),
             readTile: (request, active, multiRegion) =>
                 withSource(active, (blob) =>
                     runBrowserPageOpsWorkerRequest(

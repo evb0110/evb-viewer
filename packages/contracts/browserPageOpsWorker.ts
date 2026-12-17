@@ -31,7 +31,6 @@ import {
 } from '@contracts/browserPageOpsWriters';
 import * as v from 'valibot';
 
-const workerRequestIdSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const positiveIntegerSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const nonNegativeIntegerSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const pdfBytesSchema = v.custom<Uint8Array>((value) => value instanceof Uint8Array);
@@ -433,25 +432,6 @@ const workerRequestPayloadSchemas = {
     }),
 };
 
-export const TILE_RENDER_RELEASE_SCHEMA = v.strictObject({
-    type: v.literal('releaseTileRender'),
-    id: positiveIntegerSchema,
-});
-
-const workerRequestSchema = v.variant(
-    'type',
-    (Object.keys(workerRequestPayloadSchemas) as TBrowserPageOpsWorkerRequestType[]).map((type) =>
-        v.object({
-            id: workerRequestIdSchema,
-            type: v.literal(type),
-            requireEngineIdentity: v.optional(v.boolean()),
-            viewerSourceId: v.optional(workerRequestIdSchema),
-            tileRenderId: v.optional(positiveIntegerSchema),
-            payload: workerRequestPayloadSchemas[type],
-        }),
-    ),
-);
-
 const pageMutationResultSchema = v.object({
     data: pdfBytesSchema,
     pageCount: v.pipe(
@@ -699,71 +679,21 @@ type IBrowserPageOpsWorkerResultMap = {
 };
 
 type TBrowserPageOpsWorkerRequestType = keyof IBrowserPageOpsWorkerRequestMap;
-type TBrowserPageOpsWorkerRequest = {
-    [K in TBrowserPageOpsWorkerRequestType]: {
-        id: number;
-        type: K;
-        payload: IBrowserPageOpsWorkerRequestMap[K];
-        requireEngineIdentity?: boolean | undefined;
-        viewerSourceId?: number | undefined;
-        tileRenderId?: number | undefined;
-    };
-}[TBrowserPageOpsWorkerRequestType];
-type IBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType = TBrowserPageOpsWorkerRequestType> = Extract<
-    TBrowserPageOpsWorkerRequest,
-    { type: K }
->;
-type IPageMutationWorkerResult = v.InferOutput<typeof pageMutationResultSchema>;
 type IBrowserPdfConformanceFacts = v.InferOutput<typeof conformanceFactsSchema>;
-type TBrowserPageOpsWorkerResponse =
-    | {
-          [K in TBrowserPageOpsWorkerRequestType]: {
-              id: number;
-              type: K;
-              ok: true;
-              data: IBrowserPageOpsWorkerResultMap[K];
-          };
-      }[TBrowserPageOpsWorkerRequestType]
-    | {
-          id: number;
-          ok: false;
-          error: string;
-      };
 
 export function getBrowserPageOpsWorkerRequestId(value: unknown) {
     return isRecord(value) && isSafeWorkerRequestId(value.id) ? value.id : null;
 }
 
-export function parseBrowserPageOpsWorkerRequest(value: unknown): TBrowserPageOpsWorkerRequest | null {
-    try {
-        const result = v.safeParse(workerRequestSchema, value, { abortEarly: true });
-        if (!result.success) {
-            return null;
-        }
-        const request = result.output as TBrowserPageOpsWorkerRequest;
-        if (request.tileRenderId !== undefined && (request.type !== 'decodePageImage' || 'resource' in request.payload.request)) {
-            return null;
-        }
-        return request;
-    } catch {
-        // Native mutation normalizers reject cross-field semantics at this wire boundary.
-        return null;
-    }
-}
-
 export { workerResultSchemas as BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS };
 
 export type {
-    IBrowserPageOpsWorkerRequest,
     IBrowserPageOpsWorkerRequestMap,
     IBrowserPageOpsWorkerResultMap,
-    IPageMutationWorkerResult,
     IBrowserPdfCatalogBookmark as IBrowserPdfCombineBookmarkEntry,
     IBrowserPdfCatalogPageLabelRange as IBrowserPdfCombinePageLabelRange,
     IBrowserPdfCatalog as IBrowserPdfCombineCatalog,
     IBrowserPdfConformanceFacts,
-    TBrowserPageOpsWorkerRequest,
     TBrowserPageOpsWorkerRequestType,
-    TBrowserPageOpsWorkerResponse,
     ICropMargins,
 };

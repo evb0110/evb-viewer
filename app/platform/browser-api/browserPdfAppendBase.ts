@@ -1,24 +1,22 @@
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
-import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOpsWorker';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { isAbortError } from '@contracts/isAbortError';
-import { SerializableError } from '@contracts/serializableError';
+import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { isBrowserEngineUnavailableError } from '@app/utils/browserOpenErrors';
-import { BrowserPageOpsWorkerUnavailableError, runBrowserPageOpsWorkerRequest } from './browserPageOpsWorkerClient';
+import { getBrowserEngineErrorCode, runBrowserPdfOperation } from './browserPdfOperation';
 import { runBrowserEngine } from './runBrowserEngine';
+import * as v from 'valibot';
 
 async function readAppendAdmission(source: Blob) {
-    const result = await runBrowserPageOpsWorkerRequest('appendAdmission', { source }, { requireWorker: true });
-    if (isBrowserPageOpsWasmFailure(result)) {
-        throw new SerializableError(result.error);
-    }
-    return result;
+    const { report } = await runBrowserPdfOperation({ operation: 'appendAdmission', afterPage: 0 }, [source]);
+    return v.parse(PDF_APPEND_ADMISSION_SCHEMA, report.data, { abortEarly: true });
 }
 
 export function handleNormalizeBrowserAppendBaseError(error: unknown, fileName: string): null {
-    if (isBrowserEngineUnavailableError(error) || (error instanceof SerializableError && error.code === 'timeout')) {
+    if (isBrowserEngineUnavailableError(error) || getBrowserEngineErrorCode(error) === 'timeout') {
         BrowserLogger.warn('working-copy', 'The PDF engine is unavailable; opening without append admission', {
             error: getErrorMessage(error),
         });
@@ -48,14 +46,18 @@ export async function normalizeBrowserPdfAppendBase(source: Blob) {
         admission = await readAppendAdmission(source);
     }
     if (admission.verdict === 'repairable' && admission.repairKind === 'page-tree') {
-        const result = await runBrowserPageOpsWorkerRequest('repairPageTree', { source }, { requireWorker: true });
-        if (isBrowserPageOpsWasmFailure(result)) {
-            if (result.error.code === 'no-pages') {
-                throw new DocumentOpenRefusalError('no-pages', result.error.message);
+        let repaired: Blob | null;
+        try {
+            repaired = (await runBrowserPdfOperation({ operation: 'repairPageTreeFile' }, [source])).output;
+        } catch (error) {
+            if (getBrowserEngineErrorCode(error) === 'no-pages') {
+                throw new DocumentOpenRefusalError('no-pages', getErrorMessage(error));
             }
-            throw new SerializableError(result.error);
+            throw error;
         }
-        source = new Blob([source, result.data as BlobPart], { type: 'application/pdf' });
+        if (repaired) {
+            source = repaired;
+        }
         admission = await readAppendAdmission(source);
         if (admission.verdict === 'limited') {
             throw new Error(admission.reason);
@@ -68,23 +70,20 @@ export async function normalizeBrowserPdfAppendBase(source: Blob) {
 }
 
 function isNonRecoverableConformanceError(error: unknown) {
-    if (error instanceof BrowserPageOpsWorkerUnavailableError) {
+    if (isBrowserEngineUnavailableError(error)) {
         return true;
     }
-    const code = error instanceof SerializableError ? error.code : undefined;
+    const code = getBrowserEngineErrorCode(error);
     return code === 'too-large' || code === 'native-unavailable' || code === 'io' || code === 'timeout';
 }
 
 async function readBrowserPdfStructuralSignature(source: Blob, options: { signal?: AbortSignal }) {
-    const facts = await runBrowserPageOpsWorkerRequest(
-        'conformance',
-        { source },
-        {
-            dedicated: true,
-            requireWorker: true,
-            ...(options.signal ? { signal: options.signal } : {}),
-        },
+    const { report } = await runBrowserPdfOperation(
+        { operation: 'conformance', afterPage: 0 },
+        [source],
+        options.signal ? { signal: options.signal } : undefined,
     );
+    const facts = v.parse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.conformance, report.data, { abortEarly: true });
     return facts.isSigned;
 }
 

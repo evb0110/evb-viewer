@@ -1,12 +1,11 @@
 import type { IPdfDocument } from '@app/types/pdfDocument';
-import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { readBrowserPdfPageCropStatuses } from '@app/platform/browser-api/browserPdfOperation';
 import { openBrowserPdfRevision, type TBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
 import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
 import { getPdfPageWithAbort } from '@app/platform/browser-api/pdfPageAbort';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import { extractBrowserSearchPageData, type IBrowserSearchPageData } from '@app/platform/browser-api/extractBrowserSearchPageText';
-import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 import { SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES } from '@contracts/search';
 import type { TPdfPageCropStatus } from '@pdf-core/pdfPageText';
 import { createEvbLayerTextReader, EVB_LAYER_WINDOW_PAGES } from '@app/platform/browser-api/browserOcrTextCatalog';
@@ -149,20 +148,7 @@ function createBrowserPageCropStatusReader(pageCount: number, options: IBrowserP
         if (cached?.firstPage !== firstPage) {
             const pages = range(firstPage, Math.min(pageCount + 1, firstPage + EVB_LAYER_WINDOW_PAGES));
             const runCropRequest = async (source: Blob) => {
-                const report = await awaitWithAbort(
-                    runBrowserPageOpsWorkerRequest(
-                        'readPageCropStatuses',
-                        {
-                            source,
-                            pages,
-                        },
-                        signal === undefined ? {} : { signal },
-                    ),
-                    stopSignal,
-                );
-                if (isBrowserPageOpsWasmFailure(report)) {
-                    return new Map<number, TPdfPageCropStatus>();
-                }
+                const report = await awaitWithAbort(readBrowserPdfPageCropStatuses(source, pages, signal), stopSignal);
                 return new Map(report.pages.map((entry) => [entry.pageNumber, entry.cropStatus]));
             };
             const statuses = (async () => {

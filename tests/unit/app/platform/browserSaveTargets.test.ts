@@ -11,23 +11,8 @@ import { BrowserFileWriteOutcomeError } from '@app/platform/browser-api/browserF
 import { cast } from '@tests/helpers/cast';
 
 const engineRun = vi.hoisted(() => vi.fn());
-const pageOpsWorkerMock = vi.hoisted(() => ({ runBrowserPageOpsWorkerRequest: vi.fn() }));
 
 vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine: engineRun }));
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    runBrowserPageOpsWorkerRequest: (...args: unknown[]) => pageOpsWorkerMock.runBrowserPageOpsWorkerRequest(...args),
-}));
-
-// The engine's range SHA-256 runs in a worker; here it is the same digest over the Blob's bytes.
-vi.mock('@app/platform/browser-api/browserPageOpsCore', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@app/platform/browser-api/browserPageOpsCore')>()),
-    sha256PdfSourceFile: async (source: Blob) => ({
-        sha256: createHash('sha256')
-            .update(new Uint8Array(await source.arrayBuffer()))
-            .digest('hex'),
-        byteLength: source.size,
-    }),
-}));
 
 describe('finishBrowserPdfCandidate', () => {
     const source = new Blob(['1234567890']);
@@ -133,6 +118,23 @@ describe('browser save target publication facts', () => {
             },
         });
     }
+
+    beforeEach(() => {
+        engineRun.mockReset();
+        engineRun.mockImplementation(async (job: { kind: string }, inputs: readonly Blob[]) => {
+            if (job.kind === 'fingerprint') {
+                const bytes = new Uint8Array(await inputs[0]!.arrayBuffer());
+                return {
+                    output: null,
+                    report: {
+                        bytes: bytes.byteLength,
+                        sha256: createHash('sha256').update(bytes).digest('hex'),
+                    },
+                };
+            }
+            return { output: null, report: { pageCount: 1, warnings: [] } };
+        });
+    });
 
     afterEach(() => {
         vi.restoreAllMocks();
@@ -349,19 +351,32 @@ describe('browser save target publication facts', () => {
         vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
         vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
         engineRun.mockReset();
-        engineRun.mockResolvedValue({
-            report: { pageCount: 1, warnings: [] },
-            output: null,
-        });
-        pageOpsWorkerMock.runBrowserPageOpsWorkerRequest.mockReset();
-        pageOpsWorkerMock.runBrowserPageOpsWorkerRequest.mockResolvedValue({
-            isSigned: true,
-            isEncrypted: false,
-            isTagged: false,
-            pdfaLevel: null,
-            hasAcroForm: true,
-            hasXfa: false,
-            canIncrementalSave: true,
+        engineRun.mockImplementation(async (job: { kind: string; options?: { operation?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'conformance') {
+                return {
+                    output: null,
+                    report: {
+                        pageCount: 1,
+                        bytes: 0,
+                        appended: false,
+                        data: {
+                            isSigned: true,
+                            isEncrypted: false,
+                            isTagged: false,
+                            hasAcroForm: true,
+                            hasXfa: false,
+                            hasAcroFormFields: null,
+                            needsRendering: null,
+                            pdfaLevel: null,
+                            pdfaMetadataReason: 'absent',
+                        },
+                    },
+                };
+            }
+            return {
+                report: { pageCount: 1, warnings: [] },
+                output: null,
+            };
         });
 
         const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
@@ -371,11 +386,7 @@ describe('browser save target publication facts', () => {
 
         expect(arrayBufferSpy).not.toHaveBeenCalled();
         expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-structure', options: { kind: 'check' } }, [inputBlob], expect.any(Object));
-        expect(pageOpsWorkerMock.runBrowserPageOpsWorkerRequest).toHaveBeenCalledWith(
-            'conformance',
-            { source: inputBlob },
-            expect.any(Object),
-        );
+        expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 0 } }, [inputBlob]);
         expect(writtenChunks).toEqual([inputBlob]);
     });
 

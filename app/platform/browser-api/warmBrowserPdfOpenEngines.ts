@@ -1,15 +1,15 @@
-import { PDF_PAGE_OPS_WASM_PATH } from '@app/platform/browser/pdfPageEngine';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { BrowserLogger } from '@app/utils/browserLogger';
 
 let prefetch: AbortController | null = null;
 
-/** Fetch the page engine once the workspace is interactive. */
+/** Fetch the document engine once the workspace is interactive. */
 export function warmBrowserPdfOpenEngines() {
     if (prefetch) {
         return;
     }
     prefetch = new AbortController();
-    const path = PDF_PAGE_OPS_WASM_PATH;
+    const path = browserWasmPath('evb-engine.wasm');
     void fetch(path, { priority: 'low', signal: prefetch.signal })
         .then((response) => response.body?.pipeTo(new WritableStream()))
         .catch((error: unknown) => {

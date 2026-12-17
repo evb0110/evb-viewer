@@ -34,7 +34,7 @@ import {
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES } from '@pdf-core/pdfConformanceHelpers';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
-import { sha256PdfSourceFile } from '@app/platform/browser-api/browserPageOpsCore';
+import { runBrowserFingerprint } from '@app/platform/browser-api/browserPdfOperation';
 import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
 import { getBrowserProtectedSignedOriginal } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import { isStaleFileBlobError } from '@app/platform/browser-api/browserPdfRevision';
@@ -482,7 +482,7 @@ export async function savePdfAsFromWorkingCopy(
         stagedOutput && !appended
             ? await readBrowserStoreStagedArtifact(browserDocumentStore, stagedOutput, {
                   ...(publication ? {} : { maxBytes: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES }),
-                  sha256: async (blob) => (await sha256PdfSourceFile(blob, signal ? { signal } : {})).sha256,
+                  sha256: async (blob) => (await runBrowserFingerprint(blob, signal)).sha256,
               })
             : null;
     const appendedContent = appended ? await browserDocumentStore.appendedContent(workingCopyPath, appended.leaseId) : null;

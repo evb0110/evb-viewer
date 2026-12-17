@@ -6,15 +6,17 @@ import type { IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValida
 import type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
 import { isAbortError } from '@contracts/isAbortError';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
+import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOpsWorker';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
 import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
 import { isStaleFileBlobError, openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
-import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { runBrowserPdfOperation } from './browserPdfOperation';
 import { runBrowserEngine } from './runBrowserEngine';
 import { isBrowserEngineUnavailableError } from '@app/utils/browserOpenErrors';
 import { buildBrowserByteLimitError } from '@app/platform/browser-api/browserPlatformHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import * as v from 'valibot';
 
 const COMPATIBILITY_WARNING = `Structural validation is unavailable above the ${Math.round(BROWSER_PAGE_OPS_MAX_REQUEST_BYTES / (1024 * 1024))} MiB browser input limit; only browser loadability was checked.`;
 
@@ -22,17 +24,9 @@ const COMPATIBILITY_WARNING = `Structural validation is unavailable above the ${
  * The engine reads the document's objects and catalog `/Metadata` by range in
  * a worker; no whole PDF enters its memory.
  */
-function readPdfStructuralFacts(source: Blob, signal?: AbortSignal) {
-    return runBrowserPageOpsWorkerRequest(
-        'conformance',
-        { source },
-        {
-            dedicated: true,
-            requireWorker: true,
-            timeoutMs: 10 * 60_000,
-            ...(signal ? { signal } : {}),
-        },
-    );
+async function readPdfStructuralFacts(source: Blob, signal?: AbortSignal) {
+    const { report } = await runBrowserPdfOperation({ operation: 'conformance', afterPage: 0 }, [source], signal ? { signal } : undefined);
+    return v.parse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.conformance, report.data, { abortEarly: true });
 }
 
 /** Strict facts, read from bytes or by range from a Blob: failure must never authorize a rewrite. */
