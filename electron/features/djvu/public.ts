@@ -35,5 +35,4 @@ export {
     getDjvuPageCount,
     getDjvuResolution,
 } from '@electron/features/djvu/main/metadata';
-export { shutdownDjvuEnginePool } from '@electron/features/djvu/main/djvuEnginePool';
 export { allowDjvuWritePath } from '@electron/features/djvu/main/exportPaths';

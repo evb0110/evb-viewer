@@ -1,4 +1,3 @@
-import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import { BrowserWindow, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { open, rm, stat, statfs } from 'fs/promises';
@@ -27,14 +26,12 @@ import { DJVU_PLATFORM_FEATURE, type IDjvuEventMap } from '@contracts/djvuPlatfo
 import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
 import type { IPlatformMainSenderContext } from '@contracts/platformFeature';
 import { getDjvuPageCount } from '@electron/features/djvu/main/metadata';
-import { shutdownDjvuEnginePool } from '@electron/features/djvu/main/djvuEnginePool';
 import { createLogger } from '@electron/utils/createLogger';
 import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
 import { consumeAllowedDjvuWritePath } from '@electron/features/djvu/main/exportPaths';
 import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
 import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
 import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
-import { getWorkerTaskFailureReceipt } from '@electron/utils/workerTask';
 import { getErrorMessage } from '@electron/utils/error';
 import { abortErrorFromSignal, createAbortError } from '@electron/utils/abort';
 import { optimizeGeneratedPdfForInteraction } from '@electron/features/documents/public/pdfSaveAsOptimization';
@@ -133,12 +130,8 @@ async function getDjvuConversionPageSizes(jobId: TJobId, djvuPath: string, pageC
     try {
         return await getDjvuPageSizesForViewing(djvuPath, pageCount, {
             signal,
-            memoryAdmissionTimeoutMs: null,
         });
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
         if (signal.aborted) {
             throw signal.reason instanceof Error ? signal.reason : createAbortError('DjVu conversion canceled');
         }
@@ -224,12 +217,6 @@ function createDjvuExpectedOutcome(code: TExpectedOutcomeCode): IExpectedOutcome
 }
 
 function getDjvuFailureReceipt(value: unknown) {
-    if (value instanceof Error) {
-        const workerFailure = getWorkerTaskFailureReceipt(value);
-        if (workerFailure !== undefined) {
-            return workerFailure;
-        }
-    }
     return getFailureReceipt(value);
 }
 
@@ -631,9 +618,6 @@ async function runDjvuPrintPath(
             };
         });
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
         const errorMessage = getErrorMessage(error);
         const canceled =
             job.signal.aborted ||
@@ -994,5 +978,4 @@ export async function shutdownDjvuConversions() {
     activeNativeJobCancels.clear();
 
     await Promise.allSettled(jobSettlements);
-    shutdownDjvuEnginePool();
 }

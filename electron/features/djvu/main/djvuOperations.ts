@@ -29,7 +29,6 @@ import {
     getDjvuPageSourceInfoForViewing,
     renderDjvuPagePreview,
 } from '@electron/features/djvu/main/pagePreview';
-import { resolveDjvuPreviewResidentBytes } from '@electron/features/djvu/main/djvuPreviewBudget';
 import { isDjvuPath } from '@electron/image/pdfConversion';
 import { requireOpenPath, type TOpenPath } from '@electron/file-access/openPathCapabilities';
 import { normalizeExistingPath } from '@electron/utils/normalizeExistingPath';
@@ -42,7 +41,6 @@ import { searchIndexedDocument } from '@electron/features/search/public';
 import { validateSearchQuery } from '@pdf-core';
 import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
 import { abortErrorFromSignal, createAbortError, isAbortError } from '@electron/utils/abort';
-import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import { getCurrentMainOperationCancellationSignal, registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { pageIndexToPageNumber } from '@contracts/pageNumbers';
@@ -55,29 +53,24 @@ import type {
     IDjvuTextSearchProgress,
 } from '@contracts/electronApiDjvu';
 import { createRequestId, parseRequestId, requireJobId, type TJobId, type TRequestId } from '@contracts/shared';
-import {
-    isJobBrokerLowMemoryAdmissionError,
-    JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-    mainJobBroker,
-    type IJobBrokerRunContext,
-} from '@electron/resources/jobBroker';
 import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 
 const DJVU_SEARCH_PROGRESS_PAGE_BATCH = 8;
 const logger = createLogger('djvu-operations');
 export interface IDjvuOperationContext extends IPlatformMainSenderContext<WebContents> {}
 
+interface IPendingDjvuPreviewRequest {
+    abortController: AbortController;
+    request: IDjvuPreviewRequest;
+    admit: () => void;
+    reject: (error: unknown) => void;
+}
+
 interface IDjvuPreviewSenderState {
+    activeCount: number;
     latestGenerationsByDocument: Map<string, number>;
     latestRequestIds: Map<string, string>;
-    reservedRequestIds: Set<string>;
-    pendingRequests: Map<
-        string,
-        {
-            abortController: AbortController;
-            request: IDjvuPreviewRequest;
-        }
-    >;
+    pendingRequests: Map<string, IPendingDjvuPreviewRequest>;
 }
 
 interface IDjvuPreviewRequest {
@@ -133,9 +126,9 @@ function getPreviewState(senderId: number) {
     }
 
     const state: IDjvuPreviewSenderState = {
+        activeCount: 0,
         latestGenerationsByDocument: new Map(),
         latestRequestIds: new Map(),
-        reservedRequestIds: new Set(),
         pendingRequests: new Map(),
     };
     previewStateBySender.set(senderId, state);
@@ -177,17 +170,44 @@ function normalizePreviewPriority(priority: number | undefined) {
     return typeof priority === 'number' && Number.isFinite(priority) ? priority : 0;
 }
 
-export function resolveDjvuPreviewBrokerPriority(priority: number) {
-    if (priority >= 90) {
-        return 'visible' as const;
+function rejectPendingPreviewRequest(state: IDjvuPreviewSenderState, requestId: string, reason: unknown) {
+    const pending = state.pendingRequests.get(requestId);
+    if (!pending) {
+        return false;
     }
-    if (priority >= 50) {
-        return 'foreground' as const;
+    state.pendingRequests.delete(requestId);
+    const error = reason instanceof Error ? reason : createAbortError(String(reason));
+    if (!pending.abortController.signal.aborted) {
+        pending.abortController.abort(error);
     }
-    if (priority >= 20) {
-        return 'user' as const;
+    pending.reject(error);
+    return true;
+}
+
+function drainPendingPreviewRequests(state: IDjvuPreviewSenderState, maxInFlight: number) {
+    while (state.activeCount < maxInFlight && state.pendingRequests.size > 0) {
+        let next: IPendingDjvuPreviewRequest | null = null;
+        for (const pending of state.pendingRequests.values()) {
+            if (pending.abortController.signal.aborted) {
+                state.pendingRequests.delete(pending.request.requestId);
+                pending.reject(abortErrorFromSignal(pending.abortController.signal));
+                continue;
+            }
+            if (isPreviewRequestSuperseded(state, pending.request)) {
+                rejectPendingPreviewRequest(state, pending.request.requestId, createAbortError('DjVu preview request superseded'));
+                continue;
+            }
+            if (next === null || pending.request.priority > next.request.priority) {
+                next = pending;
+            }
+        }
+        if (next === null) {
+            break;
+        }
+        state.pendingRequests.delete(next.request.requestId);
+        state.activeCount += 1;
+        next.admit();
     }
-    return 'background' as const;
 }
 
 async function cancelPreviewOperation(ownerWebContentsId: number, requestId: string, reason: string) {
@@ -217,18 +237,15 @@ function clearPreviewStateForSender(ownerWebContentsId: number, reason: string) 
     }
     state.latestGenerationsByDocument.clear();
     state.latestRequestIds.clear();
-    state.reservedRequestIds.clear();
-    for (const pending of state.pendingRequests.values()) {
-        pending.abortController.abort(createAbortError(reason));
+    for (const requestId of [...state.pendingRequests.keys()]) {
+        rejectPendingPreviewRequest(state, requestId, createAbortError(reason));
     }
-    state.pendingRequests.clear();
     previewStateBySender.delete(ownerWebContentsId);
-    mainJobBroker.cancelOwner(`djvu-preview:${ownerWebContentsId}`, reason);
 }
 
 function unregisterPreviewSenderCleanupIfIdle(ownerWebContentsId: number) {
     const state = previewStateBySender.get(ownerWebContentsId);
-    if (state && (state.pendingRequests.size > 0 || state.reservedRequestIds.size > 0)) {
+    if (state && (state.pendingRequests.size > 0 || state.activeCount > 0)) {
         return;
     }
     for (const active of activePreviewOperationsBySenderRequestKey.values()) {
@@ -329,14 +346,9 @@ function recordPreviewRequest(state: IDjvuPreviewSenderState, ownerWebContentsId
         );
     }
 
-    for (const [pendingRequestId, pending] of state.pendingRequests) {
-        if (
-            !state.reservedRequestIds.has(pendingRequestId) &&
-            pendingRequestId !== request.requestId &&
-            isPreviewRequestSuperseded(state, pending.request)
-        ) {
-            pending.abortController.abort(createAbortError('DjVu preview request superseded'));
-            state.pendingRequests.delete(pendingRequestId);
+    for (const [pendingRequestId, pending] of [...state.pendingRequests.entries()]) {
+        if (pendingRequestId !== request.requestId && isPreviewRequestSuperseded(state, pending.request)) {
+            rejectPendingPreviewRequest(state, pendingRequestId, createAbortError('DjVu preview request superseded'));
         }
     }
 
@@ -358,12 +370,7 @@ async function runCoalescedPreviewRequest<TResult>(
     requestKey: string,
     requestId: TRequestId,
     priority: number,
-    render: (operation: {
-        brokerRun: IJobBrokerRunContext;
-        cancelGroup: string;
-        onTerminationProof: (proof: Promise<boolean>) => void;
-        signal: AbortSignal;
-    }) => Promise<TResult>,
+    render: (operation: { cancelGroup: string; signal: AbortSignal }) => Promise<TResult>,
 ) {
     const senderId = sender.id;
     const maxInFlight = getHostResourceProfileSnapshot().tier === 'low' ? 1 : 2;
@@ -374,10 +381,6 @@ async function runCoalescedPreviewRequest<TResult>(
         requestId,
         requestKey,
     };
-    const hasImmediateReservation = state.reservedRequestIds.size < maxInFlight;
-    if (hasImmediateReservation) {
-        state.reservedRequestIds.add(requestId);
-    }
     const abortController = new AbortController();
     const invokeCancellationSignal = getCurrentMainOperationCancellationSignal();
     const abortFromInvokeSignal = () => {
@@ -388,115 +391,109 @@ async function runCoalescedPreviewRequest<TResult>(
                     : createAbortError('DjVu preview operation canceled'),
             );
         }
+        rejectPendingPreviewRequest(state, requestId, abortErrorFromSignal(abortController.signal));
     };
     if (invokeCancellationSignal?.aborted) {
         abortFromInvokeSignal();
     } else {
         invokeCancellationSignal?.addEventListener('abort', abortFromInvokeSignal, { once: true });
     }
-    state.pendingRequests.set(requestId, {
-        abortController,
-        request,
-    });
     recordPreviewRequest(state, senderId, request);
     registerPreviewSenderCleanup(sender);
 
+    let acquiredSlot = false;
     try {
         if (abortController.signal.aborted) {
             throw abortErrorFromSignal(abortController.signal);
         }
-        if (!hasImmediateReservation && isPreviewRequestSuperseded(state, request)) {
-            throw createAbortError('DjVu preview request superseded');
-        }
-        return await mainJobBroker.run(
-            {
-                ownerId: `djvu-preview:${senderId}`,
-                kind: 'djvu-preview',
-                priority: resolveDjvuPreviewBrokerPriority(priority),
-                perOwnerLimit: maxInFlight,
-                memoryAdmissionTimeoutMs: priority >= 50 ? JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS : null,
-                resources: {
-                    cpuTokens: 1,
-                    // Both the DjVu Wasm renderer and the PNG encoder run under this lease, on up to a 45 MP page.
-                    estimatedResidentBytes: resolveDjvuPreviewResidentBytes(mainJobBroker.getSnapshot().capacity),
-                    nativeProcesses: 0,
-                    ioWeight: 1,
-                },
-                signal: abortController.signal,
-            },
-            async (brokerRun) => {
-                state.pendingRequests.delete(requestId);
-                if (sender.isDestroyed()) {
-                    throw createAbortError('DjVu preview operation canceled');
-                }
-                if (!hasImmediateReservation && isPreviewRequestSuperseded(state, request)) {
-                    throw createAbortError('DjVu preview request superseded');
-                }
-                const operationKey = getActivePreviewOperationKey(senderId, request.requestId);
-                const cancelGroup = `djvu-preview:${senderId}:${request.requestId}`;
-                const mainOperation = registerMainOperation({
-                    kind: 'abortable-work',
-                    ownerWebContentsId: senderId,
-                    workingCopyPath: documentKey,
-                    cancel: (reason) => {
-                        if (!abortController.signal.aborted) {
-                            abortController.abort(
-                                invokeCancellationSignal?.aborted && invokeCancellationSignal.reason instanceof Error
-                                    ? invokeCancellationSignal.reason
-                                    : createAbortError(reason),
-                            );
-                        }
-                        void cancelConversion(cancelGroup);
-                    },
-                });
-                const activeOperation: IActiveDjvuPreviewOperation = {
+        if (state.activeCount < maxInFlight) {
+            state.activeCount += 1;
+            acquiredSlot = true;
+        } else {
+            if (isPreviewRequestSuperseded(state, request)) {
+                throw createAbortError('DjVu preview request superseded');
+            }
+            await new Promise<void>((resolveSlot, rejectSlot) => {
+                state.pendingRequests.set(requestId, {
                     abortController,
-                    cancelGroup,
-                    ownerWebContentsId: senderId,
                     request,
-                };
-                activePreviewOperationsBySenderRequestKey.set(operationKey, activeOperation);
-                const abortMainOperation = () => {
-                    if (!abortController.signal.aborted) {
-                        abortController.abort(
-                            mainOperation.signal.reason instanceof Error
-                                ? mainOperation.signal.reason
-                                : createAbortError('DjVu preview operation canceled'),
-                        );
-                    }
-                    void cancelConversion(cancelGroup);
-                };
-                if (mainOperation.signal.aborted) {
-                    abortMainOperation();
-                } else {
-                    mainOperation.signal.addEventListener('abort', abortMainOperation, { once: true });
+                    admit: resolveSlot,
+                    reject: rejectSlot,
+                });
+            });
+            acquiredSlot = true;
+        }
+
+        if (sender.isDestroyed()) {
+            throw createAbortError('DjVu preview operation canceled');
+        }
+        if (abortController.signal.aborted) {
+            throw abortErrorFromSignal(abortController.signal);
+        }
+        const operationKey = getActivePreviewOperationKey(senderId, request.requestId);
+        const cancelGroup = `djvu-preview:${senderId}:${request.requestId}`;
+        const mainOperation = registerMainOperation({
+            kind: 'abortable-work',
+            ownerWebContentsId: senderId,
+            workingCopyPath: documentKey,
+            cancel: (reason) => {
+                if (!abortController.signal.aborted) {
+                    abortController.abort(
+                        invokeCancellationSignal?.aborted && invokeCancellationSignal.reason instanceof Error
+                            ? invokeCancellationSignal.reason
+                            : createAbortError(reason),
+                    );
                 }
-                try {
-                    return await render({
-                        brokerRun,
-                        cancelGroup,
-                        onTerminationProof: brokerRun.onTerminationProof,
-                        signal: abortController.signal,
-                    });
-                } finally {
-                    mainOperation.signal.removeEventListener('abort', abortMainOperation);
-                    if (activePreviewOperationsBySenderRequestKey.get(operationKey) === activeOperation) {
-                        activePreviewOperationsBySenderRequestKey.delete(operationKey);
-                    }
-                    mainOperation.complete();
-                }
+                void cancelConversion(cancelGroup);
             },
-        );
+        });
+        const activeOperation: IActiveDjvuPreviewOperation = {
+            abortController,
+            cancelGroup,
+            ownerWebContentsId: senderId,
+            request,
+        };
+        activePreviewOperationsBySenderRequestKey.set(operationKey, activeOperation);
+        const abortMainOperation = () => {
+            if (!abortController.signal.aborted) {
+                abortController.abort(
+                    mainOperation.signal.reason instanceof Error
+                        ? mainOperation.signal.reason
+                        : createAbortError('DjVu preview operation canceled'),
+                );
+            }
+            void cancelConversion(cancelGroup);
+        };
+        if (mainOperation.signal.aborted) {
+            abortMainOperation();
+        } else {
+            mainOperation.signal.addEventListener('abort', abortMainOperation, { once: true });
+        }
+        try {
+            return await render({
+                cancelGroup,
+                signal: abortController.signal,
+            });
+        } finally {
+            mainOperation.signal.removeEventListener('abort', abortMainOperation);
+            if (activePreviewOperationsBySenderRequestKey.get(operationKey) === activeOperation) {
+                activePreviewOperationsBySenderRequestKey.delete(operationKey);
+            }
+            mainOperation.complete();
+        }
     } finally {
         invokeCancellationSignal?.removeEventListener('abort', abortFromInvokeSignal);
-        state.reservedRequestIds.delete(requestId);
         state.pendingRequests.delete(requestId);
+        if (acquiredSlot) {
+            state.activeCount = Math.max(0, state.activeCount - 1);
+            drainPendingPreviewRequests(state, maxInFlight);
+        }
         if (state.latestRequestIds.get(requestKey) === requestId) {
             state.latestRequestIds.delete(requestKey);
         }
         if (
             state.latestRequestIds.size === 0 &&
-            state.reservedRequestIds.size === 0 &&
+            state.activeCount === 0 &&
             state.pendingRequests.size === 0 &&
             previewStateBySender.get(senderId) === state
         ) {
@@ -601,9 +598,8 @@ export async function handleDjvuCancelOperation(context: IDjvuOperationContext, 
 }
 
 export async function handleDjvuCancelPagePreview(context: IDjvuOperationContext, requestId: TRequestId) {
-    const pending = previewStateBySender.get(context.senderId)?.pendingRequests.get(requestId);
-    if (pending && !pending.abortController.signal.aborted) {
-        pending.abortController.abort(createAbortError('DjVu preview request canceled'));
+    const state = previewStateBySender.get(context.senderId);
+    if (state && rejectPendingPreviewRequest(state, requestId, createAbortError('DjVu preview request canceled'))) {
         return { canceled: true };
     }
 
@@ -742,7 +738,7 @@ async function getOptionalDjvuOutlineBookmarks(filePath: string): Promise<IPdfBo
     try {
         return await getDjvuOutlineBookmarks(filePath);
     } catch (error) {
-        if (isAbortError(error) || isJobBrokerLowMemoryAdmissionError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+        if (isAbortError(error)) {
             throw error;
         }
         logger.debug('Failed to read optional DjVu outline', { filePath, error: String(error) });
@@ -816,9 +812,7 @@ export async function handleDjvuGetPageSizes(context: IDjvuOperationContext, djv
         throw new Error('DjVu viewing path is not active');
     }
     const pageCount = await getDjvuPageCount(normalizedDjvuPath);
-    return getDjvuPageSizesForViewing(normalizedDjvuPath, pageCount, {
-        memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-    });
+    return getDjvuPageSizesForViewing(normalizedDjvuPath, pageCount);
 }
 
 export async function handleDjvuGetPageText(context: IDjvuOperationContext, djvuPath: string, pageNumber: number) {
@@ -851,9 +845,7 @@ export async function handleDjvuGetPageSourceInfo(context: IDjvuOperationContext
     if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
         throw new Error(`Invalid DjVu page number: ${pageNumber}`);
     }
-    return getDjvuPageSourceInfoForViewing(normalizedDjvuPath, pageNumber, {
-        memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-    });
+    return getDjvuPageSourceInfoForViewing(normalizedDjvuPath, pageNumber);
 }
 
 export async function handleDjvuRenderPagePreview(

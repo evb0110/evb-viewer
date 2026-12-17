@@ -109,7 +109,7 @@ export async function shutdownDesktopEngine() {
 
 function processFor(job: Job) {
     // A concurrent operation gets its own cancellable process.
-    const short: readonly string[] = ['fingerprint', 'pdf-structure', 'pdf-operation', 'search'];
+    const short: readonly string[] = ['fingerprint', 'pdf-structure', 'pdf-operation', 'search', 'djvu-read'];
     if (short.includes(job.kind)) {
         warm ??= start('serve');
         if (warm.available) {

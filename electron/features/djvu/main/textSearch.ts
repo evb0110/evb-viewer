@@ -6,22 +6,16 @@ import type { IOcrWord } from '@contracts/shared';
 import type { IDjvuPageTextRaw, IDjvuTextRawZone } from '@djvu-core/djvuTypes';
 import { djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry } from '@djvu-core/djvuSearchGeometry';
 import { assembleSearchablePageTextItems } from '@pdf-core';
-import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
-import { streamItems, type IPageText, type ISearchIndexedDocument } from '@electron/features/search/public';
-import { JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, mainJobBroker, type TTerminationProofSink } from '@electron/resources/jobBroker';
+import { readDjvuDocInfo, readDjvuHasText, readDjvuPageInfo, readDjvuPageTextRaw } from '@electron/features/djvu/main/djvuRead';
+import type { ISearchIndexedDocument } from '@electron/features/search/public';
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 
 const DJVU_PAGE_TEXT_TIMEOUT_MS = 30_000;
+const DJVU_HAS_TEXT_TIMEOUT_MS = 60_000;
 const DJVU_MAX_PAGE_NUMBER = 2_147_483_647;
 const DJVU_TEXT_MAX_PAGE_CHARS = 8 * 1024 * 1024;
 const DJVU_SEARCH_MAX_WORDS_PER_MATCH = 256;
-const DJVU_PAGE_TEXT_BROKER_RESOURCES = {
-    cpuTokens: 1,
-    estimatedResidentBytes: 128 * 1024 * 1024,
-    nativeProcesses: 0,
-    ioWeight: 1,
-};
 
 interface IDjvuTextZone {
     lineId: number | null;
@@ -110,40 +104,18 @@ export async function readDjvuPageText(filePath: string, pageNumber: number, sig
     if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > DJVU_MAX_PAGE_NUMBER) {
         return '';
     }
-    return mainJobBroker.run(
-        {
-            ownerId: `djvu-page-text:${filePath}`,
-            kind: 'djvu-page-text',
-            priority: 'foreground',
-            admissionClass: 'interactive',
-            memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-            resources: DJVU_PAGE_TEXT_BROKER_RESOURCES,
-            ...(signal === undefined ? {} : { signal }),
-        },
-        async (brokerRun) => {
-            try {
-                const raw = await runDjvuEngine(
-                    {
-                        type: 'getPageText',
-                        djvuPath: filePath,
-                        pageNumber,
-                        includeZones: true,
-                    },
-                    {
-                        ...(signal ? { signal } : {}),
-                        brokerRun,
-                        timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
-                    },
-                );
-                return buildParsedTextPage(pageNumber, raw).text;
-            } catch (error) {
-                if (!signal?.aborted && error instanceof Error && error.message.includes('out of bounds')) {
-                    return '';
-                }
-                throw error;
-            }
-        },
-    );
+    try {
+        const raw = await readDjvuPageTextRaw(filePath, pageNumber, true, {
+            ...(signal ? { signal } : {}),
+            timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
+        });
+        return buildParsedTextPage(pageNumber, raw).text;
+    } catch (error) {
+        if (!signal?.aborted && error instanceof Error && error.message.includes('out of bounds')) {
+            return '';
+        }
+        throw error;
+    }
 }
 
 function wordsForPageRange(zoneSpans: readonly IDjvuZoneSpan[], geometry: IDjvuSearchPageGeometry, startOffset: number, endOffset: number) {
@@ -189,43 +161,29 @@ export async function djvuSearchDocument(djvuPath: string): Promise<ISearchIndex
     return {
         indexPath: join(directory, `${createHash('sha256').update(djvuPath).digest('hex')}.evb-search-index`),
         documentRevision: `djvu:${source.size}:${Math.trunc(source.mtimeMs)}`,
-        readPages: (signal) =>
-            streamItems<IPageText>(async (emit, commandSignal) => {
-                const docInfo = await runDjvuEngine(
-                    {
-                        type: 'getDocInfo',
-                        djvuPath,
-                    },
-                    {
-                        signal: commandSignal,
-                        memoryAdmissionTimeoutMs: null,
-                        timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
-                    },
-                );
-                for (let pageNumber = 1; pageNumber <= docInfo.pageCount; pageNumber += 1) {
-                    if (commandSignal.aborted) {
-                        throw abortErrorFromSignal(commandSignal);
-                    }
-                    const raw = await runDjvuEngine(
-                        {
-                            type: 'getPageText',
-                            djvuPath,
-                            pageNumber,
-                            includeZones: true,
-                        },
-                        {
-                            signal: commandSignal,
-                            memoryAdmissionTimeoutMs: null,
-                            timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
-                        },
-                    );
-                    const parsed = buildParsedTextPage(pageNumber, raw);
-                    emit({
-                        pageNumber,
-                        text: parsed.text,
-                    });
+        readPages: async function* (signal) {
+            if (signal.aborted) {
+                throw abortErrorFromSignal(signal);
+            }
+            const docInfo = await readDjvuDocInfo(djvuPath, {
+                signal,
+                timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
+            });
+            for (let pageNumber = 1; pageNumber <= docInfo.pageCount; pageNumber += 1) {
+                if (signal.aborted) {
+                    throw abortErrorFromSignal(signal);
                 }
-            }, signal),
+                const raw = await readDjvuPageTextRaw(djvuPath, pageNumber, true, {
+                    signal,
+                    timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
+                });
+                const parsed = buildParsedTextPage(pageNumber, raw);
+                yield {
+                    pageNumber,
+                    text: parsed.text,
+                };
+            }
+        },
     };
 }
 
@@ -247,19 +205,10 @@ export async function addDjvuMatchGeometry(
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
-        const raw = await runDjvuEngine(
-            {
-                type: 'getPageText',
-                djvuPath,
-                pageNumber,
-                includeZones: true,
-            },
-            {
-                ...(signal ? { signal } : {}),
-                memoryAdmissionTimeoutMs: null,
-                timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
-            },
-        );
+        const raw = await readDjvuPageTextRaw(djvuPath, pageNumber, true, {
+            ...(signal ? { signal } : {}),
+            timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
+        });
         const parsed = buildParsedTextPage(pageNumber, raw);
         let geometry: IDjvuSearchPageGeometry | null = null;
         if (parsed.zoneSpans.length > 0) {
@@ -267,18 +216,10 @@ export async function addDjvuMatchGeometry(
                 throw abortErrorFromSignal(signal);
             }
             try {
-                const info = await runDjvuEngine(
-                    {
-                        type: 'getPageInfo',
-                        djvuPath,
-                        pageNumber,
-                    },
-                    {
-                        ...(signal ? { signal } : {}),
-                        memoryAdmissionTimeoutMs: null,
-                        timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
-                    },
-                );
+                const info = await readDjvuPageInfo(djvuPath, pageNumber, {
+                    ...(signal ? { signal } : {}),
+                    timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
+                });
                 geometry = djvuSearchPageGeometry(info);
             } catch (error) {
                 if (signal?.aborted) {
@@ -311,22 +252,9 @@ export async function addDjvuMatchGeometry(
     });
 }
 
-export async function detectDjvuHasText(
-    filePath: string,
-    signal: AbortSignal | undefined,
-    onTerminationProof: TTerminationProofSink | undefined,
-    options: { memoryAdmissionTimeoutMs: number | null },
-) {
-    return runDjvuEngine(
-        {
-            type: 'hasText',
-            djvuPath: filePath,
-        },
-        {
-            ...(signal ? { signal } : {}),
-            ...(onTerminationProof ? { onTerminationProof } : {}),
-            memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
-            timeoutMs: 60_000,
-        },
-    );
+export async function detectDjvuHasText(filePath: string, signal?: AbortSignal) {
+    return readDjvuHasText(filePath, {
+        ...(signal ? { signal } : {}),
+        timeoutMs: DJVU_HAS_TEXT_TIMEOUT_MS,
+    });
 }

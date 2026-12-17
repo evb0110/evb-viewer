@@ -97,6 +97,9 @@ vi.mock('@electron/features/djvu/main/textSearch', () => ({
     detectDjvuHasText: mocks.detectDjvuHasText,
     readDjvuPageText: mocks.readDjvuPageText,
 }));
+vi.mock('@electron/features/search/public', () => ({
+    searchIndexedDocument: vi.fn(),
+}));
 vi.mock('@electron/utils/sendPlatformEvent', () => ({ sendPlatformEvent: mocks.sendPlatformEvent }));
 vi.mock('@electron/utils/printHandoff', () => ({
     PRINT_DJVU_TEMP_PREFIX: 'evb-djvu-print-',
@@ -126,7 +129,6 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 const { default: prepareDjvuMainBindings } = await import('@electron/features/djvu/mainBindings');
-const { configureMainJobBroker, mainJobBroker } = await import('@electron/resources/jobBroker');
 
 function registerDjvuIpcAdapter() {
     registerPlatformFeatureHandlers(
@@ -140,15 +142,6 @@ function registerDjvuIpcAdapter() {
         prepareDjvuMainBindings(),
     );
 }
-
-configureMainJobBroker({
-    logicalCpus: 8,
-    totalRamBytes: 16 * 1024 * 1024 * 1024,
-    safeMode: false,
-    detectedTier: 'high',
-    performanceMode: 'auto',
-    tier: 'high',
-});
 
 function createIpcEvent(senderId: number) {
     return { sender: createTestEventSender(senderId, mocks.senderSend) };
@@ -357,9 +350,7 @@ describe('registerDjvuIpcAdapter', () => {
                 pageNumber: 1,
             });
 
-            expect(mocks.getDjvuPageSourceInfoForViewing).toHaveBeenCalledWith(realPath, 1, {
-                memoryAdmissionTimeoutMs: 20_000,
-            });
+            expect(mocks.getDjvuPageSourceInfoForViewing).toHaveBeenCalledWith(realPath, 1);
             expect(mocks.isAllowedDjvuViewingPath).not.toHaveBeenCalled();
         } finally {
             rmSync(tempRoot, {
@@ -597,16 +588,8 @@ describe('registerDjvuIpcAdapter', () => {
         expect(mocks.renderDjvuPagePreview).not.toHaveBeenCalled();
     });
 
-    it('cancels a sender first queued preview on main-frame navigation before broker admission', async () => {
+    it('cancels a sender queued preview on main-frame navigation before starting render', async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'evb-djvu-preview-nav-queued-test-'));
-        const capacity = mainJobBroker.getSnapshot().capacity;
-        const blocker = await mainJobBroker.acquire({
-            ownerId: 'busy-heavy-job',
-            kind: 'heavy-work',
-            priority: 'user',
-            memoryAdmissionTimeoutMs: null,
-            resources: capacity,
-        });
         try {
             const realPath = join(tempRoot, 'real.djvu');
             writeFileSync(realPath, new Uint8Array([1]));
@@ -615,27 +598,26 @@ describe('registerDjvuIpcAdapter', () => {
             allowOpenPath(realPath, event.sender as never);
             registerDjvuIpcAdapter();
             const handler = getHandler('djvu:renderPagePreview');
+            const [firstActive, secondActive] = createPendingPreviews(2);
 
-            const queuedPreview = handler(event, realPath, 1, {
-                previewRequestId: 'first-queued-preview',
+            const run1 = handler(event, realPath, 1, { previewRequestId: 'active-1', subsample: 3 });
+            const run2 = handler(event, realPath, 2, { previewRequestId: 'active-2', subsample: 3 });
+            await vi.waitFor(() => expect(mocks.renderDjvuPagePreview).toHaveBeenCalledTimes(2));
+
+            const queuedPreview = handler(event, realPath, 3, {
+                previewRequestId: 'queued-preview',
                 subsample: 3,
             });
             const queuedRejection = expect(queuedPreview).rejects.toThrow('Renderer navigation canceled DjVu preview operations');
-            await vi.waitFor(() => expect(mainJobBroker.getSnapshot().queued).toBe(1));
 
             event.sender.emit('did-start-navigation', {}, 'https://example.test/next', false, true);
             await queuedRejection;
 
-            expect(blocker.release()).toBe(true);
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(mocks.renderDjvuPagePreview).not.toHaveBeenCalled();
-            expect(mainJobBroker.getSnapshot()).toMatchObject({
-                active: 0,
-                queued: 0,
-            });
+            resolvePreview(firstActive!, 1);
+            resolvePreview(secondActive!, 2);
+            await Promise.allSettled([run1, run2]);
+            expect(mocks.renderDjvuPagePreview).toHaveBeenCalledTimes(2);
         } finally {
-            blocker.release();
             rmSync(tempRoot, {
                 force: true,
                 recursive: true,

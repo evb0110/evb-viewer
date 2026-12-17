@@ -46,7 +46,7 @@ pub struct Raster {
     pub bytes: Vec<u8>,
 }
 
-pub(crate) fn dimensions(page: &DjVuPage) -> (usize, usize, u16) {
+pub fn dimensions(page: &DjVuPage) -> (usize, usize, u16) {
     let (w, h) = (page.width() as usize, page.height() as usize);
     match page.rotation() {
         Rotation::None => (w, h, 0),

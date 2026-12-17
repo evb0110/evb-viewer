@@ -1,46 +1,29 @@
 import { existsSync } from 'node:fs';
 import { stat, unlink } from 'node:fs/promises';
-import type { TDjvuRenderMode } from '@djvu-core/djvuTypes';
-import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
-import type { TDjvuNetpbmFormat } from '@electron/features/djvu/main/djvuEngineProtocol';
-import { mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink } from '@electron/resources/jobBroker';
+import type { DjvuRenderFormat, DjvuRenderMode } from '@contracts/engine.generated';
+import { renderDjvuPageStaged } from '@electron/features/djvu/main/djvuRead';
 import { abortErrorFromSignal } from '@electron/utils/abort';
 import { getErrorMessage } from '@electron/utils/error';
-import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 interface IDjvuConversionResult {
     success: boolean;
     outputPath: string;
     fileSize: number;
+    width?: number;
+    height?: number;
+    present?: boolean;
     error?: string;
     cause?: unknown;
 }
 
-export interface IDjvuImageRenderBaseOptions {
-    format?: TDjvuNetpbmFormat;
-    mode?: TDjvuRenderMode;
+export interface IDjvuImageRenderOptions {
+    format?: DjvuRenderFormat;
+    mode?: DjvuRenderMode;
     subsample?: number;
     targetWidthPx?: number;
     targetHeightPx?: number;
     signal?: AbortSignal;
-    onTerminationProof?: TTerminationProofSink;
-    sourcePageSize?: {
-        width: number;
-        height: number;
-    };
 }
-
-export type TDjvuImageRenderOptions = IDjvuImageRenderBaseOptions &
-    (
-        | {
-              brokerRun: IJobBrokerRunContext;
-              memoryAdmissionTimeoutMs?: number | null;
-          }
-        | {
-              brokerRun?: undefined;
-              memoryAdmissionTimeoutMs: number | null;
-          }
-    );
 
 const DJVU_IMAGE_PROCESS_TIMEOUT_MS = 2 * 60 * 1000;
 const DJVU_CONVERSION_CANCELED_MESSAGE = 'DjVu conversion canceled';
@@ -90,74 +73,36 @@ async function cleanupPartialOutput(outputPath: string) {
     }
 }
 
-export async function withDjvuNativeResourceLease<T>(options: {
-    jobId: string;
-    kind: 'metadata' | 'structure';
-    signal?: AbortSignal;
-    memoryAdmissionTimeoutMs: number | null;
-    task: (onTerminationProof: (proof: Promise<boolean>) => void) => Promise<T>;
-}) {
-    return mainJobBroker.run(
-        {
-            ownerId: options.jobId,
-            kind: `djvu-${options.kind}`,
-            priority: 'user',
-            resources: {
-                cpuTokens: 1,
-                estimatedResidentBytes: 64 * 1024 * 1024,
-                nativeProcesses: 0,
-                ioWeight: 1,
-            },
-            ...(options.signal ? { signal: options.signal } : {}),
-            memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
-        },
-        ({ onTerminationProof }) => options.task(onTerminationProof),
-    );
-}
-
 export async function renderDjvuPageToImage(
     inputPath: string,
     outputPath: string,
     pageNumber: number,
     jobId: string,
-    options: TDjvuImageRenderOptions,
+    options: IDjvuImageRenderOptions = {},
 ): Promise<IDjvuConversionResult> {
     const { signal, cleanup } = createJobSignal(jobId, options.signal);
     try {
         if (signal.aborted) {
             throw abortErrorFromSignal(signal);
         }
-        await runDjvuEngine(
+        const rendered = await renderDjvuPageStaged(
+            inputPath,
             {
-                type: 'renderPageToFile',
-                djvuPath: inputPath,
                 pageNumber,
-                outputPath,
-                options: {
-                    format: options.format ?? 'ppm',
-                    ...(options.mode ? { mode: options.mode } : {}),
-                    ...(options.subsample !== undefined && options.subsample > 1 ? { subsample: options.subsample } : {}),
-                    ...(options.targetWidthPx !== undefined && options.targetHeightPx !== undefined
-                        ? {
-                              targetWidthPx: options.targetWidthPx,
-                              targetHeightPx: options.targetHeightPx,
-                          }
-                        : {}),
-                },
+                format: options.format ?? 'ppm',
+                ...(options.mode ? { mode: options.mode } : {}),
+                ...(options.subsample !== undefined && options.subsample > 1 ? { subsample: options.subsample } : {}),
+                ...(options.targetWidthPx !== undefined && options.targetHeightPx !== undefined
+                    ? {
+                          targetWidthPx: options.targetWidthPx,
+                          targetHeightPx: options.targetHeightPx,
+                      }
+                    : {}),
             },
             {
                 signal,
+                outputPath,
                 timeoutMs: DJVU_IMAGE_PROCESS_TIMEOUT_MS,
-                ...(options.brokerRun
-                    ? {
-                          brokerRun: options.brokerRun,
-                          ...(options.memoryAdmissionTimeoutMs === undefined
-                              ? {}
-                              : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-                      }
-                    : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-                ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
-                ...(options.sourcePageSize ? { sourcePageSize: options.sourcePageSize } : {}),
             },
         );
         const outputStat = await stat(outputPath);
@@ -168,11 +113,11 @@ export async function renderDjvuPageToImage(
             success: true,
             outputPath,
             fileSize: outputStat.size,
+            width: rendered.width,
+            height: rendered.height,
+            present: rendered.present,
         };
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
         await cleanupPartialOutput(outputPath);
         return {
             success: false,
@@ -190,7 +135,6 @@ export const convertDjvuPageToImage = renderDjvuPageToImage;
 
 export async function cancelConversion(jobId: string) {
     let canceled = false;
-    mainJobBroker.cancelOwner(jobId, DJVU_CONVERSION_CANCELED_MESSAGE);
 
     for (const [activeId, controllers] of activeJobAbortControllers.entries()) {
         if (activeId === jobId || activeId.startsWith(`${jobId}-`)) {

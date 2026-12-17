@@ -14,8 +14,8 @@ mod wasm;
 
 pub use djvu_rs::{DjVuBookmark, DjVuPage};
 pub use index::{Document, File};
-pub use render::{render, Mode, PixelFormat, Raster, Rectangle, RenderOptions};
-pub use viewer::Session;
+pub use render::{dimensions, render, Mode, PixelFormat, Raster, Rectangle, RenderOptions};
+pub use viewer::{page_has_text, page_info, page_text, PageInfo, PageText, Session, TextZoneInfo};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

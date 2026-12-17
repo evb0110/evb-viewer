@@ -2,6 +2,8 @@
 //! Only the caller can publish them into a document store.
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+mod djvu_read;
 #[cfg(not(target_family = "wasm"))]
 mod files;
 mod image_export;
@@ -158,6 +160,8 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         }
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::Search(_) => String::from("search"),
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        Job::DjvuRead(_) => String::from("djvu-read"),
         Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) | Job::Optimize(_) => {
             "result".to_string()
         }
@@ -198,6 +202,10 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
                 source_text_not_preserved: result.source_text_not_preserved,
                 strategy: result.strategy,
             })
+        }
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        Job::DjvuRead(options) => {
+            Outcome::DjvuRead(djvu_read::run(&host, options, request.inputs.len())?)
         }
         Job::Fingerprint => {
             let mut hash = Sha256::new();

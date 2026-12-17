@@ -4,9 +4,43 @@ use crate::{
     DjVuPage, Document, Error, RenderOptions, Result,
 };
 use djvu_rs::{TextZone, TextZoneKind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageInfo {
+    pub width: usize,
+    pub height: usize,
+    pub raw_width: u16,
+    pub raw_height: u16,
+    pub rotation: u16,
+    pub dpi: u16,
+    pub page_type: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextZoneInfo {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub line_id: usize,
+    pub text: String,
+    pub xmin: i64,
+    pub ymin: i64,
+    pub xmax: i64,
+    pub ymax: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageText {
+    pub text: String,
+    pub page_width: u16,
+    pub page_height: u16,
+    pub zones: Vec<TextZoneInfo>,
+}
 
 #[derive(Deserialize)]
 struct Request {
@@ -77,7 +111,13 @@ fn text_layer(page: &DjVuPage) -> Result<Option<std::sync::Arc<djvu_rs::TextLaye
     Ok(layer)
 }
 
-fn zones(nodes: &[TextZone], height: u32, line: &mut usize, limit: usize, out: &mut Vec<Value>) {
+fn zones(
+    nodes: &[TextZone],
+    height: u32,
+    line: &mut usize,
+    limit: usize,
+    out: &mut Vec<TextZoneInfo>,
+) {
     use TextZoneKind::*;
     for node in nodes {
         if out.len() >= limit {
@@ -107,12 +147,62 @@ fn zones(nodes: &[TextZone], height: u32, line: &mut usize, limit: usize, out: &
         }
         let r = &node.rect;
         let ymax = i64::from(height) - i64::from(r.y);
-        out.push(json!({
-            "type": kind, "lineId": *line, "text": text,
-            "xmin": r.x, "ymin": ymax - i64::from(r.height),
-            "xmax": u64::from(r.x) + u64::from(r.width), "ymax": ymax,
-        }));
+        out.push(TextZoneInfo {
+            kind,
+            line_id: *line,
+            text: text.to_owned(),
+            xmin: i64::from(r.x),
+            ymin: ymax - i64::from(r.height),
+            xmax: i64::from(r.x) + i64::from(r.width),
+            ymax,
+        });
     }
+}
+
+pub fn page_info(page: &DjVuPage) -> PageInfo {
+    let (width, height, rotation) = dimensions(page);
+    let bg = layer(page, &[b"BG44", b"BGjp", b"BG2k"]);
+    let fg = layer(page, &[b"FG44", b"FGjp", b"FGbz", b"FG2k"]);
+    let mask = mask_bytes(page);
+    let page_type = match (mask.is_some(), bg.is_some(), fg.is_some()) {
+        (true, false, false) => "bitonal",
+        (true, _, _) => "compound",
+        (false, true, _) => "photo",
+        _ => "unknown",
+    };
+    PageInfo {
+        width,
+        height,
+        raw_width: page.width(),
+        raw_height: page.height(),
+        rotation,
+        dpi: page.dpi(),
+        page_type,
+    }
+}
+
+pub fn page_has_text(page: &DjVuPage) -> Result<bool> {
+    Ok(text_layer(page)?.is_some_and(|l| !l.text.trim().is_empty()))
+}
+
+pub fn page_text(page: &DjVuPage, limit: usize) -> Result<PageText> {
+    let layer = text_layer(page)?;
+    let mut output = Vec::new();
+    if let Some(layer) = &layer {
+        zones(
+            &layer.zones,
+            page.height().into(),
+            &mut 0,
+            limit.min(200_000),
+            &mut output,
+        );
+    }
+    Ok(PageText {
+        text: layer.as_ref().map_or_else(String::new, |l| l.text.clone()),
+        page_width: page.width(),
+        page_height: page.height(),
+        zones: output,
+    })
 }
 
 impl OpenDocument {
@@ -133,53 +223,32 @@ impl OpenDocument {
             }
             Command::Outline => return Ok(serde_json::to_vec(&doc.outline)?),
             Command::Metadata => json!(doc.metadata(read)?),
-            Command::Page { page } | Command::Structure { page } => {
+            Command::Page { page } => {
+                let p = doc.page(page, read)?;
+                return Ok(serde_json::to_vec(&page_info(p))?);
+            }
+            Command::Structure { page } => {
                 let size = doc.page_file(page).map(|file| file.size);
                 let p = doc.page(page, read)?;
                 let (w, h, rotation) = dimensions(p);
                 let bg = layer(p, &[b"BG44", b"BGjp", b"BG2k"]);
                 let fg = layer(p, &[b"FG44", b"FGjp", b"FGbz", b"FG2k"]);
                 let mask = mask_bytes(p);
-                let kind = match (mask.is_some(), bg.is_some(), fg.is_some()) {
-                    (true, false, false) => "bitonal",
-                    (true, _, _) => "compound",
-                    (false, true, _) => "photo",
-                    _ => "unknown",
-                };
-                if matches!(cmd, Command::Page { .. }) {
-                    json!({
-                        "width": w, "height": h, "rawWidth": p.width(), "rawHeight": p.height(),
-                        "rotation": rotation, "dpi": p.dpi(), "pageType": kind,
-                    })
-                } else {
-                    json!({
-                        "pageNumber": page, "pageBytes": size.unwrap_or(self.input_bytes),
-                        "rotation": rotation, "info": {"width": w, "height": h, "dpi": p.dpi()},
-                        "hasMask": mask.is_some(), "maskBytes": mask,
-                        "background": bg, "foreground": fg,
-                    })
-                }
+                json!({
+                    "pageNumber": page, "pageBytes": size.unwrap_or(self.input_bytes),
+                    "rotation": rotation, "info": {"width": w, "height": h, "dpi": p.dpi()},
+                    "hasMask": mask.is_some(), "maskBytes": mask,
+                    "background": bg, "foreground": fg,
+                })
             }
             Command::HasText { page } => {
-                json!(text_layer(doc.page(page, read)?)?.is_some_and(|l| !l.text.trim().is_empty()))
+                json!(page_has_text(doc.page(page, read)?)?)
             }
             Command::Text { page, limit } => {
-                let p = doc.page(page, read)?;
-                let layer = text_layer(p)?;
-                let mut output = Vec::new();
-                if let Some(layer) = &layer {
-                    zones(
-                        &layer.zones,
-                        p.height().into(),
-                        &mut 0,
-                        limit.min(200000),
-                        &mut output,
-                    );
-                }
-                json!({
-                    "text": layer.as_ref().map_or("", |l| l.text.as_str()),
-                    "pageWidth": p.width(), "pageHeight": p.height(), "zones": output,
-                })
+                return Ok(serde_json::to_vec(&page_text(
+                    doc.page(page, read)?,
+                    limit,
+                )?)?);
             }
             Command::Render { page, options } => {
                 let p = doc.page(page, read)?;

@@ -8,7 +8,6 @@ import { isAllowedDjvuTempPdfPath } from '@electron/features/djvu/main/isAllowed
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { runtimeConfig } from '@electron/runtimeConfig';
 import { createLogger } from '@electron/utils/createLogger';
-import { isJobBrokerLowMemoryAdmissionError, JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS } from '@electron/resources/jobBroker';
 import { getErrorMessage } from '@electron/utils/error';
 import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 import { isErrnoException } from '@contracts/runtimeGuards';
@@ -268,11 +267,8 @@ export async function handleDjvuOpenForViewing(
         // below is reported as a damaged document.
         // The page-source probe can fail on a file the plain page count still
         // reads, so a genuine probe failure falls back; cancellation does not.
-        const pageSourceInfo = await getDjvuPageSourceInfoForViewing(djvuPath, 1, {
-            ...probeOptions,
-            memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-        }).catch((error: unknown) => {
-            if (isDjvuOpenCanceled(error, signal) || isJobBrokerLowMemoryAdmissionError(error)) {
+        const pageSourceInfo = await getDjvuPageSourceInfoForViewing(djvuPath, 1, probeOptions).catch((error: unknown) => {
+            if (isDjvuOpenCanceled(error, signal)) {
                 throw error;
             }
             return null;

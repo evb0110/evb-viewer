@@ -25,6 +25,8 @@ pub struct Request {
 )]
 pub enum Job {
     DjvuToPdf(DjvuOptions),
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    DjvuRead(crate::djvu_read::DjvuReadOptions),
     Fingerprint,
     Ocr(crate::ocr::OcrOptions),
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
@@ -122,6 +124,8 @@ pub struct ImageReport {
 #[serde(tag = "kind", content = "report", rename_all = "kebab-case")]
 pub enum Outcome {
     DjvuToPdf(DjvuReport),
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    DjvuRead(crate::djvu_read::DjvuReadReport),
     Fingerprint(Fingerprint),
     Ocr(crate::ocr::OcrReport),
     Optimize(evb_pdf_page_ops::optimization::Report),

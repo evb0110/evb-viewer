@@ -123,7 +123,7 @@ async function computeEstimateSizes(djvuPath: string, pageCount: number, signal:
     // Sample a page from the middle third of the document for accurate estimation.
     // First/last pages (covers, end matter) are typically much smaller than content pages.
     const samplePage = Math.max(1, Math.floor(pageCount * 0.33));
-    const samplePageSize = await getDjvuPageSizeForViewing(djvuPath, samplePage, { signal, memoryAdmissionTimeoutMs: null });
+    const samplePageSize = await getDjvuPageSizeForViewing(djvuPath, samplePage, { signal });
 
     const presets = [
         {
