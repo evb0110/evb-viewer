@@ -921,8 +921,8 @@ function getLanguageModelStateIcon(state: string) {
     height: var(--app-control-icon-xs);
 }
 
-:where(.ocr-checkbox) :deep([data-slot='label']) {
-    font-weight: 400;
+.ocr-checkbox {
+    --app-checkbox-label-weight: 400;
 }
 
 .ocr-list-radio {

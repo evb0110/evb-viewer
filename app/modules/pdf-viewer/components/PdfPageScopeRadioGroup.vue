@@ -86,7 +86,7 @@ const { isCompactViewport } = useCompactViewport();
     margin-inline-start: var(--app-page-range-input-indent);
 }
 
-.page-scope-range.is-compact :deep([data-slot='base']) {
-    min-height: var(--app-compact-touch-target);
+.page-scope-range.is-compact {
+    --app-input-min-height: var(--app-compact-touch-target);
 }
 </style>

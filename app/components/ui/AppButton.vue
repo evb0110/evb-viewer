@@ -125,13 +125,23 @@ const trailingIconName = computed(() => {
     }
 
     .app-button__label {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        display: var(--app-button-label-display, inline);
+        min-inline-size: 0;
+        overflow: var(--app-button-label-overflow, hidden);
+        text-overflow: var(--app-button-label-text-overflow, ellipsis);
+        white-space: var(--app-button-label-white-space, nowrap);
+        overflow-wrap: var(--app-button-label-overflow-wrap, normal);
+        line-height: var(--app-button-label-line-height, inherit);
+        text-align: var(--app-button-label-align, inherit);
     }
 
     .app-button__icon {
+        display: var(--app-button-icon-display, inline-block);
         flex-shrink: 0;
+    }
+
+    .app-button__icon--trailing {
+        display: inline-block;
     }
 
     .app-button--xs {
@@ -170,19 +180,19 @@ const trailingIconName = computed(() => {
 
     .app-button--xs .app-button__icon,
     .app-button--sm .app-button__icon {
-        width: var(--app-control-icon-sm);
-        height: var(--app-control-icon-sm);
+        width: var(--app-button-icon-size, var(--app-control-icon-sm));
+        height: var(--app-button-icon-size, var(--app-control-icon-sm));
     }
 
     .app-button--md .app-button__icon,
     .app-button--lg .app-button__icon {
-        width: var(--app-control-icon-md);
-        height: var(--app-control-icon-md);
+        width: var(--app-button-icon-size, var(--app-control-icon-md));
+        height: var(--app-button-icon-size, var(--app-control-icon-md));
     }
 
     .app-button--xl .app-button__icon {
-        width: var(--app-control-icon-lg);
-        height: var(--app-control-icon-lg);
+        width: var(--app-button-icon-size, var(--app-control-icon-lg));
+        height: var(--app-button-icon-size, var(--app-control-icon-lg));
     }
 
     .app-button--square.app-button--xs {

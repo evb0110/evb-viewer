@@ -109,6 +109,11 @@ provideAppFormField({
         gap: var(--app-space-3xl);
     }
 
+    .app-form-field__wrapper {
+        width: var(--app-form-field-wrapper-width, auto);
+        min-inline-size: 0;
+    }
+
     .app-form-field__label-wrapper {
         display: flex;
         place-content: center space-between;
@@ -118,8 +123,13 @@ provideAppFormField({
 
     .app-form-field__label {
         display: block;
-        color: var(--app-text);
-        font-weight: var(--app-font-weight-medium);
+        color: var(--app-form-field-label-color, var(--app-text));
+        font-size: var(--app-form-field-label-size, inherit);
+        font-weight: var(--app-form-field-label-weight, var(--app-font-weight-medium));
+        line-height: var(--app-form-field-label-line-height, inherit);
+        text-transform: var(--app-form-field-label-transform, none);
+        letter-spacing: var(--app-form-field-label-letter-spacing, normal);
+        overflow-wrap: var(--app-form-field-label-overflow-wrap, normal);
     }
 
     .app-form-field__hint {
@@ -128,6 +138,8 @@ provideAppFormField({
 
     .app-form-field__container {
         position: relative;
+        width: var(--app-form-field-container-width, auto);
+        min-inline-size: 0;
     }
 
     .app-form-field--vertical .app-form-field__container {

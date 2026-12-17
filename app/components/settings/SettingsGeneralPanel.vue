@@ -190,11 +190,5 @@ html[data-shell-layout='compact'] .settings-section {
         --app-radio-item-min-height: var(--app-compact-touch-target);
         --app-radio-item-margin-block-start: 0;
     }
-
-    .settings-suppress-switch :deep(label[data-slot='label']) {
-        display: flex;
-        min-block-size: var(--app-compact-touch-target);
-        align-items: center;
-    }
 }
 </style>

@@ -1261,9 +1261,9 @@ html[data-shell-layout='compact'] .start-recent {
             overflow-wrap: anywhere;
         }
 
-        .recent-search :deep([data-slot='base']:placeholder-shown) {
-            padding-inline-end: var(--app-space-3xl);
-            text-overflow: ellipsis;
+        .recent-search {
+            --app-input-placeholder-padding-inline-end: var(--app-space-3xl);
+            --app-input-placeholder-text-overflow: ellipsis;
         }
 
         & :deep(button),

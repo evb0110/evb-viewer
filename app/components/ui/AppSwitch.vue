@@ -210,7 +210,23 @@ function toggle() {
     .app-switch__label {
         display: block;
         color: var(--app-text);
+        font-size: var(--app-switch-label-size, inherit);
         font-weight: var(--app-font-weight-medium);
+        line-height: var(--app-switch-label-line-height, inherit);
+    }
+
+    html[data-shell-layout='compact'] .app-switch__label {
+        display: flex;
+        align-items: center;
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    @media (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-switch__label {
+            display: flex;
+            align-items: center;
+            min-block-size: var(--app-compact-touch-target);
+        }
     }
 
     .app-switch.is-disabled .app-switch__label {

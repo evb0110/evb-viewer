@@ -173,11 +173,11 @@ function toggle() {
     .app-checkbox__container {
         display: flex;
         align-items: center;
-        height: var(--app-control-icon-md);
+        height: var(--app-checkbox-container-height, var(--app-control-icon-md));
     }
 
     .app-checkbox--sm .app-checkbox__container {
-        height: var(--app-control-icon-sm);
+        height: var(--app-checkbox-container-height, var(--app-control-icon-sm));
     }
 
     .app-checkbox__base {
@@ -249,7 +249,7 @@ function toggle() {
 
     .app-checkbox__wrapper {
         width: 100%;
-        margin-inline-start: var(--app-space-3xl);
+        margin-inline-start: var(--app-checkbox-wrapper-margin-start, var(--app-space-3xl));
         font-size: var(--app-font-size-sm);
         line-height: var(--app-line-height-sm);
     }
@@ -260,9 +260,14 @@ function toggle() {
     }
 
     .app-checkbox__label {
-        display: block;
+        display: var(--app-checkbox-label-display, block);
+        align-items: center;
+        min-inline-size: var(--app-checkbox-label-min-width, auto);
+        min-block-size: var(--app-checkbox-label-min-height, auto);
         color: var(--app-text);
-        font-weight: var(--app-font-weight-medium);
+        font-size: var(--app-checkbox-label-size, inherit);
+        font-weight: var(--app-checkbox-label-weight, var(--app-font-weight-medium));
+        line-height: var(--app-checkbox-label-line-height, inherit);
     }
 
     .app-checkbox.is-disabled .app-checkbox__label {
@@ -270,7 +275,10 @@ function toggle() {
     }
 
     .app-checkbox__description {
+        margin-block-start: var(--app-checkbox-description-margin-top, 0);
         color: var(--app-text-muted);
+        font-size: var(--app-checkbox-description-size, inherit);
+        line-height: var(--app-checkbox-description-line-height, inherit);
     }
 }
 </style>

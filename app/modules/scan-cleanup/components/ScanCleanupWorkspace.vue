@@ -1410,8 +1410,13 @@ whenever(isRunning, () => {
 }
 
 /* Keep running-state setting values legible instead of dimming the whole rail. */
+.scan-cleanup-options-rail:disabled {
+    --app-input-disabled-opacity: 1;
+    --app-input-disabled-bg: var(--app-bg-muted);
+    --app-input-disabled-color: var(--app-text-toned);
+}
+
 .scan-cleanup-options-rail:disabled :deep(button[role='combobox']:disabled),
-.scan-cleanup-options-rail:disabled :deep(input[data-slot='base']:disabled),
 .scan-cleanup-options-rail:disabled :deep(.scan-cleanup-placement-trigger:disabled) {
     opacity: 1;
     background: var(--app-bg-muted);

@@ -460,21 +460,13 @@ watch(
     gap: var(--app-space-3xl);
 }
 
-.crop-margin-field :deep([data-slot='wrapper']) {
-    width: var(--app-crop-margin-label-width);
-    min-width: 0;
-}
-
-:where(.crop-margin-field) :deep([data-slot='label']) {
-    font-size: var(--app-font-size-sm);
-    font-weight: 400;
-    line-height: var(--app-line-height-sm);
-    overflow-wrap: anywhere;
-}
-
-.crop-margin-field :deep([data-slot='container']) {
-    width: var(--app-crop-margin-input-width);
-    min-width: 0;
+.crop-margin-field {
+    --app-form-field-wrapper-width: var(--app-crop-margin-label-width);
+    --app-form-field-label-size: var(--app-font-size-sm);
+    --app-form-field-label-weight: 400;
+    --app-form-field-label-line-height: var(--app-line-height-sm);
+    --app-form-field-label-overflow-wrap: anywhere;
+    --app-form-field-container-width: var(--app-crop-margin-input-width);
 }
 
 .crop-margin-input {
