@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { computed, effectScope, h, nextTick, provide, ref, shallowRef } from 'vue';
 import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
 import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
@@ -18,11 +18,9 @@ import {
     createdTextBox,
 } from '@tests/unit/app/modules/pdf-viewer/components/pdfAnnotationEditorLayerEventFixtures';
 
+// Each test unmounts its app before removing its host, so portal anchors in
+// the body leave with the app.
 describe('PdfAnnotationEditorLayer placement interactions', () => {
-    afterEach(() => {
-        document.body.replaceChildren();
-    });
-
     it('keeps a newly created text box selected after a root-retargeted click', async () => {
         const harness = createCreationSurface();
         const host = document.createElement('div');

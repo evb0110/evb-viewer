@@ -51,14 +51,10 @@ function harnessState(overrides: Partial<IBookmarkTreeHarnessState> = {}) {
 }
 
 const activeUnmounts = new Set<() => void>();
-const revealTrackerRestores: Array<() => void> = [];
 
 afterEach(() => {
     for (const unmount of [...activeUnmounts]) {
         unmount();
-    }
-    for (const restore of revealTrackerRestores.splice(0)) {
-        restore();
     }
 });
 
@@ -103,8 +99,8 @@ async function mountTree(state: IBookmarkTreeHarnessState) {
         }),
     );
     app.mount(host);
-    // useVirtualList fills its rendered window from a pre-flush watch that
-    // fires after the container ref binds, so rows exist only after a tick.
+    // The row window reads its container once the ref binds, in a pre-flush
+    // watch, so rows exist only after a tick.
     await nextTick();
     const unmount = () => {
         app.unmount();
@@ -123,23 +119,31 @@ function renderedIds(host: HTMLElement) {
     return [...host.querySelectorAll<HTMLElement>('[data-bookmark-id]')].map((row) => row.dataset.bookmarkId);
 }
 
-type TScrollIntoView = (...args: unknown[]) => void;
+// The row height the tree falls back to when no stylesheet lays its measure out.
+const ROW_HEIGHT_PX = 42;
 
-/**
- * happy-dom leaves `scrollIntoView` unimplemented, so patching it is both the
- * stub the component needs and the record of which row it revealed.
- */
-function trackRevealedRows() {
-    const revealed: string[] = [];
-    const prototype = Element.prototype as Element & { scrollIntoView?: TScrollIntoView };
-    const original = prototype.scrollIntoView;
-    prototype.scrollIntoView = function trackReveal(this: HTMLElement) {
-        revealed.push(this.dataset.bookmarkId ?? '');
-    };
-    revealTrackerRestores.push(() => {
-        prototype.scrollIntoView = original;
+/** A DOM environment lays nothing out, so give the list a viewport `rows` rows tall. */
+async function sizeViewport(host: HTMLElement, rows: number, scrollTop = 0) {
+    const list = host.querySelector<HTMLElement>('.document-bookmark-tree__list');
+    expect(list).not.toBeNull();
+    Object.defineProperty(list!, 'clientHeight', {
+        configurable: true,
+        value: rows * ROW_HEIGHT_PX,
     });
-    return revealed;
+    list!.scrollTop = scrollTop;
+    list!.dispatchEvent(new Event('scroll'));
+    await nextTick();
+    return list!;
+}
+
+function press(target: HTMLElement, key: string) {
+    target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key,
+        }),
+    );
 }
 
 function row(host: HTMLElement, id: string) {
@@ -192,14 +196,58 @@ describe('DocumentBookmarkTree', () => {
             expandedIds: new Set(['a']),
             activePathIds: new Set(['a', 'a1', 'a2']),
         });
-        const scrolled = trackRevealedRows();
         const { host } = await mountTree(state);
+        // Two rows tall, scrolled to the last rows `a3` and `b`.
+        const list = await sizeViewport(host, 2, 2 * ROW_HEIGHT_PX);
 
         state.activeId = 'a2';
         await nextTick();
         await nextTick();
 
         expect(renderedIds(host)).not.toContain('a2');
-        expect(scrolled).toEqual(['a1']);
+        // `a1` is row 1: the least scroll that shows it puts it at the top.
+        expect(list.scrollTop).toBe(ROW_HEIGHT_PX);
+    });
+
+    it('keeps the scroll position when the revealed row is already in view', async () => {
+        const state = harnessState({ displayMode: 'all-expanded' });
+        const { host } = await mountTree(state);
+        const list = await sizeViewport(host, 3, ROW_HEIGHT_PX);
+
+        // Rows a, a1, a2, a3, b: `a2` is row 2, inside rows 1..3.
+        state.activeId = 'a2';
+        state.activePathIds = new Set(['a', 'a1', 'a2']);
+        await nextTick();
+        await nextTick();
+
+        expect(list.scrollTop).toBe(ROW_HEIGHT_PX);
+    });
+
+    it('scrolls arrow-key focus into view one row at a time and jumps with End and Home', async () => {
+        const items = Array.from({ length: 200 }, (_, index) => bookmark(`row-${index}`));
+        const state = harnessState({ items, displayMode: 'all-expanded' });
+        const { host } = await mountTree(state);
+        const list = await sizeViewport(host, 4);
+
+        row(host, 'row-3').focus();
+        press(row(host, 'row-3'), 'ArrowDown');
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).toBe(row(host, 'row-4'));
+        // Row 4 sits just below a four-row viewport: scroll by exactly one row.
+        expect(list.scrollTop).toBe(ROW_HEIGHT_PX);
+
+        press(row(host, 'row-4'), 'End');
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).toBe(row(host, 'row-199'));
+        expect(list.scrollTop).toBe(196 * ROW_HEIGHT_PX);
+        expect(renderedIds(host)).not.toContain('row-4');
+
+        press(row(host, 'row-199'), 'Home');
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).toBe(row(host, 'row-0'));
+        expect(list.scrollTop).toBe(0);
     });
 });

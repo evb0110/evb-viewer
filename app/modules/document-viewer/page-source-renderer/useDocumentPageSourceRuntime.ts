@@ -57,6 +57,7 @@ import type { IDocumentViewportSessionState } from '@app/modules/document-viewer
 import { workspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
 import type { TMemoryPressureLevel } from '@app/utils/viewerResidencyPolicy';
 import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
+import { areNumberArraysEqual } from '@app/utils/areNumberArraysEqual';
 import {
     createColdOpenProvisionalDocumentPageMetrics,
     createProvisionalDocumentPageMetrics,
@@ -64,7 +65,10 @@ import {
     loadInitialDocumentPageMetric,
     type TDocumentPageMetricsCollection,
 } from '@app/modules/document-viewer/page-source-renderer/loadPrioritizedDocumentPageMetrics';
-import { resolveDocumentPageSourceRenderDemand } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderDemand';
+import {
+    resolveDocumentPageSourceRenderDemand,
+    type IDocumentPageSourceRenderDemand,
+} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderDemand';
 import { resolveDocumentPageSourceRenderQueue } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderQueue';
 import {
     createDocumentPageSourcePresentation,
@@ -458,7 +462,10 @@ export const useDocumentPageSourceRuntime = (options: {
     const pageLayouts = computed(() =>
         resolveDocumentPageLayoutsBounded(pageDisplayLayouts.value, pageTops.value, props.value.continuousScroll),
     );
-    const mountedPages = computed(() => {
+    // Like the PDF viewport session's demand gate, these projections keep their
+    // identity while their pages are unchanged, so scrolling within the same
+    // pages republishes nothing to the page bindings or the residency watcher.
+    const mountedPages = computed<number[]>((previous) => {
         const pageCount =
             source.value?.pageCount ??
             chassisAuthority?.openSurface.snapshot.value.openingPageGeometry?.pageCount ??
@@ -494,10 +501,11 @@ export const useDocumentPageSourceRuntime = (options: {
                 viewportPages,
             }) ?? [];
         const segment = physicalSegment.value;
-        return segment ? pages.filter((page) => page >= segment.firstPage && page <= segment.lastPage) : pages;
+        const next = segment ? pages.filter((page) => page >= segment.firstPage && page <= segment.lastPage) : pages;
+        return previous && areNumberArraysEqual(previous, next) ? previous : next;
     });
-    const renderDemand = computed(() =>
-        resolveDocumentPageSourceRenderDemand({
+    const renderDemand = computed<IDocumentPageSourceRenderDemand>((previous) => {
+        const next = resolveDocumentPageSourceRenderDemand({
             bufferRadius:
                 props.value.continuousScroll && effectiveZoom.value < 1
                     ? DOCUMENT_SOURCE_CONTINUOUS_MOUNT_RADIUS
@@ -539,8 +547,14 @@ export const useDocumentPageSourceRuntime = (options: {
             pageTops: pageTops.value,
             scrollTop: viewportScrollTop.value,
             viewportHeight: containerHeight.value,
-        }),
-    );
+        });
+        return previous &&
+            areNumberArraysEqual(previous.visiblePages, next.visiblePages) &&
+            areNumberArraysEqual(previous.bufferPages, next.bufferPages) &&
+            areNumberArraysEqual(previous.residentPages, next.residentPages)
+            ? previous
+            : next;
+    });
     const surfaceStyle = computed(() => ({
         height: props.value.continuousScroll ? `${Math.max(1, physicalSegment.value?.height ?? totalHeight.value)}px` : '100%',
     }));

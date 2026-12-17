@@ -1,121 +1,55 @@
 <template>
-    <AppTooltip
-        :text="tooltipText"
-        :delay-duration="200"
-        :disabled="shouldSuppressTooltip"
-        :open="controlledTooltipOpen"
-        usefulness="always"
-        @update:open="handleTooltipOpenUpdate"
+    <!-- The page's shared PdfNoteTooltip presents this marker's tooltip. -->
+    <button
+        type="button"
+        class="pdf-annotation-editor-entity pdf-annotation-editor-note"
+        :class="{ 'is-selected': selected }"
+        :style="noteStyle"
+        :data-annotation-id="entity.identity.id"
+        :data-stable-key="`ann:${entity.pageIndex}:${entity.identity.pdfRef ?? entity.identity.id}`"
+        data-annotation-kind="note"
+        data-annotation-screen-sized
+        data-grace-area-trigger
+        :aria-label="t('annotations.openNote')"
+        @mousedown.stop
+        @pointerdown.stop="emit('pointer-down', $event)"
+        @click.stop="handleActivate"
+        @keydown.enter.stop.prevent="emit('activate')"
+        @keydown.space.stop.prevent="emit('activate')"
     >
-        <button
-            type="button"
-            class="pdf-annotation-editor-entity pdf-annotation-editor-note"
-            :class="{ 'is-selected': selected }"
-            :style="noteStyle"
-            :data-annotation-id="entity.identity.id"
-            :data-stable-key="`ann:${entity.pageIndex}:${entity.identity.pdfRef ?? entity.identity.id}`"
-            data-annotation-kind="note"
-            data-annotation-screen-sized
-            :aria-label="t('annotations.openNote')"
-            @mousedown.stop
-            @pointerdown.stop="handlePointerDown"
-            @pointerenter="handlePointerEnter"
-            @pointerleave="handlePointerLeave"
-            @click.stop="handleActivate"
-            @keydown.enter.stop.prevent="handleActivate"
-            @keydown.space.stop.prevent="handleActivate"
-        >
-            <AppIcon name="i-ph-chat-circle-text" />
-        </button>
-    </AppTooltip>
+        <AppIcon name="i-ph-chat-circle-text" />
+    </button>
 </template>
 
 <script setup lang="ts">
-import type { INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { AnnotationId, INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
 
 const { t } = useTypedI18n();
 
-const { entity, selected, displayRect } = defineProps<{
+const { entity, selected, transientRects } = defineProps<{
     entity: INoteEntity;
     selected: boolean;
-    displayRect?: INoteEntity['position'] | undefined;
+    /** Gesture geometry by entity; this marker reads only its own entry. */
+    transientRects: ReadonlyMap<AnnotationId, IAnnotationMarkerRect>;
 }>();
 const emit = defineEmits<{
     'pointer-down': [event: PointerEvent];
     activate: [];
 }>();
 
-const notePosition = computed(() => displayRect ?? entity.position);
-const tooltipText = computed(() => {
-    const text = entity.contents.trim();
-    if (!text) {
-        return t('annotations.emptyNote');
-    }
-    return text.length <= 60 ? text : `${text.slice(0, 57)}...`;
+const noteStyle = computed(() => {
+    const position = transientRects.get(entity.identity.id) ?? entity.position;
+    return {
+        '--annotation-note-color': entity.color ?? 'var(--app-warning)',
+        left: `${(position.left + position.width / 2) * 100}%`,
+        top: `${(position.top + position.height / 2) * 100}%`,
+    };
 });
-const isTooltipSuppressed = ref(false);
-const isTooltipOpen = ref(false);
-let isPointerOver = false;
-const shouldSuppressTooltip = computed(() => isTooltipSuppressed.value);
-const controlledTooltipOpen = computed(() => (shouldSuppressTooltip.value ? false : isTooltipOpen.value));
-const noteStyle = computed(() => ({
-    '--annotation-note-color': entity.color ?? 'var(--app-warning)',
-    left: `${(notePosition.value.left + notePosition.value.width / 2) * 100}%`,
-    top: `${(notePosition.value.top + notePosition.value.height / 2) * 100}%`,
-}));
 
-function handlePointerDown(event: PointerEvent) {
-    if (event.button === 0) {
-        suppressTooltipUntilPointerExit();
+function handleActivate(event: MouseEvent) {
+    if (!event.shiftKey) {
+        emit('activate');
     }
-    emit('pointer-down', event);
-}
-
-function handleTooltipOpenUpdate(open: boolean) {
-    isTooltipOpen.value = shouldSuppressTooltip.value ? false : open;
-}
-
-function suppressTooltipUntilPointerExit() {
-    isTooltipSuppressed.value = true;
-    isTooltipOpen.value = false;
-}
-
-function releaseTooltipAfterPointerLeave() {
-    if (!isPointerOver) {
-        isTooltipSuppressed.value = false;
-    }
-}
-
-function handlePointerEnter() {
-    isPointerOver = true;
-}
-
-function handlePointerLeave() {
-    isPointerOver = false;
-    releaseTooltipAfterPointerLeave();
-}
-
-watch(
-    () => selected,
-    (isSelected) => {
-        if (isSelected && isPointerOver) {
-            suppressTooltipUntilPointerExit();
-        } else if (!isPointerOver) {
-            releaseTooltipAfterPointerLeave();
-        }
-    },
-);
-
-function handleActivate(event: MouseEvent | KeyboardEvent) {
-    if ('button' in event && event.shiftKey) {
-        if (isPointerOver) {
-            suppressTooltipUntilPointerExit();
-        }
-        return;
-    }
-    if (isPointerOver) {
-        suppressTooltipUntilPointerExit();
-    }
-    emit('activate');
 }
 </script>

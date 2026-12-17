@@ -54,7 +54,7 @@
 
 <script setup lang="ts">
 import type { CSSProperties } from 'vue';
-import { useElementSize, useVirtualList } from '@vueuse/core';
+import { useElementSize } from '@vueuse/core';
 import type { IBookmarkDropPayload, IBookmarkDropTarget, IBookmarkMenuPayload, TBookmarkDropPosition } from '@app/types/pdfOutline';
 import {
     getDocumentBookmarkVisibleRows,
@@ -121,14 +121,12 @@ const visibleRows = computed(() =>
 const visibleRowIndexById = computed(() => new Map(visibleRows.value.map((row, index) => [row.item.id, index])));
 
 const {
-    list: virtualRows,
+    rows: virtualRows,
+    geometry: rowGeometry,
     containerProps,
     wrapperProps,
-    scrollTo: scrollToRow,
-} = useVirtualList(visibleRows, {
-    itemHeight: () => rowHeight.value,
-    overscan: 12,
-});
+    revealRows,
+} = useVirtualRows(visibleRows, { rowHeight }, 12);
 
 // Keep the actual DOM row for focus, an unfinished rename, and the native drag
 // source. Chromium cancels a drag if its source unmounts. These at most three
@@ -183,7 +181,7 @@ const mountedRows = computed<IMountedBookmarkRow[]>(() => {
             style: row.pinned
                 ? {
                       position: 'absolute',
-                      top: `${(row.index - firstVirtualIndex) * rowHeight.value}px`,
+                      top: `${rowGeometry.value.offsetOf(row.index) - rowGeometry.value.offsetOf(firstVirtualIndex)}px`,
                       insetInline: 0,
                   }
                 : undefined,
@@ -345,21 +343,11 @@ const revealRowId = computed(
     () => visibleRows.value[resolveDocumentBookmarkRevealRowIndex(visibleRows.value, activeId, activePathIds)]?.item.id ?? null,
 );
 
+// Nearest reveal: a row already in view keeps the user's scroll position.
 function revealRow(rowId: string) {
-    const renderedRow = treeRef.value?.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(rowId)}"]`);
-    if (renderedRow) {
-        // Preserve the user's scroll position when the row is already rendered;
-        // the virtual-list scroll helper aligns to an absolute row instead.
-        renderedRow.scrollIntoView({
-            block: 'nearest',
-            behavior: 'instant',
-        });
-        containerProps.onScroll();
-        return;
-    }
     const rowIndex = visibleRowIndexById.value.get(rowId);
     if (rowIndex !== undefined) {
-        scrollToRow(rowIndex, { behavior: 'instant' });
+        revealRows(rowIndex);
     }
 }
 

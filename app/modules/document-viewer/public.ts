@@ -182,7 +182,6 @@ export {
     readArrivedViewportClientSize,
     resolveDocumentPageSourceOpeningFrame,
 } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
-export { resolveVirtualRowRevealScrollTop } from '@app/modules/document-viewer/virtualization/resolveVirtualRowRevealScrollTop';
 export { reportDocumentViewportPlacement } from '@app/modules/document-viewer/runtime/reportDocumentViewportPlacement';
 export { useDocumentBookmarkSession } from '@app/modules/document-viewer/bookmarks/useDocumentBookmarkSession';
 export { useDocumentSidebarCapabilitySession } from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';

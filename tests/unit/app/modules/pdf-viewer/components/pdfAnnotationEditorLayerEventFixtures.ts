@@ -1,5 +1,6 @@
-import { createApp as createVueApp, computed, defineComponent, effectScope, ref, shallowRef, h } from 'vue';
+import { createApp as createVueApp, computed, defineComponent, effectScope, ref, shallowRef, h, type Component } from 'vue';
 import { onTestFinished, vi } from 'vitest';
+import { TooltipProvider } from 'reka-ui';
 import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
 import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import type { IAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
@@ -9,8 +10,13 @@ import type { ITextBoxEntity, ITextMarkupEntity } from '@app/modules/pdf-viewer/
 import type { TAnnotationTool } from '@app/types/annotations';
 import { requirePageIndex } from '@contracts/pageNumbers';
 
-export function createApp(...args: Parameters<typeof createVueApp>) {
-    const app = createVueApp(...args);
+/** An app whose root sits inside a tooltip provider, as the viewer's does. */
+export function createApp(root: Component) {
+    const app = createVueApp(
+        defineComponent({
+            setup: () => () => h(TooltipProvider, null, { default: () => h(root) }),
+        }),
+    );
     app.component('AppIcon', { render: () => h('span') });
     app.component(
         'AppTooltip',
