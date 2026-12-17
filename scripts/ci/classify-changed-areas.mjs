@@ -490,7 +490,7 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, ref?: string, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
-/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
+/** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], selected_ci_jobs: string[], packaged_smoke: boolean, needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, needs_scan_cleanup_catastrophe: boolean, needs_landing: boolean, needs_android_build: boolean, needs_android_e2e: boolean, needs_windows_gate: boolean, needs_windows_packaging: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -1519,8 +1519,24 @@ export function selectLocalPrelandChecks(files, options = {}) {
     const needsRust = jobs.has('rust');
     const needsNativeIntegration = jobs.has('native_pdf_integration');
     const needsScanCleanupOracles = jobs.has('scan_cleanup_oracles');
+    const needsScanCleanupCatastrophe = jobs.has('scan_cleanup_catastrophe');
+    const needsLanding = jobs.has('landing');
+    const needsAndroidBuild = jobs.has('android_build');
+    const needsAndroidE2E = jobs.has('android_e2e');
+    const needsWindowsGate = jobs.has('windows_atomic_pdf_replacement');
     const needsDesktopBuild = jobs.has('strict_build');
     const normalizedFiles = files?.map(normalizePath).filter((file) => Boolean(file) && !isDocsPath(file)) ?? [];
+    const needsWindowsPackaging = Boolean(
+        ciSelection.packaged_smoke ||
+        normalizedFiles.some((file) =>
+            matchesAny(file, [
+                ...BUILD_AND_PACKAGING_PATTERNS,
+                ...RELEASE_PACKAGING_VALIDATOR_PATTERNS,
+                'native/windows-job-launcher/**',
+                'electron/**',
+            ]),
+        ),
+    );
 
     /** @type {Set<string>} */
     const unitProjects = new Set();
@@ -1694,12 +1710,20 @@ export function selectLocalPrelandChecks(files, options = {}) {
         unit_projects: sortedUnitProjects,
         browser_specs: sortedBrowserSpecs,
         electron_lanes: sortedElectronLanes,
+        selected_ci_jobs: ciSelection.selected,
+        packaged_smoke: ciSelection.packaged_smoke,
         needs_wasm: needsWasm,
         needs_rust: needsRust,
         rust_crates: ciSelection.rust_crates,
         needs_desktop_build: needsDesktopBuild,
         needs_native_integration: needsNativeIntegration,
         needs_scan_cleanup_oracles: needsScanCleanupOracles,
+        needs_scan_cleanup_catastrophe: needsScanCleanupCatastrophe,
+        needs_landing: needsLanding,
+        needs_android_build: needsAndroidBuild,
+        needs_android_e2e: needsAndroidE2E,
+        needs_windows_gate: needsWindowsGate,
+        needs_windows_packaging: needsWindowsPackaging,
         required_host_gates: requiredHostGates,
         recommend_linux_host: shouldRecommendLinuxHost,
         fallback_reasons: ciSelection.fallback_reasons ?? [],

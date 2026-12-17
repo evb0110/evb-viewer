@@ -58,13 +58,21 @@ interface ILocalPrelandPlan {
     commands: string[];
     electron_lanes: string[];
     fallback_reasons: { file: string | null; pattern: string; selected: string }[];
+    needs_android_build: boolean;
+    needs_android_e2e: boolean;
     needs_desktop_build: boolean;
+    needs_landing: boolean;
     needs_native_integration: boolean;
     needs_rust: boolean;
+    needs_scan_cleanup_catastrophe: boolean;
     needs_scan_cleanup_oracles: boolean;
     needs_wasm: boolean;
+    needs_windows_gate: boolean;
+    needs_windows_packaging: boolean;
+    packaged_smoke: boolean;
     recommend_linux_host: boolean;
     required_host_gates: { host: string; gates: string[] }[];
+    selected_ci_jobs: string[];
     unit_projects: string[];
 }
 
@@ -3028,6 +3036,37 @@ exit 1
                 expect(local.electron_lanes, file).toEqual([]);
                 expect(local.browser_specs, file).toEqual([]);
             }
+        });
+
+        it('reports selected hosted jobs, Android lanes, and Windows packaging needs for fleet-preland --prepush', () => {
+            const androidPlan = selectLocalPrelandChecks(['android/app/build.gradle']);
+            expect(androidPlan).toMatchObject({
+                needs_android_build: true,
+                needs_android_e2e: true,
+                needs_windows_gate: false,
+                needs_windows_packaging: false,
+            });
+            expect(androidPlan.selected_ci_jobs).toEqual(expect.arrayContaining(['android_build', 'android_e2e']));
+
+            const windowsPackagingPlan = selectLocalPrelandChecks(['electron-builder.yml']);
+            expect(windowsPackagingPlan).toMatchObject({
+                needs_android_build: false,
+                needs_windows_gate: true,
+                needs_windows_packaging: true,
+                packaged_smoke: true,
+            });
+            expect(windowsPackagingPlan.selected_ci_jobs).toEqual(
+                expect.arrayContaining(['strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement']),
+            );
+
+            const docsPlan = selectLocalPrelandChecks(['README.md']);
+            expect(docsPlan).toMatchObject({
+                needs_android_build: false,
+                needs_android_e2e: false,
+                needs_windows_gate: false,
+                needs_windows_packaging: false,
+                selected_ci_jobs: ['publication_policy', 'lint'],
+            });
         });
     });
 });
