@@ -678,34 +678,31 @@ function resetOpeningPage() {
     width: 100%;
 }
 
-.pdf-sidebar-pages-scope :deep([data-slot='fieldset']) {
-    row-gap: var(--app-space-sm);
-}
-
-.pdf-sidebar-pages-scope :deep([data-slot='item']) {
-    min-width: 0;
-    padding: var(--app-space-sm) var(--app-space-lg);
-    border-radius: var(--app-radius-xs);
-    background: var(--app-bg-elevated);
-    cursor: pointer;
-}
-
-:where(.pdf-sidebar-pages-scope) :deep([data-slot='label']) {
-    min-width: 0;
-    font-size: var(--app-font-size-xs);
-    font-weight: 400;
-    line-height: var(--app-line-height-xs);
-    white-space: normal;
-    overflow-wrap: break-word;
+.pdf-sidebar-pages-scope {
+    --app-radio-fieldset-gap: var(--app-space-sm);
+    --app-radio-item-padding: var(--app-space-sm) var(--app-space-lg);
+    --app-radio-item-radius: var(--app-radius-xs);
+    --app-radio-item-bg: var(--app-bg-elevated);
+    --app-radio-item-cursor: pointer;
+    --app-radio-label-size: var(--app-font-size-xs);
+    --app-radio-label-weight: 400;
+    --app-radio-label-line-height: var(--app-line-height-xs);
+    --app-radio-label-overflow-wrap: break-word;
 }
 
 .pdf-sidebar-pages-label,
-:deep(.pdf-sidebar-pages-label),
-.pdf-sidebar-pages-form-field :deep([data-slot='label']) {
+:deep(.pdf-sidebar-pages-label) {
     font-size: var(--app-sidebar-caption-font-size);
     color: var(--app-text-muted);
     text-transform: uppercase;
     letter-spacing: 0.04em;
+}
+
+.pdf-sidebar-pages-form-field {
+    --app-form-field-label-size: var(--app-sidebar-caption-font-size);
+    --app-form-field-label-color: var(--app-text-muted);
+    --app-form-field-label-transform: uppercase;
+    --app-form-field-label-letter-spacing: 0.04em;
 }
 
 /* The summary owns the row and always holds two caption lines, so Clear stays
@@ -774,26 +771,29 @@ function resetOpeningPage() {
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) {
     html[data-shell-runtime='browser'] .pdf-sidebar-pages-panel {
-        .pdf-sidebar-pages-disclosure,
-        .pdf-sidebar-pages-clear-button,
-        .pdf-sidebar-pages-primary-button,
-        & :deep(input[data-slot='base']),
-        & :deep(button[data-slot='base']),
-        & :deep([data-slot='item']) {
-            min-block-size: var(--app-compact-touch-target);
-            align-items: center;
-        }
+        --app-input-min-height: var(--app-compact-touch-target);
+        --app-input-number-min-height: var(--app-compact-touch-target);
+        --app-select-min-height: var(--app-compact-touch-target);
+        --app-radio-item-min-height: var(--app-compact-touch-target);
+        --app-radio-item-align: center;
+        --app-radio-label-white-space: normal;
+        --app-radio-label-overflow-wrap: anywhere;
+        --app-button-label-white-space: normal;
+        --app-button-label-overflow: visible;
+        --app-button-label-overflow-wrap: anywhere;
+        --app-button-label-text-overflow: clip;
 
         .pdf-sidebar-pages-disclosure,
         .pdf-sidebar-pages-clear-button,
         .pdf-sidebar-pages-primary-button {
             min-inline-size: var(--app-compact-touch-target);
+            min-block-size: var(--app-compact-touch-target);
+            align-items: center;
         }
 
         .pdf-sidebar-pages-disclosure,
         .pdf-sidebar-pages-primary-button,
-        .pdf-sidebar-pages-button-label,
-        & :deep([data-slot='label']) {
+        .pdf-sidebar-pages-button-label {
             white-space: normal;
             overflow: visible;
             overflow-wrap: anywhere;
@@ -807,14 +807,9 @@ function resetOpeningPage() {
             -webkit-line-clamp: unset;
         }
 
-        .pdf-sidebar-pages-stepper :deep(input[data-slot='base']) {
-            padding-inline: calc(var(--app-compact-touch-target) + var(--app-space-sm));
-        }
-
-        .pdf-sidebar-pages-stepper :deep([data-slot='decrement'] > button),
-        .pdf-sidebar-pages-stepper :deep([data-slot='increment'] > button) {
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
+        .pdf-sidebar-pages-stepper {
+            --app-input-number-padding-inline: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+            --app-input-number-button-size: var(--app-compact-touch-target);
         }
     }
 }

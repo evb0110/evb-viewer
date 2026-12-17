@@ -15,7 +15,6 @@
             :data-front="!expanded && index === toasts.length - 1"
             :data-pulsing="toast.duplicateCount ? (toast.duplicateCount % 2 === 0 ? 'even' : 'odd') : undefined"
             :style="toastStyle(index)"
-            data-slot="base"
             @update:open="onUpdateOpen($event, toast.id)"
         />
 
@@ -23,7 +22,6 @@
             <ToastViewport
                 class="app-toaster app-toast-viewport"
                 :data-expanded="expanded"
-                data-slot="viewport"
                 :style="{
                     '--toaster-front-height': `${frontHeight}px`,
                     '--toaster-height': `${stackHeight}px`,

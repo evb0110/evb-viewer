@@ -18,7 +18,12 @@ import type { IPdfPage, IPdfAnnotation } from '@app/types/pdfDocument';
 import type { IAcceptedNativeTextBox } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
 import type { TPdfPageOperationSettlementCapture } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
 import { usePdfRendererSearchController } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererSearchController';
-import { findPdfPageContainer, pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import {
+    ensurePdfPageIdentityScope,
+    findPdfPageContainer,
+    notifyPdfAnnotationLayerCleared,
+    pdfViewerDomSelectors,
+} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {
     isRenderCancellation,
     usePdfRendererTextLayerController,
@@ -253,6 +258,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             textLayerRenderer.cleanupTextLayerDom(textLayer);
         }
         if (annotationLayer) {
+            notifyPdfAnnotationLayerCleared(annotationLayer);
             annotationLayer.replaceChildren();
         }
         if (container) {
@@ -473,6 +479,10 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             options.document.isCurrent(documentFence) &&
             container.isConnected !== false &&
             container.dataset.page === String(pageNumber);
+        // Mint the mounted page's identity scope before cloning staging shells
+        // so off-DOM text/struct/annotation staging and scale-only reuse share
+        // one scope from the first frame.
+        ensurePdfPageIdentityScope(container);
         const outgoingText = container.querySelector<HTMLDivElement>('.text-layer');
         const textHost = publishRaster ? (container.cloneNode(false) as HTMLElement) : null;
         let incomingText = outgoingText;
@@ -513,6 +523,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                     return false;
                 }
                 if (incomingAnnotations && outgoingAnnotations) {
+                    notifyPdfAnnotationLayerCleared(outgoingAnnotations);
                     outgoingAnnotations.replaceWith(incomingAnnotations);
                 }
                 if (textHost && outgoingText && incomingText && incomingText !== outgoingText) {

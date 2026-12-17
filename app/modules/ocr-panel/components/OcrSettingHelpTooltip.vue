@@ -86,9 +86,8 @@ const triggerProps = {
 </script>
 
 <style scoped>
-.ocr-setting-help-trigger :deep([data-slot='leadingIcon']) {
-    width: var(--app-icon-size-xs);
-    height: var(--app-icon-size-xs);
+.ocr-setting-help-trigger {
+    --app-button-icon-size: var(--app-icon-size-xs);
 }
 
 .ocr-setting-help-inline summary {

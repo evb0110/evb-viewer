@@ -1,11 +1,7 @@
-import type {
-    IPdfMarkedContent,
-    IPdfTextContent,
-    IPdfTextContentChunk,
-    IPdfTextItem,
-    IPdfTextStyle,
-    IPdfViewport,
-} from '@app/types/pdfDocument';
+import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import type { IPdfMarkedContent, IPdfTextContent, IPdfTextItem, IPdfTextStyle, IPdfViewport } from '@app/types/pdfDocument';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import {
     ensurePdfMetricsFont,
     measureMetricsFontTextWidth,
@@ -14,9 +10,12 @@ import {
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfMetricsFont';
 
 export interface ICreatePdfTextLayerOptions {
-    textContentSource: IPdfTextContent | ReadableStream;
+    textContentSource: IPdfTextContent;
     container: HTMLElement;
     viewport: IPdfViewport;
+    identityScope?: string | undefined;
+    /** Cooperative task yield invoked between bounded item batches; defaults to macrotask `yieldToBrowser`. */
+    yieldControl?: (() => Promise<void> | void) | undefined;
 }
 
 export interface IPdfTextLayerUpdateOptions {
@@ -58,6 +57,7 @@ const WORD_SPACING_EPSILON_PX = 1e-4;
 const MAX_STANDALONE_SPACE_WIDTH_RATIO = 1.5;
 const ANGLE_EPSILON_DEG = 0.25;
 const MAX_ASPECT_SCALE_X = 100;
+const TEXT_LAYER_ITEM_BATCH_SIZE = 128;
 
 function createCancellationError(): DOMException {
     return new DOMException('Text layer rendering was cancelled', 'AbortError');
@@ -149,10 +149,6 @@ function multiplyMatrices(left: TMatrix, right: TMatrix): TMatrix {
     const [a1, b1, c1, d1, e1, f1] = left;
     const [a2, b2, c2, d2, e2, f2] = right;
     return [a1 * a2 + c1 * b2, b1 * a2 + d1 * b2, a1 * c2 + c1 * d2, b1 * c2 + d1 * d2, a1 * e2 + c1 * f2 + e1, b1 * e2 + d1 * f2 + f1];
-}
-
-function isReadableStream(source: IPdfTextContent | ReadableStream): source is ReadableStream {
-    return typeof source === 'object' && source !== null && typeof (source as ReadableStream).getReader === 'function';
 }
 
 function isTextItem(item: IPdfTextItem | IPdfMarkedContent): item is IPdfTextItem {
@@ -387,18 +383,21 @@ function extractValidTransform(transform: readonly number[] | undefined): TMatri
  */
 export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTextLayer {
     const { textContentSource, container } = options;
+    const yieldControl = options.yieldControl ?? yieldToBrowser;
     const textDivs: HTMLElement[] = [];
     const textContentItemsStr: string[] = [];
     const renderedTextItems: IPdfTextItem[] = [];
-    const renderedTextStyles: Record<string, IPdfTextStyle> = {};
+    let renderedTextStyles: Record<string, IPdfTextStyle> = {};
     const textContent: Pick<IPdfTextContent, 'items' | 'styles'> = {
         items: renderedTextItems,
-        styles: renderedTextStyles,
+        get styles() {
+            return renderedTextStyles;
+        },
     };
 
     let currentViewport = options.viewport;
     let cancelled = false;
-    let activeReader: ReadableStreamDefaultReader<IPdfTextContentChunk> | null = null;
+    const cancelController = new AbortController();
     let ownsScaleCssVars = false;
     let minFontHeight = Number.POSITIVE_INFINITY;
     const acquiredMetricsFonts: ILoadedPdfMetricsFont[] = [];
@@ -480,22 +479,30 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         const stylesByName: Record<string, IPdfTextStyle> = Object.create(null) as Record<string, IPdfTextStyle>;
         const metricsFontsByName = new Map<string, ILoadedPdfMetricsFont | null>();
         const markedContentStack: HTMLSpanElement[] = [];
+        const pageIdentityScope = ensurePdfPageIdentityScope(container, options.identityScope);
+        const assignedMarkedContentDomIds = new Set<string>();
 
         releaseAcquiredMetricsFonts();
         textDivs.length = 0;
         textContentItemsStr.length = 0;
+        renderedTextItems.length = 0;
+        renderedTextStyles = {};
         minFontHeight = Number.POSITIVE_INFINITY;
         container.replaceChildren();
         syncContainerViewport(currentViewport, true);
 
-        let langApplied = false;
+        const sessionFragment = doc.createDocumentFragment();
 
-        async function prepareChunkMetricsFonts(chunk: IPdfTextContent): Promise<void> {
-            if (!chunk.styles) {
+        function currentParent(): Node {
+            return markedContentStack.length > 0 ? markedContentStack[markedContentStack.length - 1]! : sessionFragment;
+        }
+
+        async function prepareMetricsFonts(styles: IPdfTextContent['styles'] | undefined): Promise<void> {
+            if (!styles) {
                 return;
             }
             const pending: Array<Promise<void>> = [];
-            for (const [key, style] of Object.entries(chunk.styles)) {
+            for (const [key, style] of Object.entries(styles)) {
                 if (style.vertical === true || !style.charWidths || metricsFontsByName.has(key)) {
                     continue;
                 }
@@ -503,69 +510,47 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 const descent = isFiniteNumber(style.descent) ? style.descent : -0.2;
                 const charWidths = style.charWidths;
                 pending.push(
-                    ensurePdfMetricsFont(doc, { ascent, descent, charWidths }).then((loaded) => {
-                        if (loaded) {
-                            if (cancelled) {
-                                loaded.release();
-                                return;
+                    ensurePdfMetricsFont(doc, { ascent, descent, charWidths }).then(
+                        (loaded) => {
+                            if (loaded) {
+                                if (cancelled) {
+                                    loaded.release();
+                                    return;
+                                }
+                                acquiredMetricsFonts.push(loaded);
                             }
-                            acquiredMetricsFonts.push(loaded);
-                        }
-                        metricsFontsByName.set(key, loaded);
-                    }),
+                            metricsFontsByName.set(key, loaded);
+                        },
+                        (error) => {
+                            if (!cancelled) {
+                                throw error;
+                            }
+                        },
+                    ),
                 );
             }
             if (pending.length > 0) {
-                await Promise.all(pending);
+                await awaitWithAbort(Promise.all(pending), cancelController.signal);
             }
         }
 
-        function appendChunk(chunk: IPdfTextContent) {
-            if (cancelled) {
-                return;
-            }
-
-            if (chunk.styles) {
-                for (const [key, style] of Object.entries(chunk.styles)) {
-                    stylesByName[key] = style;
-                    if (!Object.hasOwn(renderedTextStyles, key)) {
-                        renderedTextStyles[key] = {
-                            fontFamily: style.fontFamily,
-                            ...(style.ascent !== undefined ? { ascent: style.ascent } : {}),
-                            ...(style.descent !== undefined ? { descent: style.descent } : {}),
-                            ...(style.vertical !== undefined ? { vertical: style.vertical } : {}),
-                        };
-                    }
-                }
-            }
-
-            if (!langApplied && typeof chunk.lang === 'string' && chunk.lang.trim().length > 0) {
-                container.lang = chunk.lang;
-                langApplied = true;
-            }
-
-            const items = chunk.items;
-            if (!Array.isArray(items) || items.length === 0) {
-                return;
-            }
-
-            const topLevelFragment = doc.createDocumentFragment();
-
-            function currentParent(): Node {
-                return markedContentStack.length > 0 ? markedContentStack[markedContentStack.length - 1]! : topLevelFragment;
-            }
-
-            for (const rawItem of items) {
+        function appendItemRange(items: IPdfTextContent['items'], start: number, end: number) {
+            for (let index = start; index < end; index += 1) {
                 if (cancelled) {
                     return;
                 }
+                const rawItem = items[index]!;
 
                 if (isMarkedContentItem(rawItem)) {
                     if (rawItem.type === 'beginMarkedContent' || rawItem.type === 'beginMarkedContentProps') {
                         const mcSpan = doc.createElement('span');
                         mcSpan.className = 'markedContent';
-                        if (typeof rawItem.id === 'string' && rawItem.id.length > 0) {
-                            mcSpan.id = rawItem.id;
+                        if (typeof rawItem.id === 'string' && rawItem.id.trim().length > 0) {
+                            const domId = formatPdfMarkedContentDomId(pageIdentityScope, rawItem.id.trim());
+                            if (!assignedMarkedContentDomIds.has(domId)) {
+                                assignedMarkedContentDomIds.add(domId);
+                                mcSpan.id = domId;
+                            }
                         }
                         currentParent().appendChild(mcSpan);
                         markedContentStack.push(mcSpan);
@@ -710,67 +695,69 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                     currentParent().appendChild(br);
                 }
             }
-
-            if (!cancelled && topLevelFragment.childNodes.length > 0) {
-                container.appendChild(topLevelFragment);
-            }
         }
-
-        if (!isReadableStream(textContentSource)) {
-            const staticTextContent = textContentSource;
-            return Promise.resolve().then(async () => {
-                if (cancelled) {
-                    throw createCancellationError();
-                }
-                await prepareChunkMetricsFonts(staticTextContent);
-                if (cancelled) {
-                    throw createCancellationError();
-                }
-                appendChunk(staticTextContent);
-                if (cancelled) {
-                    throw createCancellationError();
-                }
-                syncMinFontSizeVar(currentViewport);
-            });
-        }
-
-        const reader = textContentSource.getReader() as ReadableStreamDefaultReader<IPdfTextContentChunk>;
-        activeReader = reader;
 
         return (async () => {
             try {
-                for (;;) {
-                    if (cancelled) {
-                        throw createCancellationError();
-                    }
-                    const { value, done } = await reader.read();
-                    if (cancelled) {
-                        throw createCancellationError();
-                    }
-                    if (done) {
-                        break;
-                    }
-                    if (value) {
-                        await prepareChunkMetricsFonts(value);
-                        if (cancelled) {
-                            throw createCancellationError();
-                        }
-                        appendChunk(value);
-                    }
-                }
                 if (cancelled) {
                     throw createCancellationError();
                 }
+
+                if (textContentSource.styles) {
+                    for (const [key, style] of Object.entries(textContentSource.styles)) {
+                        stylesByName[key] = style;
+                        if (!Object.hasOwn(renderedTextStyles, key)) {
+                            renderedTextStyles[key] = {
+                                fontFamily: style.fontFamily,
+                                ...(style.ascent !== undefined ? { ascent: style.ascent } : {}),
+                                ...(style.descent !== undefined ? { descent: style.descent } : {}),
+                                ...(style.vertical !== undefined ? { vertical: style.vertical } : {}),
+                            };
+                        }
+                    }
+                }
+
+                await prepareMetricsFonts(textContentSource.styles);
+                if (cancelled) {
+                    throw createCancellationError();
+                }
+
+                const items = textContentSource.items;
+                if (Array.isArray(items) && items.length > 0) {
+                    for (let start = 0; start < items.length; start += TEXT_LAYER_ITEM_BATCH_SIZE) {
+                        if (cancelled) {
+                            throw createCancellationError();
+                        }
+                        const end = Math.min(start + TEXT_LAYER_ITEM_BATCH_SIZE, items.length);
+                        appendItemRange(items, start, end);
+                        if (cancelled) {
+                            throw createCancellationError();
+                        }
+                        if (end < items.length) {
+                            await awaitWithAbort(Promise.resolve(yieldControl()), cancelController.signal);
+                            if (cancelled) {
+                                throw createCancellationError();
+                            }
+                        }
+                    }
+                }
+
+                if (cancelled) {
+                    throw createCancellationError();
+                }
+                if (typeof textContentSource.lang === 'string' && textContentSource.lang.trim().length > 0) {
+                    container.lang = textContentSource.lang;
+                }
+                if (sessionFragment.childNodes.length > 0) {
+                    container.appendChild(sessionFragment);
+                }
                 syncMinFontSizeVar(currentViewport);
-            } finally {
-                if (activeReader === reader) {
-                    activeReader = null;
-                }
-                try {
-                    reader.releaseLock();
-                } catch {
-                    // Reader may already be cancelled/released.
-                }
+            } catch (error) {
+                releaseAcquiredMetricsFonts();
+                textDivs.length = 0;
+                textContentItemsStr.length = 0;
+                renderedTextItems.length = 0;
+                throw error;
             }
         })();
     }
@@ -789,11 +776,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
             return;
         }
         cancelled = true;
-        const reader = activeReader;
-        activeReader = null;
-        if (reader) {
-            void reader.cancel(createCancellationError()).catch(() => {});
-        }
+        cancelController.abort(createCancellationError());
         releaseAcquiredMetricsFonts();
     }
 

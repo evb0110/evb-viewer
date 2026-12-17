@@ -5,8 +5,8 @@
             :legend="legend"
             :aria-label="legend"
             :items="items"
+            :compact="isCompactViewport"
             class="page-scope-radio"
-            :class="{ 'is-compact': isCompactViewport }"
         />
 
         <!--
@@ -68,41 +68,15 @@ const { isCompactViewport } = useCompactViewport();
     gap: var(--app-space-3xl);
 }
 
-.page-scope-radio :deep([data-slot='fieldset']) {
-    row-gap: var(--app-space-3xl);
-}
-
-.page-scope-radio :deep([data-slot='legend']) {
-    margin-bottom: var(--app-space-3xs);
-    color: var(--app-text-muted);
-    font-size: var(--app-font-size-xs);
-    font-weight: 400;
-    line-height: var(--app-line-height-xs);
-}
-
-.page-scope-radio :deep([data-slot='item']) {
-    align-items: center;
-}
-
-:where(.page-scope-radio) :deep([data-slot='label']) {
-    font-weight: 400;
-}
-
-.page-scope-radio.is-compact :deep([data-slot='item']) {
-    min-height: var(--app-compact-touch-target);
-}
-
-.page-scope-radio.is-compact :deep([data-slot='wrapper']) {
-    display: flex;
-    flex: 1;
-}
-
-.page-scope-radio.is-compact :deep([data-slot='label']) {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    min-height: var(--app-compact-touch-target);
-    white-space: normal;
+.page-scope-radio {
+    --app-radio-fieldset-gap: var(--app-space-3xl);
+    --app-radio-legend-margin: 0 0 var(--app-space-3xs);
+    --app-radio-legend-color: var(--app-text-muted);
+    --app-radio-legend-size: var(--app-font-size-xs);
+    --app-radio-legend-weight: 400;
+    --app-radio-legend-line-height: var(--app-line-height-xs);
+    --app-radio-item-align: center;
+    --app-radio-label-weight: 400;
 }
 
 /* Indented to the option labels, under the last option where callers put the range. */
@@ -112,7 +86,7 @@ const { isCompactViewport } = useCompactViewport();
     margin-inline-start: var(--app-page-range-input-indent);
 }
 
-.page-scope-range.is-compact :deep([data-slot='base']) {
-    min-height: var(--app-compact-touch-target);
+.page-scope-range.is-compact {
+    --app-input-min-height: var(--app-compact-touch-target);
 }
 </style>

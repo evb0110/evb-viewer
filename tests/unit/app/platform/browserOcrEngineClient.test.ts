@@ -379,4 +379,33 @@ describe('browser OCR worker memory and lifecycle', () => {
         await expect(takePromise).resolves.toBe(raster2);
         expect(admission.snapshot().activeByCategory.ocr).toBe(0);
     });
+
+    it('scales OCR heap recycle cap and prep concurrency by reported device memory on phones and desktops', async () => {
+        const {
+            BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_DEFAULT,
+            BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_LOW_MEMORY,
+            BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE,
+            resolveBrowserOcrWasmHeapRecycleBytes,
+        } = await import('@app/platform/browser-api/browserOcrEngineClient');
+        const { resolveBrowserOcrPrepConcurrency } = await import('@app/platform/browser-api/browserOcrJob');
+
+        // High-RAM phone (deviceMemory: 8) uses the default 512 MiB cap and scales prep concurrency.
+        expect(resolveBrowserOcrWasmHeapRecycleBytes({ mobile: true, lowMemory: false, deviceMemory: 8 })).toBe(
+            BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_DEFAULT,
+        );
+        expect(resolveBrowserOcrPrepConcurrency({ mobile: true, lowMemory: false, deviceMemory: 8, hardwareConcurrency: 8 })).toBe(4);
+        // Unknown-RAM or <=4 GB phones stay on the mobile cap and minimum prep concurrency.
+        expect(resolveBrowserOcrWasmHeapRecycleBytes({ mobile: true, lowMemory: false, deviceMemory: undefined })).toBe(
+            BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE,
+        );
+        expect(resolveBrowserOcrWasmHeapRecycleBytes({ mobile: true, lowMemory: true, deviceMemory: 4 })).toBe(
+            BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE,
+        );
+        expect(resolveBrowserOcrPrepConcurrency({ mobile: true, lowMemory: true, deviceMemory: 4, hardwareConcurrency: 8 })).toBe(2);
+        // Low-RAM desktop uses the low-memory cap and minimum prep concurrency.
+        expect(resolveBrowserOcrWasmHeapRecycleBytes({ mobile: false, lowMemory: true, deviceMemory: 4 })).toBe(
+            BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_LOW_MEMORY,
+        );
+        expect(resolveBrowserOcrPrepConcurrency({ mobile: false, lowMemory: true, deviceMemory: 4, hardwareConcurrency: 8 })).toBe(2);
+    });
 });

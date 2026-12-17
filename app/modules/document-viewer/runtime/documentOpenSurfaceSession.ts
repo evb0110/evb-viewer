@@ -6,6 +6,7 @@ import {
 } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
 import type { WatchStopHandle } from 'vue';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { createOpaqueTraceSourceId } from '@contracts/pdfDiagnostics';
 import type {
     IDocumentOpenSurfaceIdentity,
     IDocumentOpenSurfaceRenderFence,
@@ -439,7 +440,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
             ticket,
         );
         logPdfRenderTrace('viewport-session-open-requested', {
-            documentId: identity.documentId,
+            sourceId: createOpaqueTraceSourceId(identity.documentId),
             opened,
             requestedPage: sessionState.value.viewport.requestedPage,
         });

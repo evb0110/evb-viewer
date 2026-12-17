@@ -35,11 +35,6 @@ import { ASSISTANT_DEFAULT_EFFORT } from '@contracts/agentModels';
 import { isRecord } from '@contracts/runtimeGuards';
 import { createIsoTimestamp } from '@contracts/timestamps';
 import { parseTabId, type TTabId } from '@contracts/windowTabs';
-import {
-    AssistantChatPersistence,
-    type IPersistedAssistantChatSession,
-    type IPersistedAssistantMessage,
-} from '@electron/features/agent/assistantChatPersistence';
 import { createAssistantErrorEnvelope, sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
 import {
     assistantInstanceLabel,
@@ -85,6 +80,7 @@ import { getAllRegisteredAppWindows, getWindowByIdFromRegistry } from '@electron
 
 const logger = createLogger('agent-assistant-service');
 const MAX_CACHED_SESSIONS = 64;
+const MAX_SESSION_TEXT_BYTES = 2 * 1024 * 1024;
 const TOOL_DETAIL_MAX_LENGTH = 4_000;
 const ASSISTANT_MODEL_PROBE_DEADLINE_MS = 15_000;
 const TERMINAL_PHASES = new Set<IAssistantTurn['phase']>(['done', 'failed', 'cancelled']);
@@ -106,8 +102,6 @@ interface IInstanceEntry {
 
 interface IChatSession {
     key: string;
-    baseKey: string;
-    persisted: boolean;
     ownerKey: string | null;
     ownerWindowId: number | null;
     ownerTabId: TTabId | null;
@@ -138,15 +132,8 @@ const instances = new Map<string, IInstanceEntry>();
 const activeProbes = new Map<IInstanceEntry, { controller: AbortController; done: Promise<void> }>();
 const sessions = new Map<string, IChatSession>();
 const sessionKeyByOwner = new Map<string, string>();
-const ownerByBaseKey = new Map<string, string>();
 const observedWindowIds = new Set<number>();
 const runTabAdmission = createKeyedSerialQueue();
-const runBaseKeyClaim = createKeyedSerialQueue();
-const persistence = new AssistantChatPersistence({
-    onError: (message, error) =>
-        logger.warn('Assistant chat persistence event', { message, error: sanitizeAssistantProviderText(getErrorMessage(error)) }),
-});
-let sessionsReady: Promise<void> | null = null;
 
 const binaryResolvers: IAssistantBinaryResolvers = {
     codex: (env) => resolveCodexCliPath(env),
@@ -236,13 +223,8 @@ function detachSessionOwnership(session: IChatSession, expectedOwnerKey?: string
     if (expectedOwnerKey !== undefined && session.ownerKey !== expectedOwnerKey) {
         return;
     }
-    if (session.ownerKey !== null) {
-        if (sessionKeyByOwner.get(session.ownerKey) === session.key) {
-            sessionKeyByOwner.delete(session.ownerKey);
-        }
-        if (ownerByBaseKey.get(session.baseKey) === session.ownerKey) {
-            ownerByBaseKey.delete(session.baseKey);
-        }
+    if (session.ownerKey !== null && sessionKeyByOwner.get(session.ownerKey) === session.key) {
+        sessionKeyByOwner.delete(session.ownerKey);
     }
     session.ownerKey = null;
     session.ownerWindowId = null;
@@ -765,82 +747,13 @@ function startProbe(entry: IInstanceEntry, force = false) {
 // Chat sessions
 // ---------------------------------------------------------------------------
 
-function toItem(message: IPersistedAssistantMessage): IAssistantItem {
-    const status: TAssistantItemStatus = message.status ?? (message.error ? 'failed' : message.pending ? 'interrupted' : 'completed');
-    const errorEnvelope =
-        message.errorEnvelope ?? (message.role === 'system' && message.error ? createAssistantErrorEnvelope(message.error) : undefined);
-    return {
-        id: message.id,
-        kind: message.role,
-        turnId: message.turnId ?? null,
-        createdAt: message.createdAt,
-        text: message.text,
-        status,
-        ...(message.attachments ? { attachments: message.attachments } : {}),
-        ...(message.toolName ? { toolName: message.toolName } : {}),
-        ...(message.toolDetail ? { toolDetail: message.toolDetail } : {}),
-        ...(message.completedAt ? { completedAt: message.completedAt } : {}),
-        ...(errorEnvelope ? { errorEnvelope } : {}),
-    };
-}
-
-function toMessage(item: IAssistantItem): IPersistedAssistantMessage {
-    return {
-        id: item.id,
-        role: item.kind,
-        text: item.text,
-        createdAt: item.createdAt,
-        turnId: item.turnId,
-        status: item.status,
-        ...(item.attachments ? { attachments: item.attachments } : {}),
-        ...(item.toolName ? { toolName: item.toolName } : {}),
-        ...(item.toolDetail ? { toolDetail: item.toolDetail } : {}),
-        ...(item.completedAt ? { completedAt: item.completedAt } : {}),
-        ...(item.errorEnvelope ? { errorEnvelope: item.errorEnvelope } : {}),
-    };
-}
-
-function persistedScope(session: IChatSession): IAgentAssistantChatScope {
-    if (assistantSessionKey(session.instanceId, session.scope.key) === session.key) {
-        return session.scope;
-    }
-    const prefix = `${session.instanceId}:`;
-    if (session.key.startsWith(prefix)) {
-        return {
-            ...session.scope,
-            key: session.key.slice(prefix.length),
-        };
-    }
-    return session.scope;
-}
-
-function persistedSession(session: IChatSession): IPersistedAssistantChatSession {
-    return {
-        provider: session.driver,
-        ...(session.instanceId === session.driver ? {} : { instanceId: session.instanceId }),
-        scope: persistedScope(session),
-        model: session.model,
-        effort: session.effort,
-        speedMode: session.speedMode,
-        providerThreadId: session.providerThreadId,
-        turnOwner: {
-            phase: 'idle',
-            generation: 0,
-            turnId: null,
-            localTurnId: null,
-        },
-        messages: session.items.map(toMessage),
-        lastAccessedAtMs: session.lastAccessedAtMs,
-    };
-}
-
 /**
- * Keeps the newest items within the persistence budgets: text within the
+ * Keeps the newest items within the in-memory budgets: text within the
  * session byte cap and images within one message's worth of attachments.
  * The newest item always stays.
  */
 function boundItems(session: IChatSession) {
-    const maxTextBytes = persistence.getMaxSessionBytes();
+    const maxTextBytes = MAX_SESSION_TEXT_BYTES;
     const maxImageBytes = ASSISTANT_MAX_IMAGE_ATTACHMENTS * ASSISTANT_MAX_IMAGE_BYTES;
     let textBytes = 0;
     let imageBytes = 0;
@@ -864,14 +777,6 @@ function boundItems(session: IChatSession) {
     }
 }
 
-function save(session: IChatSession) {
-    boundItems(session);
-    if (!session.persisted) {
-        return;
-    }
-    persistence.recordSessionSnapshot(session.key, persistedSession(session));
-}
-
 function chatOf(session: IChatSession): IAssistantChat {
     return {
         sessionKey: session.key,
@@ -880,58 +785,6 @@ function chatOf(session: IChatSession): IAssistantChat {
         model: session.model,
         items: session.items,
         turn: session.turn,
-    };
-}
-
-function ensureSessionsReady() {
-    sessionsReady ??= persistence
-        .recoverSessions()
-        .then((recovered) => {
-            for (const entry of recovered.slice(-MAX_CACHED_SESSIONS)) {
-                const session = fromPersisted(entry.key, entry.session);
-                if (session) {
-                    sessions.set(session.key, session);
-                }
-            }
-        })
-        .catch((error: unknown) => {
-            logger.warn('Assistant chats could not be recovered', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
-        });
-    return sessionsReady;
-}
-
-function fromPersisted(key: string, stored: IPersistedAssistantChatSession): IChatSession | null {
-    const instanceId = stored.instanceId ?? stored.provider;
-    if (key !== assistantSessionKey(instanceId, stored.scope.key)) {
-        return null;
-    }
-    return {
-        key,
-        baseKey: key,
-        persisted: true,
-        ownerKey: null,
-        ownerWindowId: null,
-        ownerTabId: null,
-        documentInstanceId: stored.scope.documentInstanceId ?? null,
-        instanceId,
-        driver: stored.provider,
-        scope: stored.scope,
-        model: stored.model,
-        effort: stored.effort,
-        speedMode: stored.speedMode,
-        providerThreadId: stored.providerThreadId,
-        items: stored.messages.map(toItem),
-        lastAccessedAtMs: stored.lastAccessedAtMs,
-        turn: null,
-        providerTurnId: null,
-        binding: null,
-        mcpToken: null,
-        codex: null,
-        claude: null,
-        pi: null,
-        retiring: null,
-        pendingError: null,
-        settleWaiters: [],
     };
 }
 
@@ -953,21 +806,11 @@ function evictSessions() {
     }
 }
 
-function sameDocumentActivation(session: IChatSession, scope: IAgentAssistantChatScope, baseKey: string) {
+function sameDocumentActivation(session: IChatSession, scope: IAgentAssistantChatScope) {
     if (session.documentInstanceId && scope.documentInstanceId) {
         return session.documentInstanceId === scope.documentInstanceId;
     }
-    return session.baseKey === baseKey;
-}
-
-async function flushPendingSaveAsMigration(session: IChatSession, expectedOwnerKey: string | null) {
-    if (!session.persisted || !expectedOwnerKey || session.ownerKey !== expectedOwnerKey || sessions.get(session.key) !== session) {
-        return;
-    }
-    const targetBaseKey = assistantSessionKey(session.instanceId, session.scope.key);
-    if (targetBaseKey !== session.baseKey) {
-        await migrateOwnedPersistedSessionKey(session, expectedOwnerKey, session.scope, targetBaseKey);
-    }
+    return session.scope.key === scope.key;
 }
 
 async function releaseReplacedSession(session: IChatSession) {
@@ -976,202 +819,129 @@ async function releaseReplacedSession(session: IChatSession) {
         await interruptActiveTurn(session);
     }
     await retireSessionRuntimes(session, 'after switching documents');
-    await flushPendingSaveAsMigration(session, expectedOwnerKey);
-    if (session.persisted) {
-        save(session);
-    } else if (expectedOwnerKey === null || session.ownerKey === expectedOwnerKey) {
+    if (expectedOwnerKey === null || session.ownerKey === expectedOwnerKey) {
         sessions.delete(session.key);
     }
     detachSessionOwnership(session, expectedOwnerKey);
 }
 
-async function migrateOwnedPersistedSessionKey(
-    ownedSession: IChatSession,
-    ownerKey: string,
-    scope: IAgentAssistantChatScope,
-    targetBaseKey: string,
-) {
-    await runBaseKeyClaim(targetBaseKey, async () => {
-        if (
-            ownedSession.ownerKey !== ownerKey ||
-            !ownedSession.persisted ||
-            ownedSession.baseKey === targetBaseKey ||
-            sessions.get(ownedSession.key) !== ownedSession
-        ) {
-            ownedSession.scope = scope;
-            return;
+function findOwnedSession(ownerKey: string | null, tabId: TTabId | null, windowId: number | null, instanceId: string) {
+    if (ownerKey !== null) {
+        const ownedKey = sessionKeyByOwner.get(ownerKey);
+        const ownedSession = ownedKey ? sessions.get(ownedKey) : undefined;
+        if (ownedSession) {
+            return ownedSession;
         }
-        const claimedBy = ownerByBaseKey.get(targetBaseKey);
-        if (isTurnActive(ownedSession) || (claimedBy !== undefined && claimedBy !== ownerKey)) {
-            ownedSession.scope = scope;
-            return;
+    }
+    if (windowId === null && tabId !== null) {
+        for (const candidate of sessions.values()) {
+            if (candidate.ownerTabId === tabId && candidate.instanceId === instanceId) {
+                return candidate;
+            }
         }
-        await retireSessionRuntimes(ownedSession, 'after saving document to a new path');
-        if (ownedSession.ownerKey !== ownerKey || sessions.get(ownedSession.key) !== ownedSession) {
-            return;
-        }
-        const existingAtTarget = sessions.get(targetBaseKey);
-        if (existingAtTarget && existingAtTarget !== ownedSession && !isTurnActive(existingAtTarget)) {
-            await retireSessionRuntimes(existingAtTarget, 'after target path replaced');
-            detachSessionOwnership(existingAtTarget);
-        }
-        const previousKey = ownedSession.key;
-        const previousBaseKey = ownedSession.baseKey;
-        sessions.delete(previousKey);
-        if (ownerByBaseKey.get(previousBaseKey) === ownerKey) {
-            ownerByBaseKey.delete(previousBaseKey);
-        }
-        ownedSession.key = targetBaseKey;
-        ownedSession.baseKey = targetBaseKey;
-        ownedSession.scope = scope;
-        sessions.set(targetBaseKey, ownedSession);
-        sessionKeyByOwner.set(ownerKey, targetBaseKey);
-        ownerByBaseKey.set(targetBaseKey, ownerKey);
-        save(ownedSession);
-    });
+    }
+    return undefined;
+}
+
+function sessionKeyForNewTabSession(baseKey: string, windowId: number | null, tabId: TTabId) {
+    return sessions.has(baseKey) ? `${baseKey}#tab:${windowId ?? -1}:${tabId}` : baseKey;
 }
 
 async function resolveOrOpenSession(
     scope: IAgentAssistantChatScope,
     instanceId: string,
     windowId: number | null,
-    createSession?: (resolved: { sessionKey: string; baseKey: string; persisted: boolean }) => IChatSession,
-): Promise<{ session: IChatSession | null; sessionKey: string; baseKey: string; persisted: boolean }> {
-    await ensureSessionsReady();
+    createSession?: (resolved: { sessionKey: string }) => IChatSession,
+): Promise<{ session: IChatSession | null; sessionKey: string }> {
     const baseKey = assistantSessionKey(instanceId, scope.key);
     if (isWindowGone(windowId)) {
         return {
             session: null,
             sessionKey: baseKey,
-            baseKey,
-            persisted: false,
         };
     }
     observeWindowClose(windowId);
     const tabId = parseTabId(scope.tabId);
     const ownerKey = ownerKeyOf(windowId, tabId, instanceId);
 
-    if (ownerKey !== null) {
-        const ownedKey = sessionKeyByOwner.get(ownerKey);
-        const ownedSession = ownedKey ? sessions.get(ownedKey) : undefined;
-        if (ownedSession) {
-            if (sameDocumentActivation(ownedSession, scope, baseKey)) {
-                if (ownedSession.persisted && baseKey !== ownedSession.baseKey) {
-                    await migrateOwnedPersistedSessionKey(ownedSession, ownerKey, scope, baseKey);
-                } else {
-                    ownedSession.scope = scope;
-                }
-                return {
-                    session: ownedSession,
-                    sessionKey: ownedSession.key,
-                    baseKey: ownedSession.baseKey,
-                    persisted: ownedSession.persisted,
-                };
-            }
-            await releaseReplacedSession(ownedSession);
+    if (tabId !== null) {
+        const replacedOnSameTab = [...sessions.values()].filter(
+            (candidate) =>
+                candidate.ownerTabId === tabId &&
+                (windowId === null || candidate.ownerWindowId === windowId) &&
+                !sameDocumentActivation(candidate, scope),
+        );
+        if (replacedOnSameTab.length > 0) {
+            await Promise.all(replacedOnSameTab.map((candidate) => releaseReplacedSession(candidate)));
         }
-    }
-
-    return runBaseKeyClaim(baseKey, async () => {
         if (isWindowGone(windowId)) {
             return {
                 session: null,
                 sessionKey: baseKey,
-                baseKey,
-                persisted: false,
             };
         }
-
+        const ownedSession = findOwnedSession(ownerKey, tabId, windowId, instanceId);
+        if (ownedSession && sameDocumentActivation(ownedSession, scope)) {
+            ownedSession.scope = scope;
+            if (scope.documentInstanceId) {
+                ownedSession.documentInstanceId = scope.documentInstanceId;
+            }
+            return {
+                session: ownedSession,
+                sessionKey: ownedSession.key,
+            };
+        }
+        const sessionKey = sessionKeyForNewTabSession(baseKey, windowId, tabId);
+        if (!createSession) {
+            return {
+                session: null,
+                sessionKey,
+            };
+        }
+        const session = createSession({ sessionKey });
+        sessions.set(session.key, session);
         if (ownerKey !== null) {
-            const ownedKey = sessionKeyByOwner.get(ownerKey);
-            const ownedSession = ownedKey ? sessions.get(ownedKey) : undefined;
-            if (ownedSession && sameDocumentActivation(ownedSession, scope, baseKey)) {
-                ownedSession.scope = scope;
-                return {
-                    session: ownedSession,
-                    sessionKey: ownedSession.key,
-                    baseKey: ownedSession.baseKey,
-                    persisted: ownedSession.persisted,
-                };
-            }
-        }
-
-        const claimedBy = ownerByBaseKey.get(baseKey);
-        const sameTabWithoutWindow =
-            windowId === null && tabId !== null && claimedBy !== undefined && claimedBy.endsWith(`:${tabId}:${instanceId}`);
-        const claimedByOtherTab = claimedBy !== undefined && claimedBy !== ownerKey && !sameTabWithoutWindow;
-        if (claimedByOtherTab && tabId !== null) {
-            const tabSessionKey = `${baseKey}#tab:${windowId ?? -1}:${tabId}`;
-            let existingTabSession = sessions.get(tabSessionKey) ?? null;
-            if (!existingTabSession && createSession) {
-                existingTabSession = createSession({
-                    sessionKey: tabSessionKey,
-                    baseKey,
-                    persisted: false,
-                });
-                sessions.set(existingTabSession.key, existingTabSession);
-            }
-            if (existingTabSession) {
-                existingTabSession.scope = scope;
-                if (ownerKey !== null) {
-                    existingTabSession.ownerKey = ownerKey;
-                    existingTabSession.ownerWindowId = windowId;
-                    existingTabSession.ownerTabId = tabId;
-                    sessionKeyByOwner.set(ownerKey, existingTabSession.key);
-                }
-            }
-            return {
-                session: existingTabSession,
-                sessionKey: tabSessionKey,
-                baseKey,
-                persisted: false,
-            };
-        }
-
-        let session = sessions.get(baseKey);
-        if (!session) {
-            // A recovery failure surfaces to the caller; a blank chat must not
-            // replace history that is only temporarily unreadable.
-            const recovered = await persistence.recoverSession(baseKey);
-            session = recovered ? (fromPersisted(baseKey, recovered.session) ?? undefined) : undefined;
-            if (session) {
-                sessions.set(baseKey, session);
-            }
-        }
-        if (isWindowGone(windowId)) {
-            return {
-                session: null,
-                sessionKey: baseKey,
-                baseKey,
-                persisted: false,
-            };
-        }
-        if (!session && createSession) {
-            session = createSession({
-                sessionKey: baseKey,
-                baseKey,
-                persisted: true,
-            });
-            sessions.set(session.key, session);
-        }
-        if (session) {
-            session.scope = scope;
-            if (ownerKey !== null) {
-                session.ownerKey = ownerKey;
-                session.ownerWindowId = windowId;
-                session.ownerTabId = tabId;
-                session.documentInstanceId = scope.documentInstanceId ?? null;
-                sessionKeyByOwner.set(ownerKey, session.key);
-                ownerByBaseKey.set(baseKey, ownerKey);
-            }
+            sessionKeyByOwner.set(ownerKey, session.key);
         }
         return {
-            session: session ?? null,
-            sessionKey: baseKey,
-            baseKey,
-            persisted: true,
+            session,
+            sessionKey: session.key,
         };
-    });
+    }
+
+    const existing = sessions.get(baseKey);
+    if (existing && existing.ownerKey === null) {
+        if (sameDocumentActivation(existing, scope)) {
+            existing.scope = scope;
+            if (scope.documentInstanceId) {
+                existing.documentInstanceId = scope.documentInstanceId;
+            }
+            return {
+                session: existing,
+                sessionKey: existing.key,
+            };
+        }
+        await releaseReplacedSession(existing);
+    }
+    if (isWindowGone(windowId)) {
+        return {
+            session: null,
+            sessionKey: baseKey,
+        };
+    }
+    const sessionKey = sessions.has(baseKey) ? `${baseKey}#unowned:${randomUUID()}` : baseKey;
+    if (!createSession) {
+        return {
+            session: null,
+            sessionKey,
+        };
+    }
+    const session = createSession({ sessionKey });
+    sessions.set(session.key, session);
+    return {
+        session,
+        sessionKey: session.key,
+    };
 }
 
 async function resolveSessionForScope(scope: IAgentAssistantChatScope, instanceId: string, windowId: number | null) {
@@ -1186,10 +956,8 @@ async function openSession(
 ) {
     const tabId = parseTabId(scope.tabId);
     const ownerKey = ownerKeyOf(windowId, tabId, entry.config.id);
-    const resolved = await resolveOrOpenSession(scope, entry.config.id, windowId, ({ sessionKey, baseKey, persisted }) => ({
+    const resolved = await resolveOrOpenSession(scope, entry.config.id, windowId, ({ sessionKey }) => ({
         key: sessionKey,
-        baseKey,
-        persisted,
         ownerKey,
         ownerWindowId: windowId,
         ownerTabId: tabId,
@@ -1289,7 +1057,7 @@ function addSystemItem(session: IChatSession, message: unknown, turnId: string |
 
 /**
  * Ends the session's turn once. Streaming items settle with the turn, the
- * MCP grant is withdrawn, and the transcript is saved.
+ * MCP grant is withdrawn, and in-memory items are bounded.
  */
 function finishTurn(session: IChatSession, requestedPhase: 'done' | 'failed' | 'cancelled', error?: unknown) {
     if (!session.turn || TERMINAL_PHASES.has(session.turn.phase)) {
@@ -1326,10 +1094,7 @@ function finishTurn(session: IChatSession, requestedPhase: 'done' | 'failed' | '
         ...session.turn,
         phase,
     });
-    save(session);
-    if (session.persisted && session.ownerKey && assistantSessionKey(session.instanceId, session.scope.key) !== session.baseKey) {
-        void flushPendingSaveAsMigration(session, session.ownerKey);
-    }
+    boundItems(session);
     for (const resolve of session.settleWaiters.splice(0)) {
         resolve();
     }
@@ -1712,7 +1477,7 @@ function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefi
                 finishTurn(session, 'failed', error);
             } else if (!isTurnActive(session)) {
                 addSystemItem(session, error, null);
-                save(session);
+                boundItems(session);
             }
         },
     };
@@ -1820,7 +1585,7 @@ function piCallbacks(session: IChatSession): IPiChatCallbacks {
                 finishTurn(session, 'failed', error);
             } else if (!isTurnActive(session)) {
                 addSystemItem(session, error, null);
-                save(session);
+                boundItems(session);
             }
         },
     };
@@ -2170,7 +1935,6 @@ async function startClaudeTurn(
                 onInitialized: (info) => {
                     if (info.sessionId) {
                         session.providerThreadId = info.sessionId;
-                        save(session);
                     }
                 },
             },
@@ -2376,7 +2140,7 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
         } else {
             await startClaudeTurn(session, entry, selection, modelText, normalized.attachments, owns);
         }
-        save(session);
+        boundItems(session);
         return {
             ok: true,
             state: await buildState(request.scope, selection, windowId),
@@ -2432,9 +2196,6 @@ export async function resetAgentAssistantChat(request: IAssistantChatRequest, op
             sessions.delete(session.key);
             await interruptActiveTurn(session);
             await retireSessionRuntimes(session, 'after a chat reset');
-            if (session.persisted) {
-                persistence.archiveSession(session.key, 'reset');
-            }
             detachSessionOwnership(session);
             const emptyEvent = {
                 type: 'chat' as const,
@@ -2481,10 +2242,7 @@ async function disposeSessionsForOwnerFilter(predicate: (session: IChatSession) 
                 await interruptActiveTurn(session);
             }
             await retireSessionRuntimes(session, reason);
-            await flushPendingSaveAsMigration(session, expectedOwnerKey);
-            if (session.persisted) {
-                save(session);
-            } else if (expectedOwnerKey === null || session.ownerKey === expectedOwnerKey) {
+            if (expectedOwnerKey === null || session.ownerKey === expectedOwnerKey) {
                 sessions.delete(session.key);
             }
             detachSessionOwnership(session, expectedOwnerKey);
@@ -2533,15 +2291,8 @@ export async function shutdownAgentAssistant() {
             finishTurn(session, 'cancelled');
         }
     }
+    sessions.clear();
     sessionKeyByOwner.clear();
-    ownerByBaseKey.clear();
     clearAssistantMcpSessionScope();
     await shutdownEmbeddedMcpServer().catch(() => undefined);
-}
-
-export async function preserveAssistantStateForShutdown() {
-    for (const session of sessions.values()) {
-        save(session);
-    }
-    await persistence.flush();
 }

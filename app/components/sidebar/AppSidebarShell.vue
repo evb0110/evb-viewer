@@ -7,20 +7,15 @@
         <TabsRoot
             :model-value="modelValue"
             class="app-sidebar-shell__tabs"
-            data-slot="root"
             @update:model-value="handleTabUpdate"
         >
-            <TabsList
-                class="app-sidebar-shell__tabs-list"
-                data-slot="list"
-            >
+            <TabsList class="app-sidebar-shell__tabs-list">
                 <TabsTrigger
                     v-for="item in tabs"
                     :key="item.value"
                     :value="item.value"
                     class="app-sidebar-shell__tabs-trigger"
                     :class="{ 'is-compact': isCompact }"
-                    data-slot="trigger"
                 >
                     <AppTooltip
                         v-if="isCompact"
@@ -39,11 +34,7 @@
                     />
                     <!-- The localized label stays in the DOM when the compact
                          layout hides it: it is the tab's accessible name. -->
-                    <span
-                        :class="isCompact ? 'app-visually-hidden' : 'app-sidebar-shell__tabs-label'"
-                        data-slot="label"
-                        >{{ item.label }}</span
-                    >
+                    <span :class="isCompact ? 'app-visually-hidden' : 'app-sidebar-shell__tabs-label'">{{ item.label }}</span>
                 </TabsTrigger>
             </TabsList>
         </TabsRoot>

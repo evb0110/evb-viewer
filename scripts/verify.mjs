@@ -7,6 +7,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { WORKER_BUNDLES } from '../packages/electron-worker-bundles/electronWorkerBundles.js';
 import { getChangedFiles, selectLocalPrelandChecks } from './ci/classify-changed-areas.mjs';
+import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { resolveNuxtTypecheckRun } from './run-nuxt-typecheck.mjs';
 
 const OXLINT_ARGS = [
@@ -186,6 +187,7 @@ export function isElectronBuildStale(cwd) {
  *   cwd?: string,
  *   fileExists?: (relativePath: string) => boolean,
  *   electronBuildStale?: boolean,
+ *   memoryBudgetMb?: number,
  *   nuxtPrepareNeeded?: boolean,
  *   env?: NodeJS.ProcessEnv,
  * }} options
@@ -199,9 +201,17 @@ export function buildVerifyPlan({
     cwd = process.cwd(),
     fileExists = (relativePath) => existsSync(path.join(cwd, relativePath)),
     electronBuildStale = undefined,
+    memoryBudgetMb = undefined,
     nuxtPrepareNeeded = undefined,
     env = process.env,
 }) {
+    const resourceBudget = resolveHostResourceBudget({
+        env,
+        ...(memoryBudgetMb !== undefined ? { memoryBudgetMb } : {}),
+    });
+    const heavyGroup = resourceBudget.verifySerializeHeavyChecks ? 'heavy' : undefined;
+    const vitestGroup = heavyGroup ?? 'vitest';
+    const rustGroup = heavyGroup ?? 'rust';
     const normalizedFiles = files === null ? null : files.map(normalizePath).filter(Boolean);
     const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
     const changedFiles = normalizedFiles ?? [];
@@ -277,6 +287,7 @@ export function buildVerifyPlan({
             name: 'depcruise',
             command: 'pnpm',
             args: ['run', 'check:architecture'],
+            ...(heavyGroup ? { group: heavyGroup } : {}),
         });
     }
 
@@ -339,9 +350,9 @@ export function buildVerifyPlan({
     const vitestWillRun = !noTests && plan.unit_projects.length > 0;
     /** @type {Record<string, string> | undefined} */
     const typecheckEnv =
-        vitestWillRun && !env.EVB_TYPECHECK_WORKERS
+        vitestWillRun && !resourceBudget.verifySerializeHeavyChecks && !env.EVB_TYPECHECK_WORKERS
             ? {
-                  EVB_TYPECHECK_WORKERS: '3',
+                  EVB_TYPECHECK_WORKERS: String(Math.min(3, resourceBudget.ts7Workers)),
               }
             : undefined;
     checks.push({
@@ -349,9 +360,10 @@ export function buildVerifyPlan({
         command: 'node',
         args: typecheckArgs,
         ...(typecheckEnv ? { env: typecheckEnv } : {}),
+        ...(heavyGroup ? { group: heavyGroup } : {}),
     });
 
-    // 6. vitest
+    // 6. vitest (never run two Vitest invocations concurrently; share one lane)
     if (!noTests && plan.unit_projects.length > 0) {
         const fullUnitApp =
             full || normalizedFiles === null || !mergeBase || changedFiles.some((file) => UNIT_APP_FULL_TRIGGER_PATTERN.test(file));
@@ -362,6 +374,7 @@ export function buildVerifyPlan({
                 name: 'vitest:unit-app',
                 command: 'pnpm',
                 args: ['exec', 'vitest', 'run', '--project', 'unit-app', '--changed', mergeBase],
+                group: vitestGroup,
             });
             const otherProjects = plan.unit_projects.filter((project) => project !== 'unit-app');
             if (otherProjects.length > 0) {
@@ -369,6 +382,7 @@ export function buildVerifyPlan({
                     name: 'vitest',
                     command: 'pnpm',
                     args: ['exec', 'vitest', 'run', ...otherProjects.flatMap((project) => ['--project', project])],
+                    group: vitestGroup,
                 });
             }
         } else {
@@ -376,17 +390,25 @@ export function buildVerifyPlan({
                 name: 'vitest',
                 command: 'pnpm',
                 args: ['exec', 'vitest', 'run', ...plan.unit_projects.flatMap((project) => ['--project', project])],
+                group: vitestGroup,
             });
         }
     }
 
     // 7. Rust checks (serialized in one lane so clippy and nextest do not contend on Cargo's target lock)
     if (plan.needs_rust) {
+        const rustLintEnv =
+            resourceBudget.cargoBuildJobs !== null && !env.CARGO_BUILD_JOBS
+                ? {
+                      CARGO_BUILD_JOBS: String(resourceBudget.cargoBuildJobs),
+                  }
+                : undefined;
         checks.push({
             name: 'lint:rust',
             command: 'pnpm',
             args: ['run', 'lint:rust'],
-            group: 'rust',
+            ...(rustLintEnv ? { env: rustLintEnv } : {}),
+            group: rustGroup,
         });
         if (!noTests) {
             const crateFilters = !full && plan.rust_crates.length > 0 ? plan.rust_crates.flatMap((crate) => ['-p', crate]) : [];
@@ -394,7 +416,7 @@ export function buildVerifyPlan({
                 name: 'test:rust',
                 command: 'node',
                 args: ['scripts/test-rust.mjs', ...crateFilters],
-                group: 'rust',
+                group: rustGroup,
             });
         }
     }

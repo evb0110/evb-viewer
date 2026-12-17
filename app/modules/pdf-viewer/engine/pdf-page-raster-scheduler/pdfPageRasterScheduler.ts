@@ -353,7 +353,29 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
         work.resolve = null;
     }
 
+    const settledTraceWorks = new WeakSet<IRasterWork>();
+
+    function traceJobSuperseded(work: IRasterWork, reason: string) {
+        if (settledTraceWorks.has(work)) {
+            return;
+        }
+        settledTraceWorks.add(work);
+        logPdfRenderTrace('pdf-raster-job-superseded', () => ({
+            loadToken: work.demand.documentFence.loadToken,
+            version: work.demand.documentFence.documentVersion,
+            revision: work.demand.documentFence.documentRevision,
+            pageNumber: work.demand.pageNumber,
+            lane: work.demand.lane,
+            renderKey: work.demand.renderKey,
+            sequence: work.sequence,
+            targetId: work.target.id,
+            stage: work.stage,
+            reason,
+        }));
+    }
+
     function cancelWork(work: IRasterWork, reason: string) {
+        traceJobSuperseded(work, reason);
         work.controller.abort();
         queued.delete(work.key);
         settleWork(work, 'cancelled');
@@ -459,13 +481,16 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
     }
 
     async function executeWork(work: IRasterWork) {
+        const startedAtMs = typeof performance === 'undefined' ? Date.now() : performance.now();
         let committed = false;
         let requeue = false;
+        let reusedRaster = false;
         const commitRaster = () => {
             if (committed) {
                 return true;
             }
             if (!isDemandCurrent(work) || !work.reservation) {
+                traceJobSuperseded(work, 'commit-stale');
                 return false;
             }
             const reservation = work.reservation;
@@ -487,11 +512,25 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             residents.set(work.key, resident);
             surfaceBudget.enforceBudget();
             committed = true;
+            settledTraceWorks.add(work);
+            logPdfRenderTrace('pdf-raster-job-committed', () => ({
+                loadToken: work.demand.documentFence.loadToken,
+                version: work.demand.documentFence.documentVersion,
+                revision: work.demand.documentFence.documentRevision,
+                pageNumber: work.demand.pageNumber,
+                lane: work.demand.lane,
+                renderKey: work.demand.renderKey,
+                sequence: work.sequence,
+                targetId: work.target.id,
+                reusedRaster,
+                elapsedMs: (typeof performance === 'undefined' ? Date.now() : performance.now()) - startedAtMs,
+            }));
             settleWork(work, 'committed');
             return true;
         };
         try {
             if (!isDemandCurrent(work)) {
+                traceJobSuperseded(work, 'pre-lease-stale');
                 settleWork(work, 'cancelled');
                 return;
             }
@@ -499,6 +538,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             const pageLease = await options.leasePage(work.demand.pageNumber, work.demand.retention, work.controller.signal);
             work.pageLease = pageLease;
             if (!isDemandCurrent(work)) {
+                traceJobSuperseded(work, 'post-lease-stale');
                 settleWork(work, 'cancelled');
                 return;
             }
@@ -621,6 +661,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 return;
             }
             if (!isDemandCurrent(work)) {
+                traceJobSuperseded(work, 'post-prepare-stale');
                 discardPrepared(work);
                 releaseReservation(work);
                 settleWork(work, 'cancelled');
@@ -639,7 +680,8 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 }
                 reservedBaseBytes = actualBaseBytes;
             }
-            if (!work.target.reusesRaster?.(work.prepared)) {
+            reusedRaster = work.target.reusesRaster?.(work.prepared) === true;
+            if (!reusedRaster) {
                 work.stage = 'rendering';
                 await runCoordinatedPdfPageRender({
                     owner: work.target.id,
@@ -677,6 +719,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 });
             }
             if (!isDemandCurrent(work)) {
+                traceJobSuperseded(work, 'post-render-stale');
                 discardPrepared(work);
                 releaseReservation(work);
                 settleWork(work, 'cancelled');
@@ -700,6 +743,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             releaseReservation(work);
             const cancelled = isAbortError(error) || (error instanceof Error && error.name === 'RenderingCancelledException');
             if (!isDemandCurrent(work)) {
+                traceJobSuperseded(work, cancelled ? 'cancelled-stale' : 'error-stale');
                 settleWork(work, 'cancelled');
             } else if (cancelled) {
                 // The shared page coordinator pre-empted this render for a
@@ -721,6 +765,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             if (requeue && isDemandCurrent(work)) {
                 queued.set(work.key, work);
             } else if (requeue) {
+                traceJobSuperseded(work, 'requeue-stale');
                 settleWork(work, 'cancelled');
             }
             if (!committed && queued.get(work.key) !== work) {
@@ -740,6 +785,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 return;
             }
             if (!isDemandCurrent(work)) {
+                traceJobSuperseded(work, 'pump-stale');
                 settleWork(work, 'cancelled');
                 continue;
             }

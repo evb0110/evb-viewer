@@ -4,6 +4,7 @@ import {
     BrowserWorkerClient,
     BrowserWorkerRequestOwner,
     BrowserWorkerResetError,
+    resolveBrowserPageLanes,
 } from '@app/platform/browser-api/browserWorkerClient';
 import {
     canRunThreadedScanCleanupEngine,
@@ -881,6 +882,76 @@ describe('scan cleanup engine threads', () => {
         expect(isSixtyFourBitBrowser({ userAgent: firefox('X11; Linux i686') })).toBe(false);
         expect(isSixtyFourBitBrowser({ userAgent: firefox('X11; Linux armv7l') })).toBe(false);
         expect(isSixtyFourBitBrowser({ userAgent: '' })).toBe(false);
+        // Android Chromium/WebView returns empty bitness; navigator.platform identifies 64-bit builds.
+        const androidWebView =
+            'Mozilla/5.0 (Linux; Android 16; Pixel 9 Pro Build/BP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.0.0 Mobile Safari/537.36';
+        expect(isSixtyFourBitBrowser({ userAgent: androidWebView, platform: 'Linux aarch64', bitness: '', wow64: false })).toBe(true);
+        expect(isSixtyFourBitBrowser({ userAgent: androidWebView, platform: 'Linux x86_64', bitness: '', wow64: false })).toBe(true);
+        expect(isSixtyFourBitBrowser({ userAgent: androidWebView, platform: 'Linux armv8l', bitness: '', wow64: false })).toBe(false);
+        expect(isSixtyFourBitBrowser({ userAgent: androidWebView, platform: 'Linux armv7l', bitness: '', wow64: false })).toBe(false);
+        // Desktop Chrome with frozen x86_64 UA and empty bitness must not trust frozen UA over platform.
+        expect(isSixtyFourBitBrowser({ userAgent: chromeLinux, platform: 'Linux i686', bitness: '', wow64: false })).toBe(false);
+        expect(isSixtyFourBitBrowser({ userAgent: chromeLinux, platform: '', bitness: '', wow64: false })).toBe(false);
+    });
+
+    it('scales browser page lanes by hardware RAM and CPU across phones and desktops', () => {
+        const GIB = 1024 ** 3;
+        const MIB = 1024 ** 2;
+        const androidUa =
+            'Mozilla/5.0 (Linux; Android 16; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.0.0 Mobile Safari/537.36';
+        const iosUa =
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+        const desktopUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
+
+        // High-RAM multi-core phone (8-24 GB -> deviceMemory: 8, 8 cores) scales like desktop.
+        expect(resolveBrowserPageLanes({ mobile: true, deviceMemory: 8, hardwareConcurrency: 8, userAgent: androidUa })).toEqual({
+            producerConcurrency: 6,
+            maxChunkPages: 1,
+            maxInFlightPages: 12,
+            maxInFlightBytes: 2 * GIB,
+        });
+        // Modest 4 GB device (desktop or phone) or unknown-RAM mobile (iPhone) runs 2 lanes inside a 512 MiB cap.
+        expect(resolveBrowserPageLanes({ mobile: true, deviceMemory: 4, hardwareConcurrency: 8, userAgent: androidUa })).toEqual({
+            producerConcurrency: 2,
+            maxChunkPages: 1,
+            maxInFlightPages: 4,
+            maxInFlightBytes: 512 * MIB,
+        });
+        expect(resolveBrowserPageLanes({ mobile: false, deviceMemory: 4, hardwareConcurrency: 8, userAgent: desktopUa })).toEqual({
+            producerConcurrency: 2,
+            maxChunkPages: 1,
+            maxInFlightPages: 4,
+            maxInFlightBytes: 512 * MIB,
+        });
+        expect(resolveBrowserPageLanes({ mobile: true, hardwareConcurrency: 6, userAgent: iosUa })).toEqual({
+            producerConcurrency: 2,
+            maxChunkPages: 1,
+            maxInFlightPages: 4,
+            maxInFlightBytes: 512 * MIB,
+        });
+        // 2 GB devices (phone or desktop), <=2 cores, and explicit low performance mode stay on 1 lane.
+        expect(resolveBrowserPageLanes({ mobile: true, deviceMemory: 2, hardwareConcurrency: 4, userAgent: androidUa })).toMatchObject({
+            producerConcurrency: 1,
+            maxInFlightPages: 2,
+        });
+        expect(resolveBrowserPageLanes({ mobile: false, deviceMemory: 2, hardwareConcurrency: 4, userAgent: desktopUa })).toMatchObject({
+            producerConcurrency: 1,
+            maxInFlightPages: 2,
+        });
+        expect(resolveBrowserPageLanes({ mobile: true, deviceMemory: 8, hardwareConcurrency: 2, userAgent: androidUa })).toMatchObject({
+            producerConcurrency: 1,
+        });
+        expect(
+            resolveBrowserPageLanes({
+                mobile: true,
+                deviceMemory: 8,
+                hardwareConcurrency: 8,
+                userAgent: androidUa,
+                performanceMode: 'low',
+            }),
+        ).toMatchObject({
+            producerConcurrency: 1,
+        });
     });
 
     it('starts no threaded worker for requests that run no engine', async () => {

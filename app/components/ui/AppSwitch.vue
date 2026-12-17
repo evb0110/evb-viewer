@@ -2,12 +2,8 @@
     <div
         class="app-switch"
         :class="[`app-switch--${size}`, { 'is-disabled': disabled }, rootClass]"
-        data-slot="root"
     >
-        <div
-            class="app-switch__container"
-            data-slot="container"
-        >
+        <div class="app-switch__container">
             <button
                 :id="field.id.value"
                 type="button"
@@ -19,7 +15,6 @@
                 :data-disabled="disabled ? '' : undefined"
                 :disabled="disabled"
                 class="app-switch__base"
-                data-slot="base"
                 v-bind="$attrs"
                 @click="toggle"
                 @keydown.enter.prevent="toggle"
@@ -28,20 +23,17 @@
                     class="app-switch__thumb"
                     :data-state="state"
                     :data-disabled="disabled ? '' : undefined"
-                    data-slot="thumb"
                 />
             </button>
         </div>
         <div
             v-if="label || slots.label || description"
             class="app-switch__wrapper"
-            data-slot="wrapper"
         >
             <label
                 v-if="label || slots.label"
                 :for="field.id.value"
                 class="app-switch__label"
-                data-slot="label"
             >
                 <slot name="label">{{ label }}</slot>
             </label>
@@ -49,7 +41,6 @@
                 v-if="description"
                 :id="`${field.id.value}-description`"
                 class="app-switch__description"
-                data-slot="description"
             >
                 {{ description }}
             </p>
@@ -210,7 +201,23 @@ function toggle() {
     .app-switch__label {
         display: block;
         color: var(--app-text);
+        font-size: var(--app-switch-label-size, inherit);
         font-weight: var(--app-font-weight-medium);
+        line-height: var(--app-switch-label-line-height, inherit);
+    }
+
+    html[data-shell-layout='compact'] .app-switch__label {
+        display: flex;
+        align-items: center;
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    @media (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-switch__label {
+            display: flex;
+            align-items: center;
+            min-block-size: var(--app-compact-touch-target);
+        }
     }
 
     .app-switch.is-disabled .app-switch__label {

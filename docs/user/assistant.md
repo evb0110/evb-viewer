@@ -82,8 +82,8 @@ setup reports. It never adds a model from a built-in list. If a saved model is
 no longer reported, EVB selects that setup's reported default or first model.
 Effort and speed choices also come from the reported capabilities.
 
-- **Instance and model.** Switch at any time. Each document keeps a separate
-  chat per instance. A cheaper model is usually enough for navigation, search,
+- **Instance and model.** Switch at any time. Each open tab keeps a separate
+  chat per instance while that document stays open. A cheaper model is usually enough for navigation, search,
   and bookmark work; save the stronger one for reading many pages and
   rebuilding structure.
 - **Reasoning effort** and **speed**, where the model supports them. Higher
@@ -92,10 +92,12 @@ Effort and speed choices also come from the reported capabilities.
 
 ## Using it
 
-Chats are tied to the file. Each document keeps its own conversation, switching
-tabs switches the chat with it, and **New chat** starts a fresh one for the
-document you are on. With no document open there is nothing to talk about, and
-the panel says so.
+Chats belong to the open tab and are ephemeral. Each open tab keeps its own
+conversation while its document stays open (including across Save As),
+switching tabs switches the chat with it, and **New chat** starts a fresh one
+for the current tab. Closing the tab, replacing its document, or quitting EVB
+Viewer discards the thread so reopening a document always starts clean. With no
+document open there is nothing to talk about, and the panel says so.
 
 The empty panel offers three presets, which are the tasks the assistant is
 best at: add bookmarks, number pages, and check OCR readiness. They are a good

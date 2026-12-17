@@ -5,12 +5,8 @@
         class="app-checkbox"
         :class="[...sizeClasses, `app-checkbox--${variant}`, `app-checkbox--${color}`, { 'is-disabled': disabled }, rootClass]"
         :data-state="state"
-        data-slot="root"
     >
-        <div
-            class="app-checkbox__container"
-            data-slot="container"
-        >
+        <div class="app-checkbox__container">
             <button
                 :id="field.id.value"
                 type="button"
@@ -31,7 +27,6 @@
                 :data-disabled="disabled ? '' : undefined"
                 :disabled="disabled"
                 class="app-checkbox__base"
-                data-slot="base"
                 v-bind="$attrs"
                 @click="toggle"
                 @keydown.enter.prevent
@@ -41,12 +36,10 @@
                     class="app-checkbox__indicator"
                     :data-state="state"
                     :data-disabled="disabled ? '' : undefined"
-                    data-slot="indicator"
                 >
                     <AppIcon
                         :name="modelValue === 'indeterminate' ? 'i-ph-minus' : 'i-ph-check'"
                         class="app-checkbox__icon"
-                        data-slot="icon"
                     />
                 </span>
             </button>
@@ -54,7 +47,6 @@
         <div
             v-if="label || slots.label || description"
             class="app-checkbox__wrapper"
-            data-slot="wrapper"
         >
             <component
                 :is="variant === 'card' ? 'span' : 'label'"
@@ -62,7 +54,6 @@
                 :id="`${field.id.value}-label`"
                 :for="variant === 'card' ? undefined : field.id.value"
                 class="app-checkbox__label"
-                data-slot="label"
             >
                 <slot name="label">{{ label }}</slot>
             </component>
@@ -70,7 +61,6 @@
                 v-if="description"
                 :id="`${field.id.value}-description`"
                 class="app-checkbox__description"
-                data-slot="description"
             >
                 {{ description }}
             </p>
@@ -173,11 +163,11 @@ function toggle() {
     .app-checkbox__container {
         display: flex;
         align-items: center;
-        height: var(--app-control-icon-md);
+        height: var(--app-checkbox-container-height, var(--app-control-icon-md));
     }
 
     .app-checkbox--sm .app-checkbox__container {
-        height: var(--app-control-icon-sm);
+        height: var(--app-checkbox-container-height, var(--app-control-icon-sm));
     }
 
     .app-checkbox__base {
@@ -249,7 +239,7 @@ function toggle() {
 
     .app-checkbox__wrapper {
         width: 100%;
-        margin-inline-start: var(--app-space-3xl);
+        margin-inline-start: var(--app-checkbox-wrapper-margin-start, var(--app-space-3xl));
         font-size: var(--app-font-size-sm);
         line-height: var(--app-line-height-sm);
     }
@@ -260,9 +250,14 @@ function toggle() {
     }
 
     .app-checkbox__label {
-        display: block;
+        display: var(--app-checkbox-label-display, block);
+        align-items: center;
+        min-inline-size: var(--app-checkbox-label-min-width, auto);
+        min-block-size: var(--app-checkbox-label-min-height, auto);
         color: var(--app-text);
-        font-weight: var(--app-font-weight-medium);
+        font-size: var(--app-checkbox-label-size, inherit);
+        font-weight: var(--app-checkbox-label-weight, var(--app-font-weight-medium));
+        line-height: var(--app-checkbox-label-line-height, inherit);
     }
 
     .app-checkbox.is-disabled .app-checkbox__label {
@@ -270,7 +265,10 @@ function toggle() {
     }
 
     .app-checkbox__description {
+        margin-block-start: var(--app-checkbox-description-margin-top, 0);
         color: var(--app-text-muted);
+        font-size: var(--app-checkbox-description-size, inherit);
+        line-height: var(--app-checkbox-description-line-height, inherit);
     }
 }
 </style>

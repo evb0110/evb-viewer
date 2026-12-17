@@ -2028,8 +2028,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             const includesCurrentMatch =
                 currentMatchPage !== null && (promotion.options.rasterDemandPages?.some((page) => page === currentMatchPage) ?? false);
             // Defer non-search layer promotions while scroll motion is active so
-            // scrolled-past pages never acquire PDF.js page leases or run
-            // getTextContent() ahead of visible canvas rasters.
+            // offscreen scrolled-past pages never acquire reader page leases or
+            // extract page text ahead of visible canvas rasters.
             if (!includesCurrentMatch && viewportEl && pdfViewportScrollActivity.isMotionActive(viewportEl)) {
                 if (!promotionScrollSettleController) {
                     const controller = new AbortController();

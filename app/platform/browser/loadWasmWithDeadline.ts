@@ -26,11 +26,10 @@ export const WASM_MEMORY_HIGH_WATER_HIGH_BYTES = 256 * MIB;
  * ends. WebAssembly memory never shrinks, so without this one large document's heap growth stays held for the
  * rest of the session.
  *
- * Differentiates explicit low memory (`deviceMemory <= 4`, mobile, or `<= 2` cores -> 128 MiB) from
- * `deviceMemory === undefined` (Safari/Firefox intentionally omit `navigator.deviceMemory`): desktop Firefox
- * uses 256 MiB like Chromium `> 4 GiB`, while desktop WebKit (and unknown desktop browsers omitting
- * `deviceMemory`) uses 192 MiB to avoid constant WASM churn on 16+ GiB Macs while respecting WebKit's
- * tighter per-tab WASM linear-memory ceiling.
+ * Differentiates explicit memory (`deviceMemory > 4` -> 256 MiB on desktop or mobile; `deviceMemory <= 4` or
+ * `<= 2` cores -> 128 MiB) from `deviceMemory === undefined` (Safari/Firefox intentionally omit
+ * `navigator.deviceMemory`): mobile browsers without `deviceMemory` stay at 128 MiB, desktop Firefox uses
+ * 256 MiB, and desktop WebKit (and unknown desktop browsers omitting `deviceMemory`) uses 192 MiB.
  */
 export function wasmMemoryHighWaterBytes(deviceMemory?: number, environment?: Omit<IBrowserMemoryEnvironment, 'deviceMemory'>) {
     const nav = environment ? undefined : readNavigatorBrowserMemoryEnvironment();
@@ -40,9 +39,6 @@ export function wasmMemoryHighWaterBytes(deviceMemory?: number, environment?: Om
     const maxTouchPoints = resolvedMaxTouchPoints ?? 0;
     const explicitMobile = environment?.mobile ?? nav?.mobile;
     const mobile = explicitMobile ?? (environment?.userAgent !== undefined ? isMobileBrowserUserAgent(userAgent, maxTouchPoints) : false);
-    if (mobile) {
-        return WASM_MEMORY_HIGH_WATER_LOW_BYTES;
-    }
     const hardwareConcurrency = environment?.hardwareConcurrency ?? nav?.hardwareConcurrency;
     if (
         typeof hardwareConcurrency === 'number' &&
@@ -54,6 +50,9 @@ export function wasmMemoryHighWaterBytes(deviceMemory?: number, environment?: Om
     }
     if (typeof resolvedDeviceMemory === 'number' && Number.isFinite(resolvedDeviceMemory) && resolvedDeviceMemory > 0) {
         return resolvedDeviceMemory > 4 ? WASM_MEMORY_HIGH_WATER_HIGH_BYTES : WASM_MEMORY_HIGH_WATER_LOW_BYTES;
+    }
+    if (mobile) {
+        return WASM_MEMORY_HIGH_WATER_LOW_BYTES;
     }
     const engine = detectBrowserEngine(userAgent);
     if (engine === 'firefox') {

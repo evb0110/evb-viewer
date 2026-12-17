@@ -163,6 +163,17 @@ describe('Electron E2E - assistant draft revision', () => {
             const reply = '.assistant-message:not(.is-user):last-of-type';
             await page.waitForFunction((selector) => document.querySelector(selector)?.textContent?.includes('bg-done'), {}, reply);
             expect(await page.$eval(reply, (el) => el.textContent?.trim())).toContain('bg-done count:1 file:tab-a-doc.pdf labels:ok');
+
+            // Close Tab A and reopen the same PDF in a new tab: the thread is ephemeral and starts fresh.
+            await clickAsUser(page, '.editor-pane.is-active .tab.is-active .tab-close');
+            await page.waitForFunction(() => document.querySelector('.agent-assistant-title')?.textContent?.trim() === 'tab-b-doc.pdf');
+            await clickAsUser(page, 'button[aria-label="New Tab"]');
+            await openPdfInApp(page, pdfA);
+            await waitForPdfLoaded(page);
+            await clickAsUser(page, 'button[aria-label="Toggle EVB Assistant"]');
+            await page.waitForSelector('.composer-input:not(:disabled)', { visible: true });
+            expect(await page.$eval('.agent-assistant-title', (el) => el.textContent?.trim())).toBe('tab-a-doc.pdf');
+            expect(await page.$$eval('.assistant-message', (elements) => elements.length)).toBe(0);
         } finally {
             rmSync(directory, {
                 recursive: true,

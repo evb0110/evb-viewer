@@ -391,10 +391,14 @@ function applySoftwareCanvasConstraint(
 /**
  * The tier `auto` detects. Host RAM goes through the shared host classifier.
  * Safari and Firefox intentionally omit `navigator.deviceMemory` and Chrome
- * caps it at 8, so a browser is low only on evidence of a small or mobile
- * device. Firefox desktop scales to `high` on high-core workstations; WebKit
- * desktop stays at `medium` to respect its tighter per-tab canvas/WASM ceiling
- * without throttling 16+ GiB Macs down to `low`.
+ * caps it at 8, so a browser is low on evidence of few cores, little memory,
+ * or a mobile browser that omits `deviceMemory` (such as iOS Safari). A mobile
+ * browser that positively reports high `deviceMemory` (>= 8 GiB, e.g. 8-24 GB
+ * Android phones) scales by its CPU and RAM like desktop while keeping mobile
+ * canvas and GPU bounds via `mobile: true`. Firefox desktop scales to `high`
+ * on high-core workstations; WebKit desktop stays at `medium` to respect its
+ * tighter per-tab canvas/WASM ceiling without throttling 16+ GiB Macs down to
+ * `low`.
  */
 function resolveDetectedTier(
     environment: IPerformanceProfileEnvironment,
@@ -410,7 +414,7 @@ function resolveDetectedTier(
     }
     const deviceMemory = normalizePositiveNumber(environment.deviceMemory);
     if (
-        mobile ||
+        (mobile && deviceMemory === null) ||
         (hardwareConcurrency !== null && hardwareConcurrency <= HOST_TIER_LOW_CPU_MAX) ||
         (deviceMemory !== null && deviceMemory < HOST_TIER_LOW_RAM_MAX_GIB)
     ) {

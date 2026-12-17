@@ -1329,22 +1329,13 @@ function handleSaveCopy() {
     flex-direction: column;
 }
 
-.optimize-presets :deep([data-slot='legend']) {
-    margin-bottom: var(--app-space-lg);
-}
-
-.optimize-presets :deep([data-slot='item']) {
-    align-items: flex-start;
-    padding: var(--app-space-6xl) var(--app-space-9xl);
-}
-
-:where(.optimize-presets) :deep([data-slot='label']) {
-    font-weight: 400;
-}
-
-.optimize-presets :deep([data-slot='description']) {
-    font-size: var(--app-font-size-xs);
-    line-height: var(--app-line-height-xs);
+.optimize-presets {
+    --app-radio-legend-margin: 0 0 var(--app-space-lg);
+    --app-radio-item-align: flex-start;
+    --app-radio-item-padding: var(--app-space-6xl) var(--app-space-9xl);
+    --app-radio-label-weight: 400;
+    --app-radio-description-size: var(--app-font-size-xs);
+    --app-radio-description-line-height: var(--app-line-height-xs);
 }
 
 .optimize-numeric {
@@ -1434,7 +1425,7 @@ function handleSaveCopy() {
     margin: 0;
 }
 
-.optimize-presets :deep(.app-choice:has([data-state='checked'])) .optimize-preset-label {
+.optimize-presets :deep(.app-choice[data-state='checked']) .optimize-preset-label {
     color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }

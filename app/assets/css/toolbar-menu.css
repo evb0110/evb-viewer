@@ -9,8 +9,8 @@
     --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 68%, var(--app-border) 32%);
 }
 
-/* Toolbar dropdowns (app, overflow, save and tab menus). AppDropdownMenu
-   marks each part with data-slot; the panel class scopes this look to them. */
+/* Toolbar dropdowns (app, overflow, save and tab menus). The panel class scopes
+   this look to AppDropdownMenu parts. */
 .toolbar-menu-panel {
     padding: var(--app-space-sm);
     background: var(--app-toolbar-menu-popover-bg);
@@ -18,24 +18,24 @@
     overflow-x: hidden;
 }
 
-.toolbar-menu-panel--sectioned > [data-slot='viewport'] {
+.toolbar-menu-panel--sectioned > .app-dropdown__viewport {
     padding: var(--app-space-sm);
 }
 
-.toolbar-menu-panel--sectioned > [data-slot='viewport'] > [data-slot='group'] {
+.toolbar-menu-panel--sectioned > .app-dropdown__viewport > .app-dropdown__group {
     display: flex;
     flex-direction: column;
     padding: 0;
     border: 0;
 }
 
-.toolbar-menu-panel [data-slot='separator'] {
+.toolbar-menu-panel .app-dropdown__separator {
     height: var(--app-hairline-height);
     margin: var(--app-space-sm) 0;
     background-color: var(--app-toolbar-separator);
 }
 
-.toolbar-menu-panel [data-slot='label'] {
+.toolbar-menu-panel .app-dropdown__label {
     padding: var(--app-space-3xl) var(--app-space-9xl) var(--app-space-sm);
     color: var(--app-text-muted);
     font-size: var(--app-text-size-micro);
@@ -44,7 +44,7 @@
     text-transform: uppercase;
 }
 
-.toolbar-menu-panel [data-slot='item'] {
+.toolbar-menu-panel .app-dropdown__item {
     display: flex;
     align-items: center;
     gap: var(--app-space-9xl);
@@ -64,27 +64,27 @@
         color var(--app-transition-standard);
 }
 
-.toolbar-menu-panel [data-slot='item'][data-disabled] {
+.toolbar-menu-panel .app-dropdown__item[data-disabled] {
     opacity: var(--app-toolbar-control-disabled-opacity);
 }
 
-.toolbar-menu-panel [data-slot='item']:hover:not([data-disabled]) {
+.toolbar-menu-panel .app-dropdown__item:hover:not([data-disabled]) {
     background-color: var(--app-toolbar-menu-item-hover-bg);
     border-color: var(--app-toolbar-control-hover-border);
 }
 
-.toolbar-menu-panel [data-slot='item'].is-active {
+.toolbar-menu-panel .app-dropdown__item.is-active {
     background-color: var(--app-toolbar-control-active-bg);
     border-color: var(--app-toolbar-control-active-border);
     color: var(--app-text);
 }
 
-.toolbar-menu-panel [data-slot='item'].is-active:hover:not([data-disabled]) {
+.toolbar-menu-panel .app-dropdown__item.is-active:hover:not([data-disabled]) {
     background-color: var(--app-toolbar-control-active-hover-bg);
     border-color: var(--app-toolbar-control-active-hover-border);
 }
 
-.toolbar-menu-panel [data-slot='itemLeadingIcon'],
+.toolbar-menu-panel .app-dropdown-item__leading-icon,
 .toolbar-menu-icon {
     width: var(--app-toolbar-icon-size);
     height: var(--app-toolbar-icon-size);
@@ -92,12 +92,12 @@
     color: var(--app-text-muted);
 }
 
-.toolbar-menu-panel [data-slot='item']:hover:not([data-disabled]) :is([data-slot='itemLeadingIcon'], .toolbar-menu-icon),
-.toolbar-menu-panel [data-slot='item'].is-active :is([data-slot='itemLeadingIcon'], .toolbar-menu-icon) {
+.toolbar-menu-panel .app-dropdown__item:hover:not([data-disabled]) :is(.app-dropdown-item__leading-icon, .toolbar-menu-icon),
+.toolbar-menu-panel .app-dropdown__item.is-active :is(.app-dropdown-item__leading-icon, .toolbar-menu-icon) {
     color: var(--app-text);
 }
 
-.toolbar-menu-panel [data-slot='itemLabel'] {
+.toolbar-menu-panel .app-dropdown-item__label {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
@@ -119,7 +119,7 @@
 }
 
 @media (pointer: coarse) {
-    .toolbar-menu-panel [data-slot='item'] {
+    .toolbar-menu-panel .app-dropdown__item {
         min-height: var(--app-compact-touch-target);
     }
 }
@@ -148,6 +148,6 @@
     font-weight: 700;
 }
 
-.toolbar-menu-panel [data-slot='item'].is-active .toolbar-menu-icon-badge {
+.toolbar-menu-panel .app-dropdown__item.is-active .toolbar-menu-icon-badge {
     color: var(--app-text);
 }

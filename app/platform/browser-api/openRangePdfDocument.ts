@@ -532,6 +532,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
             loadingTask: baseDocument.loadingTask,
             getPage: baseDocument.getPage,
             getPageLabels: baseDocument.getPageLabels,
+            ...(baseDocument.getPageLabelRanges ? { getPageLabelRanges: baseDocument.getPageLabelRanges } : {}),
             getDestination: baseDocument.getDestination,
             getPageIndex: baseDocument.getPageIndex,
             async cleanup() {

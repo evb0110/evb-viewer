@@ -11,17 +11,12 @@
              current as the tooltip moves from marker to marker. -->
         <TooltipContent
             class="app-tooltip-content"
-            data-slot="content"
             :aria-label="text"
             side="bottom"
             :side-offset="8"
             :collision-padding="8"
         >
-            <span
-                class="pdf-note-tooltip-text"
-                data-slot="text"
-                >{{ text }}</span
-            >
+            <span class="pdf-note-tooltip-text">{{ text }}</span>
         </TooltipContent>
     </TooltipPortal>
 </template>

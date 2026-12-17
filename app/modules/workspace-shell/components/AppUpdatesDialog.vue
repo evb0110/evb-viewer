@@ -114,7 +114,7 @@ function handleInstall() {
     flex-shrink: 0;
 }
 
-:global(.app-updates-dialog-header [data-slot='title']) {
+:global(.app-updates-dialog-header .app-modal__title) {
     line-height: var(--app-line-height-tight);
 }
 

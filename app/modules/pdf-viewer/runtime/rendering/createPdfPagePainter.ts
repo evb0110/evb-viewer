@@ -72,30 +72,6 @@ function imageKey(pageNumber: number, resource: string, width: number, height: n
     return `${String(pageNumber)}:${resource}:${String(width)}x${String(height)}`;
 }
 
-// Determine whether a stencil image resource is painted in opaque black or
-// opaque white so its decoded bitmap RGB matches the fill color directly.
-function resolveStencilResourceRgb(commands: TPdfPageDisplayList, resource: string): TPdfStencilBitmapRgb {
-    let currentRgb: readonly [number, number, number] = [0, 0, 0];
-    const stack: Array<readonly [number, number, number]> = [];
-    let resolved: TPdfStencilBitmapRgb | null = null;
-    for (const item of commands) {
-        if (item.op === 'save') {
-            stack.push(currentRgb);
-        } else if (item.op === 'restore') {
-            currentRgb = stack.pop() ?? [0, 0, 0];
-        } else if (item.op === 'setFillColor') {
-            currentRgb = item.rgb;
-        } else if (item.op === 'image' && item.mask === true && item.resource === resource) {
-            if (currentRgb[0] === 0 && currentRgb[1] === 0 && currentRgb[2] === 0) {
-                resolved = resolved === 'white' ? 'white' : 'black';
-            } else {
-                return 'white';
-            }
-        }
-    }
-    return resolved ?? 'white';
-}
-
 function resolveSource({ document, source, path, revision }: IPdfPaintSource) {
     if (!document || !source || !path || !revision || readPdfDocumentLoadedRevision(document) !== revision) {
         return null;
@@ -170,21 +146,49 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
         async function prepareImages(commands: TPdfPageDisplayList, canvas: HTMLCanvasElement, leases: IPdfPageImageLease[]) {
             const teardown = readPdfPageDocumentTeardownSignal(page);
             const images = new Map<string, ImageBitmap>();
-            const required = new Map<string, { item: TPdfPageImageCommand; effectiveW: number; effectiveH: number }>();
+            const required = new Map<
+                string,
+                { item: TPdfPageImageCommand; effectiveW: number; effectiveH: number; stencilRgb: TPdfStencilBitmapRgb | undefined }
+            >();
+            // Classify each stencil mask in the same pass as resource discovery:
+            // prefer opaque black only when every draw of that resource uses
+            // opaque black fill; any nonblack use permanently selects white.
+            let fillIsBlack = true;
+            const fillBlackStack: boolean[] = [];
             for (const item of commands) {
-                if (item.op !== 'image') {
-                    continue;
-                }
-                const target = computeImageTargetDimensions(item, options.viewport.transform, options.transform);
-                const existing = required.get(item.resource);
-                if (existing) {
-                    existing.effectiveW = Math.min(item.width, Math.max(existing.effectiveW, target.width));
-                    existing.effectiveH = Math.min(item.height, Math.max(existing.effectiveH, target.height));
-                } else {
-                    required.set(item.resource, { item, effectiveW: target.width, effectiveH: target.height });
+                if (item.op === 'save') {
+                    fillBlackStack.push(fillIsBlack);
+                } else if (item.op === 'restore') {
+                    fillIsBlack = fillBlackStack.pop() ?? true;
+                } else if (item.op === 'setFillColor') {
+                    fillIsBlack = item.rgb[0] === 0 && item.rgb[1] === 0 && item.rgb[2] === 0;
+                } else if (item.op === 'image') {
+                    const target = computeImageTargetDimensions(item, options.viewport.transform, options.transform);
+                    const drawStencilRgb: TPdfStencilBitmapRgb | undefined =
+                        item.mask === true ? (fillIsBlack ? 'black' : 'white') : undefined;
+                    const existing = required.get(item.resource);
+                    if (existing) {
+                        existing.effectiveW = Math.min(item.width, Math.max(existing.effectiveW, target.width));
+                        existing.effectiveH = Math.min(item.height, Math.max(existing.effectiveH, target.height));
+                        if (item.mask === true && existing.stencilRgb !== 'white') {
+                            existing.stencilRgb = drawStencilRgb;
+                        }
+                    } else {
+                        required.set(item.resource, {
+                            item,
+                            effectiveW: target.width,
+                            effectiveH: target.height,
+                            stencilRgb: drawStencilRgb,
+                        });
+                    }
                 }
             }
-            const missing: Array<{ item: TPdfPageImageCommand; effectiveW: number; effectiveH: number }> = [];
+            const missing: Array<{
+                item: TPdfPageImageCommand;
+                effectiveW: number;
+                effectiveH: number;
+                stencilRgb: TPdfStencilBitmapRgb | undefined;
+            }> = [];
             let missingPixels = 0;
             for (const entry of required.values()) {
                 const key = imageKey(pageNumber, entry.item.resource, entry.effectiveW, entry.effectiveH);
@@ -214,7 +218,7 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
             const workers = Array.from({ length: workerCount }, async () => {
                 while (state.outcome === 'ok' && !state.hasError && nextIndex < missing.length) {
                     signal.throwIfAborted();
-                    const { item, effectiveW, effectiveH } = missing[nextIndex++]!;
+                    const { item, effectiveW, effectiveH, stencilRgb } = missing[nextIndex++]!;
                     const { resource, width, height } = item;
                     const needsDownsample = effectiveW < width || effectiveH < height;
                     const { pixels } = await awaitWithAbort(
@@ -245,7 +249,6 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                     }
                     // This conversion cannot be cancelled. Take ownership before
                     // checking cancellation so the bitmap is also released on abort.
-                    const stencilRgb = item.mask === true ? resolveStencilResourceRgb(commands, resource) : undefined;
                     const bitmap = await decodePdfPageImageBitmap(pixels, effectiveW, effectiveH, stencilRgb);
                     const decoded = storePdfPageImage(document, teardown, imageKey(pageNumber, resource, effectiveW, effectiveH), bitmap);
                     leases.push(decoded);

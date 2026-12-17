@@ -1,4 +1,5 @@
-import type { IPdfDocument, IPdfPage, IPdfTextContentChunk } from '@app/types/pdfDocument';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { TPdfViewerAnnotation } from '@contracts/pdfViewerAnnotations';
 import type { TPdfViewerData, TPdfViewerQuery } from '@contracts/pdfViewerData';
 import { PDF_PAGE_IMAGE_MAX_PIXELS } from '@contracts/pdfPageImage';
@@ -66,17 +67,6 @@ export function createPdfEngineDocument({ info, controller, read, readTile, onPa
                     throw new Error(`Unable to extract complete text from PDF page ${pageNumber}`);
                 }
                 return result.content;
-            },
-            streamTextContent(options) {
-                return new ReadableStream<IPdfTextContentChunk>({
-                    async pull(stream) {
-                        const content = await page.getTextContent(options);
-                        if (stream.desiredSize !== null && stream.desiredSize > 0) {
-                            stream.enqueue({ ...content, last: true });
-                            stream.close();
-                        }
-                    },
-                });
             },
             async getAnnotations(options) {
                 signal.throwIfAborted();
@@ -208,6 +198,31 @@ export function createPdfEngineDocument({ info, controller, read, readTile, onPa
             }
             const result = await query({ kind: 'labels' });
             return result.kind === 'labels' ? result.labels : null;
+        },
+        /**
+         * Reads compact `/PageLabels` ranges on this immutable revision without
+         * dense per-page expansion. Returns `null` when `/PageLabels` is absent,
+         * `[]` for an empty tree, and throws on `'unsupported'` or read errors
+         * so callers never confuse failure with absent labels.
+         */
+        async getPageLabelRanges() {
+            signal.throwIfAborted();
+            if (!info.hasLabels) {
+                return null;
+            }
+            const result = await query({ kind: 'labelRanges' });
+            if (result.kind !== 'labelRanges') {
+                throw new Error('Unable to read PDF page label ranges');
+            }
+            return result.ranges === null
+                ? null
+                : result.ranges.map((range): IPdfPageLabelRange => ({
+                      // Convert native zero-based page indexes to one-based startPage once here.
+                      startPage: range.pageIndex + 1,
+                      style: range.style ?? null,
+                      prefix: range.prefix ?? '',
+                      startNumber: range.start ?? 1,
+                  }));
         },
         async getDestination(name) {
             signal.throwIfAborted();

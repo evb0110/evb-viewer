@@ -64,8 +64,8 @@
                     :aria-label="t('crop.units')"
                     :items="unitOptions"
                     orientation="horizontal"
+                    :compact="isCompactViewport"
                     class="crop-unit-radio"
-                    :class="{ 'is-compact': isCompactViewport }"
                     @update:model-value="handleUnitUpdate"
                 />
 
@@ -460,61 +460,30 @@ watch(
     gap: var(--app-space-3xl);
 }
 
-.crop-margin-field :deep([data-slot='wrapper']) {
-    width: var(--app-crop-margin-label-width);
-    min-width: 0;
-}
-
-:where(.crop-margin-field) :deep([data-slot='label']) {
-    font-size: var(--app-font-size-sm);
-    font-weight: 400;
-    line-height: var(--app-line-height-sm);
-    overflow-wrap: anywhere;
-}
-
-.crop-margin-field :deep([data-slot='container']) {
-    width: var(--app-crop-margin-input-width);
-    min-width: 0;
+.crop-margin-field {
+    --app-form-field-wrapper-width: var(--app-crop-margin-label-width);
+    --app-form-field-label-size: var(--app-font-size-sm);
+    --app-form-field-label-weight: 400;
+    --app-form-field-label-line-height: var(--app-line-height-sm);
+    --app-form-field-label-overflow-wrap: anywhere;
+    --app-form-field-container-width: var(--app-crop-margin-input-width);
 }
 
 .crop-margin-input {
     width: 100%;
 }
 
-.crop-unit-radio :deep([data-slot='fieldset']) {
-    align-items: center;
-    column-gap: var(--app-space-9xl);
-}
-
-.crop-unit-radio :deep([data-slot='legend']) {
-    margin: 0;
-    color: var(--app-text-muted);
-    font-size: var(--app-font-size-xs);
-    font-weight: 400;
-    line-height: var(--app-line-height-xs);
-}
-
-.crop-unit-radio :deep([data-slot='item']) {
-    align-items: center;
-}
-
-.crop-unit-radio :deep([data-slot='wrapper']) {
-    margin-inline-start: var(--app-space-sm);
-}
-
-:where(.crop-unit-radio) :deep([data-slot='label']) {
-    font-weight: 400;
-}
-
-.crop-unit-radio.is-compact :deep([data-slot='item']) {
-    min-height: var(--app-compact-touch-target);
-}
-
-.crop-unit-radio.is-compact :deep([data-slot='label']) {
-    display: flex;
-    align-items: center;
-    min-height: var(--app-compact-touch-target);
-    white-space: normal;
+.crop-unit-radio {
+    --app-radio-fieldset-align: center;
+    --app-radio-fieldset-gap: var(--app-space-sm) var(--app-space-9xl);
+    --app-radio-legend-margin: 0;
+    --app-radio-legend-color: var(--app-text-muted);
+    --app-radio-legend-size: var(--app-font-size-xs);
+    --app-radio-legend-weight: 400;
+    --app-radio-legend-line-height: var(--app-line-height-xs);
+    --app-radio-item-align: center;
+    --app-radio-wrapper-margin-start: var(--app-space-sm);
+    --app-radio-label-weight: 400;
 }
 
 .crop-footer-actions {

@@ -766,6 +766,7 @@ watch(
             id: tab.id,
             empty: isTabEmpty(tab.id),
             phase: documentSessionsByTabId.value[tab.id]?.snapshot.value.phase ?? null,
+            documentInstanceId: documentSessionsByTabId.value[tab.id]?.snapshot.value.identity.documentInstanceId ?? null,
         })),
     (nextTabs, previousTabs) => {
         if (!previousTabs) {
@@ -778,8 +779,16 @@ watch(
             const closedToStart = Boolean(
                 current && !previous.empty && current.empty && current.phase !== 'opening' && current.phase !== 'closing',
             );
+            const documentReplaced = Boolean(
+                current &&
+                previous.documentInstanceId !== null &&
+                current.documentInstanceId !== null &&
+                previous.documentInstanceId !== current.documentInstanceId,
+            );
             if (removed || closedToStart) {
                 assistantPanel.closeTab(previous.id);
+                assistantTabStore.disposeTab(previous.id);
+            } else if (documentReplaced) {
                 assistantTabStore.disposeTab(previous.id);
             }
         }

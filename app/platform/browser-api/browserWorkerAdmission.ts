@@ -86,6 +86,7 @@ export const BROWSER_WEIGHTED_LANE_UNIT_BYTES = 256 * MIB;
 export const BROWSER_PARKED_LANE_FLOOR_BYTES = 64 * MIB;
 
 const MIN_AGGREGATE_HEAVY_WORKERS = 2;
+const MODEST_AGGREGATE_HEAVY_WORKERS = 3;
 const MAX_AGGREGATE_HEAVY_WORKERS_WEBKIT = 6;
 const MAX_AGGREGATE_HEAVY_WORKERS_DESKTOP = 8;
 
@@ -93,13 +94,17 @@ const MAX_AGGREGATE_HEAVY_WORKERS_DESKTOP = 8;
  * Computes the aggregate concurrent heavy-worker ceiling shared across browser
  * OCR, Scan Cleanup, Search, and PageOps pools.
  *
- * - Constrained devices (mobile, `lowMemory`, `deviceMemory <= 4`, or `<= 2` cores)
- *   stay at 2 (1 batch + 1 reserved interactive slot) so background jobs never
- *   starve interactive search/page operations or blow past tab memory caps.
- * - Desktop WebKit caps at 6 to stay within WebKit's tighter WASM linear-memory
- *   and shared-memory ceiling.
- * - Desktop Firefox (`deviceMemory === undefined`) and Chromium (`deviceMemory > 4`)
- *   scale up to 8 concurrent heavy workers on high-core workstations.
+ * - Severely constrained devices (`lowMemory` / low performance mode,
+ *   `deviceMemory <= 2`, or `<= 2` cores) stay at 2 (1 batch + 1 reserved
+ *   interactive slot) so background jobs never starve interactive operations or
+ *   blow past tight memory caps.
+ * - Modest-memory multi-core devices (`deviceMemory <= 4` on desktop or mobile,
+ *   or mobile browsers omitting `deviceMemory`, with `>= 4` cores) allow 3
+ *   (2 batch + 1 interactive reserve) so lightweight parallel page lanes and
+ *   raster/analyze stages can overlap within a tight 768 MiB weighted budget.
+ * - High-memory mobile and desktop Chromium (`deviceMemory > 4`) and desktop
+ *   Firefox (`deviceMemory === undefined`) scale up to 8 concurrent heavy
+ *   workers on high-core hosts; desktop WebKit caps at 6.
  */
 export function resolveBrowserHeavyWorkerLimit(environment?: IBrowserMemoryEnvironment & { lowMemory?: boolean }): number {
     const nav = environment ? undefined : readNavigatorBrowserMemoryEnvironment();
@@ -110,18 +115,25 @@ export function resolveBrowserHeavyWorkerLimit(environment?: IBrowserMemoryEnvir
         (environment?.userAgent !== undefined ? isMobileBrowserUserAgent(userAgent, maxTouchPoints) : (nav?.mobile ?? false));
     const deviceMemory = environment && 'deviceMemory' in environment ? environment.deviceMemory : nav?.deviceMemory;
     const cores = environment && 'hardwareConcurrency' in environment ? environment.hardwareConcurrency : nav?.hardwareConcurrency;
-    const lowMemory = environment?.lowMemory ?? (environment ? false : getPerformanceProfile().lowMemory);
-    const hasLowDeviceMemory = typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory > 0 && deviceMemory <= 4;
+    const profile = environment ? undefined : getPerformanceProfile();
+    const explicitLowMode = environment ? environment.lowMemory === true : profile?.performanceMode === 'low';
+    const hasPositiveDeviceMemory = typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory > 0;
+    const hasExplicitHighDeviceMemory = hasPositiveDeviceMemory && deviceMemory > 4;
+    const hasVeryLowDeviceMemory = hasPositiveDeviceMemory && deviceMemory <= 2;
+    const hasModestDeviceMemory = hasPositiveDeviceMemory && deviceMemory > 2 && deviceMemory <= 4;
     const normalizedCores = typeof cores === 'number' && Number.isFinite(cores) && cores > 0 ? Math.floor(cores) : 4;
 
-    if (mobile || lowMemory || hasLowDeviceMemory || normalizedCores <= HOST_TIER_LOW_CPU_MAX) {
+    if (explicitLowMode || hasVeryLowDeviceMemory || normalizedCores <= HOST_TIER_LOW_CPU_MAX) {
         return MIN_AGGREGATE_HEAVY_WORKERS;
+    }
+    if (hasModestDeviceMemory || (mobile && !hasExplicitHighDeviceMemory)) {
+        return normalizedCores >= 4 ? MODEST_AGGREGATE_HEAVY_WORKERS : MIN_AGGREGATE_HEAVY_WORKERS;
     }
     const engine = detectBrowserEngine(userAgent);
     const ceiling =
         engine === 'webkit'
             ? MAX_AGGREGATE_HEAVY_WORKERS_WEBKIT
-            : engine === 'firefox' || (typeof deviceMemory === 'number' && deviceMemory > 4)
+            : engine === 'firefox' || hasExplicitHighDeviceMemory
               ? MAX_AGGREGATE_HEAVY_WORKERS_DESKTOP
               : MAX_AGGREGATE_HEAVY_WORKERS_WEBKIT;
     return Math.max(MIN_AGGREGATE_HEAVY_WORKERS, Math.min(ceiling, normalizedCores - 1));

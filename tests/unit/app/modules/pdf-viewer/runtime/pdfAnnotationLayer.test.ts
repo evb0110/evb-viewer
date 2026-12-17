@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ensurePdfPageIdentityScope, formatPdfAnnotationDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IPdfPage, IPdfViewport } from '@app/types/pdfDocument';
 import type { IPdfLinkService } from '@app/types/pdfLinkService';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
@@ -35,7 +36,6 @@ function createMockPage(view: readonly number[] = [0, 0, 600, 800], rotate = 0):
         view,
         getViewport: (options) => createViewport({ viewBox: view, scale: options.scale, rotation: options.rotation ?? rotate }),
         getTextContent: vi.fn(async () => ({ items: [], styles: {}, lang: null })),
-        streamTextContent: vi.fn(() => new ReadableStream()),
         getAnnotations: vi.fn(async () => []),
         getSourceDpi: vi.fn(async () => undefined),
         getStampImage: vi.fn(async () => null),
@@ -158,7 +158,7 @@ describe('renderPdfAnnotationLayer', () => {
         expect(internalSection.style.height).toBe('2.5%');
 
         const internalAnchor = internalSection.querySelector<HTMLAnchorElement>('a')!;
-        expect(internalAnchor.id).toBe('pdfjs_internal_id_10R');
+        expect(internalAnchor.id).toBe(formatPdfAnnotationDomId(ensurePdfPageIdentityScope(div), '10R'));
         expect(internalAnchor.dataset.elementId).toBe('10R');
         expect(internalAnchor.title).toBe('Chapter 2');
         expect(internalAnchor.getAttribute('href')).toBe('#');
