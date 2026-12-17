@@ -5,8 +5,9 @@ import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import type { TRangePdfMainToWorkerMessage, TRangePdfWorkerToMainMessage } from '@app/platform/browser-api/rangePdfProtocol';
 import type { TPdfPageTileRequest } from '@contracts/pdfPageImage';
 
-const PAGE_OPS_WASM_BYTES = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm')));
+const READER_WASM_BYTES = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-reader.wasm')));
 const TILE_WASM_BYTES = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')));
+const ENGINE_WASM_BYTES = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-engine.wasm')));
 const COMPOUND_PAINT_PDF = new Uint8Array(readFileSync(resolve(process.cwd(), 'tests/fixtures/viewer/compound-paint.pdf')));
 const COMPLEX49_PDF = new Uint8Array(readFileSync(resolve(process.cwd(), 'tests/fixtures/pdf-raster/complex49.pdf')));
 const TYPESET_PHOTO_PDF = new Uint8Array(readFileSync(resolve(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
@@ -152,8 +153,9 @@ class ScriptedWorker extends EventTarget {
 }
 
 function stubWasmFetchAndGlobals() {
-    const pageOpsPath = browserWasmPath('evb-pdf-page-ops.wasm');
+    const readerPath = browserWasmPath('evb-pdf-reader.wasm');
     const tilePath = browserWasmPath('evb-pdf-tile.wasm');
+    const enginePath = browserWasmPath('evb-engine.wasm');
     const fetchedUrls: string[] = [];
 
     vi.stubGlobal('location', {
@@ -182,11 +184,14 @@ function stubWasmFetchAndGlobals() {
         vi.fn(async (input: string | URL | Request) => {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
             fetchedUrls.push(url);
-            if (url.endsWith(pageOpsPath)) {
-                return new Response(PAGE_OPS_WASM_BYTES, { headers: { 'content-type': 'application/wasm' } });
+            if (url.endsWith(readerPath)) {
+                return new Response(READER_WASM_BYTES, { headers: { 'content-type': 'application/wasm' } });
             }
             if (url.endsWith(tilePath)) {
                 return new Response(TILE_WASM_BYTES, { headers: { 'content-type': 'application/wasm' } });
+            }
+            if (url.endsWith(enginePath)) {
+                return new Response(ENGINE_WASM_BYTES, { headers: { 'content-type': 'application/wasm' } });
             }
             return new Response('Not found', { status: 404 });
         }),
@@ -311,8 +316,9 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
 
         expect(document.destroyed).toBe(true);
         expect(createdWorkers[0]!.terminated).toBe(true);
-        expect(fetchedUrls.some((url) => url.endsWith(browserWasmPath('evb-pdf-page-ops.wasm')))).toBe(true);
+        expect(fetchedUrls.some((url) => url.endsWith(browserWasmPath('evb-pdf-reader.wasm')))).toBe(true);
         expect(fetchedUrls.some((url) => url.endsWith(browserWasmPath('evb-pdf-tile.wasm')))).toBe(true);
+        expect(fetchedUrls.some((url) => url.endsWith(browserWasmPath('evb-engine.wasm')))).toBe(false);
     });
 
     it('opens a larger PDF without reading the full file during metadata open and page inspection', async () => {
@@ -999,7 +1005,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
 
     afterEach(() => {
         vi.doUnmock('@app/platform/browser-api/loadPdfTileWasm');
-        vi.doUnmock('@wasm-runtime/pdfPageTile');
+        vi.doUnmock('evb-pdf-rs');
         vi.unstubAllGlobals();
     });
 
@@ -1039,7 +1045,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 expect(Buffer.compare(after.pixels, await renderFreshTileReference(second, request))).toBe(0);
             }
             await harness.sendCleanup();
-            expect(harness.controller.getPageSessionStats()).toMatchObject({ active: false, pageOpsLinearMemoryBytes: 0 });
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ active: false, readerLinearMemoryBytes: 0 });
         } finally {
             harness.controller.dispose();
         }
@@ -1486,8 +1492,8 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         vi.resetModules();
         stubWasmFetchAndGlobals();
         let renderCalls = 0;
-        vi.doMock('@wasm-runtime/pdfPageTile', async (importOriginal) => {
-            const actual = await importOriginal<typeof import('@wasm-runtime/pdfPageTile')>();
+        vi.doMock('evb-pdf-rs', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('evb-pdf-rs')>();
             return {
                 ...actual,
                 openPdfPageTileSession(module: WebAssembly.Module, slice: Uint8Array) {
@@ -1550,11 +1556,11 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
     });
 
     it.each([
-        { imgH: 3072, retainPageOps: true },
-        { imgH: 8704, retainPageOps: false },
+        { imgH: 3072, retainReader: true },
+        { imgH: 8704, retainReader: false },
     ])(
-        'bounds page-ops WASM memory for a 2048×$imgH image and releases tile sessions on cleanup without evicting the xref cache',
-        async ({ imgH, retainPageOps }) => {
+        'bounds reader WASM memory for a 2048×$imgH image and releases tile sessions on cleanup without evicting the xref cache',
+        async ({ imgH, retainReader }) => {
             stubWasmFetchAndGlobals();
             const createdWorkers: InMemoryRangePdfWorker[] = [];
             const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
@@ -1649,11 +1655,11 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 expect(afterPageCleanup.active).toBe(false);
                 expect(afterPageCleanup.linearMemoryBytes).toBe(0);
                 expect(afterPageCleanup.disposes).toBe(1);
-                if (retainPageOps) {
-                    expect(afterRender.pageOpsLinearMemoryBytes).toBeGreaterThan(0);
-                    expect(afterRender.pageOpsLinearMemoryBytes).toBeLessThanOrEqual(48 * 1024 * 1024);
+                if (retainReader) {
+                    expect(afterRender.readerLinearMemoryBytes).toBeGreaterThan(0);
+                    expect(afterRender.readerLinearMemoryBytes).toBeLessThanOrEqual(48 * 1024 * 1024);
                 } else {
-                    expect(afterRender.pageOpsLinearMemoryBytes).toBe(0);
+                    expect(afterRender.readerLinearMemoryBytes).toBe(0);
                 }
                 expect(createdWorkers[0]!.getCacheStats()!.cachedBlocks).toBe(cacheBeforePageCleanup.cachedBlocks);
 
@@ -1664,7 +1670,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 await page2.render({ canvas: null, canvasContext: ctx2, viewport: page2.getViewport({ scale: 0.32 }) }).promise;
                 const afterPage2 = createdWorkers[0]!.getCacheStats()!;
                 expect(afterPage2.fetchedRanges).toBe(cacheBeforePageCleanup.fetchedRanges);
-                if (retainPageOps) {
+                if (retainReader) {
                     expect(afterPage2.cacheHits).toBe(cacheBeforePageCleanup.cacheHits);
                 } else {
                     expect(afterPage2.cacheHits).toBeGreaterThan(cacheBeforePageCleanup.cacheHits);

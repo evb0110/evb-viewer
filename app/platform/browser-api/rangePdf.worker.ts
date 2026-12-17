@@ -10,39 +10,46 @@ import {
     type TRangePdfMainToWorkerMessage,
     type TRangePdfWorkerToMainMessage,
 } from '@app/platform/browser-api/rangePdfProtocol';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { exceedsWasmMemoryHighWater, handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import { createNativeWasmToolLoader, type INativeWasmTool } from '@app/platform/browser/nativeWasmTool';
-import {
-    PAGE_OPS_SLICE_RETAIN_BYTES,
-    PDF_PAGE_OPS_WASM_PATH,
-    buildFileRequestFrame,
-    VIEWER_SOURCE_SESSION,
-    type IFileRequest,
-} from '@app/platform/browser/pdfPageEngine';
 import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
 import { getErrorMessage } from '@app/utils/error';
-import { BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
-import { BYTES_HEADER, OPERATION_CODES, RESPONSE_JSON } from '@contracts/browserPageOpsWasm.generated';
-import { fillCheckedWasmCryptoRandom, getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
-import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode } from '@contracts/nativeErrors';
-import { PDF_PAGE_IMAGE_RESULT_SCHEMA, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
+import { readEngineEvent } from '@contracts/engine';
+import type { PdfOptions, Request as TEngineRequest } from '@contracts/engine.generated';
 import {
-    isMatchingPdfViewerDataResult,
-    PDF_VIEWER_DATA_MAX_JSON_BYTES,
-    PDF_VIEWER_DATA_SCHEMA,
-    type TPdfViewerQuery,
-} from '@contracts/pdfViewerData';
+    NATIVE_ERROR_CODES,
+    NATIVE_ERROR_ENVELOPE_SCHEMA,
+    type INativeErrorEnvelope,
+    type TNativeErrorCode,
+} from '@contracts/nativeErrors';
+import { PDF_PAGE_IMAGE_RESULT_SCHEMA, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
+import { isMatchingPdfViewerDataResult, PDF_VIEWER_DATA_SCHEMA, type TPdfViewerQuery } from '@contracts/pdfViewerData';
+import { isOneOf } from '@contracts/runtimeGuards';
 import { decodeSerializableErrorEnvelope } from '@contracts/serializableError';
 import {
+    PDF_READER_WIRE,
+    buildReaderFileRequestFrame,
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
+    fillCheckedWasmCryptoRandom,
+    getCheckedWasmMemoryView,
+    isWasmRuntimeError,
     openPdfPageTileSession,
+    parseViewerDataJsonFrame,
     type IPdfPageTileSession,
-} from '@wasm-runtime/pdfPageTile';
+    type IReaderFileRequest,
+} from 'evb-pdf-rs';
 import * as v from 'valibot';
 
-const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
-const TOOL_LABEL = 'range PDF page tool';
+const PDF_READER_WASM_PATH = browserWasmPath('evb-pdf-reader.wasm');
+const ENGINE_WASM_PATH = browserWasmPath('evb-engine.wasm');
+const READER_TOOL_LABEL = 'range PDF reader';
+const ENGINE_TOOL_LABEL = 'range PDF engine';
+const SLICE_RETAIN_BYTES = 48 * 1024 * 1024;
+const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + PDF_READER_WIRE.bytesHeader.bytes;
+const ENGINE_MAX_REQUEST_BYTES = 64 * 1024 * 1024;
+const ENGINE_MAX_OUTPUT_BYTES = 128 * 1024 * 1024;
 const INLINE_SLICE_OPTIONS_KEY_MAX_BYTES = 64 * 1024;
 const DEFAULT_PAGE_SESSION_IDLE_MS = 30_000;
 const DEFAULT_HIGH_WATER_PAGE_SESSION_IDLE_MS = 5_000;
@@ -50,6 +57,9 @@ const DEFAULT_HIGH_WATER_PAGE_SESSION_IDLE_MS = 5_000;
 type TRangePdfWorkerPostReply = (message: TRangePdfWorkerToMainMessage, transfer?: Transferable[]) => void;
 
 type TJspiCallResult = { status: 'succeeded'; output: Uint8Array<ArrayBuffer> } | { status: 'failed'; error: INativeErrorEnvelope };
+
+type TEngineOperationResult =
+    { status: 'succeeded'; data: unknown; output: Uint8Array<ArrayBuffer> | null } | { status: 'failed'; error: INativeErrorEnvelope };
 
 type TPreparedSliceOptionsKey =
     | { readonly kind: 'bytes'; readonly bytes: Uint8Array }
@@ -76,7 +86,7 @@ export interface IRangePdfPageSessionStats {
     readonly active: boolean;
     readonly pageNumber: number | null;
     readonly linearMemoryBytes: number;
-    readonly pageOpsLinearMemoryBytes: number;
+    readonly readerLinearMemoryBytes: number;
     readonly opens: number;
     readonly hits: number;
     readonly misses: number;
@@ -91,44 +101,28 @@ interface IPendingRangeRequest {
     readonly reject: (error: Error) => void;
 }
 
-function isWasmTrapError(error: unknown): boolean {
-    return (
-        (typeof WebAssembly !== 'undefined' &&
-            typeof WebAssembly.RuntimeError === 'function' &&
-            error instanceof WebAssembly.RuntimeError) ||
-        (error instanceof Error && error.name === 'RuntimeError')
-    );
+interface IEngineScratchFile {
+    chunks: Uint8Array[];
+    byteLength: number;
 }
 
-function readToolErrorEnvelope(tool: INativeWasmTool, resultCode: number): INativeErrorEnvelope {
+interface IEngineScratchState {
+    readonly handles: Map<string, number>;
+    readonly files: Map<number, IEngineScratchFile>;
+    nextHandle: number;
+    sliceTooLarge: boolean;
+}
+
+function readToolErrorEnvelope(tool: INativeWasmTool, label: string, resultCode: number): INativeErrorEnvelope {
     const length = tool.errorLen();
     const encoded =
-        length === 0 ? null : new TextDecoder().decode(getCheckedWasmMemoryView(tool.memory, tool.errorPtr(), length, TOOL_LABEL).slice());
+        length === 0 ? null : new TextDecoder().decode(getCheckedWasmMemoryView(tool.memory, tool.errorPtr(), length, label).slice());
     return (
         decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, { allowBareJsonString: true }) ?? {
             code: 'native-failure',
-            message: encoded ?? `${TOOL_LABEL} failed with result code ${resultCode}`,
+            message: encoded ?? `${label} failed with result code ${resultCode}`,
         }
     );
-}
-
-function parseViewerDataJsonFrame(output: Uint8Array): { ok: true; value: unknown } | { ok: false } {
-    if (output.byteLength < BYTES_HEADER.bytes) {
-        return { ok: false };
-    }
-    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
-    if (view.getUint32(BYTES_HEADER.kind, true) !== RESPONSE_JSON) {
-        return { ok: false };
-    }
-    const dataLength = view.getUint32(BYTES_HEADER.dataLength, true);
-    if (dataLength !== output.byteLength - BYTES_HEADER.bytes || dataLength > PDF_VIEWER_DATA_MAX_JSON_BYTES) {
-        return { ok: false };
-    }
-    try {
-        return { ok: true, value: JSON.parse(new TextDecoder().decode(output.subarray(BYTES_HEADER.bytes))) as unknown };
-    } catch {
-        return { ok: false };
-    }
 }
 
 function extractInvalidRequestMeta(raw: unknown): { type: 'query' | 'tile'; id: number } | null {
@@ -182,27 +176,92 @@ function createSliceOptionsKey(tail: Uint8Array): TPreparedSliceOptionsKey | Pro
     return { kind: 'bytes', bytes: tail };
 }
 
+function requiresSharedEngineQuery(query: TPdfViewerQuery): boolean {
+    return query.kind === 'labelRanges' || query.kind === 'sourceDpi' || query.kind === 'stampSize';
+}
+
+function requiresSharedEngineSlice(request: TPdfPageTileRequest): boolean {
+    return request.edits !== undefined || request.stamp !== undefined;
+}
+
+function buildEngineViewerSlicePayload(request: TPdfPageTileRequest) {
+    return {
+        intent: request.intent,
+        box: request.box,
+        layerPolicy: request.layerPolicy,
+        layerIntent: request.layerIntent,
+        hiddenAnnotationIds: request.hiddenAnnotationIds,
+        annotationId: request.annotationId,
+        stamp: request.stamp,
+        edits: request.edits,
+    };
+}
+
+function readScratchFileRange(file: IEngineScratchFile, offset: number, target: Uint8Array): boolean {
+    const length = target.byteLength;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset + length > file.byteLength) {
+        return false;
+    }
+    let cursor = 0;
+    let remaining = length;
+    let destOffset = 0;
+    for (const chunk of file.chunks) {
+        const chunkEnd = cursor + chunk.byteLength;
+        if (offset < chunkEnd && remaining > 0) {
+            const start = Math.max(0, offset - cursor);
+            const count = Math.min(remaining, chunk.byteLength - start);
+            target.set(chunk.subarray(start, start + count), destOffset);
+            destOffset += count;
+            remaining -= count;
+            if (remaining === 0) {
+                return true;
+            }
+        }
+        cursor = chunkEnd;
+    }
+    return remaining === 0;
+}
+
+function concatScratchFile(file: IEngineScratchFile): Uint8Array<ArrayBuffer> {
+    const combined = new Uint8Array(file.byteLength);
+    let offset = 0;
+    for (const chunk of file.chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return combined;
+}
+
+function toNativeErrorCode(code: string): TNativeErrorCode {
+    return isOneOf(NATIVE_ERROR_CODES, code) ? code : 'native-failure';
+}
+
 /**
  * Dedicated worker controller for range-backed JSPI PDF reading and tile rendering.
  *
  * Uses `WebAssembly.Suspending` on `evb_host_source_read` and `WebAssembly.promising`
- * on `evb_pdf_page_ops_run` so `evb-pdf-page-ops.wasm` suspends cleanly while awaiting
- * asynchronous range reads from the parent thread without blocking the UI or reading
- * the document whole.
+ * on `evb_pdf_reader_run` (D9 `evb-pdf-reader.wasm` + `evb-pdf-tile.wasm`), lazily
+ * routing EVB-specific extensions (`labelRanges`, `sourceDpi`, `stampSize`, `stamp`,
+ * and `edits`) through `evb-engine.wasm` `pdf-operation` over the same JSPI range cache.
  */
 export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostReply, options?: IRangePdfWorkerControllerOptions) {
     const pageSessionIdleTimeoutMs = options?.pageSessionIdleTimeoutMs ?? DEFAULT_PAGE_SESSION_IDLE_MS;
     const highWaterPageSessionIdleTimeoutMs = options?.highWaterPageSessionIdleTimeoutMs ?? DEFAULT_HIGH_WATER_PAGE_SESSION_IDLE_MS;
+    const textDecoder = new TextDecoder();
+    const textEncoder = new TextEncoder();
     let disposed = false;
     let blockReader: IAsyncRangeBlockReader | null = null;
     let pendingRange: IPendingRangeRequest | null = null;
     let nextRangeId = 1;
+    let activeSessionId = 1;
     let activeHostError: unknown = undefined;
     let activeOperationId: number | null = null;
+    let activeEngineScratch: IEngineScratchState | null = null;
     const cancelledIds = new Set<number>();
     let queueTail: Promise<void> = Promise.resolve();
     let jspiApi: IWasmJspiApi | null = null;
-    let pageOpsLoader: ReturnType<typeof createNativeWasmToolLoader> | null = null;
+    let readerLoader: ReturnType<typeof createNativeWasmToolLoader> | null = null;
+    let engineLoader: ReturnType<typeof createNativeWasmToolLoader> | null = null;
     const promisingRuns = new WeakMap<INativeWasmTool, (ptr: number, len: number) => Promise<number>>();
     let sessionEpoch = 0;
     let preparedPageSession: IPreparedPageSession | null = null;
@@ -283,36 +342,77 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         });
     }
 
-    function recordReadOnlyViolation(message: string): number {
-        activeHostError ??= new Error(message);
-        return -1;
+    async function readSourceIntoWasmMemory(
+        memory: () => WebAssembly.Memory,
+        offset: number,
+        pointer: number,
+        byteLength: number,
+        label: string,
+    ): Promise<number> {
+        if (activeOperationId !== null && cancelledIds.has(activeOperationId)) {
+            activeHostError ??= createRangePdfAbortError();
+            return -1;
+        }
+        const reader = blockReader;
+        if (reader === null) {
+            activeHostError ??= new Error('Invalid PDF range source index');
+            return -1;
+        }
+        if (byteLength === 0) {
+            return 0;
+        }
+        try {
+            // Validate the destination slice before suspending so invalid WASM pointers fail early.
+            getCheckedWasmMemoryView(memory(), pointer, byteLength, label);
+            await reader.read(offset, byteLength, (chunk, destOffset) => {
+                // Re-acquire linear memory after each suspension point.
+                getCheckedWasmMemoryView(memory(), pointer, byteLength, label)
+                    .subarray(destOffset, destOffset + chunk.byteLength)
+                    .set(chunk);
+            });
+            return 0;
+        } catch (error) {
+            activeHostError ??= error;
+            return -1;
+        }
     }
 
-    function createJspiHostImports(memory: () => WebAssembly.Memory, jspi: IWasmJspiApi): WebAssembly.Imports {
+    function createReaderJspiHostImports(memory: () => WebAssembly.Memory, jspi: IWasmJspiApi): WebAssembly.Imports {
         const readImport = new jspi.Suspending(async (source: number, offset: number, pointer: number, len: number): Promise<number> => {
+            if (source !== 0) {
+                activeHostError ??= new Error('Invalid PDF range source index');
+                return -1;
+            }
+            return readSourceIntoWasmMemory(memory, offset, pointer, len >>> 0, 'range PDF source read');
+        });
+
+        return {
+            evb_host: {
+                evb_host_source_len: (source: number) => (source === 0 && blockReader !== null ? blockReader.size : -1),
+                evb_host_source_read: readImport as WebAssembly.ImportValue,
+            },
+        };
+    }
+
+    function createEngineJspiHostImports(memory: () => WebAssembly.Memory, jspi: IWasmJspiApi): WebAssembly.Imports {
+        const readName = (pointer: number, len: number) =>
+            textDecoder.decode(getCheckedWasmMemoryView(memory(), pointer, len >>> 0, 'range PDF engine path').slice());
+        const readImport = new jspi.Suspending(async (index: number, offset: number, pointer: number, len: number): Promise<number> => {
+            const byteLength = len >>> 0;
+            if (index === 0) {
+                return readSourceIntoWasmMemory(memory, offset, pointer, byteLength, 'range PDF engine source read');
+            }
             if (activeOperationId !== null && cancelledIds.has(activeOperationId)) {
                 activeHostError ??= createRangePdfAbortError();
                 return -1;
             }
-            const reader = blockReader;
-            if (reader === null || source !== 0) {
-                activeHostError ??= new Error('Invalid PDF range source index');
+            const file = activeEngineScratch?.files.get(index);
+            if (!file) {
                 return -1;
             }
-            const byteLength = len >>> 0;
-            if (byteLength === 0) {
-                return 0;
-            }
             try {
-                // Validate the destination slice before suspending so invalid WASM pointers fail early.
-                getCheckedWasmMemoryView(memory(), pointer, byteLength, 'range PDF source read');
-                await reader.read(offset, byteLength, (chunk, destOffset) => {
-                    // Re-acquire linear memory after each suspension point.
-                    getCheckedWasmMemoryView(memory(), pointer, byteLength, 'range PDF source read')
-                        .subarray(destOffset, destOffset + chunk.byteLength)
-                        .set(chunk);
-                });
-                return 0;
+                const target = getCheckedWasmMemoryView(memory(), pointer, byteLength, 'range PDF engine scratch read');
+                return readScratchFileRange(file, offset, target) ? 0 : -1;
             } catch (error) {
                 activeHostError ??= error;
                 return -1;
@@ -320,30 +420,121 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         });
 
         return {
+            env: {
+                evb_now_ms: () => performance.now(),
+            },
             evb_host: {
-                evb_host_source_len: (source: number) => (source === 0 && blockReader !== null ? blockReader.size : -1),
+                evb_host_source_len: (index: number) => {
+                    if (index === 0) {
+                        return blockReader !== null ? blockReader.size : -1;
+                    }
+                    return activeEngineScratch?.files.get(index)?.byteLength ?? -1;
+                },
                 evb_host_source_read: readImport as WebAssembly.ImportValue,
-                evb_host_source_copy: () => recordReadOnlyViolation('A range PDF read copies nothing'),
-                evb_host_sink_write: () => recordReadOnlyViolation('A range PDF read writes nothing'),
-                evb_host_sink_read: () => recordReadOnlyViolation('A range PDF read reads no sink'),
+                evb_host_open: (pointer: number, len: number, create: number) => {
+                    const scratch = activeEngineScratch;
+                    if (!scratch || create === 2) {
+                        return -1;
+                    }
+                    try {
+                        const path = readName(pointer, len);
+                        if (create === 0) {
+                            return scratch.handles.get(path) ?? -1;
+                        }
+                        const handle = scratch.handles.get(path) ?? scratch.nextHandle++;
+                        scratch.handles.set(path, handle);
+                        scratch.files.set(handle, { chunks: [], byteLength: 0 });
+                        return handle;
+                    } catch (error) {
+                        activeHostError ??= error;
+                        return -1;
+                    }
+                },
+                evb_host_write: (index: number, pointer: number, len: number) => {
+                    const scratch = activeEngineScratch;
+                    const file = scratch?.files.get(index);
+                    if (!scratch || !file) {
+                        return -1;
+                    }
+                    const byteLength = len >>> 0;
+                    if (file.byteLength + byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
+                        scratch.sliceTooLarge = true;
+                        return -1;
+                    }
+                    try {
+                        const chunk = getCheckedWasmMemoryView(memory(), pointer, byteLength, 'range PDF engine scratch write').slice();
+                        file.chunks.push(chunk);
+                        file.byteLength += chunk.byteLength;
+                        return 0;
+                    } catch (error) {
+                        activeHostError ??= error;
+                        return -1;
+                    }
+                },
+                evb_host_move: (fromPtr: number, fromLen: number, toPtr: number, toLen: number) => {
+                    const scratch = activeEngineScratch;
+                    if (!scratch) {
+                        return -1;
+                    }
+                    try {
+                        const from = readName(fromPtr, fromLen);
+                        const handle = scratch.handles.get(from);
+                        scratch.handles.delete(from);
+                        if (toLen >>> 0 === 0) {
+                            if (handle !== undefined) {
+                                scratch.files.delete(handle);
+                            }
+                            return 0;
+                        }
+                        if (handle === undefined) {
+                            return -1;
+                        }
+                        const dest = readName(toPtr, toLen);
+                        const previous = scratch.handles.get(dest);
+                        if (previous !== undefined) {
+                            scratch.files.delete(previous);
+                        }
+                        scratch.handles.set(dest, handle);
+                        return 0;
+                    } catch (error) {
+                        activeHostError ??= error;
+                        return -1;
+                    }
+                },
+                evb_host_progress: () => undefined,
                 evb_host_random_fill: (pointer: number, len: number) => fillCheckedWasmCryptoRandom(memory, pointer, len),
             },
         };
     }
 
-    function ensureJspiRuntime() {
+    function ensureReaderRuntime() {
         const jspi = (jspiApi ??= requireWasmJspiApi());
-        pageOpsLoader ??= createNativeWasmToolLoader({
-            path: PDF_PAGE_OPS_WASM_PATH,
-            prefix: 'evb_pdf_page_ops',
+        readerLoader ??= createNativeWasmToolLoader({
+            path: PDF_READER_WASM_PATH,
+            prefix: 'evb_pdf_reader',
             runExport: 'run',
-            label: TOOL_LABEL,
-            maxRequestBytes: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES,
-            maxOutputBytes: BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES,
-            imports: (memory) => createJspiHostImports(memory, jspi),
+            label: READER_TOOL_LABEL,
+            maxRequestBytes: PDF_READER_WIRE.maxBufferBytes,
+            maxOutputBytes: PDF_READER_WIRE.maxBufferBytes,
+            imports: (memory) => createReaderJspiHostImports(memory, jspi),
             trapErrorCode: 'too-large',
         });
-        return { jspi, loader: pageOpsLoader };
+        return { jspi, loader: readerLoader };
+    }
+
+    function ensureEngineRuntime() {
+        const jspi = (jspiApi ??= requireWasmJspiApi());
+        engineLoader ??= createNativeWasmToolLoader({
+            path: ENGINE_WASM_PATH,
+            prefix: 'evb_engine',
+            runExport: 'run',
+            label: ENGINE_TOOL_LABEL,
+            maxRequestBytes: ENGINE_MAX_REQUEST_BYTES,
+            maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES,
+            imports: (memory) => createEngineJspiHostImports(memory, jspi),
+            trapErrorCode: 'too-large',
+        });
+        return { jspi, loader: engineLoader };
     }
 
     function getPromisingRun(tool: INativeWasmTool, jspi: IWasmJspiApi) {
@@ -355,8 +546,17 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         return promisingRun;
     }
 
-    async function runPageOpsFileRequest(file: IFileRequest): Promise<TJspiCallResult> {
-        const { jspi, loader } = ensureJspiRuntime();
+    async function runJspiToolCall(
+        loader: ReturnType<typeof createNativeWasmToolLoader>,
+        jspi: IWasmJspiApi,
+        request: Uint8Array,
+        limits: {
+            readonly label: string;
+            readonly maxRequestBytes: number;
+            readonly maxOutputBytes: number;
+            readonly retainBytes?: number;
+        },
+    ): Promise<TJspiCallResult> {
         let tool: INativeWasmTool;
         try {
             tool = await loader.load();
@@ -365,17 +565,16 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
                 status: 'failed',
                 error: {
                     code: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'io',
-                    message: `The ${TOOL_LABEL} could not be loaded: ${getErrorMessage(error)}`,
+                    message: `The ${limits.label} could not be loaded: ${getErrorMessage(error)}`,
                 },
             };
         }
 
-        const request = buildFileRequestFrame(file);
         const { byteLength } = request;
-        if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
+        if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > limits.maxRequestBytes) {
             return {
                 status: 'failed',
-                error: { code: 'too-large', message: `${TOOL_LABEL} request exceeds the admission ceiling` },
+                error: { code: 'too-large', message: `${limits.label} request exceeds the admission ceiling` },
             };
         }
 
@@ -383,7 +582,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         if (pointer === 0) {
             return {
                 status: 'failed',
-                error: { code: 'too-large', message: `${TOOL_LABEL} could not allocate request memory` },
+                error: { code: 'too-large', message: `${limits.label} could not allocate request memory` },
             };
         }
 
@@ -391,7 +590,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         activeHostError = undefined;
         let skipFree = false;
         try {
-            getCheckedWasmMemoryView(tool.memory, pointer, byteLength, `${TOOL_LABEL} allocation`).set(request);
+            getCheckedWasmMemoryView(tool.memory, pointer, byteLength, `${limits.label} allocation`).set(request);
             const resultCode = await promisingRun(pointer, byteLength);
             if (activeHostError !== undefined) {
                 throw activeHostError;
@@ -399,32 +598,32 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             if (resultCode !== 0) {
                 return {
                     status: 'failed',
-                    error: readToolErrorEnvelope(tool, resultCode),
+                    error: readToolErrorEnvelope(tool, limits.label, resultCode),
                 };
             }
             const outputLength = tool.outputLen();
-            if (outputLength === 0 || outputLength > BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES) {
+            if (outputLength === 0 || outputLength > limits.maxOutputBytes) {
                 return {
                     status: 'failed',
                     error: {
-                        code: outputLength > BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES ? 'too-large' : 'invalid-request',
-                        message: `${TOOL_LABEL} returned an invalid output envelope`,
+                        code: outputLength > limits.maxOutputBytes ? 'too-large' : 'invalid-request',
+                        message: `${limits.label} returned an invalid output envelope`,
                     },
                 };
             }
             return {
                 status: 'succeeded',
-                output: getCheckedWasmMemoryView(tool.memory, tool.outputPtr(), outputLength, TOOL_LABEL).slice(),
+                output: getCheckedWasmMemoryView(tool.memory, tool.outputPtr(), outputLength, limits.label).slice(),
             };
         } catch (error) {
-            if (isWasmTrapError(error)) {
+            if (isWasmRuntimeError(error)) {
                 skipFree = true;
                 loader.discard(tool);
                 return {
                     status: 'failed',
                     error: {
                         code: 'too-large',
-                        message: `The ${TOOL_LABEL} ran out of memory: ${getErrorMessage(error)}`,
+                        message: `The ${limits.label} ran out of memory: ${getErrorMessage(error)}`,
                     },
                 };
             }
@@ -439,11 +638,94 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
                 }
                 if (
                     exceedsWasmMemoryHighWater(tool.memory) ||
-                    (file.operation === OPERATION_CODES.readViewerSlice && tool.memory.buffer.byteLength > PAGE_OPS_SLICE_RETAIN_BYTES)
+                    (limits.retainBytes !== undefined && tool.memory.buffer.byteLength > limits.retainBytes)
                 ) {
                     loader.discard(tool);
                 }
             }
+        }
+    }
+
+    function runReaderFileRequest(request: Omit<IReaderFileRequest, 'sessionId'>): Promise<TJspiCallResult> {
+        const { jspi, loader } = ensureReaderRuntime();
+        const frame = buildReaderFileRequestFrame({
+            ...request,
+            sessionId: activeSessionId,
+        });
+        return runJspiToolCall(loader, jspi, frame, {
+            label: READER_TOOL_LABEL,
+            maxRequestBytes: PDF_READER_WIRE.maxBufferBytes,
+            maxOutputBytes: PDF_READER_WIRE.maxBufferBytes,
+            ...(request.operation === PDF_READER_WIRE.operationReadViewerSlice ? { retainBytes: SLICE_RETAIN_BYTES } : {}),
+        });
+    }
+
+    async function runEnginePdfOperation(operationOptions: PdfOptions): Promise<TEngineOperationResult> {
+        const { jspi, loader } = ensureEngineRuntime();
+        const scratch: IEngineScratchState = {
+            handles: new Map(),
+            files: new Map(),
+            nextHandle: 1,
+            sliceTooLarge: false,
+        };
+        activeEngineScratch = scratch;
+        try {
+            const engineRequest: TEngineRequest = {
+                inputs: ['0'],
+                scratch: 'range',
+                job: { kind: 'pdf-operation', options: operationOptions },
+                cores: 1,
+            };
+            const call = await runJspiToolCall(loader, jspi, textEncoder.encode(JSON.stringify(engineRequest)), {
+                label: ENGINE_TOOL_LABEL,
+                maxRequestBytes: ENGINE_MAX_REQUEST_BYTES,
+                maxOutputBytes: ENGINE_MAX_OUTPUT_BYTES,
+                ...(operationOptions.operation === 'readViewerSlice' ? { retainBytes: SLICE_RETAIN_BYTES } : {}),
+            });
+            if (scratch.sliceTooLarge) {
+                return {
+                    status: 'failed',
+                    error: { code: 'too-large', message: 'Viewer slice exceeded size limit' },
+                };
+            }
+            if (call.status === 'failed') {
+                return call;
+            }
+            const event = readEngineEvent(textDecoder.decode(call.output));
+            if (event.type === 'error') {
+                return {
+                    status: 'failed',
+                    error: {
+                        code: toNativeErrorCode(event.code),
+                        message: event.message,
+                    },
+                };
+            }
+            if (event.type !== 'result' || event.result.kind !== 'pdf-operation') {
+                return {
+                    status: 'failed',
+                    error: { code: 'invalid-request', message: `${ENGINE_TOOL_LABEL} returned malformed output` },
+                };
+            }
+            let outputBytes: Uint8Array<ArrayBuffer> | null = null;
+            if (event.result.output !== null) {
+                const handle = scratch.handles.get(event.result.output);
+                const file = handle === undefined ? undefined : scratch.files.get(handle);
+                if (!file) {
+                    return {
+                        status: 'failed',
+                        error: { code: 'invalid-request', message: `${ENGINE_TOOL_LABEL} did not produce its output file` },
+                    };
+                }
+                outputBytes = concatScratchFile(file);
+            }
+            return {
+                status: 'succeeded',
+                data: event.result.report.data,
+                output: outputBytes,
+            };
+        } finally {
+            activeEngineScratch = null;
         }
     }
 
@@ -468,31 +750,53 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return;
         }
         try {
-            const result = await runPageOpsFileRequest({
-                operation: OPERATION_CODES.readViewerData,
-                sourceCount: 1,
-                afterPage: VIEWER_SOURCE_SESSION,
-                payload: new TextEncoder().encode(JSON.stringify(query)),
-            });
-            if (disposed) {
-                return;
+            let rawValue: unknown;
+            if (requiresSharedEngineQuery(query)) {
+                const result = await runEnginePdfOperation({
+                    operation: 'readViewerData',
+                    afterPage: 0,
+                    payload: query,
+                });
+                if (disposed) {
+                    return;
+                }
+                if (cancelledIds.has(id)) {
+                    postOperationFailure('query-result', id, createRangePdfAbortError());
+                    return;
+                }
+                if (result.status === 'failed') {
+                    postOperationFailure('query-result', id, new Error(result.error.message), result.error.code);
+                    return;
+                }
+                rawValue = result.data;
+            } else {
+                const result = await runReaderFileRequest({
+                    operation: PDF_READER_WIRE.operationReadViewerData,
+                    sourceCount: 1,
+                    payload: textEncoder.encode(JSON.stringify(query)),
+                });
+                if (disposed) {
+                    return;
+                }
+                if (cancelledIds.has(id)) {
+                    postOperationFailure('query-result', id, createRangePdfAbortError());
+                    return;
+                }
+                if (result.status === 'failed') {
+                    postOperationFailure('query-result', id, new Error(result.error.message), result.error.code);
+                    return;
+                }
+                const json = parseViewerDataJsonFrame(result.output);
+                if (!json.ok) {
+                    postOperationFailure('query-result', id, new Error('PDF reader WASM returned malformed output'), 'invalid-request');
+                    return;
+                }
+                rawValue = json.value;
             }
-            if (cancelledIds.has(id)) {
-                postOperationFailure('query-result', id, createRangePdfAbortError());
-                return;
-            }
-            if (result.status === 'failed') {
-                postOperationFailure('query-result', id, new Error(result.error.message), result.error.code);
-                return;
-            }
-            const json = parseViewerDataJsonFrame(result.output);
-            if (!json.ok) {
-                postOperationFailure('query-result', id, new Error('Page operation WASM returned malformed output'), 'invalid-request');
-                return;
-            }
-            const parsed = v.safeParse(PDF_VIEWER_DATA_SCHEMA, json.value, { abortEarly: true });
+
+            const parsed = v.safeParse(PDF_VIEWER_DATA_SCHEMA, rawValue, { abortEarly: true });
             if (!parsed.success || !isMatchingPdfViewerDataResult(query, parsed.output)) {
-                postOperationFailure('query-result', id, new Error('Page operation WASM returned malformed output'), 'invalid-request');
+                postOperationFailure('query-result', id, new Error('PDF reader WASM returned malformed output'), 'invalid-request');
                 return;
             }
             postReply({
@@ -508,23 +812,61 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         }
     }
 
-    async function preparePageSession(
+    async function readPageSlice(
         id: number,
-        pageNumber: number,
+        loadEpoch: number,
+        request: TPdfPageTileRequest,
         tail: Uint8Array,
-        optionsKey: TPreparedSliceOptionsKey,
-    ): Promise<TPrepareSessionResult> {
-        // Release any previous page session before reading or allocating the next page slice.
-        disposePreparedPageSession();
-        const loadEpoch = sessionEpoch;
+    ): Promise<
+        | { readonly status: 'ready'; readonly slice: Uint8Array }
+        | { readonly status: 'aborted' }
+        | { readonly status: 'expired' }
+        | { readonly status: 'failed'; readonly error: Error; readonly code: TNativeErrorCode }
+    > {
+        if (requiresSharedEngineSlice(request)) {
+            let result: TEngineOperationResult;
+            try {
+                result = await runEnginePdfOperation({
+                    operation: 'readViewerSlice',
+                    pages: [request.pageNumber],
+                    afterPage: 0,
+                    payload: buildEngineViewerSlicePayload(request),
+                });
+            } catch (error) {
+                if (disposed || loadEpoch !== sessionEpoch || cancelledIds.has(id)) {
+                    sessionExpiredLoads += 1;
+                    if (disposed) {
+                        return { status: 'expired' };
+                    }
+                }
+                throw error;
+            }
+            if (cancelledIds.has(id)) {
+                sessionExpiredLoads += 1;
+                return { status: 'aborted' };
+            }
+            if (disposed || loadEpoch !== sessionEpoch) {
+                sessionExpiredLoads += 1;
+                return { status: 'expired' };
+            }
+            if (result.status === 'failed') {
+                return { status: 'failed', error: new Error(result.error.message), code: result.error.code };
+            }
+            if (!result.output || result.output.byteLength === 0) {
+                return { status: 'failed', error: new Error('PDF engine returned malformed slice output'), code: 'invalid-request' };
+            }
+            if (result.output.byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
+                return { status: 'failed', error: new Error('Viewer slice exceeded size limit'), code: 'too-large' };
+            }
+            return { status: 'ready', slice: result.output };
+        }
 
         let result: TJspiCallResult;
         try {
-            result = await runPageOpsFileRequest({
-                operation: OPERATION_CODES.readViewerSlice,
+            result = await runReaderFileRequest({
+                operation: PDF_READER_WIRE.operationReadViewerSlice,
                 sourceCount: 1,
-                afterPage: VIEWER_SOURCE_SESSION,
-                pages: [pageNumber],
+                pages: [request.pageNumber],
                 payload: tail,
             });
         } catch (error) {
@@ -554,11 +896,29 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         try {
             slice = decodePdfViewerSliceResponse(result.output);
         } catch {
-            return { status: 'failed', error: new Error('Page operation WASM returned malformed output'), code: 'invalid-request' };
+            return { status: 'failed', error: new Error('PDF reader WASM returned malformed output'), code: 'invalid-request' };
         }
         if (slice.byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
             return { status: 'failed', error: new Error('Viewer slice exceeded size limit'), code: 'too-large' };
         }
+        return { status: 'ready', slice };
+    }
+
+    async function preparePageSession(
+        id: number,
+        request: TPdfPageTileRequest,
+        tail: Uint8Array,
+        optionsKey: TPreparedSliceOptionsKey,
+    ): Promise<TPrepareSessionResult> {
+        // Release any previous page session before reading or allocating the next page slice.
+        disposePreparedPageSession();
+        const loadEpoch = sessionEpoch;
+
+        const sliceResult = await readPageSlice(id, loadEpoch, request, tail);
+        if (sliceResult.status !== 'ready') {
+            return sliceResult;
+        }
+        const { slice } = sliceResult;
 
         let tileModule: WebAssembly.Module;
         try {
@@ -586,7 +946,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return {
                 status: 'failed',
                 error: new Error(`Page tile rendering failed: ${getErrorMessage(error)}`, { cause: error }),
-                code: isWasmTrapError(error) ? 'too-large' : 'native-failure',
+                code: isWasmRuntimeError(error) ? 'too-large' : 'native-failure',
             };
         }
 
@@ -602,13 +962,13 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         }
 
         const entry: IPreparedPageSession = {
-            pageNumber,
+            pageNumber: request.pageNumber,
             optionsKey,
             session,
         };
         preparedPageSession = entry;
         sessionOpens += 1;
-        // Local `result.output` and `slice` fall out of scope here; only the open Rust WASM session is retained.
+        // Local `slice` falls out of scope here; only the open Rust WASM session is retained.
         return { status: 'ready', entry };
     }
 
@@ -649,7 +1009,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
                 clearPageSessionIdleTimer();
             } else {
                 sessionMisses += 1;
-                const prepared = await preparePageSession(id, request.pageNumber, tail, optionsKey);
+                const prepared = await preparePageSession(id, request, tail, optionsKey);
                 if (prepared.status === 'expired' || disposed) {
                     if (!disposed) {
                         postOperationFailure('tile-result', id, createRangePdfAbortError('Page tile load expired'));
@@ -676,7 +1036,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
                     'tile-result',
                     id,
                     new Error(`Page tile rendering failed: ${getErrorMessage(error)}`, { cause: error }),
-                    isWasmTrapError(error) ? 'too-large' : 'native-failure',
+                    isWasmRuntimeError(error) ? 'too-large' : 'native-failure',
                 );
                 return;
             }
@@ -717,7 +1077,9 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         }
         if (message.type === 'init') {
             // A new reader replaces the entire document, even when the length is unchanged.
-            pageOpsLoader?.discard();
+            readerLoader?.discard();
+            engineLoader?.discard();
+            activeSessionId = activeSessionId >= PDF_READER_WIRE.maxU32 ? 1 : activeSessionId + 1;
             disposePreparedPageSession();
             blockReader?.clear();
             blockReader = createAsyncRangeBlockReader({
@@ -733,7 +1095,8 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             }
             if (message.pageNumber === undefined) {
                 blockReader?.clear();
-                pageOpsLoader?.discard();
+                readerLoader?.discard();
+                engineLoader?.discard();
             }
             postReply({ type: 'cleanup-result', id: message.id, ok: true });
             return;
@@ -768,8 +1131,11 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         }
         blockReader?.clear();
         blockReader = null;
-        pageOpsLoader?.discard();
-        pageOpsLoader = null;
+        activeEngineScratch = null;
+        readerLoader?.discard();
+        readerLoader = null;
+        engineLoader?.discard();
+        engineLoader = null;
     }
 
     function handleRangeResult(message: Extract<TRangePdfMainToWorkerMessage, { type: 'range-result' }>) {
@@ -834,7 +1200,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
                 active: current !== null && !current.session.closed,
                 pageNumber: current !== null && !current.session.closed ? current.pageNumber : null,
                 linearMemoryBytes: current?.session.memory?.buffer.byteLength ?? 0,
-                pageOpsLinearMemoryBytes: pageOpsLoader?.beginRequest().peakLinearBytes ?? 0,
+                readerLinearMemoryBytes: readerLoader?.beginRequest().peakLinearBytes ?? 0,
                 opens: sessionOpens,
                 hits: sessionHits,
                 misses: sessionMisses,
