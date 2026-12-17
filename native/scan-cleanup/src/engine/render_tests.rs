@@ -1460,7 +1460,7 @@ mod tests {
                 source.set(x, y, 18);
             }
         }
-        // A faint, repeated running ornament like the Rome fixture's Greek
+        // A faint, repeated running ornament like an illustrated book's Greek
         // key is visible to layout analysis but is vulnerable to quality
         // normalization unless its text vicinity is carried forward.
         for glyph in 0..25 {

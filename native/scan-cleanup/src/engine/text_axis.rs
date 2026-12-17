@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn dense_text_flags_only_while_sideways() {
         let source = fixture(include_bytes!(
-            "../../tests/fixtures/split/hard-07-single-hebrew-weingreen-p00080.png"
+            "../../tests/fixtures/split/hard-07-grammar-dense.png"
         ));
         let upright = normalize_illumination_for_layout(&source);
         let upright_hint = detect_text_axis(&upright, otsu_threshold(&upright)).unwrap();
@@ -306,9 +306,9 @@ mod tests {
     }
 
     #[test]
-    fn sparse_walton_page_abstains_in_both_axes() {
+    fn sparse_polyglot_page_abstains_in_both_axes() {
         let source = fixture(include_bytes!(
-            "../../tests/fixtures/split/spread-spread-walton-p00001.png"
+            "../../tests/fixtures/split/spread-polyglot-01.png"
         ));
         let upright = normalize_illumination_for_layout(&source);
         assert_eq!(detect_text_axis(&upright, otsu_threshold(&upright)), None);
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn user_rotation_is_applied_before_axis_scoring() {
         let upright = fixture(include_bytes!(
-            "../../tests/fixtures/split/hard-07-single-hebrew-weingreen-p00080.png"
+            "../../tests/fixtures/split/hard-07-grammar-dense.png"
         ));
         let sideways = rotate_clockwise(&upright);
         assert!(analyze_page(&sideways, &CleanupOptions::default())

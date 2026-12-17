@@ -310,14 +310,20 @@ function step(job: string, name: string) {
 }
 
 describe('release workflow channel boundaries', () => {
-    it('requires Windows signing for Nightly without changing the Stable policy', () => {
+    it('requires Windows signing when enrolled and allows unsigned Windows when unconfigured', () => {
         const signing = step('gate', 'Validate signing credentials');
-        const invoke = (channel: 'stable' | 'nightly', key: string, password: string, team = 'ABCDEFGHIJ') =>
+        const invoke = (
+            channel: 'stable' | 'nightly',
+            key: string,
+            password: string,
+            team = 'ABCDEFGHIJ',
+            publisher = key || password ? 'Fixture Windows Publisher' : '',
+        ) =>
             spawnSync('bash', ['-c', signing.run ?? ''], {
                 encoding: 'utf8',
                 env: {
                     EVB_RELEASE_CHANNEL: channel,
-                    EVB_WINDOWS_UPDATER_PUBLISHER: channel === 'nightly' ? 'Fixture Windows Publisher' : '',
+                    EVB_WINDOWS_UPDATER_PUBLISHER: publisher,
                     WIN_CSC_LINK: key,
                     WIN_CSC_KEY_PASSWORD: password,
                     MAC_EXPECT_DEVELOPER_TEAM_ID: team,
@@ -334,12 +340,14 @@ describe('release workflow channel boundaries', () => {
             });
         expect(invoke('stable', '', '').status).toBe(0);
         expect(invoke('stable', 'fixture', '').status).toBe(1);
-        expect(invoke('nightly', '', '').stdout).toContain('requires Authenticode');
+        expect(invoke('nightly', '', '').status).toBe(0);
+        expect(invoke('nightly', '', '', 'ABCDEFGHIJ', 'Fixture Windows Publisher').stdout).toContain('requires Authenticode');
         expect(invoke('nightly', '', 'fixture').status).toBe(1);
+        expect(invoke('nightly', 'fixture', 'fixture', 'ABCDEFGHIJ', '').stdout).toContain('repository pin');
         expect(invoke('nightly', 'fixture', 'fixture').status).toBe(0);
         expect(invoke('nightly', 'fixture', 'fixture', '').stdout).toContain('TeamIdentifier');
-        expect(step('package', 'Configure Windows signing').run).toContain('Refusing an unsigned Nightly');
-        expect(step('package', 'Verify Windows signature').run).toContain('$env:EVB_RELEASE_CHANNEL -eq "nightly"');
+        expect(step('package', 'Configure Windows signing').run).toContain('Refusing an unsigned enrolled Windows installer.');
+        expect(step('package', 'Verify Windows signature').run).toContain('$env:EVB_WINDOWS_UPDATER_PUBLISHER');
     });
     it.skipIf(process.platform === 'win32')('binds the same Stable witness before publication and after both Nightly modes', () => {
         const witness = step('finalize', 'stable_witness');

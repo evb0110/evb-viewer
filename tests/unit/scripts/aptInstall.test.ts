@@ -203,16 +203,9 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         expect(xdotoolManifest.status, xdotoolManifest.stderr).toBe(0);
         expect(xdotoolManifest.stdout.trim().split('\n')).toEqual(['poppler-utils', 'qpdf', 'xdotool']);
 
-        const oracleManifest = runAptInstall(['--print-group-manifest', 'scan-cleanup-oracles']);
-        expect(oracleManifest.status, oracleManifest.stderr).toBe(0);
-        expect(oracleManifest.stdout.trim().split('\n')).toEqual([
-            'img2pdf',
-            'poppler-utils',
-            'python3-numpy',
-            'python3-opencv',
-            'python3-pil',
-            'qpdf',
-        ]);
+        expect(groups).not.toContain('scan-cleanup-oracles');
+        const aptScript = readFileSync(aptInstallPath, 'utf8');
+        expect(aptScript).not.toContain('http://mirrors.mit.edu/ubuntu/');
 
         const chromiumManifest = runAptInstall(['--print-group-manifest', 'chromium-djvu-print']);
         expect(chromiumManifest.status, chromiumManifest.stderr).toBe(0);
@@ -395,14 +388,14 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         const root = mkdtempSync(join(tmpdir(), 'evb-apt-snapshot-test-'));
         try {
             const cacheDir = join(root, 'cache');
-            const manifestPath = join(root, 'scan-cleanup-oracles.sha256');
+            const manifestPath = join(root, 'pdf-closure.sha256');
             const harness = createFakeAptHarness(root);
 
             const shaA = createHash('sha256').update('pkg-a-bytes').digest('hex');
             const shaB = createHash('sha256').update('pkg-b-bytes').digest('hex');
             writeFileSync(
                 manifestPath,
-                ['# Pinned scan-cleanup-oracles .deb closure', `${shaA}  a_1.0_amd64.deb`, `${shaB}  b_1.0_amd64.deb`, ''].join('\n'),
+                ['# Pinned pdf .deb closure', `${shaA}  a_1.0_amd64.deb`, `${shaB}  b_1.0_amd64.deb`, ''].join('\n'),
             );
 
             // 1. Rejects non-HTTPS or malformed snapshot URLs.
@@ -415,13 +408,10 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
 
             // 2. Valid HTTPS snapshot URL configures Check-Valid-Until=false and skips mirror probing.
             const snapshotUrl = 'https://snapshot.ubuntu.com/ubuntu/20261201T000000Z';
-            const coldRun = runAptInstall(
-                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
-                {
-                    ...harness.env,
-                    EVB_APT_SNAPSHOT_URL: snapshotUrl,
-                },
-            );
+            const coldRun = runAptInstall(['--cache-dir', cacheDir, '--package-group', 'pdf', '--verify-closure-manifest', manifestPath], {
+                ...harness.env,
+                EVB_APT_SNAPSHOT_URL: snapshotUrl,
+            });
             expect(coldRun.status, coldRun.stderr).toBe(0);
             expect(coldRun.stderr).toContain(`Using signed Ubuntu snapshot repository: ${snapshotUrl}/`);
             const coldLog = readFileSync(harness.logFile, 'utf8');
@@ -431,13 +421,10 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
 
             // 3. Warm cache hit with matching snapshot URL stays offline and passes pinned closure verification.
             writeFileSync(harness.logFile, '');
-            const warmRun = runAptInstall(
-                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
-                {
-                    ...harness.env,
-                    EVB_APT_SNAPSHOT_URL: snapshotUrl,
-                },
-            );
+            const warmRun = runAptInstall(['--cache-dir', cacheDir, '--package-group', 'pdf', '--verify-closure-manifest', manifestPath], {
+                ...harness.env,
+                EVB_APT_SNAPSHOT_URL: snapshotUrl,
+            });
             expect(warmRun.status, warmRun.stderr).toBe(0);
             expect(readFileSync(harness.logFile, 'utf8')).not.toContain('ACTION=update');
 
@@ -445,7 +432,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             const differentSnapshotUrl = 'https://snapshot.ubuntu.com/ubuntu/20261208T000000Z';
             writeFileSync(harness.logFile, '');
             const switchedSnapshotRun = runAptInstall(
-                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                ['--cache-dir', cacheDir, '--package-group', 'pdf', '--verify-closure-manifest', manifestPath],
                 {
                     ...harness.env,
                     EVB_APT_SNAPSHOT_URL: differentSnapshotUrl,
@@ -459,7 +446,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
 
             // 3c. Switching from snapshot back to live mirrors regenerates mirror+file URI from pristine backup.
             writeFileSync(harness.logFile, '');
-            const backToMirrorsRun = runAptInstall(['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles'], harness.env);
+            const backToMirrorsRun = runAptInstall(['--cache-dir', cacheDir, '--package-group', 'pdf'], harness.env);
             expect(backToMirrorsRun.status, backToMirrorsRun.stderr).toBe(0);
             const backToMirrorsLog = readFileSync(harness.logFile, 'utf8');
             expect(backToMirrorsLog).toContain('ACTION=update');
@@ -473,7 +460,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             );
             writeFileSync(harness.logFile, '');
             const upgradeSnapshotRun = runAptInstall(
-                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                ['--cache-dir', cacheDir, '--package-group', 'pdf', '--verify-closure-manifest', manifestPath],
                 {
                     ...harness.env,
                     EVB_APT_SNAPSHOT_URL: differentSnapshotUrl,
@@ -489,7 +476,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             writeFileSync(join(cacheDir, 'a_1.0_amd64.deb'), 'tampered-bytes');
             writeFileSync(harness.logFile, '');
             const tamperWarmRun = runAptInstall(
-                ['--cache-dir', cacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', manifestPath],
+                ['--cache-dir', cacheDir, '--package-group', 'pdf', '--verify-closure-manifest', manifestPath],
                 {
                     ...harness.env,
                     EVB_APT_SNAPSHOT_URL: differentSnapshotUrl,
@@ -504,7 +491,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             const badManifestPath = join(root, 'bad.sha256');
             writeFileSync(badManifestPath, `${'0'.repeat(64)}  a_1.0_amd64.deb\n${shaB}  b_1.0_amd64.deb\n`);
             const badColdRun = runAptInstall(
-                ['--cache-dir', freshCacheDir, '--package-group', 'scan-cleanup-oracles', '--verify-closure-manifest', badManifestPath],
+                ['--cache-dir', freshCacheDir, '--package-group', 'pdf', '--verify-closure-manifest', badManifestPath],
                 {
                     ...harness.env,
                     EVB_APT_SNAPSHOT_URL: snapshotUrl,

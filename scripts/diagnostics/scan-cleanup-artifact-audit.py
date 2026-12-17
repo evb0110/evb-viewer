@@ -842,7 +842,7 @@ def page_acceptance_failures(
     # A protected illustration can legitimately occupy well over the lower
     # three quarters of a Mixed page together with its dark text. The upper
     # decile still samples the surrounding paper after the outer synthetic
-    # canvas has been removed. This distinguished every genuinely gray Rome
+    # canvas has been removed. This distinguished every genuinely gray illustrated-book
     # Mixed output (p90 <= 201) from photo-heavy, white-paper output while the
     # old unconditional p75 gate falsely rejected the latter.
     if (
@@ -932,7 +932,7 @@ def page_acceptance_failures(
     )
     # 0.006 not 0.003: zone interiors are shoulder-normalized, and steepening
     # near-paper tones legitimately adds edge pixels versus the raw source
-    # (rome-20 page 16: 0.0020 raw-copy era, 0.0033 normalized, visually an
+    # (illustrated-book 20-page set, page 16: 0.0020 raw-copy era, 0.0033 normalized, visually an
     # intended contrast gain). The gate still catches gross banding.
     if (
         trusted_mrc_page
@@ -954,7 +954,7 @@ def page_acceptance_failures(
             # to 255 by design), so the source-comparative lift/range checks
             # there measure only the metadata-convention alignment, whose
             # residual scale drift produces phantom shifts on high-contrast
-            # photo interiors (page 16 of the Rome smoke: audit -12 while
+            # photo interiors (page 16 of the illustrated-book smoke: audit -12 while
             # direct alignment-free medians show only brightening).
             # Fresh raster composition deliberately calibrates the zone to
             # paper and may change its source-relative percentile anchors.
@@ -1129,7 +1129,7 @@ def page_acceptance_failures(
         clipped_endpoints = tone.output_endpoint_fraction > 0.02
         # A multiplicative paper normalization can lift both anchors while
         # retaining or expanding the source range. That is expected for line
-        # art printed on gray stock (Rome p308) and is not tone destruction.
+        # art printed on gray stock (illustrated-book page 308) and is not tone destruction.
         # Require clipping or contraction before treating an anchor lift as
         # destructive. True flattened photographs still trip both the lift and
         # endpoint checks.
@@ -1203,7 +1203,7 @@ def page_acceptance_failures(
             f"jump={seams.maximum_jump}"
         )
     # Scanner shadows can threshold into a solid crescent or rail near one
-    # physical page boundary. Global histograms missed the original Rome map
+    # physical page boundary. Global histograms missed the original illustrated-book map
     # regression because the protected map legitimately dominated the page.
     # Compare the assembled artifact to the geometrically aligned source and
     # reject only a large, nearly page-spanning field of newly black pixels.

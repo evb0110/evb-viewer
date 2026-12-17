@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultManifestPath = join(projectRoot, '.devkit', 'scan-cleanup-regress.json');
-const defaultModeMatrixConfigPath = join(projectRoot, 'scripts/diagnostics/rome-mode-matrix-corpus-config.json');
+const defaultModeMatrixConfigPath = join(projectRoot, 'scripts/diagnostics/scan-cleanup-mode-matrix-corpus-config.json');
 const defaultExpectedPath = join(homedir(), '.config', 'evb-viewer', 'scan-cleanup-corpus-expected-results.json');
 const wordLossAuditPath = join(projectRoot, 'scripts/diagnostics/scan-cleanup-word-loss-audit.mjs');
 const headerPages = [46, 49, 52, 56];
@@ -23,7 +23,7 @@ function usage() {
 
 Runs the standing scan-cleanup verification net without launching Electron:
 the acceptance2, regress, canvas-trio, and headers2 corpus harnesses; parity
-CLI conversions with fail-closed word-loss audits; and the Rome header render
+CLI conversions with fail-closed word-loss audits; and the header-page render
 checks for source pages 46, 49, 52, and 56.
 
 Options:
@@ -486,10 +486,10 @@ async function assertWordLossReport(reportPath, name, pages, baseline) {
 }
 
 async function renderHeaderPages({ cleaned, env, outputRoot, source }) {
-    const summary = await readJson(`${cleaned}.summary.json`, 'Rome header conversion summary');
+    const summary = await readJson(`${cleaned}.summary.json`, 'header-page conversion summary');
     const mapping = summary.sourcePageToOutputPages;
     if (!Array.isArray(mapping) && (!mapping || typeof mapping !== 'object')) {
-        throw new Error('Rome header conversion summary has no sourcePageToOutputPages mapping');
+        throw new Error('header-page conversion summary has no sourcePageToOutputPages mapping');
     }
     await mkdir(outputRoot, { recursive: true });
     const pdftoppm = resolveExternalPdfOracle('pdftoppm', { env });
@@ -498,7 +498,7 @@ async function renderHeaderPages({ cleaned, env, outputRoot, source }) {
             ? mapping.find((record) => record.sourcePage === sourcePage)?.outputPages
             : mapping[String(sourcePage)];
         if (!Array.isArray(outputPages) || outputPages.length === 0) {
-            throw new Error(`Rome header conversion has no output page for source page ${String(sourcePage)}`);
+            throw new Error(`header-page conversion has no output page for source page ${String(sourcePage)}`);
         }
         for (const outputPage of outputPages) {
             const pageRoot = join(outputRoot, `source-${String(sourcePage)}-output-${String(outputPage)}`);
@@ -507,12 +507,12 @@ async function renderHeaderPages({ cleaned, env, outputRoot, source }) {
             });
             const rendered = (await readdir(outputRoot)).filter((name) => name.startsWith(`${basename(pageRoot)}-`));
             if (rendered.length === 0) {
-                throw new Error(`pdftoppm did not render Rome source page ${String(sourcePage)}`);
+                throw new Error(`pdftoppm did not render header-page source page ${String(sourcePage)}`);
             }
         }
     }
     if (!(await readableFile(source))) {
-        throw new Error(`Rome source PDF disappeared during header render: ${source}`);
+        throw new Error(`header-page source PDF disappeared during header render: ${source}`);
     }
 }
 
@@ -591,7 +591,7 @@ async function main() {
         }
     }
 
-    const modeMatrixEntry = await runStep(results, 'load Rome mode-matrix config', () => ({
+    const modeMatrixEntry = await runStep(results, 'load scan-cleanup mode-matrix config', () => ({
         config: manifest.modeMatrix?.config ?? defaultModeMatrixConfigPath,
         expected: manifest.modeMatrix?.expected ?? defaultExpectedPath,
     }));
@@ -601,13 +601,13 @@ async function main() {
                 allowMissingExpectations: true,
                 entry: modeMatrixEntry,
                 env,
-                name: 'rome-mode-matrix',
+                name: 'mode-matrix',
                 workDir: args.workDir,
             }),
         );
     }
 
-    for (const name of ['acceptance2', 'linguae-layouts']) {
+    for (const name of ['acceptance2', 'multiscript-layouts']) {
         const entry = await runStep(results, `load CLI fixture: ${name}`, () => cliEntry(manifest, name));
         if (entry === null) {
             continue;
@@ -639,35 +639,37 @@ async function main() {
         }
     }
 
-    const romeEntry = await runStep(results, 'load Rome header fixture', () => manifest.rome);
-    if (romeEntry !== null) {
-        const source = await runStep(results, 'resolve Rome source PDF', () => configuredPath(romeEntry.source, env, 'Rome source PDF'));
+    const headerPagesEntry = await runStep(results, 'load header-page fixture', () => manifest.headerPages);
+    if (headerPagesEntry !== null) {
+        const source = await runStep(results, 'resolve header-page source PDF', () =>
+            configuredPath(headerPagesEntry.source, env, 'header-page source PDF'),
+        );
         if (source !== null) {
             const pages = headerPages;
-            const converted = await runStep(results, 'CLI parity conversion: Rome headers 46/49/52/56', () =>
+            const converted = await runStep(results, 'CLI parity conversion: header pages 46/49/52/56', () =>
                 runCliConversion({
                     entry: { source },
                     env,
-                    name: 'rome-headers',
-                    outputRoot: join(args.workDir, 'rome'),
+                    name: 'header-pages',
+                    outputRoot: join(args.workDir, 'header-pages'),
                     pages,
                 }),
             );
             if (converted !== null) {
-                await runStep(results, 'Rome headers rendered at 150 dpi', () =>
+                await runStep(results, 'header pages rendered at 150 dpi', () =>
                     renderHeaderPages({
                         ...converted,
                         env,
-                        outputRoot: join(args.workDir, 'rome', 'rendered-150dpi'),
+                        outputRoot: join(args.workDir, 'header-pages', 'rendered-150dpi'),
                     }),
                 );
                 for (const page of headerPages) {
-                    await runStep(results, `Rome header word-loss audit: source page ${String(page)}`, () =>
+                    await runStep(results, `header-page word-loss audit: source page ${String(page)}`, () =>
                         runWordLossAudit({
                             ...converted,
                             env,
-                            name: `rome-header-${String(page)}`,
-                            outputRoot: join(args.workDir, 'rome'),
+                            name: `header-page-${String(page)}`,
+                            outputRoot: join(args.workDir, 'header-pages'),
                             pages: [page],
                         }),
                     );
