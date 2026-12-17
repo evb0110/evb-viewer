@@ -34,9 +34,14 @@
             class="document-search-results-list-shell flex flex-1 min-h-0 flex-col"
         >
             <div class="document-search-results-header">
-                <span class="document-search-results-header-summary">
-                    {{ searchSummaryText }}
-                </span>
+                <AppTooltip
+                    :text="searchSummaryText"
+                    usefulness="overflow"
+                >
+                    <span class="document-search-results-header-summary">
+                        {{ searchSummaryText }}
+                    </span>
+                </AppTooltip>
                 <AppSpinner
                     v-if="isSearching"
                     class="document-search-results-spinner document-search-results-header-spinner shrink-0"
@@ -90,9 +95,14 @@
                                 class="document-search-results-group-chevron"
                                 :class="{ 'is-open': row.expanded }"
                             />
-                            <span class="document-search-results-group-label">
-                                {{ row.label }}
-                            </span>
+                            <AppTooltip
+                                :text="row.label"
+                                usefulness="overflow"
+                            >
+                                <span class="document-search-results-group-label">
+                                    {{ row.label }}
+                                </span>
+                            </AppTooltip>
                         </button>
 
                         <DocumentSearchResultItem
@@ -501,7 +511,7 @@ watch(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .document-search-results {
     display: flex;
     flex: 1 1 0;
@@ -533,8 +543,9 @@ watch(
 .document-search-results-header-summary {
     flex: 1 1 auto;
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .document-search-results-header-progress {
@@ -590,7 +601,7 @@ watch(
 }
 
 .document-search-results-group-chevron {
-    transition: transform $ease-standard;
+    transition: transform var(--app-transition-standard);
 }
 
 .document-search-results-group-chevron.is-open {
@@ -600,7 +611,8 @@ watch(
 .document-search-results-group-label {
     flex: 1 1 auto;
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 </style>

@@ -47,24 +47,28 @@ vi.mock('vue-i18n', async () => {
     return { useI18n: () => i18nComposer };
 });
 
-vi.stubGlobal('useRuntimeConfig', () => ({
-    public: {
-        analyticsEnabled: false,
-        landingUrl: '',
-        siteUrl: '',
-    },
-}));
+function installDefaultNuxtGlobals() {
+    vi.stubGlobal('useRuntimeConfig', () => ({
+        public: {
+            analyticsEnabled: false,
+            landingUrl: '',
+            siteUrl: '',
+        },
+    }));
+    vi.stubGlobal('useRoute', () => ({ path: '/' }));
+    vi.stubGlobal('useColorMode', () => ({
+        preference: 'system',
+        value: 'light',
+    }));
+}
 
-vi.stubGlobal('useRoute', () => ({ path: '/' }));
+installDefaultNuxtGlobals();
 
 // The hosted app installs its platform implementation before any page mounts;
 // component tests start from an inert browser fixture the same way.
 beforeEach(() => {
     setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser' }));
-    // useSettings applies the committed theme through @nuxtjs/color-mode. Stubbed
-    // per test because some tests clear every global with vi.unstubAllGlobals().
-    vi.stubGlobal('useColorMode', () => ({
-        preference: 'system',
-        value: 'light',
-    }));
+    // Re-stub Nuxt globals per test because tests that call vi.unstubAllGlobals()
+    // clear top-level stubs for subsequent tests in the same file or worker.
+    installDefaultNuxtGlobals();
 });

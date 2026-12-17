@@ -448,6 +448,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
     const documentFiles = {
         readFile: (path) => browserDocumentStore.read(path),
         readPdfPageLabelRanges: (path) => withFileCapability((capability) => capability.readPdfPageLabelRanges(path)),
+        readPdfOpeningPage: (path) => withFileCapability((capability) => capability.readPdfOpeningPage(path)),
         statFile: (path) => withFileCapability((capability) => capability.statFile(path)),
         readFileRange: (path, offset, length) => browserDocumentStore.readRange(path, offset, length),
         getDocumentRevision: (path) => browserDocumentStore.getDocumentRevision(path),

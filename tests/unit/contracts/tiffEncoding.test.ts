@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import UTIF from 'utif';
+import { decodePng, decodeTiff, encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import {
     encodeMultiPageTiffHeader,
     estimateMultiPageTiffByteLength,
     splitTiffPageDescriptorsForClassicLimit,
 } from '@pdf-core/tiffEncoding';
-import { encode as encodePng, decode as decodePng } from 'fast-png';
 import { addPngPhysicalResolution } from '@pdf-core/addPngPhysicalResolution';
 import { addJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
 
@@ -58,21 +57,19 @@ describe('tiff encoding helpers', () => {
             const bytes = new Uint8Array(totalByteLength);
             bytes.set(header);
             group.forEach((page, index) => bytes.set([page.marker, 20, 30, 255], firstDataOffset + index * 4));
-            const frames = UTIF.decode(bytes);
+            const frames = decodeTiff(bytes);
             expect(frames).toHaveLength(group.length);
             for (const [index, frame] of frames.entries()) {
                 const page = group[index]!;
-                expect(frame.t256).toEqual([1]);
-                expect(frame.t257).toEqual([1]);
-                expect(frame.t282).toEqual([page.dpiX]);
-                expect(frame.t283).toEqual([page.dpiY]);
-                const offset = (frame.t273 as number[])[0]!;
+                expect(frame.width).toBe(1);
+                expect(frame.height).toBe(1);
+                expect(frame.xResolution).toBe(page.dpiX);
+                expect(frame.yResolution).toBe(page.dpiY);
+                const offset = frame.stripOffsets[0]!;
                 expect(offset).toBeGreaterThanOrEqual(firstDataOffset);
                 expect(offset + 4).toBeLessThanOrEqual(bytes.byteLength);
-                UTIF.decodeImage(bytes, frame);
-                const rgba = UTIF.toRGBA8(frame);
-                expect(Array.from(rgba)).toEqual([page.marker, 20, 30, 255]);
-                decodedMarkers.push(rgba[0]!);
+                expect(Array.from(frame.rgba)).toEqual([page.marker, 20, 30, 255]);
+                decodedMarkers.push(frame.rgba[0]!);
             }
             const view = new DataView(bytes.buffer);
             let offset = view.getUint32(4);
@@ -95,11 +92,10 @@ describe('tiff encoding helpers', () => {
         bytes.set(header);
         bytes.set(rgba, firstDataOffset);
 
-        const [frame] = UTIF.decode(bytes);
-        expect(frame?.t277).toEqual([4]);
-        expect(frame?.t338).toEqual([2]);
-        UTIF.decodeImage(bytes, frame!);
-        expect(Array.from(UTIF.toRGBA8(frame!))).toEqual(Array.from(rgba));
+        const [frame] = decodeTiff(bytes);
+        expect(frame?.samplesPerPixel).toBe(4);
+        expect(frame?.extraSamples).toEqual([2]);
+        expect(Array.from(frame!.rgba)).toEqual(Array.from(rgba));
     });
 });
 

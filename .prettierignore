@@ -41,7 +41,7 @@ scripts/fixtures/
 **/generated/**
 **/*.generated.ts
 **/*.min.*
-app/assets/css/annotation-fonts.scss
+app/assets/css/annotation-fonts.css
 app/platform/generated/
 packages/contracts/annotationFontCoverage.json
 packages/contracts/firstUnsupportedAnnotationCharacter.ts

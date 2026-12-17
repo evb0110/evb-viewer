@@ -19,7 +19,7 @@ import { promisify } from 'node:util';
 import { removeTemporaryDirectory, removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 import { vitestProjects } from '../../../vitest.shared.config';
 
 const execFileAsync = promisify(execFile);
@@ -1156,7 +1156,7 @@ describe('changed-area classifier', () => {
             changed_areas: { result: string; outputs: Record<string, string | undefined> };
         }
         const workflowPath = resolve(process.cwd(), '.github/workflows/ci.yml');
-        const { jobs } = getStaticYAMLValue(parseYAML(readFileSync(workflowPath, 'utf8'))) as {
+        const { jobs } = parseYaml(readFileSync(workflowPath, 'utf8')) as {
             jobs: Record<
                 string,
                 {
@@ -1470,7 +1470,7 @@ describe('changed-area classifier', () => {
             }> = [
                 ...Object.entries(jobs).map(([jobId, job]) => ({ owner: `ci.yml:${jobId}`, steps: job.steps })),
                 ...actionFiles.map((file) => {
-                    const parsed = getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), file), 'utf8'))) as {
+                    const parsed = parseYaml(readFileSync(resolve(process.cwd(), file), 'utf8')) as {
                         runs: { steps: { name?: string; if?: string; uses?: string; with?: Record<string, unknown> }[] };
                     };
                     return { owner: file, steps: parsed.runs.steps };
@@ -1559,9 +1559,7 @@ describe('changed-area classifier', () => {
             expect(gate.if?.replace(/\s+/gu, ' ').trim()).toBe(
                 "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
-            const nightly = getStaticYAMLValue(
-                parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')),
-            ) as {
+            const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
                 jobs: Record<string, { needs?: string[] }>;
             };
             expect(nightly.jobs.nightly_android_build).toBeDefined();
@@ -2998,9 +2996,9 @@ exit 1
         });
 
         it('records fallback_reasons when broad patterns or unknown paths widen selection', () => {
-            const appCss = selectLocalPrelandChecks(['app/assets/css/toolbar-menu.scss']);
+            const appCss = selectLocalPrelandChecks(['app/assets/css/toolbar-menu.css']);
             expect(appCss.fallback_reasons).toEqual([
-                { file: 'app/assets/css/toolbar-menu.scss', pattern: 'APP_PATTERNS', selected: 'all_real_app_tests' },
+                { file: 'app/assets/css/toolbar-menu.css', pattern: 'APP_PATTERNS', selected: 'all_real_app_tests' },
             ]);
 
             const unknown = selectLocalPrelandChecks(['unknown-folder/new-file.txt']);

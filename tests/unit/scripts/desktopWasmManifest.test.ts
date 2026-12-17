@@ -28,6 +28,7 @@ const rolePaths = {
     'ocr-threads': 'public/wasm/evb-tesseract-threads.wasm',
     'scan-cleanup': 'public/wasm/evb-scan-cleanup.wasm',
     'scan-cleanup-threads': 'public/wasm/evb-scan-cleanup-threads.wasm',
+    'raster-io': 'public/wasm/evb-raster-io.wasm',
     'pdf-image-combine-host': 'resources/wasm/evb-pdf-image-combine-host.wasm',
 };
 

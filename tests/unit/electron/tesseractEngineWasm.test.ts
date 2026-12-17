@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import { describe, expect, it } from 'vitest';
 import type { IOcrPassPlan } from '@contracts/browserOcrEngine';
 import type { TOcrModelCode } from '@contracts/ocrLanguages';

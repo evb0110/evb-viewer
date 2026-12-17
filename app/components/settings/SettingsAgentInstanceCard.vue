@@ -11,7 +11,12 @@
                     :badge="card.badge"
                     :accent-color="card.instance.accentColor"
                 />
-                <strong>{{ card.displayName }}</strong>
+                <AppTooltip
+                    :text="card.displayName"
+                    usefulness="overflow"
+                >
+                    <strong>{{ card.displayName }}</strong>
+                </AppTooltip>
                 <code
                     v-if="card.versionLabel"
                     class="provider-version"
@@ -906,7 +911,7 @@ function removeCustomModel(slug: string) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .provider-detail {
     display: flex;
     flex-direction: column;
@@ -1118,7 +1123,10 @@ function removeCustomModel(slug: string) {
     outline: 2px solid var(--ui-primary);
     outline-offset: 2px;
 
-    @include app.focus-ring-forced-colors(2px);
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
 }
 
 .accent-popover {

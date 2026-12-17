@@ -9,9 +9,13 @@ Canonical tokens live in `app/assets/css/main.css`, and `stylelint.config.mjs` e
 - **Control heights:** use `--app-toolbar-control-size` for toolbar buttons and `--app-toolbar-row-height` for the full toolbar row. Use `--app-control-height-*` for other controls (for example `--app-control-height-sm` for dense preview controls) and `--app-tabbar-height` or `--app-statusbar-height` for shell bars.
 - **Elevation:** use `--shadow-popup` for overlay cards and popups.
 
+## Stylesheets
+
+App styles are standard CSS: Vue SFCs use `<style scoped>` and shared sheets in `app/assets/css/` are `.css`. Native CSS nesting is fine, with two Vue scoped-style rules: write `& :deep(...)` rather than a bare nested `:deep(...)`, and keep an at-rule that holds nested rules (such as the `html[data-shell-runtime='browser']` touch overrides) out of a rule that has no direct nested rule, or Vue adds the scope attribute twice. Browser touch overrides use `@media (max-width: 640px), (pointer: coarse)` and compact ones `@media (max-width: 640px), (pointer: coarse) and (max-height: 500px)`, each wrapping `html[data-shell-runtime='browser'] <selector>`.
+
 ## Shared interaction roles
 
-- **Keyboard focus:** use `--app-toolbar-focus-ring` and the shared Sass mixins in `app/assets/css/_mixins.scss` (`@include app.focus-ring-inset` / `@include app.focus-ring-forced-colors`) so focus stays visible inside clipped groups and retains a `2px solid Highlight` outline under `@media (forced-colors: active)`.
+- **Keyboard focus:** draw an inset ring inside clipped groups with `outline: none; box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);`, and keep a `2px solid Highlight` outline (offset `-2px`) in a nested `@media (forced-colors: active)` block so focus stays visible in forced-colors mode.
 - **Selection:**
     - _Single-choice segments_ (including hidden-indicator radio groups and grouped `app-choice-toggle` buttons) use `--ui-primary` with `--ui-primary-fg`. Keep the contrasting keyboard outline inside the fill. Panel-scope tabs remain underlined.
     - _Supporting selection_ (visible-dot radios, chips, search option toggles) uses `--app-choice-selected-bg` and `--app-choice-selected-border`.

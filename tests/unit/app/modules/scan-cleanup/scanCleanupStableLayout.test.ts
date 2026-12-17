@@ -19,6 +19,13 @@ const translations: Record<string, string> = {
     'common.cancel': 'Cancel',
     'androidShell.foregroundJobHint': LOCALE_MESSAGES.en.androidShell.foregroundJobHint,
     'scanCleanup.activity.rechecked': '{count} pages re-checked',
+    'scanCleanup.activity.elapsed': '{time} elapsed',
+    'scanCleanup.activity.etaMinutes': 'about {minutes} min left',
+    'scanCleanup.activity.etaSeconds': 'about {seconds} s left',
+    'scanCleanup.activity.detail.detect': 'Detecting page layout',
+    'scanCleanup.activity.cleanupQueued': 'Cleanup queued',
+    'scanCleanup.runCount': '{completed} of {total} pages',
+    'scanCleanup.runStatus': '{phase} · {counter}',
     'scanCleanup.otherDocumentRun.label': 'Running in {document}',
     'scanCleanup.otherDocumentRun.show': 'Show',
     'scanCleanup.otherDocumentRun.showLabel': 'Show the cleanup of {document}',
@@ -81,6 +88,22 @@ const SelectStub = defineComponent({
                 onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value),
             }),
 });
+const TooltipStub = defineComponent({
+    props: {
+        text: {
+            type: String,
+            default: '',
+        },
+        usefulness: {
+            type: String,
+            default: 'auto',
+        },
+    },
+    setup:
+        (props, { slots }) =>
+        () =>
+            h('span', { 'data-tooltip-text': props.text, 'data-tooltip-usefulness': props.usefulness }, slots.default?.()),
+});
 const SlotStub = defineComponent({
     setup:
         (_props, { slots }) =>
@@ -100,7 +123,7 @@ function mount(component: Component) {
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(component);
-    app.component('AppTooltip', SlotStub);
+    app.component('AppTooltip', TooltipStub);
     app.component('UButton', ButtonStub);
     app.component('UIcon', IconStub);
     app.component('UPopover', SlotStub);
@@ -360,6 +383,35 @@ describe('Scan cleanup stable layout', () => {
         const count = host.querySelector('.scan-cleanup-activity-count')!;
         expect(count.querySelector('.scan-cleanup-stable-width-sizer')!.textContent).toBe('148 pages re-checked');
         expect(count.querySelector('.scan-cleanup-stable-width-value')!.textContent).toBe('3 pages re-checked');
+    });
+
+    it('reserves only elapsed clock width until ETA arrives, aligns time to the end, and attaches an overflow tooltip', async () => {
+        const activity = ref<IScanCleanupActivity>({
+            run: true,
+            queuedRun: true,
+            phase: 'analyze',
+            step: 'detect',
+            detail: 'detect',
+            count: { completed: 26, total: 120 },
+            fraction: 26 / 120,
+            steps: [],
+        });
+        const host = mount(defineComponent({ setup: () => () => h(ScanCleanupActivityMeter, { activity: activity.value }) }));
+        const time = () => host.querySelector('.scan-cleanup-activity-time')!;
+        expect(time().classList.contains('is-align-end')).toBe(true);
+        expect(time().querySelector('.scan-cleanup-stable-width-sizer')!.textContent).toBe('88:88 elapsed');
+        const tooltip = host.querySelector<HTMLElement>('[data-tooltip-usefulness]')!;
+        expect(tooltip.dataset.tooltipUsefulness).toBe('overflow');
+        expect(tooltip.dataset.tooltipText).toContain('Detecting page layout · 26 of 120 pages');
+        expect(tooltip.dataset.tooltipText).toContain('Cleanup queued');
+
+        activity.value = { ...activity.value, etaSeconds: 125 };
+        await nextTick();
+        expect(time().querySelector('.scan-cleanup-stable-width-sizer')!.textContent).toBe('88:88 · about 99 min left');
+
+        activity.value = { ...activity.value, etaSeconds: 6500 };
+        await nextTick();
+        expect(time().querySelector('.scan-cleanup-stable-width-sizer')!.textContent).toBe('88:88 · about 999 min left');
     });
 
     it("names another document's run with Show and Cancel instead of a dead end (JOB-11)", async () => {

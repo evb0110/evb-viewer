@@ -1,7 +1,7 @@
 <template>
     <span
         class="scan-cleanup-stable-width-text"
-        :class="{ 'is-align-start': align === 'start' }"
+        :class="{ 'is-align-start': align === 'start', 'is-align-end': align === 'end' }"
     >
         <span
             class="scan-cleanup-stable-width-sizer"
@@ -20,7 +20,7 @@
 const { align = 'center', valueClass } = defineProps<{
     text: string;
     widest: string;
-    align?: 'start' | 'center';
+    align?: 'start' | 'center' | 'end';
     valueClass?: string;
 }>();
 </script>
@@ -36,6 +36,10 @@ const { align = 'center', valueClass } = defineProps<{
 
 .scan-cleanup-stable-width-text.is-align-start {
     justify-items: start;
+}
+
+.scan-cleanup-stable-width-text.is-align-end {
+    justify-items: end;
 }
 
 .scan-cleanup-stable-width-sizer,

@@ -25,7 +25,12 @@
                     class="scan-cleanup-page-findings-summary-icon"
                     aria-hidden="true"
                 />
-                <span class="scan-cleanup-page-findings-summary-text">{{ summaryTopic }}</span>
+                <AppTooltip
+                    :text="summaryTopic"
+                    usefulness="overflow"
+                >
+                    <span class="scan-cleanup-page-findings-summary-text">{{ summaryTopic }}</span>
+                </AppTooltip>
                 <span
                     v-if="attentionHints.length > 1"
                     class="scan-cleanup-page-findings-summary-count"
@@ -306,7 +311,7 @@ async function answer(run: () => void) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .scan-cleanup-page-findings {
     display: grid;
     gap: var(--app-space-3xl);
@@ -348,7 +353,10 @@ async function answer(run: () => void) {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
 
-    @include app.focus-ring-forced-colors(var(--app-space-xs));
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: var(--app-space-xs);
+    }
 }
 
 .scan-cleanup-page-findings-summary-icon {
@@ -359,8 +367,9 @@ async function answer(run: () => void) {
 .scan-cleanup-page-findings-summary-text {
     min-width: 0;
     flex: 1 1 auto;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .scan-cleanup-page-findings-summary-count {
@@ -379,7 +388,10 @@ async function answer(run: () => void) {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
 
-    @include app.focus-ring-forced-colors(var(--app-space-xs));
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: var(--app-space-xs);
+    }
 }
 
 /* Flat quiet warning rows separated by hairlines, no nested box frames. */
@@ -449,7 +461,10 @@ async function answer(run: () => void) {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
 
-    @include app.focus-ring-forced-colors(var(--app-space-xs));
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: var(--app-space-xs);
+    }
 }
 
 .scan-cleanup-page-findings-caret {

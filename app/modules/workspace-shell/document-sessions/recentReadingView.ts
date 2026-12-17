@@ -8,7 +8,7 @@ import type {
     IWorkspaceDocumentView,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import type { IWorkspaceViewerLifecycleHooks } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
-import { getDocumentRecentFilesCapability } from '@app/utils/platformDocuments';
+import { getDocumentFilesCapability, getDocumentRecentFilesCapability } from '@app/utils/platformDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
 
 /** The reader followed from an open's start, so their moves outrank a restored place. */
@@ -166,6 +166,27 @@ export async function seedOpeningSource(
         BrowserLogger.warn('recent-files', 'The reading view could not be read', error);
     }
     if (!reading) {
+        if (controller.snapshot.value.identity.isDjvu) {
+            return;
+        }
+        const readOpeningPage = getDocumentFilesCapability().readPdfOpeningPage;
+        if (typeof readOpeningPage !== 'function') {
+            return;
+        }
+        let openingPage: number | null = null;
+        try {
+            openingPage = await readOpeningPage(sourceRef);
+        } catch (error) {
+            BrowserLogger.debug('opening-page', 'PDF opening page could not be read', error);
+        }
+        if (openingPage === null || openingPage < 2) {
+            return;
+        }
+        const pageCount = await sourcePageCount();
+        if (pageCount === null || openingPage > pageCount || opening.reader.moved() || openingReaders.get(controller) !== opening) {
+            return;
+        }
+        opening.openSurface.navigate(createPageNavigationRequest(openingPage, 'restore'));
         return;
     }
     const pageCount = await sourcePageCount();

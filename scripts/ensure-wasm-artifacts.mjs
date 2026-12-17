@@ -1,5 +1,5 @@
 import { getCliErrorMessage } from './lib/cli-error.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,9 +96,13 @@ export function computeWasmCacheKey(root, artifact, env = process.env) {
     return hashWasmBuildIdentity(root, artifact, env, { normalizeRoot: true });
 }
 
-/** @param {string} root @param {ReturnType<typeof readWasmStageRecords>} records */
-function writeWasmStageRecords(root, records) {
-    writeWasmFileAtomic(wasmStageRecordsPath(root), `${JSON.stringify(records, null, 2)}\n`);
+/** @param {string} root @param {Record<string, {buildId: string, sha256: string}>} updates */
+function mergeWasmStageRecords(root, updates) {
+    const merged = {
+        ...readWasmStageRecords(root),
+        ...updates,
+    };
+    writeWasmFileAtomic(wasmStageRecordsPath(root), `${JSON.stringify(merged, null, 2)}\n`);
 }
 
 /** @param {string} root */
@@ -167,17 +171,17 @@ export function findPrebuiltWasmFilesToFetch(root = projectRoot) {
 
 /** @param {string} filePath @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file */
 function readPinnedWasmBytes(filePath, file) {
-    if (!existsSync(filePath)) {
+    const bytes = readLocalCacheFile(filePath);
+    if (!bytes) {
         return undefined;
     }
-    const bytes = readFileSync(filePath);
     return bytes.byteLength === file.bytes && sha256Hex(bytes) === file.sha256 ? bytes : undefined;
 }
 
 /** @param {string} filePath @param {Uint8Array | string} bytes */
 function writeWasmFileAtomic(filePath, bytes) {
     mkdirSync(path.dirname(filePath), { recursive: true });
-    const partialPath = `${filePath}.${process.pid}.partial`;
+    const partialPath = `${filePath}.${process.pid}.${randomUUID()}.partial`;
     try {
         writeFileSync(partialPath, bytes);
         renameSync(partialPath, filePath);
@@ -361,13 +365,14 @@ export function restoreCachedWasmArtifact({ artifact, cacheDir, cacheKey, root }
     const cachedPath = `${cacheBase}.wasm`;
     const digestPath = `${cacheBase}.sha256`;
     const bytes = readLocalCacheFile(cachedPath);
-    if (!bytes) {
+    const digestBytes = readLocalCacheFile(digestPath);
+    if (!bytes || !digestBytes) {
         return null;
     }
     assertWasmCodecArchivesCurrent(root, artifact.crateName);
     const sha256 = sha256Hex(bytes);
     try {
-        if (sha256 !== readLocalCacheFile(digestPath)?.toString('utf8').trim()) {
+        if (sha256 !== digestBytes.toString('utf8').trim()) {
             throw new Error('cached WASM differs from its recorded digest');
         }
         if (artifact.lowerBulkMemory) {
@@ -402,7 +407,9 @@ export const WASM_LOCAL_CACHE_KEEP_COUNT = 8;
 export function storeCachedWasmArtifact({ artifact, bytes, cacheDir, cacheKey, sha256 }) {
     const artifactCacheDir = path.join(cacheDir, 'wasm', 'built', artifact.id);
     const cacheBase = path.join(artifactCacheDir, cacheKey);
-    if (writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes) && writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`)) {
+    // Publish the digest before the payload so concurrent readers never observe
+    // a newly written `.wasm` without its companion `.sha256` file.
+    if (writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`) && writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes)) {
         pruneLocalCacheDirectory(artifactCacheDir, {
             keepCount: WASM_LOCAL_CACHE_KEEP_COUNT,
             relatedExtensions: ['.sha256'],
@@ -491,7 +498,8 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
     }
 
     const localCacheDir = resolveLocalArtifactCacheDir(env);
-    const recorded = readWasmStageRecords(root);
+    /** @type {Record<string, {buildId: string, sha256: string}>} */
+    const restoredRecords = {};
     /** @type {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null, cacheKey: string | null}>} */
     const toBuild = [];
     let restoredAny = false;
@@ -508,7 +516,7 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
                 : null;
         if (sha256 && entry.buildId) {
             clearVerifiedWasmTransferReceipt(root);
-            recorded[entry.artifact.id] = {
+            restoredRecords[entry.artifact.id] = {
                 buildId: entry.buildId,
                 sha256,
             };
@@ -522,7 +530,7 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
         });
     }
     if (restoredAny) {
-        writeWasmStageRecords(root, recorded);
+        mergeWasmStageRecords(root, restoredRecords);
     }
     if (toBuild.length === 0) {
         return;
@@ -557,10 +565,12 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
                 } else {
                     await buildWasmArtifactBatch(group, targetDirectory);
                 }
+                /** @type {Record<string, {buildId: string, sha256: string}>} */
+                const groupRecords = {};
                 for (const { artifact, buildId, cacheKey } of group) {
                     const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
                     const sha256 = sha256Hex(bytes);
-                    recorded[artifact.id] = {
+                    groupRecords[artifact.id] = {
                         buildId: /** @type {string} */ (buildId),
                         sha256,
                     };
@@ -574,7 +584,7 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
                         });
                     }
                 }
-                writeWasmStageRecords(root, recorded);
+                mergeWasmStageRecords(root, groupRecords);
             }
         }),
     );

@@ -114,6 +114,40 @@
             {{ t('pageOps.insertAfter') }}
         </button>
 
+        <template v-if="!isDjvuMode && singleTargetPage !== null">
+            <div class="pdf-context-menu__divider" />
+
+            <button
+                v-if="isTargetOpeningPage"
+                type="button"
+                class="pdf-context-menu__action"
+                role="menuitem"
+                :disabled="isOperationInProgress"
+                @click="onClearOpeningPage"
+            >
+                <UIcon
+                    name="i-ph-arrow-u-up-left"
+                    class="pdf-context-menu__icon"
+                />
+                {{ t('pageOps.resetOpeningPage') }}
+            </button>
+
+            <button
+                v-else
+                type="button"
+                class="pdf-context-menu__action"
+                role="menuitem"
+                :disabled="isOperationInProgress || isAlreadyDefaultOpeningPage"
+                @click="onSetOpeningPage"
+            >
+                <UIcon
+                    name="i-ph-book-open"
+                    class="pdf-context-menu__icon"
+                />
+                {{ t('pageOps.setOpeningPage') }}
+            </button>
+        </template>
+
         <div class="pdf-context-menu__divider" />
 
         <button
@@ -145,6 +179,7 @@ const {
     isDjvuMode = false,
     isOperationInProgress,
     menu,
+    openingPage = null,
     pageLabels = null,
     style,
 } = defineProps<{
@@ -152,6 +187,7 @@ const {
     style: Record<string, string>;
     isOperationInProgress: boolean;
     isDjvuMode?: boolean;
+    openingPage?: number | null;
     pageLabels?: TDocumentPageLabelLookup | null;
 }>();
 
@@ -163,11 +199,17 @@ const emit = defineEmits<{
     'rotate-ccw': [];
     'insert-before': [];
     'insert-after': [];
+    'set-opening-page': [];
+    'clear-opening-page': [];
     'select-all': [];
     'invert-selection': [];
 }>();
 
 const { t } = useTypedI18n();
+
+const singleTargetPage = computed(() => (menu.pages.length === 1 ? (menu.pages[0] ?? null) : null));
+const isTargetOpeningPage = computed(() => singleTargetPage.value !== null && openingPage === singleTargetPage.value);
+const isAlreadyDefaultOpeningPage = computed(() => singleTargetPage.value === 1 && openingPage === null);
 
 const menuTitle = computed(() => {
     const [page] = menu.pages;
@@ -204,6 +246,14 @@ function onInsertBefore() {
 
 function onInsertAfter() {
     emit('insert-after');
+}
+
+function onSetOpeningPage() {
+    emit('set-opening-page');
+}
+
+function onClearOpeningPage() {
+    emit('clear-opening-page');
 }
 
 function onSelectAll() {

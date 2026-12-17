@@ -59,7 +59,7 @@ const { t } = useTypedI18n();
 const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\s*/, ''));
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .scan-cleanup-auto-value-row {
     min-width: 0;
 }
@@ -147,7 +147,10 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
 
-    @include app.focus-ring-forced-colors(var(--app-space-xs));
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: var(--app-space-xs);
+    }
 }
 
 /* Compact stepper that shares the row with its state tag when space permits. */
@@ -158,23 +161,20 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     flex: 1 1 var(--app-crop-dialog-input-width);
 }
 
-.scan-cleanup-auto-value-entry {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-auto-value-entry {
         min-width: 100%;
         max-width: none;
         flex-basis: 100%;
     }
-}
 
-.scan-cleanup-auto-value-state {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-auto-value-state {
         height: auto;
         min-block-size: var(--app-compact-touch-target);
     }
-}
 
-.scan-cleanup-auto-value-reset {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-auto-value-reset {
         width: var(--app-compact-touch-target);
         height: var(--app-compact-touch-target);
     }

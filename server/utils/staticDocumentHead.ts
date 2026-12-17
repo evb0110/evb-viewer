@@ -110,6 +110,18 @@ export function buildStaticBootScriptTag(pathname: string) {
     return `<script>${body}</script>`;
 }
 
+const ENTRY_MODULE_SCRIPT_TAG_PATTERN = /<script\b(?=[^>]*\btype=(?:"module"|'module'|module\b))(?=[^>]*\bsrc=)(?![^>]*\bblocking=)/giu;
+
+/**
+ * Mark external Nuxt entry module scripts render-blocking so the browser defers
+ * first paint (and holds the previous frame on reload) until the entry bundle
+ * executes and mounts Vue synchronously in microtasks, preventing a blank
+ * canvas on hard refresh in both light and dark modes.
+ */
+export function markEntryModuleScriptTagRenderBlocking(htmlFragment: string) {
+    return htmlFragment.replace(ENTRY_MODULE_SCRIPT_TAG_PATTERN, '<script blocking="render"');
+}
+
 export function buildStaticRouteHeadTags(options: IStaticDocumentHeadOptions): string[] {
     const pathname = normalizeStaticDocumentPathname(options.pathname);
 

@@ -84,7 +84,12 @@
                             />
                             <div class="provider-rail-copy">
                                 <div class="provider-rail-heading">
-                                    <span class="provider-rail-name">{{ card.displayName }}</span>
+                                    <AppTooltip
+                                        :text="card.displayName"
+                                        usefulness="overflow"
+                                    >
+                                        <span class="provider-rail-name">{{ card.displayName }}</span>
+                                    </AppTooltip>
                                     <code
                                         v-if="card.versionLabel"
                                         class="provider-rail-version"
@@ -97,7 +102,12 @@
                                         :class="`is-${card.statusTone}`"
                                         aria-hidden="true"
                                     />
-                                    <span class="rail-status-text">{{ card.statusHeadline }}</span>
+                                    <AppTooltip
+                                        :text="card.statusHeadline"
+                                        usefulness="overflow"
+                                    >
+                                        <span class="rail-status-text">{{ card.statusHeadline }}</span>
+                                    </AppTooltip>
                                 </div>
                             </div>
                         </div>
@@ -1109,7 +1119,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .settings-agent-mcp-section {
     min-inline-size: 0;
     margin-block-start: var(--app-space-sm);
@@ -1213,7 +1223,10 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
 
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .provider-rail-icon {
@@ -1322,7 +1335,10 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
 
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .providers-add-row:disabled {

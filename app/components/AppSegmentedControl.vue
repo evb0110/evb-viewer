@@ -83,7 +83,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 /* Scope changes the whole inspector. Mark it along the panel edge and
    reserve filled segments for values within the inspector. */
 .app-segmented--tabs {

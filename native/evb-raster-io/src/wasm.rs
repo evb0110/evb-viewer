@@ -7,7 +7,10 @@ use evb_native_support::{
     NativeErrorCode, NativeErrorEnvelope,
 };
 
-use crate::{encode_png_fast, encode_tiff_rgba_strip_deflate, PixelBuffer, RasterError};
+use crate::{
+    codec_ops::{decode_png_op, decode_tiff_op, encode_png_op, encode_tiff_op},
+    encode_png_fast, encode_tiff_rgba_strip_deflate, PixelBuffer, RasterError,
+};
 
 const REQUEST_VERSION: u8 = 1;
 const REQUEST_HEADER_BYTES: usize = 12;
@@ -18,6 +21,10 @@ const REQUEST_HEADER_WIDTH_OFFSET: usize = 4;
 const REQUEST_HEADER_HEIGHT_OFFSET: usize = 8;
 const OP_ENCODE_RGB_PNG_FAST: u8 = 1;
 const OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE: u8 = 2;
+const OP_DECODE_PNG: u8 = 3;
+const OP_ENCODE_PNG: u8 = 4;
+const OP_DECODE_TIFF: u8 = 5;
+const OP_ENCODE_TIFF: u8 = 6;
 
 const WASM_PNG_MAX_DIMENSION: u32 = 40_000;
 const WASM_PNG_MAX_PIXELS: u64 = 80_000_000;
@@ -142,11 +149,6 @@ pub(crate) fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, RasterError
             .first_chunk()
             .ok_or_else(|| RasterError::invalid("Raster I/O WASM request header is truncated"))?,
     );
-    if reserved != 0 {
-        return Err(RasterError::invalid(
-            "Raster I/O WASM request reserved header bytes must be zero",
-        ));
-    }
     let width = u32::from_le_bytes(
         *request[REQUEST_HEADER_WIDTH_OFFSET..]
             .first_chunk()
@@ -159,11 +161,21 @@ pub(crate) fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, RasterError
     );
     let payload = &request[REQUEST_HEADER_BYTES..];
 
+    if op != OP_ENCODE_PNG && reserved != 0 {
+        return Err(RasterError::invalid(
+            "Raster I/O WASM request reserved header bytes must be zero",
+        ));
+    }
+
     match op {
         OP_ENCODE_RGB_PNG_FAST => encode_rgb_png_request(width, height, payload),
         OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE => {
             encode_rgba_tiff_strip_deflate_request(width, height, payload)
         }
+        OP_DECODE_PNG => decode_png_op(payload),
+        OP_ENCODE_PNG => encode_png_op(width, height, reserved, payload),
+        OP_DECODE_TIFF => decode_tiff_op(payload),
+        OP_ENCODE_TIFF => encode_tiff_op(width, height, payload),
         _ => Err(RasterError::invalid(format!(
             "Unsupported raster I/O WASM operation: {op}"
         ))),
@@ -295,6 +307,10 @@ mod tests {
                 "OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE",
                 usize::from(OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE),
             ),
+            ("OP_DECODE_PNG", usize::from(OP_DECODE_PNG)),
+            ("OP_ENCODE_PNG", usize::from(OP_ENCODE_PNG)),
+            ("OP_DECODE_TIFF", usize::from(OP_DECODE_TIFF)),
+            ("OP_ENCODE_TIFF", usize::from(OP_ENCODE_TIFF)),
         ] {
             writeln!(output, "export const RASTER_IO_{name} = {value};").unwrap();
         }

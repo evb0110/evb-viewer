@@ -7,7 +7,12 @@
     >
         <div class="effort-header">
             <span>{{ t('assistant.reasoning') }}</span>
-            <span class="effort-model">{{ modelLabel }}</span>
+            <AppTooltip
+                :text="modelLabel"
+                usefulness="overflow"
+            >
+                <span class="effort-model">{{ modelLabel }}</span>
+            </AppTooltip>
         </div>
         <div
             v-if="efforts.length"
@@ -106,7 +111,7 @@ function handleKeydown(event: KeyboardEvent) {
 defineExpose({ focusLevel });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .effort-column {
     display: flex;
     width: var(--app-assistant-picker-effort-width);
@@ -132,8 +137,9 @@ defineExpose({ focusLevel });
     min-width: 0;
     margin-left: auto;
     font-size: var(--app-text-size-caption);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .effort-rows {
@@ -170,8 +176,9 @@ defineExpose({ focusLevel });
 .effort-label {
     min-width: 0;
     flex: 1 1 auto;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .effort-check {

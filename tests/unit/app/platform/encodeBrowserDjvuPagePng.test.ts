@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { decode as decodePng } from 'fast-png';
+import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import type { IDjvuRenderPageOptions, IDjvuScopedRenderedPage } from '@djvu-core/djvuLibreTypes';
 import {
     BROWSER_RASTER_IO_WASM_PATH,

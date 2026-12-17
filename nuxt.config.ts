@@ -334,14 +334,14 @@ export default defineNuxtConfig({
     ],
 
     css: [
-        '~/assets/css/app-shell-critical.scss',
+        '~/assets/css/app-shell-critical.css',
         '~/assets/css/main.css',
-        '~/assets/css/toolbar-menu.scss',
-        '~/assets/css/annotation-fonts.scss',
+        '~/assets/css/toolbar-menu.css',
+        '~/assets/css/annotation-fonts.css',
         // Nuxt can mount an async component even when its stylesheet failed.
         // Keep page geometry, canvas sizing and layer placement in the shell.
-        '~/assets/css/pdf-layers.scss',
-        '~/assets/css/pdf-viewer.scss',
+        '~/assets/css/pdf-layers.css',
+        '~/assets/css/pdf-viewer.css',
     ],
 
     // All viewer targets (web, mirror, Electron, Android, Chrome extension) boot
@@ -370,6 +370,9 @@ export default defineNuxtConfig({
         // Client shells send no web analytics; exclude the client plugin and omit
         // the analytics endpoint and website ID from their runtime config.
         ...(isClientShellBuild ? ['**/plugins/webAnalytics.client.ts'] : []),
+        // Desktop-only builds bind the Electron preload bridge and never need
+        // the static browser platform implementation or browserDocumentStore.
+        ...(isDesktopOnlyBuild ? ['**/plugins/browserPlatform.ts'] : []),
     ],
 
     colorMode: {
@@ -504,13 +507,13 @@ export default defineNuxtConfig({
 
     i18n: {
         restructureDir: 'app',
-        locales: LOCALE_DEFINITIONS.map((locale) => ({
-            ...locale,
-            file: 'loadLocale.ts',
+        locales: LOCALE_DEFINITIONS.map(({ code, name, language }) => ({
+            code,
+            name,
+            language,
         })),
         defaultLocale: DEFAULT_LOCALE,
         baseUrl: buildEnv.NUXT_PUBLIC_SITE_URL || 'https://web.evb-viewer.com',
-        langDir: 'i18n/runtime-locales/',
         strategy: 'no_prefix',
         detectBrowserLanguage: false,
     },
@@ -732,13 +735,6 @@ export default defineNuxtConfig({
                 output: { sourcemapExcludeSources: emitSourceMaps },
             },
         },
-        css: {
-            preprocessorOptions: {
-                scss: {
-                    additionalData: '@use "~/assets/css/transitions" as *;\n@use "~/assets/css/mixins" as app;\n',
-                },
-            },
-        },
         build: {
             sourcemap: emitSourceMaps ? 'hidden' : false,
             // Electron desktop bundle tolerates larger chunks, but still split heavy vendors to keep rebuilds snappier.
@@ -757,7 +753,7 @@ export default defineNuxtConfig({
                         groups: [
                             {
                                 name: 'vendor-vueuse',
-                                test: /node_modules[\\/]@vueuse[\\/](?:core|math)[\\/]/,
+                                test: /node_modules[\\/]@vueuse[\\/]core[\\/]/,
                             },
                         ],
                     },
@@ -767,7 +763,6 @@ export default defineNuxtConfig({
         optimizeDeps: {
             include: [
                 '@vueuse/core',
-                '@vueuse/math',
                 'agentation-vue3',
                 'entities',
                 'es-toolkit',
@@ -778,7 +773,6 @@ export default defineNuxtConfig({
                 'es-toolkit/predicate',
                 'es-toolkit/promise',
                 'es-toolkit/string',
-                'fast-png',
                 'marked',
                 'unhead',
                 'scule',

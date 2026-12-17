@@ -306,7 +306,7 @@ dependencies = [
  "evb-native-support",
  "fax 0.3.0",
  "gif",
- "hayro-jpeg2000 0.3.5",
+ "hayro-jpeg2000",
  "image-webp",
  "jbig2-codec",
  "jpeg-encoder",
@@ -345,7 +345,7 @@ dependencies = [
  "fax 0.3.0",
  "flate2",
  "gif",
- "hayro-jpeg2000 0.3.5",
+ "hayro-jpeg2000",
  "image-webp",
  "jbig2-codec",
  "jpeg-encoder",
@@ -369,10 +369,7 @@ dependencies = [
  "flate2",
  "getrandom",
  "harfrust",
- "hayro-ccitt",
- "hayro-cmap",
  "hayro-font",
- "hayro-jbig2",
  "jpeg-encoder",
  "libc",
  "lopdf",
@@ -442,6 +439,7 @@ dependencies = [
  "png",
  "scan-primitives",
  "thiserror",
+ "tiff",
 ]
 
 [[package]]
@@ -617,12 +615,6 @@ dependencies = [
 
 [[package]]
 name = "hayro-jpeg2000"
-version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c75ab947623ef4ccaa7acf0579edf7cbb5a73838e3839a7be73335e522f433a1"
-
-[[package]]
-name = "hayro-jpeg2000"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a290bb5f51468fc428edf8099674e85ce10fdf5257d9b3cc144a3b7eb94f1776"
@@ -641,7 +633,7 @@ checksum = "c55fe29b7de834c2dd0f248c06ac6f2d67e6943ddfecfc409bdba7d58fdc4f9e"
 dependencies = [
  "hayro-ccitt",
  "hayro-jbig2",
- "hayro-jpeg2000 0.6.0",
+ "hayro-jpeg2000",
  "miniz_oxide 0.8.9",
  "rustc-hash",
  "smallvec",

@@ -3,7 +3,7 @@ import { scanCleanupSourceGeometry } from '@tests/helpers/scanCleanupGeometryFix
 import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { decode as decodePng, encode as encodePng } from 'fast-png';
+import { decodePng, encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { tmpdir } from 'os';
 import { join, sep } from 'path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';

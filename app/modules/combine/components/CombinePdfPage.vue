@@ -483,7 +483,7 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .combine-page {
     display: grid;
     align-items: stretch;
@@ -526,8 +526,8 @@ onBeforeUnmount(() => {
     background: var(--app-start-dropzone-bg);
     text-align: center;
     transition:
-        border-color $ease-fast,
-        background-color $ease-fast;
+        border-color var(--app-transition-fast),
+        background-color var(--app-transition-fast);
 }
 
 .combine-page.is-empty .combine-dropzone {
@@ -544,7 +544,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     color: var(--ui-text-dimmed);
-    transition: color $ease-fast;
+    transition: color var(--app-transition-fast);
 }
 
 .combine-page.is-dragging .combine-dropzone-art {
@@ -754,8 +754,9 @@ onBeforeUnmount(() => {
     }
 }
 
-.combine-page {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .combine-page {
         &.has-files {
             grid-template-columns: minmax(0, 1fr);
             grid-template-rows: minmax(0, 1fr);

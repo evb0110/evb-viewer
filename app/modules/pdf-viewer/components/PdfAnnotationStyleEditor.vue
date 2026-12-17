@@ -739,7 +739,7 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .annotation-property-number {
     width: var(--app-annotation-property-input-width);
     height: var(--app-annotation-action-size);
@@ -758,7 +758,13 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 
 .annotation-property-number:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .annotation-style-editor {
@@ -882,7 +888,10 @@ function applyDrawStyle(style: TDrawStyle) {
     outline: 2px solid var(--app-toolbar-focus-ring);
     outline-offset: 2px;
 
-    @include app.focus-ring-forced-colors(2px);
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
 }
 
 .style-range {
@@ -922,7 +931,13 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 
 .style-step-button:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .draw-style-row {

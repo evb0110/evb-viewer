@@ -7,6 +7,7 @@ import type { IWorkspaceCommandSink } from '@app/types/workspaceCommand';
 interface IWorkspaceMetadataSnapshot {
     bookmarkItems: IPdfBookmarkEntry[];
     pageLabelRanges: IPdfPageLabelRange[];
+    openingPage: number | null;
 }
 
 // Serialized-size approximations of one entry's fixed fields, used so the history
@@ -39,6 +40,9 @@ export const useWorkspaceMetadataHistory = (deps: {
     /** The label owner's undo/redo command: puts recorded ranges back. */
     restorePageLabelRanges: (ranges: IPdfPageLabelRange[]) => void;
     pageLabelsDirty: Ref<boolean>;
+    openingPage?: Readonly<Ref<number | null>>;
+    restoreOpeningPage?: (page: number | null) => void;
+    openingPageDirty?: Ref<boolean>;
     commandSink: IWorkspaceCommandSink;
 }) => {
     const currentSnapshot = shallowRef<IWorkspaceMetadataSnapshot | null>(null);
@@ -49,6 +53,7 @@ export const useWorkspaceMetadataHistory = (deps: {
         return structuredClone({
             bookmarkItems: toRaw(deps.bookmarkItems.value),
             pageLabelRanges: toRaw(deps.pageLabelRanges.value),
+            openingPage: deps.openingPage?.value ?? null,
         });
     }
 
@@ -69,6 +74,9 @@ export const useWorkspaceMetadataHistory = (deps: {
         const baseline = cleanSnapshot.value;
         deps.bookmarksDirty.value = baseline !== null && !isEqual(snapshot.bookmarkItems, baseline.bookmarkItems);
         deps.pageLabelsDirty.value = baseline !== null && !isEqual(snapshot.pageLabelRanges, baseline.pageLabelRanges);
+        if (deps.openingPageDirty) {
+            deps.openingPageDirty.value = baseline !== null && snapshot.openingPage !== baseline.openingPage;
+        }
     }
 
     function applySnapshot(snapshot: IWorkspaceMetadataSnapshot, previous: IWorkspaceMetadataSnapshot) {
@@ -84,6 +92,9 @@ export const useWorkspaceMetadataHistory = (deps: {
             }
             if (!isEqual(snapshot.pageLabelRanges, previous.pageLabelRanges)) {
                 deps.restorePageLabelRanges(structuredClone(snapshot.pageLabelRanges));
+            }
+            if (snapshot.openingPage !== previous.openingPage) {
+                deps.restoreOpeningPage?.(snapshot.openingPage);
             }
             const current = captureCurrentSnapshot();
             currentSnapshot.value = current;
@@ -145,6 +156,10 @@ export const useWorkspaceMetadataHistory = (deps: {
             deps.bookmarksDirty.value = dirty;
         } else if (field === 'pageLabelRanges') {
             deps.pageLabelsDirty.value = dirty;
+        } else if (field === 'openingPage') {
+            if (deps.openingPageDirty) {
+                deps.openingPageDirty.value = dirty;
+            }
         } else {
             assertNever(field);
         }

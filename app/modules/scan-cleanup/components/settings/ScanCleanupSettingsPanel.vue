@@ -382,11 +382,17 @@
                                     class="scan-cleanup-placement-trigger-icon"
                                     aria-hidden="true"
                                 />
-                                <span
-                                    :id="placementValueId"
-                                    class="scan-cleanup-placement-trigger-label"
-                                    >{{ placementTriggerLabel }}</span
+                                <AppTooltip
+                                    :text="placementTriggerLabel"
+                                    usefulness="overflow"
+                                    :disabled="placementOpen"
                                 >
+                                    <span
+                                        :id="placementValueId"
+                                        class="scan-cleanup-placement-trigger-label"
+                                        >{{ placementTriggerLabel }}</span
+                                    >
+                                </AppTooltip>
                                 <UIcon
                                     name="i-ph-caret-down"
                                     class="scan-cleanup-placement-trigger-caret"
@@ -1296,7 +1302,7 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 /* The panel root owns the container query width outside the scroll region's
    balanced gutters, so short rows stay two-column at the 320px default rail
    and 480px max rail, and stack cleanly below 19rem (304px) at 240px. */
@@ -1344,7 +1350,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     padding-inline: var(--app-space-12xl);
 
     /* The phone page already insets its body by the page margin. */
-    @include app.compact-browser {
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-body {
         padding-inline: 0;
     }
 }
@@ -1368,14 +1378,17 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 .scan-cleanup-margins-control {
     --scan-cleanup-stepper-inset: calc(var(--app-control-height-xs) + var(--app-space-sm));
 
-    @include app.compact-browser {
-        --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
-    }
-
     display: grid;
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--app-space-md);
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-margins-control {
+        --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+    }
 }
 
 /* Short two-column rows (Rotation, linked Margins): reserve room for localized
@@ -1421,13 +1434,14 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 
 /* A checkbox is optically centred on its label's first line, so a label
    that wraps hangs under its own text rather than under the box. */
-.scan-cleanup-check {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-check {
         position: relative;
         align-items: center;
 
         /* Extend the checkbox hit area into the empty leading part of the row. */
-        :deep([role='checkbox']::before) {
+        & :deep([role='checkbox']::before) {
             position: absolute;
             inset-block: 0;
             inset-inline-start: 0;
@@ -1469,8 +1483,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     min-width: 0;
     align-items: flex-start;
     gap: var(--app-space-sm);
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-footnote {
         align-items: baseline;
     }
 }
@@ -1496,8 +1513,11 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     font-size: inherit;
     font-weight: var(--app-font-weight-semibold);
     line-height: inherit;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-details-trigger {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         align-content: center;
@@ -1520,9 +1540,10 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     overflow-wrap: anywhere;
 }
 
-.scan-cleanup-settings-body {
-    @include app.compact-browser {
-        :deep([role='combobox']) {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-body {
+        & :deep([role='combobox']) {
             min-block-size: var(--app-compact-touch-target);
         }
     }
@@ -1533,7 +1554,10 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-3xs);
 
-    @include app.focus-ring-forced-colors(var(--app-space-3xs));
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: var(--app-space-3xs);
+    }
 }
 
 .scan-cleanup-details-popover {
@@ -1746,7 +1770,13 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 }
 
 .scan-cleanup-placement-trigger:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .scan-cleanup-placement-trigger.is-mixed {
@@ -1764,8 +1794,9 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 .scan-cleanup-placement-trigger-label {
     min-width: 0;
     flex: 1 1 auto;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .scan-cleanup-placement-trigger-caret {
@@ -1927,7 +1958,10 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     outline: var(--app-drop-indicator-height) solid var(--ui-primary);
     outline-offset: calc(-1 * var(--app-drop-indicator-height));
 
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 @media (forced-colors: active) {
@@ -2062,82 +2096,63 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
     }
 }
 
-.scan-cleanup-settings-scroll {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll {
         --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
     }
-}
 
-.scan-cleanup-settings-scroll :deep(button:not([role='checkbox'])),
-.scan-cleanup-settings-scroll :deep(input[data-slot='base']) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll :deep(button:not([role='checkbox'])),
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll :deep(input[data-slot='base']) {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
     }
-}
 
-.scan-cleanup-settings-scroll :deep([data-slot='decrement'] > button),
-.scan-cleanup-settings-scroll :deep([data-slot='increment'] > button) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll :deep([data-slot='decrement'] > button),
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll :deep([data-slot='increment'] > button) {
         width: var(--app-compact-touch-target);
         height: var(--app-compact-touch-target);
     }
-}
 
-.scan-cleanup-check :deep(label[data-slot='label']) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-check :deep(label[data-slot='label']) {
         display: flex;
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         align-items: center;
         line-height: var(--app-line-height-text);
     }
-}
 
-.scan-cleanup-settings-scroll :deep(.app-segmented) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll :deep(.app-segmented) {
         align-items: stretch;
     }
-}
 
-.scan-cleanup-settings-scroll :deep(.app-segmented-option) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll :deep(.app-segmented-option) {
         height: auto;
         white-space: normal;
         line-height: var(--app-line-height-text);
     }
-}
 
-.scan-cleanup-margins-grid {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-margins-grid {
         grid-template-columns: minmax(0, 1fr);
     }
-}
 
-.scan-cleanup-margins-value:not(.is-unlinked) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-margins-value:not(.is-unlinked) {
         max-width: none;
         justify-self: stretch;
     }
-}
 
-.scan-cleanup-placement-page {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-placement-page {
         grid-template-columns: repeat(3, var(--app-compact-touch-target));
         grid-auto-rows: var(--app-compact-touch-target);
     }
-}
 
-.scan-cleanup-placement-ink,
-.scan-cleanup-placement-anchor {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-placement-ink,
+    html[data-shell-runtime='browser'] .scan-cleanup-placement-anchor {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
     }
-}
 
-.scan-cleanup-settings-scroll :deep(button [data-slot='label']) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .scan-cleanup-settings-scroll :deep(button [data-slot='label']) {
         overflow: visible;
         white-space: normal;
         line-height: var(--app-line-height-text);

@@ -13,7 +13,7 @@ import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOp
 import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { decode, encode } from 'fast-png';
+import { decodePng as decode, encodePng as encode } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument } from 'pdf-lib';
 import type { BrowserContext, Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -310,7 +310,7 @@ async function exercisePageListResize(page: Page) {
     const thumbnail = page.locator('.scan-thumbnail-rail [data-thumbnail-page="1"]');
     const width = async (locator: typeof rail) => (await locator.boundingBox())!.width;
     expect(await sash.getAttribute('aria-label')).toBe('Resize page list');
-    expect(await sash.getAttribute('aria-valuenow')).toBe('192');
+    expect(await sash.getAttribute('aria-valuenow')).toBe('224');
     const railBefore = await width(rail);
     const thumbnailBefore = await width(thumbnail);
     const box = (await sash.boundingBox())!;
@@ -318,7 +318,7 @@ async function exercisePageListResize(page: Page) {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2, { steps: 8 });
     await page.mouse.up();
-    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('312');
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('344');
     await expect.poll(async () => Math.round((await width(rail)) - railBefore)).toBe(120);
     await expect.poll(() => width(thumbnail)).toBeGreaterThan(thumbnailBefore + 60);
 
@@ -327,10 +327,10 @@ async function exercisePageListResize(page: Page) {
     expect(await width(page.locator('.scan-cleanup-preview-hero'))).toBeGreaterThanOrEqual(360);
     await sash.press('Home');
     await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('128');
-    for (let step = 0; step < 4; step += 1) {
+    for (let step = 0; step < 6; step += 1) {
         await sash.press('ArrowRight');
     }
-    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('192');
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('224');
     await expect.poll(() => width(rail)).toBeCloseTo(railBefore, 0);
 }
 

@@ -1,8 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseForESLint } from 'yaml-eslint-parser';
-import { isRecord } from '@contracts/runtimeGuards';
+import { parseDocument } from 'yaml';
 
 const GITHUB_CONFIGURATION_ROOTS = ['.github/actions', '.github/workflows'];
 
@@ -21,14 +20,12 @@ async function collectYamlFiles(directoryPath: string): Promise<string[]> {
 }
 
 export function assertGithubActionsYamlSyntax(source: string, filePath: string) {
-    try {
-        parseForESLint(source, { filePath });
-    } catch (error) {
-        const lineNumber = isRecord(error) && typeof error.lineNumber === 'number' ? error.lineNumber : undefined;
-        const column = isRecord(error) && typeof error.column === 'number' ? error.column : undefined;
-        const message = error instanceof Error ? error.message : String(error);
-        const location = lineNumber ? `:${lineNumber}:${column ?? 1}` : '';
-        throw new Error(`${filePath}${location}: ${message}`, { cause: error });
+    const document = parseDocument(source, { uniqueKeys: true });
+    const firstError = document.errors[0];
+    if (firstError) {
+        const position = firstError.linePos?.[0];
+        const location = position ? `:${position.line}:${position.col}` : '';
+        throw new Error(`${filePath}${location}: ${firstError.message}`, { cause: firstError });
     }
 }
 

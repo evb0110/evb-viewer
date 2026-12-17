@@ -1,5 +1,5 @@
 import { basename } from 'node:path';
-import { decode as decodePng } from 'fast-png';
+import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import type * as TDdjvuConversionModule from '@electron/features/djvu/main/ddjvuConversion';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 

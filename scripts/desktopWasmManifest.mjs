@@ -15,6 +15,7 @@ const ROLES = {
     'ocr-threads': ['public/wasm/evb-tesseract-threads.wasm'],
     'scan-cleanup': ['public/wasm/evb-scan-cleanup.wasm', 'scan-cleanup'],
     'scan-cleanup-threads': ['public/wasm/evb-scan-cleanup-threads.wasm', 'scan-cleanup-threads'],
+    'raster-io': ['public/wasm/evb-raster-io.wasm', 'evb-raster-io'],
     'pdf-image-combine-host': ['resources/wasm/evb-pdf-image-combine-host.wasm', 'pdf-image-combine-host'],
 };
 

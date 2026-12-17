@@ -56,9 +56,7 @@ describe('fileRequiresIsolation', () => {
         expect(fileRequiresIsolation(resolve(REPO_ROOT, 'tests/unit/app/modules/pdf-viewer/components/pdfToolbarLayout.test.ts'))).toBe(
             false,
         );
-        expect(
-            fileRequiresIsolation(resolve(REPO_ROOT, 'tests/unit/app/modules/pdf-viewer/composables/usePdfOutlineEditing.test.ts')),
-        ).toBe(false);
+        expect(fileRequiresIsolation(resolve(REPO_ROOT, 'tests/unit/app/constants/pdfLayout.test.ts'))).toBe(false);
     });
 
     it('keeps the Vitest 5.0.5 patch active for --changed URL normalization and setupFile invalidation by module id', () => {

@@ -542,15 +542,18 @@ function handleConvert() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .convert-info {
     display: grid;
     grid-template-columns: fit-content(50%) minmax(0, 1fr);
     align-items: start;
     gap: var(--app-space-sm) var(--app-space-3xl);
     font-size: var(--app-text-size-body-sm);
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .convert-info {
         grid-template-columns: minmax(0, 1fr) fit-content(45%);
     }
 }
@@ -562,8 +565,11 @@ function handleConvert() {
 .convert-info-label {
     min-width: 0;
     color: var(--ui-text-muted);
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .convert-info-label {
         hyphens: auto;
         overflow-wrap: anywhere;
     }
@@ -582,17 +588,14 @@ function handleConvert() {
     color: var(--ui-text);
 }
 
-.convert-info-row:not(.convert-file-row) > .convert-info-value {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .convert-info-row:not(.convert-file-row) > .convert-info-value {
         text-align: end;
     }
-}
 
-.convert-file-row {
-    @include app.compact-browser {
-        > * {
-            grid-column: 1 / -1;
-        }
+    html[data-shell-runtime='browser'] .convert-file-row > * {
+        grid-column: 1 / -1;
     }
 }
 
@@ -604,8 +607,11 @@ function handleConvert() {
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     color: var(--ui-text);
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .convert-preset-label {
         flex-wrap: wrap;
         gap: var(--app-space-xs) var(--app-space-sm);
     }
@@ -619,8 +625,11 @@ function handleConvert() {
 
 .convert-preset-badge {
     flex-shrink: 0;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .convert-preset-badge {
         font-size: var(--app-text-size-caption);
     }
 }
@@ -649,14 +658,15 @@ function handleConvert() {
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
-
-    @include app.compact-browser {
-        min-block-size: var(--app-compact-touch-target);
-    }
 }
 
-.convert-advanced-content :deep([data-slot='item']) {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .convert-advanced-toggle {
+        min-block-size: var(--app-compact-touch-target);
+    }
+
+    html[data-shell-runtime='browser'] .convert-advanced-content :deep([data-slot='item']) {
         min-block-size: var(--app-compact-touch-target);
     }
 }

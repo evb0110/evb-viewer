@@ -72,6 +72,16 @@ async function mountResults(state: ISearchResultsHarnessState) {
                 }),
         }),
     );
+    app.component(
+        'AppTooltip',
+        defineComponent({
+            inheritAttrs: false,
+            setup:
+                (_props, { slots }) =>
+                () =>
+                    slots.default?.(),
+        }),
+    );
     app.component('UIcon', Stub);
     app.component('UProgress', Stub);
     app.mount(host);

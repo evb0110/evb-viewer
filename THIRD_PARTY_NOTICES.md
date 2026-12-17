@@ -14,7 +14,7 @@ Packaged desktop builds ship the full notice index and upstream license texts un
 
 - **JPEG decoder** used by Hayro and the PDF tools comes from [zune-jpeg 0.5.16-rc4 and zune-core 0.5.4](https://github.com/etemesi254/zune-image/tree/8fa2e50c31750f50768bd2eb919f4b7fc0c9e745), Copyright (c) zune-image developers, under the MIT license. See `native/jpeg-decoder-compat/Cargo.toml` for provenance and `resources/third-party-notices/licenses/Hayro-and-Rust-PDF-Crates.txt` for the license.
 
-- **PDF page layer CSS (`app/assets/css/pdf-layers.scss`)** contains layout, rotation, text-layer, annotation-layer, and form-widget styles adapted from Mozilla PDF.js (Apache-2.0, Copyright 2014 Mozilla Foundation, https://github.com/mozilla/pdf.js), modified for EVB Viewer's independent Rust/DOM rendering pipeline. License texts: `resources/third-party-notices/licenses/Apache-2.0.txt` and `public/licenses/THIRD-PARTY-NOTICES.txt`.
+- **PDF page layer CSS (`app/assets/css/pdf-layers.css`)** contains layout, rotation, text-layer, annotation-layer, and form-widget styles adapted from Mozilla PDF.js (Apache-2.0, Copyright 2014 Mozilla Foundation, https://github.com/mozilla/pdf.js), modified for EVB Viewer's independent Rust/DOM rendering pipeline. License texts: `resources/third-party-notices/licenses/Apache-2.0.txt` and `public/licenses/THIRD-PARTY-NOTICES.txt`.
 
 - **PDF font tables (`public/wasm/evb-pdf-page-ops.wasm`)** include standard font metrics, encodings and glyph mappings (Copyright 2012 Mozilla Foundation) and standard font aliases (Copyright 2015 Mozilla Foundation) adapted for Rust from Mozilla PDF.js (Apache-2.0, https://github.com/mozilla/pdf.js). The same Apache license texts apply.
 

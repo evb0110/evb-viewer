@@ -5,7 +5,9 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { WORKER_BUNDLES } from '../packages/electron-worker-bundles/electronWorkerBundles.js';
 import { getChangedFiles, selectLocalPrelandChecks } from './ci/classify-changed-areas.mjs';
+import { resolveNuxtTypecheckRun } from './run-nuxt-typecheck.mjs';
 
 const OXLINT_ARGS = [
     'exec',
@@ -27,8 +29,8 @@ const OXLINT_ARGS = [
 ];
 
 const DEPCRUISE_EXT_PATTERN = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|vue)$/u;
-const STYLELINT_FILE_PATTERN = /^(?:app|landing\/app)\/.*\.(?:vue|scss|css)$/u;
-const PRETTIER_FILE_PATTERN = /\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue|css|scss|json|jsonc)$/u;
+const STYLELINT_FILE_PATTERN = /^(?:app|landing\/app)\/.*\.(?:vue|css)$/u;
+const PRETTIER_FILE_PATTERN = /\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue|css|json|jsonc)$/u;
 const UNIT_APP_FULL_TRIGGER_PATTERN = /^(?:vitest.*\.ts|tests\/setup.*\.ts|nuxt\.config\.ts|package\.json)$/u;
 const LANDING_SCOPE_PREFIXES = [
     'landing/',
@@ -139,19 +141,40 @@ function newestMtimeInTree(dir) {
     return newest;
 }
 
+const REQUIRED_ELECTRON_BUILD_FILES = [
+    'dist-electron/main.js',
+    'dist-electron/preload.cjs',
+    'dist-electron/package.json',
+    'dist-electron/ephemeral-session-entry.mjs',
+    'dist-electron/pdf-raster/index.html',
+    'dist-electron/pdf-raster/preload.cjs',
+    ...WORKER_BUNDLES.map((bundle) => `dist-electron/${bundle.fileName}`),
+];
+
 /** @param {string} cwd @returns {boolean} */
 export function isElectronBuildStale(cwd) {
-    const mainBundle = path.join(cwd, 'dist-electron', 'main.js');
-    if (!existsSync(mainBundle)) {
-        return true;
+    let oldestOutputMtime = Number.POSITIVE_INFINITY;
+    for (const relativeFile of REQUIRED_ELECTRON_BUILD_FILES) {
+        const fullPath = path.join(cwd, relativeFile);
+        if (!existsSync(fullPath)) {
+            return true;
+        }
+        const mtime = statSync(fullPath).mtimeMs;
+        if (mtime < oldestOutputMtime) {
+            oldestOutputMtime = mtime;
+        }
     }
-    const bundleMtime = statSync(mainBundle).mtimeMs;
-    const buildScript = path.join(cwd, 'scripts', 'build-electron.mjs');
-    if (existsSync(buildScript) && statSync(buildScript).mtimeMs > bundleMtime) {
-        return true;
+    for (const referenceFile of [
+        path.join(cwd, 'scripts', 'build-electron.mjs'),
+        path.join(cwd, '.tmp', 'wasm-build-ids.json'),
+        path.join(cwd, 'public', 'wasm', 'evb-pdf-page-ops.wasm'),
+    ]) {
+        if (existsSync(referenceFile) && statSync(referenceFile).mtimeMs > oldestOutputMtime) {
+            return true;
+        }
     }
     const newestSource = Math.max(newestMtimeInTree(path.join(cwd, 'electron')), newestMtimeInTree(path.join(cwd, 'packages')));
-    return newestSource > bundleMtime;
+    return newestSource > oldestOutputMtime;
 }
 
 /**
@@ -163,6 +186,7 @@ export function isElectronBuildStale(cwd) {
  *   cwd?: string,
  *   fileExists?: (relativePath: string) => boolean,
  *   electronBuildStale?: boolean,
+ *   nuxtPrepareNeeded?: boolean,
  *   env?: NodeJS.ProcessEnv,
  * }} options
  * @returns {IVerifyPlan}
@@ -175,29 +199,37 @@ export function buildVerifyPlan({
     cwd = process.cwd(),
     fileExists = (relativePath) => existsSync(path.join(cwd, relativePath)),
     electronBuildStale = undefined,
+    nuxtPrepareNeeded = undefined,
     env = process.env,
 }) {
     const normalizedFiles = files === null ? null : files.map(normalizePath).filter(Boolean);
     const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
     const changedFiles = normalizedFiles ?? [];
-
     const landingChanged =
         full || normalizedFiles === null || changedFiles.some((file) => LANDING_SCOPE_PREFIXES.some((prefix) => file.startsWith(prefix)));
-    const typecheckBaseArgs = full
+    const typecheckArgs = full
         ? ['scripts/run-nuxt-typecheck.mjs', '--all']
         : ['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped', ...(landingChanged ? ['--include-landing'] : [])];
 
     /** @type {IVerifyStep[]} */
-    const prerequisites = [
-        // Prepare `.nuxt/tsconfig.json` once before parallel checks (`depcruise`,
-        // `vitest`, `typecheck`) start so `nuxi prepare` cannot delete it under
-        // concurrent readers. When the prepare key is warm this exits in ~30ms.
-        {
-            name: 'nuxt:prepare',
+    const prerequisites = [];
+    // Prepare `.nuxt/` before parallel checks start so `depcruise` (which reads
+    // `tsconfig.json` -> `.nuxt/tsconfig.json`) and Vitest never race with
+    // `nuxi prepare` inside the parallel `typecheck` step.
+    const needsNuxtPrepare =
+        nuxtPrepareNeeded ??
+        (() => {
+            const resolved = resolveNuxtTypecheckRun({ argv: typecheckArgs.slice(1), cwd, env });
+            const hasLandingWorkspace = resolved.runLanding && fileExists('landing/tsconfig.json');
+            return !resolved.skipPrepare || (hasLandingWorkspace && !resolved.skipLandingPrepare);
+        })();
+    if (needsNuxtPrepare) {
+        prerequisites.push({
+            name: 'nuxt-prepare',
             command: 'node',
-            args: [...typecheckBaseArgs, '--prepare-only'],
-        },
-    ];
+            args: [...typecheckArgs, '--prepare-only'],
+        });
+    }
     if (plan.needs_wasm) {
         prerequisites.push({
             name: 'wasm',
@@ -256,8 +288,8 @@ export function buildVerifyPlan({
             args: [
                 'exec',
                 'stylelint',
-                'app/**/*.{vue,scss,css}',
-                'landing/app/**/*.{vue,scss,css}',
+                'app/**/*.{vue,css}',
+                'landing/app/**/*.{vue,css}',
                 '--cache',
                 '--cache-location',
                 '.devkit/cache/stylelint',
@@ -315,7 +347,7 @@ export function buildVerifyPlan({
     checks.push({
         name: 'typecheck',
         command: 'node',
-        args: typecheckBaseArgs,
+        args: typecheckArgs,
         ...(typecheckEnv ? { env: typecheckEnv } : {}),
     });
 
@@ -538,7 +570,7 @@ async function main() {
 
     /** @type {Array<{name: string, durationMs: number, ok: boolean, exitCode: number, output: string}>} */
     const prereqResults = [];
-    for (const step of plan.prerequisites) {
+    const runPrerequisite = async (/** @type {IVerifyStep} */ step) => {
         const result = await runStep(step, { cwd, capture: parsed.json });
         prereqResults.push(result);
         if (!result.ok) {
@@ -559,6 +591,27 @@ async function main() {
                 process.stderr.write(`\nPrerequisite "${step.name}" failed (exit ${result.exitCode}).\n`);
             }
             return result.exitCode || 1;
+        }
+        return 0;
+    };
+    for (const step of plan.prerequisites) {
+        const failureCode = await runPrerequisite(step);
+        if (failureCode !== 0) {
+            return failureCode;
+        }
+    }
+    // If `wasm` refreshed staged WASM binaries, `dist-electron` now embeds stale
+    // WASM digests even if it looked current before prerequisites ran.
+    const runsUnitElectron = !parsed.noTests && plan.checks.some((step) => step.name === 'vitest' && step.args.includes('unit-electron'));
+    const alreadyBuiltElectron = plan.prerequisites.some((step) => step.name === 'build:electron');
+    if (runsUnitElectron && !alreadyBuiltElectron && isElectronBuildStale(cwd)) {
+        const failureCode = await runPrerequisite({
+            name: 'build:electron',
+            command: 'pnpm',
+            args: ['run', 'build:electron'],
+        });
+        if (failureCode !== 0) {
+            return failureCode;
         }
     }
 

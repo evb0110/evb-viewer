@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encode as encodePng } from 'fast-png';
+import { encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { OcrRasterFormatError, readOcrEngineImage } from '@electron/features/ocr/main/ocrEngineImage';
 

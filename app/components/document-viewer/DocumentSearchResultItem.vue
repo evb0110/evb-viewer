@@ -16,16 +16,19 @@
             >
             <span class="document-search-result-match">{{ t('searchResults.match', { index: matchIndicator }) }}</span>
         </div>
-        <div
+        <AppTooltip
             v-if="result.excerpt"
-            class="document-search-result-snippet"
+            :text="snippetText"
+            usefulness="overflow"
         >
-            <template v-if="result.excerpt.prefix">…</template>
-            <span>{{ result.excerpt.before }}</span>
-            <mark class="document-search-result-highlight">{{ result.excerpt.match }}</mark>
-            <span>{{ result.excerpt.after }}</span>
-            <template v-if="result.excerpt.suffix">…</template>
-        </div>
+            <div class="document-search-result-snippet">
+                <template v-if="result.excerpt.prefix">…</template>
+                <span>{{ result.excerpt.before }}</span>
+                <mark class="document-search-result-highlight">{{ result.excerpt.match }}</mark>
+                <span>{{ result.excerpt.after }}</span>
+                <template v-if="result.excerpt.suffix">…</template>
+            </div>
+        </AppTooltip>
     </button>
 </template>
 
@@ -51,13 +54,20 @@ const emit = defineEmits<{ activate: [] }>();
 const showPageLabel = computed(() => showPageLabelProp);
 const pageIndicator = computed(() => formatPageIndicatorWithOptions(result.pageIndex + 1, pageLabels ?? null));
 const matchIndicator = computed(() => (result.pageMatchIndex ?? result.matchIndex) + 1);
+const snippetText = computed(() => {
+    const excerpt = result.excerpt;
+    if (!excerpt) {
+        return '';
+    }
+    return `${excerpt.prefix ? '…' : ''}${excerpt.before}${excerpt.match}${excerpt.after}${excerpt.suffix ? '…' : ''}`;
+});
 
 function activate() {
     emit('activate');
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .document-search-result {
     width: 100%;
     border: 1px solid transparent;
@@ -66,7 +76,7 @@ function activate() {
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     cursor: pointer;
     background: transparent;
-    transition: background-color $ease-standard;
+    transition: background-color var(--app-transition-standard);
 }
 
 .document-search-result:hover {

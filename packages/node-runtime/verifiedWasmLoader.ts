@@ -14,6 +14,7 @@ export type TDesktopWasmRole =
     | 'ocr-threads'
     | 'scan-cleanup'
     | 'scan-cleanup-threads'
+    | 'raster-io'
     | 'pdf-image-combine-host';
 
 declare const __EVB_DESKTOP_WASM_SHA256__: Partial<Record<TDesktopWasmRole, string>> | undefined;

@@ -677,4 +677,32 @@ describe('usePdfFile façade', () => {
             cleanup.resolve(true);
         }
     });
+
+    it('persists openingPage-only native mutations instead of treating the mutation set as empty', async () => {
+        const file = createFacade();
+        await file.openFile(pdfResult('opening-page-only'));
+        const path = file.workingCopyPath.value;
+        const staged = stagedMutation(PDF_BYTES.byteLength + 128);
+        mocks.nativeApply.mockResolvedValueOnce(staged);
+        mocks.nativeCommit.mockResolvedValueOnce({ applied: true, validation: staged.validation });
+
+        const result = await file.trySavePdfNativeMutations(
+            { openingPage: { totalPages: 3, pageIndex: requirePageIndex(1) } },
+            {
+                preserveLoadedSource: true,
+                saveMode: 'rewrite',
+                modifiedAt: requirePdfDateString('D:20261008000000Z'),
+                expectedWorkingPath: path,
+            },
+        );
+
+        expect(mocks.nativeApply).toHaveBeenCalledWith(
+            path,
+            { openingPage: { totalPages: 3, pageIndex: requirePageIndex(1) } },
+            requirePdfDateString('D:20261008000000Z'),
+            expect.any(Object),
+        );
+        expect(mocks.nativeCommit).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ success: true });
+    });
 });

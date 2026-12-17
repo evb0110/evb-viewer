@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decode as decodePng } from 'fast-png';
+import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import type { IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
 import { createRequestId } from '@contracts/shared';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';

@@ -149,6 +149,37 @@
                     >
                         <span class="pdf-sidebar-pages-button-label">{{ t('pageNumbering.applyNumbering') }}</span>
                     </UButton>
+
+                    <div
+                        v-if="!isDjvuMode && totalPages > 0"
+                        class="pdf-sidebar-opening-page flex flex-col gap-1"
+                    >
+                        <div class="pdf-sidebar-opening-page-header">
+                            <span class="pdf-sidebar-pages-label">{{ t('pageNumbering.openingPage') }}</span>
+                            <UButton
+                                v-if="openingPage !== null"
+                                size="xs"
+                                variant="link"
+                                color="neutral"
+                                class="pdf-sidebar-pages-clear-button"
+                                data-testid="opening-page-reset-button"
+                                @click="resetOpeningPage"
+                            >
+                                {{ t('pageNumbering.resetOpeningPage') }}
+                            </UButton>
+                        </div>
+                        <UInputNumber
+                            id="pdf-opening-page-input"
+                            :model-value="openingPage ?? 1"
+                            class="pdf-sidebar-pages-stepper w-full"
+                            size="xs"
+                            :min="1"
+                            :max="Math.max(1, totalPages)"
+                            :step="1"
+                            :aria-label="t('pageNumbering.openingPage')"
+                            @update:model-value="handleOpeningPageModelUpdate"
+                        />
+                    </div>
                 </div>
             </template>
         </UCollapsible>
@@ -195,13 +226,23 @@ interface IProps {
     selectedPageSelection: TPageSelection | null;
     pageLabels?: TDocumentPageLabelLookup | undefined;
     pageLabelRanges?: IPdfPageLabelRange[] | undefined;
+    openingPage?: number | null | undefined;
+    isDjvuMode?: boolean | undefined;
 }
 
-const { pageLabelRanges = undefined, pageLabels = undefined, selectedPageSelection, totalPages } = defineProps<IProps>();
+const {
+    isDjvuMode = false,
+    openingPage = null,
+    pageLabelRanges = undefined,
+    pageLabels = undefined,
+    selectedPageSelection,
+    totalPages,
+} = defineProps<IProps>();
 
 const emit = defineEmits<{
     'update:selectedPageSelection': [selection: TPageSelection];
     'update:pageLabelRanges': [ranges: IPdfPageLabelRange[]];
+    'update:openingPage': [page: number | null];
     clear: [];
 }>();
 
@@ -224,7 +265,7 @@ const scopeRadioGroupUi = {
     fieldset: 'gap-y-1',
     legend: 'pdf-sidebar-pages-label',
     item: 'min-w-0 cursor-pointer rounded-[var(--app-radius-xs)] bg-elevated px-1.5 py-1',
-    label: 'min-w-0 truncate text-xs font-normal',
+    label: 'min-w-0 whitespace-normal break-words text-xs font-normal',
 } as const;
 
 const numberingScopeOptions = computed<
@@ -531,9 +572,25 @@ function clearAll() {
     };
     emit('clear');
 }
+
+function handleOpeningPageModelUpdate(value: number | null | undefined) {
+    if (totalPages <= 0) {
+        return;
+    }
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+        emit('update:openingPage', null);
+        return;
+    }
+    const clamped = Math.min(totalPages, Math.max(1, Math.trunc(value)));
+    emit('update:openingPage', clamped <= 1 ? null : clamped);
+}
+
+function resetOpeningPage() {
+    emit('update:openingPage', null);
+}
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 /* In a short window the panel shrinks, leaving the thumbnail rail its
    minimum height, and scrolls so Apply numbering stays in reach. */
 .pdf-sidebar-pages-panel {
@@ -658,22 +715,35 @@ function clearAll() {
     display: block;
     width: 100%;
     text-align: center;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .pdf-sidebar-pages-selection-text--error {
     color: var(--ui-error);
 }
 
-.pdf-sidebar-pages-panel {
-    @include app.touch-browser {
+.pdf-sidebar-opening-page {
+    border-top: 1px solid var(--ui-border);
+    padding-top: var(--app-space-md);
+}
+
+.pdf-sidebar-opening-page-header {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-md);
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .pdf-sidebar-pages-panel {
         .pdf-sidebar-pages-disclosure,
         .pdf-sidebar-pages-clear-button,
         .pdf-sidebar-pages-primary-button,
-        :deep(input[data-slot='base']),
-        :deep(button[data-slot='base']),
-        :deep([data-slot='item']) {
+        & :deep(input[data-slot='base']),
+        & :deep(button[data-slot='base']),
+        & :deep([data-slot='item']) {
             min-block-size: var(--app-compact-touch-target);
             align-items: center;
         }
@@ -687,7 +757,7 @@ function clearAll() {
         .pdf-sidebar-pages-disclosure,
         .pdf-sidebar-pages-primary-button,
         .pdf-sidebar-pages-button-label,
-        :deep([data-slot='label']) {
+        & :deep([data-slot='label']) {
             white-space: normal;
             overflow: visible;
             overflow-wrap: anywhere;

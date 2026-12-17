@@ -25,7 +25,7 @@
                 />
             </AppTooltip>
             <AppTooltip
-                :text="t('scanCleanup.description')"
+                :text="titleTooltip"
                 usefulness="always"
             >
                 <h2 class="scan-cleanup-toolbar-title">{{ t('scanCleanup.workspaceTitle') }}</h2>
@@ -79,9 +79,12 @@
                             role="status"
                             data-other-document-run
                         >
-                            <span class="scan-cleanup-toolbar-estimate">{{
-                                t('scanCleanup.otherDocumentRun.label', { document: otherDocumentRun.documentName })
-                            }}</span>
+                            <AppTooltip
+                                :text="otherDocumentRunLabel"
+                                usefulness="overflow"
+                            >
+                                <span class="scan-cleanup-toolbar-estimate">{{ otherDocumentRunLabel }}</span>
+                            </AppTooltip>
                             <UButton
                                 v-if="otherDocumentRun.showable"
                                 type="button"
@@ -126,18 +129,26 @@
                         </AppTooltip>
                         <!-- A disabled button shows no tooltip, so the reason it is
                              disabled is said where the estimate would be. -->
-                        <span
+                        <AppTooltip
                             v-else-if="!canRun && runDisabledReason"
-                            class="scan-cleanup-toolbar-estimate"
-                            data-run-disabled-reason
-                            >{{ runDisabledReason }}</span
+                            :text="runDisabledReason"
+                            usefulness="overflow"
                         >
-                        <span
+                            <span
+                                class="scan-cleanup-toolbar-estimate"
+                                data-run-disabled-reason
+                                >{{ runDisabledReason }}</span
+                            >
+                        </AppTooltip>
+                        <AppTooltip
                             v-else-if="outputEstimate && !compact"
-                            class="scan-cleanup-toolbar-estimate"
+                            :text="outputEstimate"
+                            usefulness="overflow"
                         >
-                            {{ outputEstimate }}
-                        </span>
+                            <span class="scan-cleanup-toolbar-estimate">
+                                {{ outputEstimate }}
+                            </span>
+                        </AppTooltip>
                         <span
                             v-else
                             class="scan-cleanup-toolbar-status-placeholder"
@@ -286,13 +297,17 @@ const { t } = useTypedI18n();
 const meterVisible = computed(() => activity !== null && (activity.run || runError === ''));
 const showDetectionCancel = computed(() => meterVisible.value && isDetecting && !isRunning);
 const cancelLabel = computed(() => t(resolveScanCleanupCancelStateKey(finishing, cancelRequested) ?? 'scanCleanup.cancel'));
+const titleTooltip = computed(() => `${t('scanCleanup.workspaceTitle')} · ${t('scanCleanup.description')}`);
+const otherDocumentRunLabel = computed(() =>
+    otherDocumentRun ? t('scanCleanup.otherDocumentRun.label', { document: otherDocumentRun.documentName }) : '',
+);
 // Cancelling detection keeps pages already detected, so name that outcome.
 const detectionCancelLabel = computed(() =>
     t(detectionCancelRequested ? 'scanCleanup.detectAll.canceling' : 'scanCleanup.detectAll.cancelDetection'),
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .scan-cleanup-toolbar {
     display: grid;
 
@@ -302,7 +317,7 @@ const detectionCancelLabel = computed(() =>
        title at compact desktop widths without shifting across states. */
     grid-template-columns:
         minmax(min-content, 1fr)
-        minmax(0, min(var(--app-scan-toolbar-meter-width), 46%))
+        minmax(0, min(var(--app-scan-toolbar-meter-width), 52%))
         minmax(min-content, 1fr);
     gap: var(--app-space-7xl);
     overflow: hidden;
@@ -354,7 +369,13 @@ const detectionCancelLabel = computed(() =>
 .scan-cleanup-toolbar-cancel-detection:focus-visible,
 .scan-cleanup-toolbar-dismiss-error:focus-visible,
 .scan-cleanup-toolbar-error:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .scan-cleanup-toolbar-cancel-detection,
@@ -376,14 +397,16 @@ const detectionCancelLabel = computed(() =>
     color: var(--ui-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .scan-cleanup-toolbar-main-slot {
     display: flex;
     min-width: 0;
-    flex: 0 1 var(--app-scan-toolbar-activity-width);
+    max-width: var(--app-scan-toolbar-activity-width);
+    flex: 1 1 var(--app-scan-toolbar-activity-width);
     align-items: center;
     gap: var(--app-space-5xl);
 }
@@ -429,9 +452,9 @@ const detectionCancelLabel = computed(() =>
     display: none;
 }
 
-/* Below tablet width, hide the title before it collapses to a stub and let
-   the center meter reclaim the freed width. */
-@media (width < 48rem) {
+/* Below tablet width (or at large UI scale on compact desktop), hide the title
+   before it collapses to a stub and let the center meter reclaim the freed width. */
+@container (width < 54rem) {
     .scan-cleanup-toolbar {
         grid-template-columns:
             minmax(min-content, 1fr)
@@ -473,8 +496,9 @@ const detectionCancelLabel = computed(() =>
 .scan-cleanup-toolbar-status-placeholder {
     min-width: 0;
     font-size: var(--app-text-size-body-sm);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .scan-cleanup-toolbar-estimate,

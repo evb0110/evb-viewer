@@ -623,6 +623,7 @@ const openBatchProgress = OPEN_BATCH_PROGRESS_SCHEMA;
 const nonNegativeIntegerSchema = nonNegativeInteger;
 
 const readPdfPageLabelRangesArgs = pdfPathSchema;
+const pdfOpeningPageResult = v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(1)));
 
 export {
     applyNativeMutationsArgs,
@@ -675,6 +676,7 @@ export {
     pageSizesArgs,
     pageSizesResult,
     pathArgs,
+    pdfOpeningPageResult,
     pdfPageLabelRangesResult,
     pdfPathArgs,
     PDF_VALIDATION_PATH_ARGS_SCHEMA as pdfValidationPathArgs,

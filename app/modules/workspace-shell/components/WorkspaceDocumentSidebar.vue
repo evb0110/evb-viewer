@@ -18,6 +18,7 @@
         :total-pages="view.totalPages.value"
         :page-labels="pageLabels"
         :page-label-ranges="pageLabelState.pageLabelRanges.value"
+        :opening-page="openingPageState.openingPage.value"
         :search-results="search.results.value"
         :current-result-index="search.currentResultIndex.value"
         :current-result-navigation-id="search.currentResultNavigationId.value"
@@ -54,6 +55,7 @@
         @go-to-page="navigateFromSidebar"
         @go-to-result="goToResult"
         @update:page-label-ranges="pageLabelState.handlePageLabelRangesUpdate"
+        @update:opening-page="openingPageState.handleOpeningPageUpdate"
         @update:annotation-tool="handleSidebarAnnotationToolChange"
         @update:annotation-keep-active="annotations.annotationKeepActive.value = $event"
         @annotation-setting="annotations.handleAnnotationSettingChange"
@@ -121,7 +123,7 @@ const context = useDocumentViewContext();
 const {
     file,
     annotations,
-    metadata: { pageLabelState, bookmarkState },
+    metadata: { pageLabelState, bookmarkState, openingPageState },
 } = document;
 const { view, renderedSidebar, sidebarTabs, search, navigation, pageOps, annotationActions, annotationTool, annotationToolState } = context;
 const pdfViewer = computed(() => view.pdfViewerRef.value);

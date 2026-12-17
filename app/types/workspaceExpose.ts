@@ -232,6 +232,8 @@ export interface IWorkspaceAutomationStateSnapshot {
         startNumber: number;
     }>;
     pageLabelsResolved?: boolean;
+    openingPage?: number | null;
+    openingPageResolved?: boolean;
     isPageOperationInProgress?: boolean;
     totalPages?: number;
     annotationComments: IAnnotationCommentSummary[];
@@ -255,6 +257,7 @@ export interface IWorkspaceAutomationStateSnapshot {
         annotationDirtyEntityCount: number;
         hasPendingUnsavedChanges: boolean;
         pageLabelsDirty: boolean;
+        openingPageDirty?: boolean;
         pendingEmbeddedAnnotationDeleteCount: number;
     };
     /**

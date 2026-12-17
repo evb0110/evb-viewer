@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -25,6 +25,7 @@ interface IVerifyExports {
         full?: boolean;
         mergeBase: string | null;
         noTests?: boolean;
+        nuxtPrepareNeeded?: boolean;
     }) => {
         checks: IVerifyStep[];
         ciGated: string[];
@@ -35,6 +36,7 @@ interface IVerifyExports {
         prerequisites: IVerifyStep[];
         requiredHostGates: Array<{ gates: string[]; host: string }>;
     };
+    isElectronBuildStale: (cwd: string) => boolean;
     parseVerifyArgs: (argv?: string[]) => {
         base: string | null;
         full: boolean;
@@ -97,9 +99,6 @@ describe('verify CLI and plan selection', () => {
             files: ['app/components/Foo.vue', 'scripts/verify.mjs'],
             mergeBase: 'abc1234',
         });
-
-        const nuxtPrepare = plan.prerequisites.find((step) => step.name === 'nuxt:prepare');
-        expect(nuxtPrepare?.args).toEqual(['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped', '--prepare-only']);
 
         const typecheck = plan.checks.find((step) => step.name === 'typecheck');
         expect(typecheck?.args).toEqual(['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped']);
@@ -210,6 +209,95 @@ describe('verify CLI and plan selection', () => {
         expect(results).toEqual(['js', 'lint:rust', 'test:rust']);
         expect(events.indexOf('end:lint:rust')).toBeLessThan(events.indexOf('start:test:rust'));
         expect(events.indexOf('start:js')).toBeLessThan(events.indexOf('end:lint:rust'));
+    });
+
+    it('runs nuxt-prepare as a prerequisite when .nuxt is stale so depcruise and typecheck do not race', () => {
+        const coldPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['app/components/Foo.vue'],
+            mergeBase: 'abc1234',
+            nuxtPrepareNeeded: true,
+        });
+        expect(coldPlan.prerequisites[0]).toEqual({
+            name: 'nuxt-prepare',
+            command: 'node',
+            args: ['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped', '--prepare-only'],
+        });
+
+        const warmPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['app/components/Foo.vue'],
+            mergeBase: 'abc1234',
+            nuxtPrepareNeeded: false,
+        });
+        expect(warmPlan.prerequisites.some((step) => step.name === 'nuxt-prepare')).toBe(false);
+    });
+
+    it('detects incomplete or WASM-stale Electron builds in isElectronBuildStale', async () => {
+        const { WORKER_BUNDLES } = await import('@electron-worker-bundles/electronWorkerBundles.js');
+        const root = mkdtempSync(path.join(tmpdir(), 'evb-electron-stale-'));
+        try {
+            mkdirSync(path.join(root, 'dist-electron', 'pdf-raster'), { recursive: true });
+            mkdirSync(path.join(root, 'electron'), { recursive: true });
+            mkdirSync(path.join(root, 'packages'), { recursive: true });
+            mkdirSync(path.join(root, '.tmp'), { recursive: true });
+
+            // Having only main.js is incomplete and must be treated as stale.
+            writeFileSync(path.join(root, 'dist-electron', 'main.js'), 'export {};\n');
+            expect(verifyModule.isElectronBuildStale(root)).toBe(true);
+
+            const requiredOutputs = [
+                'dist-electron/main.js',
+                'dist-electron/preload.cjs',
+                'dist-electron/package.json',
+                'dist-electron/ephemeral-session-entry.mjs',
+                'dist-electron/pdf-raster/index.html',
+                'dist-electron/pdf-raster/preload.cjs',
+                ...WORKER_BUNDLES.map((bundle) => `dist-electron/${bundle.fileName}`),
+            ];
+            const past = new Date(Date.now() - 60_000);
+            const now = new Date();
+            writeFileSync(path.join(root, 'electron', 'main.ts'), 'export {};\n');
+            utimesSync(path.join(root, 'electron', 'main.ts'), past, past);
+            writeFileSync(path.join(root, '.tmp', 'wasm-build-ids.json'), '{}\n');
+            utimesSync(path.join(root, '.tmp', 'wasm-build-ids.json'), past, past);
+
+            for (const rel of requiredOutputs) {
+                const filePath = path.join(root, rel);
+                mkdirSync(path.dirname(filePath), { recursive: true });
+                writeFileSync(filePath, 'built\n');
+                utimesSync(filePath, now, now);
+            }
+            expect(verifyModule.isElectronBuildStale(root)).toBe(false);
+
+            // Refreshing staged WASM build IDs invalidates the Electron bundle.
+            const future = new Date(Date.now() + 60_000);
+            utimesSync(path.join(root, '.tmp', 'wasm-build-ids.json'), future, future);
+            expect(verifyModule.isElectronBuildStale(root)).toBe(true);
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
+    it('detects direct and helper-imported isolation requirements for Vitest selective isolation', async () => {
+        const { fileRequiresIsolation } = (await import(pathToFileURL(path.resolve(repoRoot, 'vitest.shared.config.ts')).href)) as {
+            fileRequiresIsolation: (filepath: string | undefined) => boolean;
+        };
+
+        // Pure unit test without mocks or global mutations reuses its worker.
+        expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/scripts/verify.test.ts'))).toBe(false);
+        // Test importing a helper that calls vi.mock/vi.resetModules must be isolated.
+        expect(
+            fileRequiresIsolation(
+                path.resolve(repoRoot, 'tests/unit/app/modules/workspace-shell/composables/usePageShortcutsPaging.test.ts'),
+            ),
+        ).toBe(true);
+        // unit-core test calling vi.mock / vi.stubGlobal must be isolated.
+        expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/contracts/pdfImageCombineHostCodecs.test.ts'))).toBe(true);
+        // Test calling vi.stubGlobal/vi.unstubAllGlobals must be isolated.
+        expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/app/utils/appVersion.test.ts'))).toBe(true);
     });
 });
 

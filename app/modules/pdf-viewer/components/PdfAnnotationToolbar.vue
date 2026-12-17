@@ -119,7 +119,7 @@ function setTool(toolId: TAnnotationTool) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .annotation-toolbar {
     display: block;
 }
@@ -143,8 +143,10 @@ function setTool(toolId: TAnnotationTool) {
     width: 100%;
     height: var(--app-control-height-md);
     cursor: pointer;
-
-    @include transition-properties($ease-quick, background-color, border-color, color);
+    transition:
+        background-color var(--app-transition-quick),
+        border-color var(--app-transition-quick),
+        color var(--app-transition-quick);
 }
 
 .tool-button:focus-visible {

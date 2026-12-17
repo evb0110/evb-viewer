@@ -201,8 +201,8 @@
 
 <script setup lang="ts">
 import { useBackDismissal } from '@app/composables/androidBackStack';
-import '@app/assets/css/pdf-search-highlights.scss';
-import '@app/assets/css/pdf-debug-overlays.scss';
+import '@app/assets/css/pdf-search-highlights.css';
+import '@app/assets/css/pdf-debug-overlays.css';
 import { useElementSize } from '@vueuse/core';
 import { useResizablePanelWidth } from '@app/composables/useResizablePanelWidth';
 import { SIDEBAR } from '@app/constants/pdfLayout';

@@ -1973,6 +1973,9 @@ export default {
         startAdjusted: 'Der Startwert wurde für diesen Nummerierungsstil auf {value} angepasst.',
         clear: 'Löschen',
         applyNumbering: 'Nummerierung anwenden',
+        openingPage: 'Startseite',
+        resetOpeningPage: 'Zurücksetzen',
+        openingPageBadge: 'Wird auf dieser Seite geöffnet',
         decimal: 'Dezimal',
         romanLower: 'Römisch (i, ii)',
         romanUpper: 'Römisch (I, II)',
@@ -2074,6 +2077,8 @@ export default {
         rotateCcw: 'Gegen den Uhrzeigersinn drehen',
         insertBefore: 'Seiten davor einfügen',
         insertAfter: 'Seiten danach einfügen',
+        setOpeningPage: 'Als Startseite festlegen',
+        resetOpeningPage: 'Startseite zurücksetzen',
         selectAll: 'Alle auswählen',
         invertSelection: 'Auswahl umkehren',
         pagesSelected: plural({

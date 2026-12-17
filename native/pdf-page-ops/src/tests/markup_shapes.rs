@@ -34,6 +34,7 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
             page_crop_removals: Vec::new(),
             page_labels: None,
             bookmarks: None,
+            opening_page: None,
             shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
@@ -979,6 +980,7 @@ fn appends_and_upserts_all_new_text_markup_subtypes() {
         page_crop_removals: Vec::new(),
         page_labels: None,
         bookmarks: None,
+        opening_page: None,
         shapes: None,
         markup: Some(MarkupMutation {
             hints: [
@@ -1097,6 +1099,7 @@ fn appends_highlight_color_rewrite_as_display_rgb() {
             page_crop_removals: Vec::new(),
             page_labels: None,
             bookmarks: None,
+            opening_page: None,
             shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
@@ -1683,6 +1686,7 @@ fn appends_managed_shape_as_incremental_revision() {
             page_crop_removals: Vec::new(),
             page_labels: None,
             bookmarks: None,
+            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -1753,6 +1757,7 @@ fn appends_ink_with_a_preview_compatible_normal_appearance() {
             page_crop_removals: Vec::new(),
             page_labels: None,
             bookmarks: None,
+            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -2165,6 +2170,7 @@ fn updates_and_deletes_managed_shapes_as_incremental_revision() {
             page_crop_removals: Vec::new(),
             page_labels: None,
             bookmarks: None,
+            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -2203,6 +2209,7 @@ fn updates_and_deletes_managed_shapes_as_incremental_revision() {
             page_crop_removals: Vec::new(),
             page_labels: None,
             bookmarks: None,
+            opening_page: None,
             shapes: Some(ShapesMutation {
                 total_pages: 1,
                 rewrite_shape_state: true,
@@ -2714,6 +2721,7 @@ fn shapes_mutation(shapes: Vec<ShapeAnnotation>) -> NativeMutationsFile {
         page_crop_removals: Vec::new(),
         page_labels: None,
         bookmarks: None,
+        opening_page: None,
         shapes: Some(ShapesMutation {
             total_pages: 1,
             rewrite_shape_state: true,

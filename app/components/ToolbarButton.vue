@@ -74,7 +74,7 @@ function handleClick() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .toolbar-btn {
     display: flex;
     align-items: center;
@@ -87,8 +87,11 @@ function handleClick() {
     background: transparent;
     color: var(--app-toolbar-control-inactive-fg);
     cursor: pointer;
-
-    @include transition-properties($ease-fast, background-color, border-color, color, box-shadow);
+    transition:
+        background-color var(--app-transition-fast),
+        border-color var(--app-transition-fast),
+        color var(--app-transition-fast),
+        box-shadow var(--app-transition-fast);
 }
 
 .toolbar-btn--segmented {
@@ -128,8 +131,13 @@ function handleClick() {
 .toolbar-btn:focus-visible {
     position: relative;
     z-index: var(--app-z-local-raised);
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
 
-    @include app.focus-ring-inset;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .toolbar-btn:disabled {
@@ -157,8 +165,8 @@ function handleClick() {
 
 .toolbar-tooltip-label {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .toolbar-tooltip-shortcut {

@@ -20,8 +20,18 @@
             @pointerdown="startDrag"
         >
             <div class="note-window__title-main">
-                <strong class="note-window__summary">{{ title }}</strong>
-                <span class="note-window__meta">{{ authorText }}</span>
+                <AppTooltip
+                    :text="title"
+                    usefulness="overflow"
+                >
+                    <strong class="note-window__summary">{{ title }}</strong>
+                </AppTooltip>
+                <AppTooltip
+                    :text="authorText"
+                    usefulness="overflow"
+                >
+                    <span class="note-window__meta">{{ authorText }}</span>
+                </AppTooltip>
             </div>
             <div class="note-window__title-side">
                 <div class="note-window__actions">
@@ -574,7 +584,7 @@ watch(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .note-window {
     --note-accent-color: var(--annotation-note-color, var(--ui-warning));
     --note-bg: var(--app-pdf-note-bg);
@@ -649,8 +659,9 @@ watch(
 .note-window__meta {
     font-size: var(--app-pdf-note-meta-font-size);
     color: var(--note-text-secondary);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .note-window__title-side {

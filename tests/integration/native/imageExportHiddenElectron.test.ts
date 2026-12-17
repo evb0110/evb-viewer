@@ -7,7 +7,7 @@ import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
 import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
 
 import { PDFDocument, rgb } from 'pdf-lib';
-import UTIF from 'utif';
+import { decodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
@@ -634,7 +634,7 @@ describe('P2-09 hidden-Electron IPC export dialog', () => {
         ]) {
             expect(existsSync(p)).toBe(true);
         }
-        const multiTiffIfds = UTIF.decode(new Uint8Array(await readFile(dialogExports.multiPageTiff[0]!)));
+        const multiTiffIfds = decodeTiff(new Uint8Array(await readFile(dialogExports.multiPageTiff[0]!)));
         expect(multiTiffIfds).toHaveLength(3);
         expect(sliceResult.pdftoppmInvocations).toBe(0);
     });
@@ -660,7 +660,7 @@ describe('P2-09 hidden-Electron second-window failure rollback and classic-TIFF 
         expect(sliceResult.splitTiffOutputs!).toHaveLength(2);
         expect(sliceResult.splitTiffOutputs![0]).toMatch(/-part-001\.tiff$/u);
         expect(sliceResult.splitTiffOutputs![1]).toMatch(/-part-002\.tiff$/u);
-        expect(UTIF.decode(new Uint8Array(await readFile(sliceResult.splitTiffOutputs![0]!)))).toHaveLength(25);
-        expect(UTIF.decode(new Uint8Array(await readFile(sliceResult.splitTiffOutputs![1]!)))).toHaveLength(1);
+        expect(decodeTiff(new Uint8Array(await readFile(sliceResult.splitTiffOutputs![0]!)))).toHaveLength(25);
+        expect(decodeTiff(new Uint8Array(await readFile(sliceResult.splitTiffOutputs![1]!)))).toHaveLength(1);
     });
 });

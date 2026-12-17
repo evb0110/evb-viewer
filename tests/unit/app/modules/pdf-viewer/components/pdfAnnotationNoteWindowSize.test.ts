@@ -61,6 +61,16 @@ function mountNoteWindow(position: IAnnotationNotePosition) {
                 }),
         }),
     );
+    app.component(
+        'AppTooltip',
+        defineComponent({
+            inheritAttrs: false,
+            setup:
+                (_props, { slots }) =>
+                () =>
+                    slots.default?.(),
+        }),
+    );
     app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.mount(host);
     unmounts.push(() => {

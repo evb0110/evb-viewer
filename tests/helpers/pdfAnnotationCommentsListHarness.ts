@@ -100,6 +100,16 @@ export function mountAnnotationCommentsList({
                 }),
         }),
     );
+    app.component(
+        'AppTooltip',
+        defineComponent({
+            inheritAttrs: false,
+            setup:
+                (_props, { slots }) =>
+                () =>
+                    slots.default?.(),
+        }),
+    );
     app.component('UButton', defineComponent({ setup: () => () => h('button') }));
     app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.component(

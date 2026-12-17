@@ -337,11 +337,11 @@
     --app-scan-reset-confirmation-width: 17rem;
     --app-scan-details-width: 22rem;
     --app-scan-toolbar-indeterminate-opacity: 0.55;
-    --app-scan-toolbar-activity-width: 34rem;
+    --app-scan-toolbar-activity-width: 44rem;
     --app-scan-activity-details-width: 26rem;
     --app-scan-activity-time-width: 3rem;
-    --app-scan-toolbar-meter-width: 42rem;
-    --app-scan-toolbar-primary-width: 9rem;
+    --app-scan-toolbar-meter-width: 48rem;
+    --app-scan-toolbar-primary-width: 11.5rem;
     --app-scan-preview-stale-opacity: var(--app-opacity-muted);
     --app-scan-preview-crossfade-duration: var(--app-transition-standard);
     --app-scan-cutter-handle-width: var(--app-space-16xl);
@@ -680,7 +680,7 @@
     --app-start-row-remove-hover-bg: color-mix(in oklab, var(--ui-bg) 78%, var(--ui-text) 22%);
     --app-start-row-remove-fg: var(--ui-text-dimmed);
     --app-start-row-remove-hover-fg: var(--ui-text);
-    --app-start-shell-rail-width: 15.5rem;
+    --app-start-shell-rail-width: 17.5rem;
     --app-start-shell-gap: var(--app-space-16xl);
     --app-start-shell-min-height: 32rem;
     --app-start-shell-padding: var(--app-space-10xl) clamp(var(--app-space-9xl), 2vw, var(--app-space-16xl)) var(--app-space-12xl);
@@ -708,7 +708,7 @@
     --app-start-recent-controls-gap: var(--app-space-4xl);
     --app-start-control-gap: var(--app-space-2xl);
     --app-start-row-actions-padding-right: var(--app-space-8xl);
-    --app-start-table-time-width: 5.5rem;
+    --app-start-table-time-width: 7.75rem;
     --app-start-row-column-gap: var(--app-space-12xl);
     --app-start-row-column-gap-compact: var(--app-space-8xl);
     --app-start-row-padding: var(--app-space-8xl) 0 var(--app-space-8xl) var(--app-space-13xl);

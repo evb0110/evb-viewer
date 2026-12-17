@@ -190,23 +190,31 @@
                             <bdi dir="ltr">{{ row.parentFolder }}</bdi>
                         </span>
                     </button>
-                    <span
+                    <AppTooltip
                         v-else
-                        class="recent-location recent-location--static"
+                        :text="t('emptyState.locationBrowser')"
+                        usefulness="overflow"
                     >
-                        <UIcon
-                            name="i-ph-globe"
-                            class="recent-location-icon"
-                            aria-hidden="true"
-                        />
-                        <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
-                    </span>
+                        <span class="recent-location recent-location--static">
+                            <UIcon
+                                name="i-ph-globe"
+                                class="recent-location-icon"
+                                aria-hidden="true"
+                            />
+                            <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
+                        </span>
+                    </AppTooltip>
                 </span>
                 <span
                     class="recent-col recent-col--time"
                     role="cell"
                 >
-                    {{ row.relativeTime }}
+                    <AppTooltip
+                        :text="row.relativeTime"
+                        usefulness="overflow"
+                    >
+                        <span class="recent-time-text">{{ row.relativeTime }}</span>
+                    </AppTooltip>
                 </span>
                 <span
                     class="recent-col recent-col--actions"
@@ -559,24 +567,7 @@ function confirmClearRecent() {
 }
 </script>
 
-<style lang="scss" scoped>
-/* On a phone or tablet Start scrolls as one page (PdfEmptyState): the list
-   takes the height of its rows instead of scrolling inside the page. */
-@mixin recent-single-scroll {
-    .start-recent,
-    .recent-table {
-        height: auto;
-        flex: 0 0 auto;
-        overflow: visible;
-    }
-
-    /* Pinned to the page instead of the list, the column header would float
-       over rows. Without an inset it scrolls away with the table. */
-    .recent-row--head {
-        top: auto;
-    }
-}
-
+<style scoped>
 .clear-history-confirm {
     display: flex;
     align-items: flex-start;
@@ -672,7 +663,7 @@ function confirmClearRecent() {
     border-bottom: 1px solid var(--app-start-row-divider);
     text-align: left;
     background: transparent;
-    transition: background-color $ease-fast;
+    transition: background-color var(--app-transition-fast);
 }
 
 .recent-row:last-child {
@@ -786,8 +777,9 @@ function confirmClearRecent() {
 
 .recent-location--reveal {
     cursor: pointer;
-
-    @include transition-properties($ease-quick, background-color, color);
+    transition:
+        background-color var(--app-transition-quick),
+        color var(--app-transition-quick);
 }
 
 @media (hover: hover) {
@@ -811,8 +803,9 @@ function confirmClearRecent() {
 
 .recent-location-path {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* Clip the beginning, not the folder that distinguishes two locations.
@@ -824,8 +817,16 @@ function confirmClearRecent() {
 
 .recent-col--time {
     text-align: end;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
-    @include app.truncate-single-line;
+.recent-time-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .recent-row--data .recent-col--time {
@@ -880,8 +881,9 @@ function confirmClearRecent() {
 
 .recent-file-name-prefix {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .recent-file-name-suffix {
@@ -891,8 +893,9 @@ function confirmClearRecent() {
 
 /* Phones: Android text zoom leaves a handful of characters per line, so show the
    whole name over up to two lines instead of cutting it to one. */
-.recent-file-details {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .recent-file-details {
         .recent-file-name {
             display: -webkit-box;
             overflow: hidden;
@@ -966,8 +969,9 @@ function confirmClearRecent() {
     background: transparent;
     color: var(--ui-text-dimmed);
     cursor: pointer;
-
-    @include transition-properties($ease-quick, background-color, color);
+    transition:
+        background-color var(--app-transition-quick),
+        color var(--app-transition-quick);
 }
 
 .recent-action :deep(.iconify) {
@@ -1071,7 +1075,7 @@ html.app-low-graphics .recent-skeleton-line::after {
     }
 }
 
-@container (max-width: 640px) {
+@container (max-width: 40rem) {
     .recent-table {
         column-gap: var(--app-start-row-column-gap-compact);
     }
@@ -1084,7 +1088,21 @@ html.app-low-graphics .recent-skeleton-line::after {
         display: none;
     }
 
-    @include recent-single-scroll;
+    /* On a phone or tablet Start scrolls as one page (PdfEmptyState): the list
+       takes the height of its rows instead of scrolling inside the page. The
+       same rules repeat below for coarse pointers and a short Start pane. */
+    .start-recent,
+    .recent-table {
+        height: auto;
+        flex: 0 0 auto;
+        overflow: visible;
+    }
+
+    /* Pinned to the page instead of the list, the column header would float
+       over rows. Without an inset it scrolls away with the table. */
+    .recent-row--head {
+        top: auto;
+    }
 
     /* Rows are a list, not a table: the file name takes the width and the
        time sits under it. The column header stays for screen readers only. */
@@ -1163,18 +1181,41 @@ html.app-low-graphics .recent-skeleton-line::after {
 }
 
 @media (pointer: coarse) {
-    @include recent-single-scroll;
+    .start-recent,
+    .recent-table {
+        height: auto;
+        flex: 0 0 auto;
+        overflow: visible;
+    }
+
+    /* Pinned to the page instead of the list, the column header would float
+       over rows. Without an inset it scrolls away with the table. */
+    .recent-row--head {
+        top: auto;
+    }
 }
 
 /* Start's own pane, when too short for a list that scrolls inside it (PdfEmptyState). */
 @container start-pane (max-height: 32rem) {
-    @include recent-single-scroll;
+    .start-recent,
+    .recent-table {
+        height: auto;
+        flex: 0 0 auto;
+        overflow: visible;
+    }
+
+    /* Pinned to the page instead of the list, the column header would float
+       over rows. Without an inset it scrolls away with the table. */
+    .recent-row--head {
+        top: auto;
+    }
 }
 
 /* A phone shows Recent as a flat section on the page margin, like the open
    actions above it, instead of a card running into the screen edges. */
-.start-recent {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .start-recent {
         border: 0;
         border-radius: 0;
         background: transparent;
@@ -1190,8 +1231,9 @@ html.app-low-graphics .recent-skeleton-line::after {
     }
 }
 
-.start-recent {
-    @include app.touch-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .start-recent {
         --app-action-size-sm: var(--app-compact-touch-target);
         --app-start-recent-header-padding: var(--app-space-9xl);
 
@@ -1206,20 +1248,20 @@ html.app-low-graphics .recent-skeleton-line::after {
             text-overflow: ellipsis;
         }
 
-        :deep(button),
-        :deep(input) {
+        & :deep(button),
+        & :deep(input) {
             min-block-size: var(--app-compact-touch-target);
         }
 
-        :deep(button) {
+        & :deep(button) {
             min-inline-size: var(--app-compact-touch-target);
         }
 
-        :deep(button:not(.recent-open)) {
+        & :deep(button:not(.recent-open)) {
             justify-content: center;
         }
 
-        :deep(button .truncate) {
+        & :deep(button .truncate) {
             white-space: normal;
             overflow: visible;
             overflow-wrap: break-word;

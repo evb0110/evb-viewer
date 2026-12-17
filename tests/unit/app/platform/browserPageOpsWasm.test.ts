@@ -2048,6 +2048,7 @@ describe('browser page-ops WASM fast path', () => {
                     items: [],
                 },
             ],
+            openingPageIndex: null,
             pageLabels: [
                 {
                     pageIndex: 0,

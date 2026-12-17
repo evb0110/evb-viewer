@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { build as buildWithEsbuild } from 'esbuild';
-import { encode as encodePng } from 'fast-png';
+import { encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IScanCleanupOptions, TScanCleanupProgress } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';

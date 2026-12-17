@@ -1,6 +1,6 @@
 import { closeBrowserWorkingCopyWork } from '@app/platform/browser-api/browserWorkingCopyClose';
 import type { IDocumentMutationRevisionOptions, IDocumentsFileCapability, IPdfNativeSaveResult } from '@contracts/electronApiDocuments';
-import { readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
+import { readBrowserPdfCatalogOpeningPage, readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
 import { PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import { createSessionId, type TSessionId } from '@contracts/shared';
@@ -374,6 +374,11 @@ export function createBrowserDocumentsFileCapability(
                 prefix: range.prefix ?? '',
                 startNumber: range.start && range.start > 0 ? range.start : 1,
             }));
+        },
+        async readPdfOpeningPage(path) {
+            const source = await browserDocumentStore.readableBlob(path);
+            const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', { source }, { dedicated: true });
+            return readBrowserPdfCatalogOpeningPage(catalog);
         },
         async applyPdfNativeMutationsToWorkingCopy(path, mutations, modifiedAt, options: IDocumentMutationRevisionOptions) {
             // The engine appends to the working copy's own file in the store worker, reading the document by range;

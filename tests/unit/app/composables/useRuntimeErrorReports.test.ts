@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isProxy, ref } from 'vue';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
@@ -71,6 +71,11 @@ describe('useRuntimeErrorReports', () => {
         vi.resetModules();
         stateStore.clear();
         installUseStateStub();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
     });
 
     it('deduplicates receipt-aware presentations by their event ID', async () => {

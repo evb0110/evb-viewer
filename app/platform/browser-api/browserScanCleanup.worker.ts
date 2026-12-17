@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 
 import { BrowserWasmIdentityError, createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
-import { encode as encodePng } from 'fast-png';
+import { encodeRgbPngFallback } from '@app/platform/browser-api/encodeRgbPngFallback';
 import {
     getBrowserScanCleanupWorkerRequestId,
     parseBrowserScanCleanupWorkerRequest,
@@ -120,18 +120,7 @@ async function handle(
                 return { png: canvasPng };
             }
             return {
-                png: toTransferableUint8Array(
-                    encodePng(
-                        {
-                            width,
-                            height,
-                            data,
-                            channels: 3,
-                            depth: 8,
-                        },
-                        { zlib: { level: 1 } },
-                    ),
-                ),
+                png: toTransferableUint8Array(encodeRgbPngFallback(width, height, data)),
             };
         }
         case 'render-preview':

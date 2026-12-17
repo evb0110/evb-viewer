@@ -87,11 +87,18 @@ async function mountStart(initialSection: TStartSection) {
     app.component(
         'AppTooltip',
         defineComponent({
-            props: { text: String, disabled: Boolean },
+            props: { text: String, disabled: Boolean, usefulness: String },
             setup:
                 (props, { slots }) =>
                 () =>
-                    h('span', { 'data-tooltip': props.disabled ? undefined : props.text }, slots.default?.()),
+                    h(
+                        'span',
+                        {
+                            'data-tooltip': props.disabled ? undefined : props.text,
+                            'data-tooltip-usefulness': props.usefulness,
+                        },
+                        slots.default?.(),
+                    ),
         }),
     );
     app.mount(host);
@@ -148,7 +155,8 @@ describe('PdfEmptyState rail while a combine runs', () => {
 
         const settings = start.railItem('toolbar.settings');
         expect(settings.hasAttribute('aria-disabled')).toBe(false);
-        expect(settings.parentElement?.hasAttribute('data-tooltip')).toBe(false);
+        expect(settings.parentElement?.getAttribute('data-tooltip')).toBe('toolbar.settings');
+        expect(settings.parentElement?.getAttribute('data-tooltip-usefulness')).toBe('overflow');
         settings.click();
         await flush();
         expect(start.section.value).toBe('settings');

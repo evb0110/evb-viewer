@@ -6,9 +6,14 @@
                     name="i-ph-info"
                     class="djvu-banner-icon"
                 />
-                <span class="djvu-banner-text">
-                    {{ t('djvu.bannerHint') }}
-                </span>
+                <AppTooltip
+                    :text="t('djvu.bannerHint')"
+                    usefulness="overflow"
+                >
+                    <span class="djvu-banner-text">
+                        {{ t('djvu.bannerHint') }}
+                    </span>
+                </AppTooltip>
                 <div class="djvu-banner-actions">
                     <UButton
                         :label="t('djvu.convertToPdf')"
@@ -51,13 +56,16 @@ function dismiss() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .djvu-banner-anchor {
     position: relative;
     height: 0;
     z-index: var(--app-z-document-status);
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .djvu-banner-anchor {
         height: auto;
         flex: none;
         margin-block-start: var(--app-compact-topbar-inset);
@@ -67,20 +75,22 @@ function dismiss() {
 .djvu-banner {
     position: absolute;
     top: var(--app-space-lg);
+    left: 50%;
+    transform: translateX(-50%);
+    container-name: djvu-banner;
+    container-type: inline-size;
+    inline-size: min(90%, 54rem);
+    pointer-events: none;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .djvu-banner {
         position: static;
         inset-block-start: auto;
         transform: none;
         inline-size: 100%;
     }
-
-    left: 50%;
-    transform: translateX(-50%);
-    container-name: djvu-banner;
-    container-type: inline-size;
-    inline-size: min(90%, 40rem);
-    pointer-events: none;
 }
 
 .djvu-banner-content {
@@ -120,8 +130,9 @@ html.app-low-graphics .djvu-banner-content {
     color: var(--ui-text-muted);
     font-variant-numeric: tabular-nums;
     line-height: var(--app-line-height-body);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .djvu-banner-actions {
@@ -131,16 +142,15 @@ html.app-low-graphics .djvu-banner-content {
     gap: var(--app-space-sm);
 }
 
-.djvu-banner-actions :deep(button) {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .djvu-banner-actions :deep(button) {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         white-space: normal;
     }
-}
 
-.djvu-banner-convert {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .djvu-banner-convert {
         grid-column: 2 / -1;
         grid-row: 2;
         justify-content: center;
@@ -149,8 +159,11 @@ html.app-low-graphics .djvu-banner-content {
 
 .djvu-banner-close {
     flex-shrink: 0;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .djvu-banner-close {
         grid-column: 3;
         grid-row: 1;
     }
@@ -177,8 +190,9 @@ html.app-low-graphics .djvu-banner-content {
     }
 }
 
-.djvu-banner-content {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .djvu-banner-content {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr) auto;
         gap: var(--app-space-xs) var(--app-space-sm);
@@ -188,31 +202,26 @@ html.app-low-graphics .djvu-banner-content {
         box-shadow: none;
         white-space: normal;
     }
-}
 
-.djvu-banner-text {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .djvu-banner-text {
         overflow: visible;
         overflow-wrap: anywhere;
         white-space: normal;
     }
-}
 
-.djvu-banner-actions {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .djvu-banner-actions {
         display: contents;
     }
 }
 
 @container djvu-banner (min-width: 35rem) {
-    .djvu-banner-content {
-        @include app.compact-browser {
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+        html[data-shell-runtime='browser'] .djvu-banner-content {
             display: flex;
         }
-    }
 
-    .djvu-banner-actions {
-        @include app.compact-browser {
+        html[data-shell-runtime='browser'] .djvu-banner-actions {
             display: flex;
         }
     }

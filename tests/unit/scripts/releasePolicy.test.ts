@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 import { delimiter, join, resolve } from 'node:path';
 interface IWorkflowStep {
     env?: Record<string, string>;
@@ -524,7 +524,7 @@ describe('release policy', () => {
 
     it.skipIf(process.platform === 'win32')('requires packaging credentials only when the gate builds packages', () => {
         const workflowSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
-        const workflow = getStaticYAMLValue(parseYAML(workflowSource)) as {
+        const workflow = parseYaml(workflowSource) as {
             jobs: { gate: { steps: Array<Pick<IWorkflowStep, keyof IWorkflowStep>> } };
         };
         const gateStep = (name: string) => {
@@ -535,8 +535,7 @@ describe('release policy', () => {
             return step;
         };
         // A public release is resumed without packaging, so it skips the signing step.
-        const finalize = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(getStaticYAMLValue(parseYAML(workflowSource))).jobs
-            .finalize;
+        const finalize = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(parseYaml(workflowSource)).jobs.finalize;
         const validate = finalize.steps.find((step) => step.name === 'Validate final updater artifacts');
         expect(validate?.env?.EVB_RELEASE_HAS_MAC_SIGNING).toBe(
             "${{ needs.gate.outputs.public_release == 'true' || (secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '') }}",
@@ -572,7 +571,7 @@ describe('release policy', () => {
 
     it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
-        const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(getStaticYAMLValue(parseYAML(source)));
+        const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(parseYaml(source));
         const step = workflow.jobs.finalize.steps.find((item) => item.name?.startsWith('Create or reuse draft release'));
         const createDraft = (drill: boolean) => {
             const result = spawnSync(
@@ -604,7 +603,7 @@ describe('release policy', () => {
 
     it.skipIf(process.platform === 'win32')('refuses to reuse public or wrong-channel drafts before touching release assets', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
-        const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(getStaticYAMLValue(parseYAML(source)));
+        const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(parseYaml(source));
         const step = workflow.jobs.finalize.steps.find((item) => item.name === 'Create or reuse draft release');
         const reuse = (channel: string, drill: boolean, draft: boolean, prerelease: boolean) =>
             spawnSync(
@@ -731,7 +730,7 @@ describe('release policy', () => {
                     with?: Record<string, string>;
                 }>;
             };
-        }>(getStaticYAMLValue(parseYAML(setupSource)));
+        }>(parseYaml(setupSource));
         const steps = setupAction.runs.steps;
 
         const wasmCache = steps.find((step) => step.id === 'wasm-cache');
@@ -779,7 +778,7 @@ describe('release policy', () => {
                     steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
                 };
             };
-        }>(getStaticYAMLValue(parseYAML(releaseSource)));
+        }>(parseYaml(releaseSource));
 
         expect(releaseWorkflow['run-name']).toBe(
             "${{ inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
@@ -939,7 +938,7 @@ describe('release policy', () => {
         const cutWorkflow = cast<{
             permissions?: Record<string, string>;
             jobs: { cut: { environment?: unknown; steps: IWorkflowStep[] } };
-        }>(getStaticYAMLValue(parseYAML(cutSource)));
+        }>(parseYaml(cutSource));
         expect(cutWorkflow.permissions).toEqual({
             actions: 'write',
             contents: 'read',
@@ -959,7 +958,7 @@ describe('release policy', () => {
             steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
         }
         const releaseWorkflow = cast<{ jobs: Record<string, IJob> }>(
-            getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8'))),
+            parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8')),
         );
         const { prepare_shared: prepareShared, package: packageJob, package_android: packageAndroid, finalize } = releaseWorkflow.jobs;
         expect(prepareShared?.permissions).toEqual({ contents: 'read' });

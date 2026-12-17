@@ -1962,6 +1962,9 @@ export default {
         startAdjusted: 'O valor inicial foi ajustado para {value} para este estilo de numeração.',
         clear: 'Limpar',
         applyNumbering: 'Aplicar numeração',
+        openingPage: 'Página Inicial',
+        resetOpeningPage: 'Repor',
+        openingPageBadge: 'Abre nesta página',
         decimal: 'Decimal',
         romanLower: 'Romano (i, ii)',
         romanUpper: 'Romano (I, II)',
@@ -2069,6 +2072,8 @@ export default {
         rotateCcw: 'Rodar no Sentido Anti-horário',
         insertBefore: 'Inserir Páginas Antes',
         insertAfter: 'Inserir Páginas Depois',
+        setOpeningPage: 'Definir como Página Inicial',
+        resetOpeningPage: 'Repor Página Inicial',
         selectAll: 'Selecionar Tudo',
         invertSelection: 'Inverter Seleção',
         pagesSelected: plural({

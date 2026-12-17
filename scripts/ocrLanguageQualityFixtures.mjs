@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import { encode as encodePng } from 'fast-png';
+import { encodePng } from './lib/raster-io-codec.mjs';
 import { createCanvas, GlobalFonts, loadImage } from '@napi-rs/canvas';
 import { numericOcrTokens } from './ocrWordTokens.mjs';
 

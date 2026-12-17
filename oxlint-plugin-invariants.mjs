@@ -259,6 +259,7 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     'scripts/scanCleanupCliAdapters.ts',
     // Artifact ABI and deployment verification.
     'scripts/check-web-deploy-assets.mjs',
+    'scripts/lib/raster-io-codec.mjs',
     'scripts/lib/wasm-binary-abi.mjs',
     'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
     // Hosts for the pinned third-party Emscripten engines.
@@ -269,6 +270,7 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     'electron/features/ocr/main/ocrEngineWorker.ts',
     'packages/djvu-core/djvuLibreEngine.ts',
     'packages/node-runtime/qpdfWasmRunner.ts',
+    'packages/node-runtime/rasterIoWasm.ts',
     'packages/ocr-core/tesseractEngine.ts',
     'scripts/test-ocr-quality-corpus.mjs',
 ]);

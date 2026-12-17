@@ -40,7 +40,12 @@
                     class="combine-file-icon"
                 />
                 <span class="combine-file-copy">
-                    <strong>{{ row.name }}</strong>
+                    <AppTooltip
+                        :text="row.name"
+                        usefulness="overflow"
+                    >
+                        <strong>{{ row.name }}</strong>
+                    </AppTooltip>
                     <span>{{ row.sizeLabel }}</span>
                 </span>
                 <span class="combine-row-actions">
@@ -201,7 +206,7 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .combine-file-list {
     flex: 1;
     min-height: 0;
@@ -209,17 +214,19 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     /* Where Start scrolls as one page, this list would otherwise take the
        height of every row: all of them mount and the actions end up far below. */
     max-height: var(--start-page-scroll-list-max-height, none);
-
-    @include app.compact-browser {
-        max-height: none;
-    }
-
     margin: 0;
     padding: 0;
     border-top: 1px solid var(--app-start-row-divider);
     overflow: auto;
     overscroll-behavior: contain;
     list-style: none;
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .combine-file-list {
+        max-height: none;
+    }
 }
 
 /* Inset shadow draws the hairline divider without changing row height, so
@@ -235,7 +242,7 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     border: 0;
     background: transparent;
     box-shadow: inset 0 -1px var(--app-start-row-divider);
-    transition: background-color $ease-fast;
+    transition: background-color var(--app-transition-fast);
 }
 
 .combine-file-row:last-child {
@@ -284,7 +291,10 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
         inset 0 0 0 var(--app-hairline-height) var(--ui-primary),
         var(--shadow-popup);
 
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .combine-file-index {
@@ -310,8 +320,9 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     color: var(--ui-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .combine-file-copy span {
@@ -327,8 +338,9 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     gap: var(--app-space-2xs);
 }
 
-.combine-file-list {
-    @include app.touch-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .combine-file-list {
         .combine-row-actions :deep(button) {
             min-inline-size: var(--app-compact-touch-target);
             min-block-size: var(--app-compact-touch-target);
@@ -337,7 +349,13 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 }
 
 .combine-row-actions :deep(button:focus-visible) {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 @container (max-width: 520px) {

@@ -6,7 +6,11 @@ import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 
 const recent = vi.hoisted(() => ({ readingView: vi.fn<(source: string) => Promise<IRecentReadingView | null>>() }));
-vi.mock('@app/utils/platformDocuments', () => ({ getDocumentRecentFilesCapability: () => ({ recentFiles: recent }) }));
+const files = vi.hoisted(() => ({ readPdfOpeningPage: vi.fn<(source: string) => Promise<number | null>>() }));
+vi.mock('@app/utils/platformDocuments', () => ({
+    getDocumentRecentFilesCapability: () => ({ recentFiles: recent }),
+    getDocumentFilesCapability: () => files,
+}));
 
 const { followOpeningReader, finishOpeningReader, seedOpeningSource } =
     await import('@app/modules/workspace-shell/document-sessions/recentReadingView');
@@ -86,6 +90,8 @@ describe('seeding a normal open from its reading view', () => {
     beforeEach(() => {
         recent.readingView.mockReset();
         recent.readingView.mockResolvedValue(remembered);
+        files.readPdfOpeningPage.mockReset();
+        files.readPdfOpeningPage.mockResolvedValue(null);
     });
 
     it("opens at the remembered page and view, as the opening's own restore", async () => {
@@ -143,5 +149,51 @@ describe('seeding a normal open from its reading view', () => {
                 anchor,
             },
         });
+    });
+
+    it('opens at the PDF /OpenAction opening page when no remembered reading view exists', async () => {
+        recent.readingView.mockResolvedValue(null);
+        files.readPdfOpeningPage.mockResolvedValue(2);
+        const opening = createOpeningView();
+
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
+
+        expect(files.readPdfOpeningPage).toHaveBeenCalledWith(source);
+        expect(opening.readTarget()).toEqual({
+            source: 'restore',
+            target: {
+                kind: 'page',
+                page: 2,
+            },
+        });
+    });
+
+    it('prefers a remembered reading view over the PDF /OpenAction opening page', async () => {
+        files.readPdfOpeningPage.mockResolvedValue(2);
+        const opening = createOpeningView();
+
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
+
+        expect(files.readPdfOpeningPage).not.toHaveBeenCalled();
+        expect(opening.readTarget()).toEqual({
+            source: 'restore',
+            target: {
+                kind: 'page',
+                page: 27,
+            },
+        });
+    });
+
+    it('ignores an out-of-range PDF opening page or when the reader already moved', async () => {
+        recent.readingView.mockResolvedValue(null);
+        files.readPdfOpeningPage.mockResolvedValue(99);
+        const outOfRange = createOpeningView();
+        await seedOpeningSource(outOfRange.controller, source, () => Promise.resolve(40));
+        expect(outOfRange.readTarget()).toEqual(openingPageOne);
+
+        files.readPdfOpeningPage.mockResolvedValue(2);
+        const moved = createOpeningView(() => true);
+        await seedOpeningSource(moved.controller, source, () => Promise.resolve(40));
+        expect(moved.readTarget()).toEqual(openingPageOne);
     });
 });

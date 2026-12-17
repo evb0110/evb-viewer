@@ -45,6 +45,16 @@ function mount(render: () => VNode) {
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(defineComponent({ setup: () => render }));
+    app.component(
+        'AppTooltip',
+        defineComponent({
+            inheritAttrs: false,
+            setup:
+                (_props, { slots }) =>
+                () =>
+                    slots.default?.(),
+        }),
+    );
     app.component('UButton', ButtonStub);
     app.component('UModal', ModalStub);
     app.component('UCheckbox', CheckboxStub);

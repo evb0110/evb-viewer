@@ -372,7 +372,7 @@ async function executeNativeMutationSave(
     saveTransaction.commitAnnotationSave?.(persisted.materializedIdentityBindings ?? materializedIdentityBindings);
     // A layer may be marked clean only if this save carried its edits; the
     // published mutations hold a key for each kind.
-    const { bookmarks, pageLabels, ...annotationEdits } = projection.mutations;
+    const { bookmarks, pageLabels, openingPage, ...annotationEdits } = projection.mutations;
     const annotationEditsWritten = Object.keys(annotationEdits).length > 0 || Boolean(projection.placedImageGeometryUpdates?.length);
     const expectedWorkingPath = persisted.didSaveAs ? deps.document.workingCopyPath.value : plan.target.expectedWorkingPath;
     // Bind read-back to the published revision.
@@ -455,6 +455,7 @@ async function executeNativeMutationSave(
             markAnnotationStateSaved: annotationEditsWritten,
             markBookmarksStateSaved: bookmarks !== undefined,
             markPageLabelsStateSaved: pageLabels !== undefined,
+            markOpeningPageStateSaved: openingPage !== undefined,
         },
         ...(expectedWorkingPath ? { capturedWorkingPath: expectedWorkingPath } : {}),
         ...(committedRevisionToken ? { capturedRevisionToken: committedRevisionToken } : {}),
@@ -518,6 +519,7 @@ async function executeStagedRepairSave(
             markAnnotationStateSaved: false,
             markBookmarksStateSaved: projection.mutations.bookmarks !== undefined,
             markPageLabelsStateSaved: projection.mutations.pageLabels !== undefined,
+            markOpeningPageStateSaved: projection.mutations.openingPage !== undefined,
         },
     };
 }
@@ -954,6 +956,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     deps.annotations.hasChanges() ||
                     deps.metadata.pageLabelsDirty.value ||
                     deps.metadata.bookmarksDirty.value ||
+                    deps.metadata.openingPageDirty?.value === true ||
                     deps.shapes.hasChanges())),
     );
     const saveIfDirty = (onCommitted?: TDocumentCommitReceipt, holder?: IDocumentOperationOwnership) =>

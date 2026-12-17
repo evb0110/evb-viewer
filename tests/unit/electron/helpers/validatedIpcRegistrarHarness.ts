@@ -143,6 +143,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'file:cleanup': ['/tmp/fixture.pdf'],
     'file:read': ['/tmp/fixture.pdf'],
     'pdf:pageLabels:read': ['/tmp/fixture.pdf'],
+    'pdf:openingPage:read': ['/tmp/fixture.pdf'],
     'file:stat': ['/tmp/fixture.pdf'],
     'file:readRange': ['/tmp/fixture.pdf', 0, 1],
     'pdf:openingGeometry': ['/tmp/fixture.pdf'],

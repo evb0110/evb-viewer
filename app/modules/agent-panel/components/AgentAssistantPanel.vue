@@ -208,7 +208,7 @@ const panelStyle = computed(() => ({
 }));
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .agent-assistant-panel {
     position: relative;
     display: flex;
@@ -249,8 +249,9 @@ const panelStyle = computed(() => ({
     color: var(--ui-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .assistant-presets {

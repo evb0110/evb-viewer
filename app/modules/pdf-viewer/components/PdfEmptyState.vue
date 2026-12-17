@@ -18,9 +18,8 @@
                     :aria-label="t('emptyState.start')"
                 >
                     <AppTooltip
-                        :text="t('combinePdf.leaveWhileRunning')"
-                        :disabled="!isCombineRunning"
-                        usefulness="always"
+                        :text="isCombineRunning ? t('combinePdf.leaveWhileRunning') : t('emptyState.recentFiles')"
+                        :usefulness="isCombineRunning ? 'always' : 'overflow'"
                     >
                         <button
                             type="button"
@@ -48,20 +47,25 @@
                     class="rail-section"
                     :aria-label="t('menu.file')"
                 >
-                    <button
+                    <AppTooltip
                         v-if="canCombineFiles"
-                        type="button"
-                        class="rail-item"
-                        :class="{ 'is-active': activeSection === 'combine' }"
-                        :aria-current="activeSection === 'combine' ? 'page' : undefined"
-                        @click="selectSection('combine')"
+                        :text="t('dialogs.combineFiles')"
+                        usefulness="overflow"
                     >
-                        <UIcon
-                            name="i-ph-stack-plus"
-                            class="rail-item-icon"
-                        />
-                        <span>{{ t('dialogs.combineFiles') }}</span>
-                    </button>
+                        <button
+                            type="button"
+                            class="rail-item"
+                            :class="{ 'is-active': activeSection === 'combine' }"
+                            :aria-current="activeSection === 'combine' ? 'page' : undefined"
+                            @click="selectSection('combine')"
+                        >
+                            <UIcon
+                                name="i-ph-stack-plus"
+                                class="rail-item-icon"
+                            />
+                            <span>{{ t('dialogs.combineFiles') }}</span>
+                        </button>
+                    </AppTooltip>
                 </nav>
 
                 <nav
@@ -69,9 +73,8 @@
                     :aria-label="t('emptyState.workspace')"
                 >
                     <AppTooltip
-                        :text="t('combinePdf.leaveWhileRunning')"
-                        :disabled="!isCombineRunning"
-                        usefulness="always"
+                        :text="isCombineRunning ? t('combinePdf.leaveWhileRunning') : t('toolbar.settings')"
+                        :usefulness="isCombineRunning ? 'always' : 'overflow'"
                     >
                         <button
                             type="button"
@@ -486,39 +489,8 @@ function openFile() {
 }
 </script>
 
-<style lang="scss" scoped>
-/* A phone or tablet shows Start as one page that scrolls: the recent list
-   takes the height of its rows instead of a box of its own that scrolls inside
-   the page, which on a phone is a sliver with a second scrollbar. */
-@mixin start-single-scroll {
-    .start-shell {
-        @include app.compact-browser {
-            /* Tool pages hide the shell bar, leaving its inset at 0, yet
-               still need to clear the system status bar. */
-            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
-        }
-
-        height: auto;
-        min-height: 100%;
-    }
-
-    .start-main {
-        /* A section whose list scrolls on its own, such as Combine's queue,
-           keeps that list to this height, so the list stays a scroller and
-           the controls under it stay a short scroll away. */
-        --start-page-scroll-list-max-height: 50svh;
-
-        height: auto;
-        flex: 0 0 auto;
-        overflow: visible;
-    }
-}
-
+<style scoped>
 .empty-state {
-    @include app.compact-browser {
-        padding: 0;
-    }
-
     width: 100%;
     height: 100%;
 
@@ -531,17 +503,52 @@ function openFile() {
     container: start-pane / size;
 }
 
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .empty-state {
+        padding: 0;
+    }
+}
+
 /* Settings and Combine scroll inside their own page. A floor on Start here
    would only add a second, shorter scroll around them in a short window. */
 .empty-state.is-tool-section .start-shell {
     --app-start-shell-min-height: 0px;
 }
 
-/* Too short for the open panel and a usable recent list, Start scrolls as one
+/* A phone or tablet shows Start as one page that scrolls: the recent list
+   takes the height of its rows instead of a box of its own that scrolls inside
+   the page, which on a phone is a sliver with a second scrollbar. The same
+   rules repeat below for a narrow pane and for coarse pointers.
+
+   Too short for the open panel and a usable recent list, Start scrolls as one
    page rather than wrapping the list's own scroll in a few pixels of another. */
 @container start-pane (max-height: 32rem) {
     .empty-state:not(.is-tool-section) {
-        @include start-single-scroll;
+        .start-shell {
+            height: auto;
+            min-height: 100%;
+        }
+
+        /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+        @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+            html[data-shell-runtime='browser'] & .start-shell {
+                /* Tool pages hide the shell bar, leaving its inset at 0, yet
+                   still need to clear the system status bar. */
+                padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
+            }
+        }
+
+        .start-main {
+            /* A section whose list scrolls on its own, such as Combine's queue,
+               keeps that list to this height, so the list stays a scroller and
+               the controls under it stay a short scroll away. */
+            --start-page-scroll-list-max-height: 50svh;
+
+            height: auto;
+            flex: 0 0 auto;
+            overflow: visible;
+        }
     }
 }
 
@@ -588,14 +595,17 @@ function openFile() {
     font-weight: var(--app-font-weight-medium);
     text-align: left;
     cursor: pointer;
-
-    @include transition-properties($ease-quick, background-color, border-color, color);
+    transition:
+        background-color var(--app-transition-quick),
+        border-color var(--app-transition-quick),
+        color var(--app-transition-quick);
 }
 
 .rail-item span:not(.rail-count) {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 @media (hover: hover) {
@@ -781,12 +791,14 @@ function openFile() {
         padding: var(--app-space-3xl);
         padding-inline: var(--app-space-9xl);
         padding-bottom: max(var(--app-space-6xl), env(safe-area-inset-bottom));
+        gap: var(--app-space-4xl);
+    }
 
-        @include app.compact-browser {
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+        html[data-shell-runtime='browser'] .start-shell {
             padding-bottom: max(var(--app-space-6xl), var(--app-bottom-lane-inset));
         }
-
-        gap: var(--app-space-4xl);
     }
 
     .start-rail {
@@ -852,7 +864,30 @@ function openFile() {
         justify-content: center;
     }
 
-    @include start-single-scroll;
+    .start-shell {
+        height: auto;
+        min-height: 100%;
+    }
+
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+        html[data-shell-runtime='browser'] .start-shell {
+            /* Tool pages hide the shell bar, leaving its inset at 0, yet
+               still need to clear the system status bar. */
+            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
+        }
+    }
+
+    .start-main {
+        /* A section whose list scrolls on its own, such as Combine's queue,
+           keeps that list to this height, so the list stays a scroller and
+           the controls under it stay a short scroll away. */
+        --start-page-scroll-list-max-height: 50svh;
+
+        height: auto;
+        flex: 0 0 auto;
+        overflow: visible;
+    }
 }
 
 @container (max-width: 28rem) {
@@ -944,11 +979,35 @@ function openFile() {
         justify-content: center;
     }
 
-    @include start-single-scroll;
+    .start-shell {
+        height: auto;
+        min-height: 100%;
+    }
+
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+        html[data-shell-runtime='browser'] .start-shell {
+            /* Tool pages hide the shell bar, leaving its inset at 0, yet
+               still need to clear the system status bar. */
+            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
+        }
+    }
+
+    .start-main {
+        /* A section whose list scrolls on its own, such as Combine's queue,
+           keeps that list to this height, so the list stays a scroller and
+           the controls under it stay a short scroll away. */
+        --start-page-scroll-list-max-height: 50svh;
+
+        height: auto;
+        flex: 0 0 auto;
+        overflow: visible;
+    }
 }
 
-.empty-state {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .empty-state {
         /* Flat sections on the 16px page margin, as Android lists are, instead of
            cards nested in a padded page. Combine and Settings live in the menu. */
         .start-shell {

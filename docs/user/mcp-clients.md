@@ -47,8 +47,8 @@ Fifteen tools, in five groups.
   document readiness and preparation hints, read the table of contents.
 - **Search**: search one document, search the open document, find in the
   current PDF.
-- **Document structure**: annotations, notes, bookmarks, page labels, rebuild
-  verified bookmarks, number pages from printed page numbers.
+- **Document structure**: annotations, notes, bookmarks, page labels, opening
+  page, rebuild verified bookmarks, number pages from printed page numbers.
 - **Capabilities**: list and describe the semantic actions the viewer exposes,
   run one, and poll a long-running job.
 
