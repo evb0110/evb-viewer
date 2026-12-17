@@ -1133,7 +1133,17 @@ jobs:
             gradle-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run Android unit tests and assemble APKs
-        run: ./android/gradlew -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+        shell: bash
+        env:
+          GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          gradle_args=(-p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease)
+          if [ "$GRADLE_CACHE_HIT" = 'true' ]; then
+            ./android/gradlew --offline "${gradle_args[@]}" || ./android/gradlew "${gradle_args[@]}"
+          else
+            ./android/gradlew "${gradle_args[@]}"
+          fi
 
       - name: Prepare Gradle cache for save on main
         if: ${{ github.ref == 'refs/heads/main' && steps.gradle_cache.outputs.cache-hit != 'true' }}
@@ -1182,7 +1192,8 @@ jobs:
           if-no-files-found: error
 
       - name: Test Android Nightly identity and update isolation
-        run: ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
+        shell: bash
+        run: ./android/gradlew --offline -p android -PevbChannel=nightly :app:testReleaseUnitTest || ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
 
   nightly_android_e2e:
     name: Android AOSP E2E (Nightly)

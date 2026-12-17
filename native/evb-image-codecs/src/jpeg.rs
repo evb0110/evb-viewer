@@ -1422,7 +1422,7 @@ mod tests {
         Ok(output)
     }
 
-    const COLOR_SCAN: &[u8] = include_bytes!("../tests/fixtures/prym-p00063-color-scan.jpg");
+    const COLOR_SCAN: &[u8] = include_bytes!("../tests/fixtures/color-page-scan.jpg");
     const TEXT_SCAN: &[u8] =
         include_bytes!("../../../tests/fixtures/electron/latin-ligatures/missale-1835-urbanus.jpg");
 

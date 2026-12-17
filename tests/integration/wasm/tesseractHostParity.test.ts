@@ -25,7 +25,7 @@ it('recognizes the same word and box through file and byte model transport and r
     const { module } = loadStagedWasmFixture('public/wasm/evb-tesseract.wasm');
     const glue = resolvePinnedWasmGlue('public/wasm/evb-tesseract.mjs');
     const { default: factory } = (await import(pathToFileURL(glue).href)) as { default: TTesseractModuleFactory };
-    const png = decode(await readFile('native/scan-cleanup/tests/fixtures/rescue/luther-p5-wahrscheinlich-line.png'));
+    const png = decode(await readFile('native/scan-cleanup/tests/fixtures/rescue/line-03-long-word.png'));
     expect([png.channels, png.depth]).toEqual([1, 8]);
     const width = 420;
     const cropped = new Uint8Array(width * png.height);
@@ -58,7 +58,7 @@ it('recognizes the same word and box through file and byte model transport and r
     });
 
     const clean = words(await desktop({ image, passes }));
-    expect(clean[0]?.text).toBe('wahrscheinlich');
+    expect(clean[0]?.text).toBe('griechische');
     const [left, top, right, bottom] = clean[0]!.box;
     expect(left).toBeLessThan(right);
     expect(top).toBeLessThan(bottom);

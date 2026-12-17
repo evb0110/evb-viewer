@@ -15,8 +15,11 @@ clear data or bypass a platform downgrade check to change tracks.
 - `/api/releases/latest` remains Stable, with its existing rollout and withdrawal
   policy. `?channel=nightly` selects only eligible prereleases. A missing Nightly
   is unavailable, not permission to fall back to a different feed.
-- This is a manual installer release. It does not schedule Nightlies, deploy a
-  separate website, modify the hosted viewer, or prune historical Nightlies.
+- This is a manual installer release. It does not schedule Nightlies, modify the
+  production hosted viewer (`web.evb-viewer.com`), or prune historical Nightlies.
+  When publishing the optional temporary/nightly web environment (`deploy:web:temp`
+  or `deploy:web:nightly`), builds target the isolated `evb-viewer-nightly` project
+  with `EVB_NOINDEX=1` (`X-Robots-Tag: noindex, nofollow`, `Disallow: /`, no sitemap).
 
 ## First release gates
 
@@ -40,21 +43,21 @@ object and list permissions before dispatch. Do not give the Nightly publisher a
 Stable write key. GitHub Latest and the Stable pointer must be unchanged after
 a drill or a publish. Public mirror routes never expose transaction objects.
 
-Require signed standalone installers and check continuity against a verified
+Require signed macOS installers and check continuity against a verified
 Stable build: macOS Developer ID, bundle ID, `EVB_MACOS_DEVELOPER_TEAM_ID`,
-notarization and signed update apply; Windows Authenticode with the same
-publisher on both tracks and a newer eligible signed Stable on return.
+notarization and signed update apply.
 
-Windows Stable remains unchanged until enrolled. To enroll, set the repository
-variable `EVB_WINDOWS_UPDATER_PUBLISHER` to the exact signing certificate common
-name (not the certificate or a fingerprint), and configure both protected
-environments to sign with that publisher. Cut a signed Stable first. Nightly's
-Windows jobs verify GitHub Latest's architecture-specific updater feed, artifact
-hashes, and Authenticode publisher before packaging. Both tracks then require
-valid signatures and embed that same publisher. Keep the pin configured in
-Stable while users may still be on Nightly, even if Nightly is paused. Do not
-enable live Nightly until a signed drill passes. Never weaken signature
-verification to unblock a platform.
+Windows Stable and Nightly remain unsigned until enrolled with a Windows
+Authenticode certificate. To enroll, set the repository variable
+`EVB_WINDOWS_UPDATER_PUBLISHER` to the exact signing certificate common name
+(not the certificate or a fingerprint), and configure both protected
+environments (`WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD`) to sign with that
+publisher. Once enrolled, cut a signed Stable first: Nightly's Windows jobs
+then verify GitHub Latest's architecture-specific updater feed, artifact
+hashes, and Authenticode publisher before packaging, and both tracks require
+valid signatures embedding that same publisher. Keep the pin configured in
+Stable while users may still be on Nightly, even if Nightly is paused. Never
+weaken signature verification once enrolled.
 
 ## Manual cut
 

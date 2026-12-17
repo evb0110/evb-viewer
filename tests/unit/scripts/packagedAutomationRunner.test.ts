@@ -205,9 +205,9 @@ describe.skipIf(process.platform === 'win32')('packaged automation runner lifecy
 
     it("refuses a scan-cleanup rerun without touching the earlier run's evidence", async () => {
         const evidence = {
-            'rome-packaged-source.pdf': 'earlier-source',
-            'rome-pane-geometry-source.pdf': 'earlier-geometry',
-            'rome-packaged-cleaned.pdf': 'earlier-output',
+            'packaged-cleanup-source.pdf': 'earlier-source',
+            'packaged-pane-geometry-source.pdf': 'earlier-geometry',
+            'packaged-cleanup-output.pdf': 'earlier-output',
             'native-metadata/page-1.json': 'earlier-metadata',
             'electron-logs/app.log': 'earlier-log',
             '.packaged-automation-owner': 'earlier-owner',

@@ -6757,21 +6757,21 @@ mod tests {
     }
 
     #[test]
-    fn corpus_glyph_goldens_preserve_niqqud_and_arabic_dots() {
+    fn corpus_glyph_goldens_preserve_diacritics_and_arabic_dots() {
         let cases = [
             (
-                "BHS p126 Hebrew niqqud",
+                "Pointed transliteration diacritics",
                 binary_fixture(include_bytes!(
-                    "../tests/fixtures/glyphs/hebrew-bhs-p126-niqqud-input.png"
+                    "../tests/fixtures/glyphs/pointed-diacritics-input.png"
                 )),
                 300.0,
-                &[(380, 44), (676, 29), (763, 29), (928, 43), (971, 225)][..],
+                &[(953, 18), (220, 11), (205, 41), (413, 89), (676, 221)][..],
                 3,
             ),
             (
-                "Wright p82 Arabic dots",
+                "Arabic consonant dots",
                 binary_fixture(include_bytes!(
-                    "../tests/fixtures/glyphs/arabic-wright-p82-dots-input.png"
+                    "../tests/fixtures/glyphs/arabic-dots-input.png"
                 )),
                 150.0,
                 &[(189, 75), (457, 75), (757, 216), (634, 248), (1246, 74)][..],
@@ -6806,9 +6806,9 @@ mod tests {
     }
 
     #[test]
-    fn niqqud_page_is_untouched_when_rescue_stays_within_budget() {
+    fn diacritic_page_is_untouched_when_rescue_stays_within_budget() {
         let raw = crate::io::png::decode_gray(
-            include_bytes!("../tests/fixtures/glyphs/hebrew-bhs-p126-niqqud-input.png"),
+            include_bytes!("../tests/fixtures/glyphs/pointed-diacritics-input.png"),
             1_000_000,
             2_000,
         )
@@ -6832,9 +6832,21 @@ mod tests {
             calibration,
             None,
         );
+        // Production completes Otsu output with restored thin strokes before
+        // the preview pipeline runs, so the reference starts from the same raster.
+        let completed = if mode == BinarizationMode::Otsu {
+            thresholded.or(&restored_thin_strokes_with_capture_contrast(
+                &thresholded,
+                &raw,
+                calibration,
+                false,
+            ))
+        } else {
+            thresholded.clone()
+        };
         let mut expected_interventions = LineStrokeBudgetInterventions::default();
         let (expected, _) = postprocess_binary_with_diagnostics_and_raw_budgeted(
-            &thresholded,
+            &completed,
             Some(&normalized),
             Some(&raw),
             &options,
@@ -6864,7 +6876,7 @@ mod tests {
         );
 
         let (_, expected_offenders, _) = LineStrokeBudget::from_binary(&expected, options.dpi)
-            .expect("niqqud fixture must have eligible lines");
+            .expect("diacritic fixture must have eligible lines");
         assert!(expected_offenders.is_empty());
         let (actual, _, _) = finish_thresholded_with_line_budget(
             &thresholded,
@@ -6953,25 +6965,25 @@ mod tests {
     }
 
     #[test]
-    fn bedjan_corpus_golden_still_removes_isolated_speckles() {
+    fn toc_corpus_golden_still_removes_isolated_speckles() {
         let source = binary_fixture(include_bytes!(
-            "../tests/fixtures/glyphs/bedjan-p2-speckles-input.png"
+            "../tests/fixtures/glyphs/toc-speckles-input.png"
         ));
         let cleaned = despeckle_connected(&source, 150.0);
         let before_tiny = tiny_component_count(&source, 7);
         let after_tiny = tiny_component_count(&cleaned, 7);
         assert!(
             before_tiny >= 5,
-            "Bedjan fixture needs a real speckle load, found {before_tiny}"
+            "Table-of-contents fixture needs a real speckle load, found {before_tiny}"
         );
         assert!(
             after_tiny * 2 <= before_tiny,
-            "Bedjan tiny components were not reduced enough: {before_tiny} -> {after_tiny}"
+            "Table-of-contents tiny components were not reduced enough: {before_tiny} -> {after_tiny}"
         );
         let retention = black_count(&cleaned) as f64 / black_count(&source).max(1) as f64;
         assert!(
             retention >= 0.97,
-            "Bedjan text ink retention was {retention:.4}"
+            "Table-of-contents text ink retention was {retention:.4}"
         );
     }
 

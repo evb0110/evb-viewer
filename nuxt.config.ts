@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LOCALE } from './packages/i18n-core/localeCodes';
+import { isNightlyVersion } from './packages/contracts/releaseChannels.mjs';
 import { BROWSER_WASM_IMMUTABLE_CACHE } from './scripts/stage-browser-wasm.mjs';
 import {
     isVercelBuildOutput,
@@ -58,6 +59,7 @@ const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
 // desktop shell (`/electron`). Trimming web-only prerendered routes and Nitro
 // `node-server` bundling avoids unused work on every cut.
 const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
+const isNoIndexBuild = buildEnv.EVB_NOINDEX === '1';
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
 const appShellCacheHeaders = {
@@ -97,6 +99,7 @@ const appSecurityHeaders = {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=()',
+    ...(isNoIndexBuild ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
 } as const;
 const withAppSecurityHeaders = (headers: Record<string, string> = {}) => ({
     ...appSecurityHeaders,
@@ -321,7 +324,9 @@ export default defineNuxtConfig({
             sentry: {
                 dsn: sentryBrowserDsn,
                 release: `evb-viewer-web@${appVersion}`,
-                environment: buildEnv.VERCEL_ENV || 'development',
+                environment:
+                    buildEnv.EVB_SENTRY_ENVIRONMENT?.trim() ||
+                    (isNightlyVersion(appVersion) ? 'nightly' : buildEnv.VERCEL_ENV || 'development'),
             },
             analyticsEnabled,
             analyticsEndpoint,
@@ -346,7 +351,7 @@ export default defineNuxtConfig({
           }
         : {
               '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
-              '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() },
+              ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
               '/electron': {
                   prerender: true,
                   ssr: false,
@@ -706,7 +711,9 @@ export default defineNuxtConfig({
               ? { preset: 'static' }
               : {}),
         prerender: {
-            routes: isDesktopOnlyBuild ? ['/electron'] : ['/', '/electron', '/about', '/privacy', '/robots.txt', '/sitemap.xml'],
+            routes: isDesktopOnlyBuild
+                ? ['/electron']
+                : ['/', '/electron', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
         },
     },
 

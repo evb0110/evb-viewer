@@ -362,7 +362,7 @@ mod tests {
 
     fn gutter_fixture() -> GrayImage {
         crate::io::png::decode_image(
-            include_bytes!("../tests/fixtures/split/spread-luther-soft-gutter-p00001.png"),
+            include_bytes!("../tests/fixtures/split/spread-soft-gutter-01.png"),
             crate::DEFAULT_MAX_PIXELS,
             crate::DEFAULT_MAX_DIMENSION,
         )
@@ -407,18 +407,18 @@ mod tests {
     #[test]
     fn both_surface_fits_reproduce_their_pre_flattening_models() {
         const CHOLESKY: [f64; 5] = [
-            255.858782016274,
-            258.676637944154,
-            253.648001385545,
-            250.035479730120,
-            255.968139778069,
+            183.131898835775,
+            227.025470091807,
+            222.205948817594,
+            228.504884213482,
+            211.763766841129,
         ];
         const GAUSSIAN: [f64; 5] = [
-            255.004815573390,
-            253.729905722550,
-            252.459927110234,
-            252.873666952078,
-            257.254882185427,
+            185.763225439045,
+            229.796887126628,
+            200.086930445483,
+            229.242735742427,
+            224.864917881501,
         ];
         let (small, candidate) = reconstructed_background_for_test(&gutter_fixture());
         let fit =
