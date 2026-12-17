@@ -28,6 +28,7 @@ import {
 import { hasCommittedDocumentOpeningLayout } from '@app/modules/document-viewer/public/openSurface';
 import { DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS, type IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import { consumeDocumentViewportPaneRelocationScrollFence } from '@app/modules/document-viewer/public/viewportWritePort';
+import { areNumberArraysEqual } from '@app/utils/areNumberArraysEqual';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import { applyPagePlaceholderStyles } from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
@@ -127,17 +128,6 @@ function isStrictScrollClamp(previousTop: number | null, top: number, maxTop: nu
         previousTop > clampedMaxTop + SCROLL_CLAMP_TOLERANCE_PX &&
         Math.abs(top - clampedMaxTop) <= SCROLL_CLAMP_TOLERANCE_PX
     );
-}
-function areNumberArraysEqual(left: readonly number[], right: readonly number[]) {
-    if (left.length !== right.length) {
-        return false;
-    }
-    for (let index = 0; index < left.length; index += 1) {
-        if (left[index] !== right[index]) {
-            return false;
-        }
-    }
-    return true;
 }
 
 export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptions) => {

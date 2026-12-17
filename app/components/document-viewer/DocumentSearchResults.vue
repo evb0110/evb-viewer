@@ -126,7 +126,7 @@
 
 <script setup lang="ts">
 import type { IPdfSearchProgress } from '@contracts/search';
-import { useMutationObserver, useVirtualList } from '@vueuse/core';
+import { useMutationObserver } from '@vueuse/core';
 import { groupBy } from 'es-toolkit/array';
 import {
     formatPageIndicatorWithOptions,
@@ -137,7 +137,7 @@ import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppSpinner from '@app/components/AppSpinner.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentSearchResultItem from '@app/components/document-viewer/DocumentSearchResultItem.vue';
-import { formatDocumentSearchResultsSummary, resolveVirtualRowRevealScrollTop } from '@app/modules/document-viewer/public';
+import { formatDocumentSearchResultsSummary } from '@app/modules/document-viewer/public';
 
 const searchVirtualRowHeightsPx = reactive({
     group: 36,
@@ -307,15 +307,11 @@ const flattenedRows = computed<TSearchVirtualRow[]>(() =>
 );
 
 const {
-    list: virtualRows,
+    rows: virtualRows,
     containerProps,
     wrapperProps,
-} = useVirtualList(flattenedRows, {
-    itemHeight: (index) =>
-        flattenedRows.value[index]?.kind === 'group' ? searchVirtualRowHeightsPx.group : searchVirtualRowHeightsPx.match,
-    overscan: 8,
-});
-const searchResultsList = containerProps.ref;
+    revealRows,
+} = useVirtualRows(flattenedRows, { rowHeights: computed(() => flattenedRows.value.map((row) => searchVirtualRowHeightsPx[row.kind])) }, 8);
 const renderedRows = computed<TRenderedSearchRow[]>(() =>
     virtualRows.value.map(({ data }) => {
         if (data.kind === 'group') {
@@ -379,30 +375,6 @@ const searchProgressPercent = computed(() => {
     return (processed / total) * 100;
 });
 
-function virtualRowHeight(row: TSearchVirtualRow) {
-    return searchVirtualRowHeightsPx[row.kind];
-}
-
-function revealVirtualRowSpan(startIndex: number, endIndex: number) {
-    const listElement = searchResultsList.value;
-    if (!listElement || !listElement.isConnected) {
-        return false;
-    }
-    const nextScrollTop = resolveVirtualRowRevealScrollTop({
-        rowHeights: flattenedRows.value.map(virtualRowHeight),
-        startIndex,
-        endIndex,
-        scrollTop: listElement.scrollTop,
-        clientHeight: listElement.clientHeight,
-    });
-    if (nextScrollTop === null) {
-        return false;
-    }
-    listElement.scrollTop = nextScrollTop;
-    listElement.dispatchEvent(new Event('scroll'));
-    return true;
-}
-
 async function togglePage(pageIndex: number) {
     const isExpanding = !expandedPages.value.has(pageIndex);
     if (isExpanding) {
@@ -423,7 +395,7 @@ async function togglePage(pageIndex: number) {
     }
     const group = flattenedRows.value[groupIndex];
     const matchCount = group?.kind === 'group' ? group.matchCount : 0;
-    revealVirtualRowSpan(groupIndex, groupIndex + matchCount);
+    revealRows(groupIndex, groupIndex + matchCount);
 }
 
 watch(
@@ -505,7 +477,7 @@ watch(
 
         const virtualIndex = flattenedRows.value.findIndex((row) => row.kind === 'match' && row.resultIndex === nextIndex);
         if (virtualIndex >= 0) {
-            revealVirtualRowSpan(virtualIndex, virtualIndex);
+            revealRows(virtualIndex);
         }
     },
 );

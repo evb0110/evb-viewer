@@ -47,7 +47,6 @@ export {
     readArrivedViewportClientSize,
     resolveDocumentPageSourceOpeningFrame,
 } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
-export { resolveVirtualRowRevealScrollTop } from '@app/modules/document-viewer/virtualization/resolveVirtualRowRevealScrollTop';
 export { reportDocumentViewportPlacement } from '@app/modules/document-viewer/runtime/reportDocumentViewportPlacement';
 export * from '@app/modules/document-viewer/public/thumbnails';
 export {

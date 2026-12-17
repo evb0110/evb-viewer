@@ -286,7 +286,7 @@
 <script setup lang="ts">
 import { isFiniteNumber } from '@contracts/runtimeGuards';
 import { clamp } from 'es-toolkit/math';
-import { useResizeObserver, useVirtualList } from '@vueuse/core';
+import { useResizeObserver } from '@vueuse/core';
 import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus } from '@app/types/annotations';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import { annotationIdForSummary } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
@@ -412,35 +412,31 @@ function measuredRowHeightPx(comment: IAnnotationCommentSummary) {
     return measured && measured.layoutKey === replyLayoutKeys.value.get(id) ? measured.heightPx : null;
 }
 
-function rowMetricsFor(comment: IAnnotationCommentSummary) {
-    return resolveAnnotationCommentRowMetrics(
-        rootFontSizePx.value,
-        (comment.replies ?? []).map((reply) => ({ contents: replyDisplayText(reply) })),
-        measuredRowHeightPx(comment),
+// Row strides are resolved once per list, scale, label or measurement change;
+// scrolling reads them from the shared row geometry. Rows without replies
+// share the base stride.
+const commentRowStrides = computed(() => {
+    const baseStridePx = rowMetrics.value.rowStridePx;
+    return filteredComments.value.map((comment) =>
+        comment.replies?.length
+            ? resolveAnnotationCommentRowMetrics(
+                  rootFontSizePx.value,
+                  comment.replies.map((reply) => ({ contents: replyDisplayText(reply) })),
+                  measuredRowHeightPx(comment),
+              ).rowStridePx
+            : baseStridePx,
     );
-}
-function noteItemStyle(comment: IAnnotationCommentSummary) {
-    const metrics = rowMetricsFor(comment);
-    return {
-        height: `${metrics.rowHeightPx}px`,
-        marginBottom: `${metrics.rowGapPx}px`,
-    };
-}
-
-const {
-    list: virtualComments,
-    containerProps: commentsContainerProps,
-    wrapperProps: commentsWrapperProps,
-} = useVirtualList(filteredComments, {
-    itemHeight: (index) => {
-        const comment = filteredComments.value[index];
-        return comment ? rowMetricsFor(comment).rowStridePx : rowMetrics.value.rowStridePx;
-    },
-    overscan: 6,
 });
 
+const {
+    rows: virtualComments,
+    geometry: commentRowGeometry,
+    containerProps: commentsContainerProps,
+    wrapperProps: commentsWrapperProps,
+} = useVirtualRows(filteredComments, { rowHeights: commentRowStrides }, 6);
+
 const mountedCommentRows = computed(() =>
-    virtualComments.value.map(({ data: comment }) => {
+    virtualComments.value.map(({ data: comment, index }) => {
         const id = annotationIdForSummary(comment);
         const chipKind = inlineChipKind(comment);
         const markupKind = textMarkupKind(comment);
@@ -449,7 +445,10 @@ const mountedCommentRows = computed(() =>
         return {
             comment,
             id,
-            style: noteItemStyle(comment),
+            style: {
+                height: `${commentRowGeometry.value.heightOf(index) - rowMetrics.value.rowGapPx}px`,
+                marginBottom: `${rowMetrics.value.rowGapPx}px`,
+            },
             pageParts: highlightTextParts(pageLabel(comment)),
             isStamp: isStampSubtype(normalizedSubtype(comment)),
             typeParts: highlightTextParts(commentTypeLabel(comment)),
@@ -488,9 +487,8 @@ const mountedCommentRows = computed(() =>
 // A scale change moves the stride, and the container scrolls in pixels, so the
 // same `scrollTop` addresses a different comment afterwards. Re-express the
 // offset in the new stride first so the user keeps looking at the same row.
-// Then recompute the window. `useVirtualList` refreshes it on scroll or on a
-// container resize, and a rescale changes neither, so
-// `onScroll` is the exposed handle on that recomputation. Post-flush, because
+// Then re-read that offset into the row window with `onScroll`, since a
+// programmatic scroll reports its event only later. Post-flush, because
 // the scaled offset can exceed the scrollable extent until the taller spacer has
 // actually been laid out.
 watch(
@@ -557,8 +555,10 @@ function measureReplyRows() {
 useResizeObserver(commentsContainerProps.ref, () => {
     listContentWidthPx.value = commentsContainerProps.ref.value?.clientWidth ?? 0;
 });
-// A render can change a reply card's text or mount new rows; a width change
-// rewraps the rows already mounted without rendering them again.
+// The first render mounts rows, a later render can change a reply card's text
+// or mount new rows, and a width change rewraps the rows already mounted
+// without rendering them again.
+onMounted(measureReplyRows);
 watch([mountedCommentRows, listContentWidthPx], measureReplyRows, { flush: 'post' });
 
 // A new query is a new list. The old offset would open it partway down and

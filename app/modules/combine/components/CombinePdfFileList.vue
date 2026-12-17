@@ -99,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { useEventListener, useResizeObserver, useVirtualList } from '@vueuse/core';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import type { ICombineFile } from '@app/modules/combine/combineFile';
 import { formatBytes } from '@app/utils/formatters';
@@ -117,16 +117,7 @@ const emit = defineEmits<{
 const { t, locale } = useTypedI18n();
 const DEFAULT_ROW_STRIDE_PX = 52;
 const rowStridePx = ref(DEFAULT_ROW_STRIDE_PX);
-const fileList = computed(() => files);
-
-const {
-    list: virtualRows,
-    containerProps,
-    wrapperProps,
-} = useVirtualList(fileList, {
-    itemHeight: () => rowStridePx.value,
-    overscan: 12,
-});
+const { rows: virtualRows, containerProps, wrapperProps } = useVirtualRows(() => files, { rowHeight: rowStridePx }, 12);
 const listRef = containerProps.ref;
 const mountedRows = computed(() => {
     const lastIndex = files.length - 1;

@@ -5,7 +5,7 @@ import { normalizeRootFontSizePx } from '@app/utils/rootFontSize';
  * Annotation comment rows are virtualized, so the stride the virtual list
  * scrolls by and the box the row actually paints must be the same number. The
  * rem geometry below is the single declaration of that row; both the
- * `useVirtualList` item height and the rendered row box are resolved from it
+ * virtual row geometry and the rendered row box are resolved from it
  * here, against the effective root font size, so a UI-scale change cannot move
  * one without the other.
  *

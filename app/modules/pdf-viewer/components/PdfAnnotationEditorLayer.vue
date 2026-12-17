@@ -70,6 +70,7 @@
             />
         </svg>
         <div
+            ref="htmlPlaneRef"
             class="pdf-annotation-editor-surface__html"
             :style="planeStyle"
         >
@@ -98,7 +99,7 @@
                 :key="entity.identity.id"
                 :entity="entity"
                 :selected="isSelected(entity.identity.id)"
-                :display-rect="displayRectFor(entity)"
+                :transient-rects="transientRects"
                 @pointer-down="handleEntityPointerDown(entity, $event)"
                 @activate="handleNoteActivate(entity)"
             />
@@ -124,12 +125,24 @@
                 @move-start="handleSelectionMoveStart"
             />
         </div>
+        <TooltipRoot
+            v-if="htmlEntities.notes.length > 0"
+            :delay-duration="200"
+        >
+            <PdfNoteTooltip
+                :container="htmlPlaneRef"
+                :notes="pageEntities.notesById"
+                :selected-ids="surface.selectedIds.value"
+            />
+        </TooltipRoot>
     </div>
 </template>
 
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue';
 import { useEventListener } from '@vueuse/core';
+import { TooltipRoot } from 'reka-ui';
+import { assertNever } from '@contracts/assertNever';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {
@@ -139,6 +152,7 @@ import type {
     INoteEntity,
     IShapeEntity,
     ITextBoxEntity,
+    ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { parseEpochMs } from '@contracts/timestamps';
 import {
@@ -147,6 +161,7 @@ import {
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import PdfAnnotationSelectionHandles from '@app/modules/pdf-viewer/components/PdfAnnotationSelectionHandles.vue';
 import PdfNoteAnnotation from '@app/modules/pdf-viewer/components/PdfNoteAnnotation.vue';
+import PdfNoteTooltip from '@app/modules/pdf-viewer/components/PdfNoteTooltip.vue';
 import PdfShapeAnnotation from '@app/modules/pdf-viewer/components/PdfShapeAnnotation.vue';
 import PdfStampAnnotation from '@app/modules/pdf-viewer/components/PdfStampAnnotation.vue';
 import { resizeTextAnnotation } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/resizeTextAnnotation';
@@ -191,6 +206,7 @@ if (!injectedSurface) {
 }
 const surface: IAnnotationEditorSurface = injectedSurface;
 const layerRef = useTemplateRef<HTMLElement>('layerRef');
+const htmlPlaneRef = useTemplateRef<HTMLElement>('htmlPlaneRef');
 const highlightFillPlaneId = useId();
 const editorReady = ref(false);
 const editingId = surface.editingId;
@@ -385,12 +401,48 @@ const isInteractive = computed(
         pointerGesture.isActive.value,
 );
 const entities = computed(() => surface.getEntitiesForPage(pageIndex));
+// The page's entities partitioned in one pass: by kind for the planes that
+// draw them, and by id for gesture and selection lookups.
+const pageEntities = computed(() => {
+    const byId = new Map<AnnotationId, AnnotationEntity>();
+    const notesById = new Map<AnnotationId, INoteEntity>();
+    const textMarkups: ITextMarkupEntity[] = [];
+    const shapes: IShapeEntity[] = [];
+    const textBoxes: ITextBoxEntity[] = [];
+    const notes: INoteEntity[] = [];
+    const stamps: IPlacedImageEntity[] = [];
+    for (const entity of entities.value) {
+        byId.set(entity.identity.id, entity);
+        switch (entity.kind) {
+            case 'text-markup':
+                textMarkups.push(entity);
+                break;
+            case 'shape':
+                shapes.push(entity);
+                break;
+            case 'text-box':
+                textBoxes.push(entity);
+                break;
+            case 'note':
+                notes.push(entity);
+                notesById.set(entity.identity.id, entity);
+                break;
+            case 'placed-image':
+                stamps.push(entity);
+                break;
+            default:
+                assertNever(entity);
+        }
+    }
+    return { byId, notesById, textMarkups, shapes, textBoxes, notes, stamps };
+});
 const selectedEntity = computed(() => {
     const selectedId = [...surface.selectedIds.value][0];
-    return entities.value.find((entity) => entity.identity.id === selectedId) ?? null;
+    return selectedId === undefined ? null : (pageEntities.value.byId.get(selectedId) ?? null);
 });
 const gestureMoveDelta = computed(() => {
-    const draggedEntity = entities.value.find((entity) => entity.identity.id === draggedAnnotationId.value);
+    const draggedId = draggedAnnotationId.value;
+    const draggedEntity = draggedId === null ? undefined : pageEntities.value.byId.get(draggedId);
     const anchor = draggedEntity ? rectForMovableEntity(draggedEntity) : null;
     const preview = pointerGesture.previewRect.value;
     return anchor && preview && pointerGesture.mode.value === 'move'
@@ -403,14 +455,23 @@ const gestureMoveDelta = computed(() => {
 });
 watch(gestureMoveDelta, (delta) => surface.setSelectionMoveDelta(delta), { flush: 'sync' });
 const moveDelta = surface.selectionMoveDelta;
-const selectedDisplayRect = computed(() =>
-    selectedEntity.value && selectedEntity.value.kind !== 'text-markup' ? displayRectFor(selectedEntity.value) : undefined,
-);
+// Only these kinds draw selection handles; a dragged note must not reach the
+// layer's own render through them.
+const selectedDisplayRect = computed(() => {
+    const entity = selectedEntity.value;
+    return entity && (entity.kind === 'shape' || entity.kind === 'text-box' || entity.kind === 'placed-image')
+        ? displayRectFor(entity)
+        : undefined;
+});
 const isSelected = (id: AnnotationId) => surface.selectedIds.value.has(id);
-const baseTextMarkupEntities = computed(() => entities.value.filter((entity) => entity.kind === 'text-markup'));
+const baseTextMarkupEntities = computed(() => pageEntities.value.textMarkups);
+function movesKind(delta: NonNullable<typeof moveDelta.value>, kind: AnnotationEntity['kind']) {
+    const byId = pageEntities.value.byId;
+    return [...delta.ids].some((id) => byId.get(id)?.kind === kind);
+}
 const activeTextMarkupMoveDelta = computed(() => {
     const delta = moveDelta.value;
-    return delta && baseTextMarkupEntities.value.some((entity) => delta.ids.has(entity.identity.id)) ? delta : null;
+    return delta && movesKind(delta, 'text-markup') ? delta : null;
 });
 const textMarkupEntities = computed(() => {
     const delta = activeTextMarkupMoveDelta.value;
@@ -460,15 +521,15 @@ const hasHighlightFills = computed(() =>
     textMarkupRows.value.some((row) => row.entity.subtype === 'Highlight' && (row.highlightPaintQuads ?? row.entity.quadPoints).length > 0),
 );
 
-const baseShapeEntities = computed(() => entities.value.filter((entity) => entity.kind === 'shape'));
+const baseShapeEntities = computed(() => pageEntities.value.shapes);
 const activeShapeMoveDelta = computed(() => {
     const delta = moveDelta.value;
-    return delta && baseShapeEntities.value.some((entity) => delta.ids.has(entity.identity.id)) ? delta : null;
+    return delta && movesKind(delta, 'shape') ? delta : null;
 });
 const activeShapeResizePreview = computed(() => {
     const draggedId = draggedAnnotationId.value;
     const preview = pointerGesture.previewRect.value;
-    return draggedId && preview && baseShapeEntities.value.some((entity) => entity.identity.id === draggedId)
+    return draggedId && preview && pageEntities.value.byId.get(draggedId)?.kind === 'shape'
         ? {
               id: draggedId,
               rect: preview,
@@ -566,9 +627,9 @@ const shapeDraftEntity = computed(() => {
     } satisfies IShapeEntity;
 });
 const htmlEntities = computed(() => ({
-    textBoxes: entities.value.filter((entity) => entity.kind === 'text-box'),
-    notes: entities.value.filter((entity) => entity.kind === 'note'),
-    stamps: entities.value.filter((entity) => entity.kind === 'placed-image'),
+    textBoxes: pageEntities.value.textBoxes,
+    notes: pageEntities.value.notes,
+    stamps: pageEntities.value.stamps,
 }));
 
 function setTextBoxRef(annotationId: AnnotationId, element: Element | ComponentPublicInstance | null) {
@@ -763,7 +824,10 @@ const textPlacementPreviewStyle = computed(() => {
     };
 });
 
-function displayRectFor(entity: ITextBoxEntity | INoteEntity | IPlacedImageEntity | IShapeEntity) {
+function gestureRectFor(entity: AnnotationEntity) {
+    if (entity.kind === 'text-markup') {
+        return undefined;
+    }
     const rect = draggedAnnotationId.value === entity.identity.id ? pointerGesture.previewRect.value : null;
     if (rect) {
         return entity.kind === 'text-box' && pointerGesture.mode.value === 'resize' ? textResizeProposal(entity).rect : rect;
@@ -780,9 +844,50 @@ function displayRectFor(entity: ITextBoxEntity | INoteEntity | IPlacedImageEntit
             delta.y,
         );
     }
-    return entity.kind === 'text-box' && editingId.value === entity.identity.id
-        ? textBoxRefs.get(entity.identity.id)?.getDraftRect()
-        : undefined;
+    return undefined;
+}
+
+// The geometry a gesture gives the entities it moves or resizes, one entry per
+// entity. Each reader reads only its own entity's entry, so a drag frame
+// re-renders the moving entities and not the stationary ones around them.
+const transientRects = shallowReactive(new Map<AnnotationId, IAnnotationMarkerRect>());
+watch(
+    () => {
+        const ids = new Set(moveDelta.value?.ids);
+        if (draggedAnnotationId.value !== null) {
+            ids.add(draggedAnnotationId.value);
+        }
+        const byId = pageEntities.value.byId;
+        return [...ids].flatMap((id) => {
+            const entity = byId.get(id);
+            const rect = entity ? gestureRectFor(entity) : undefined;
+            return rect ? [[id, rect] as const] : [];
+        });
+    },
+    (entries) => {
+        const next = new Map(entries);
+        for (const id of transientRects.keys()) {
+            if (!next.has(id)) {
+                transientRects.delete(id);
+            }
+        }
+        for (const [id, rect] of next) {
+            const current = transientRects.get(id);
+            if (!current || !annotationRectsEqual(current, rect)) {
+                transientRects.set(id, rect);
+            }
+        }
+    },
+    { flush: 'sync' },
+);
+
+function displayRectFor(entity: ITextBoxEntity | INoteEntity | IPlacedImageEntity | IShapeEntity) {
+    return (
+        transientRects.get(entity.identity.id) ??
+        (entity.kind === 'text-box' && editingId.value === entity.identity.id
+            ? textBoxRefs.get(entity.identity.id)?.getDraftRect()
+            : undefined)
+    );
 }
 
 function textBoxIdAtPoint(event: Pick<MouseEvent, 'clientX' | 'clientY'>) {
@@ -956,18 +1061,12 @@ function handleSurfacePointerDown(event: PointerEvent) {
     const tool = surface.activeTool.value;
     const id = annotationIdFromEditorEvent(event);
     capturedClickAnnotationId = id;
-    if (
-        id &&
-        !createsOverEntity(
-            tool,
-            entities.value.find((candidate) => candidate.identity.id === id),
-        )
-    ) {
+    if (id && !createsOverEntity(tool, pageEntities.value.byId.get(id))) {
         const wasSelected = surface.selectedIds.value.has(id);
         if (!wasSelected || event.shiftKey) {
             surface.select([id], { additive: event.shiftKey });
         }
-        const entity = entities.value.find((candidate) => candidate.identity.id === id);
+        const entity = pageEntities.value.byId.get(id);
         if (entity?.kind === 'text-markup' && surface.activeTool.value === 'none' && pointerGesture.beginTextSelection(event)) {
             // This gesture owns selection; a native text drag would cancel it.
             event.preventDefault();
@@ -1250,7 +1349,7 @@ function handleSurfaceClick(event: MouseEvent) {
     // double-click handler consumes it or the next pointerdown replaces it.
     capturedClickAnnotationId = id;
     surface.select([id], { additive: event.shiftKey });
-    const entity = entities.value.find((candidate) => candidate.identity.id === id);
+    const entity = pageEntities.value.byId.get(id);
     if (entity?.kind === 'note') {
         surface.openNote(id);
     }
@@ -1265,7 +1364,7 @@ function handleSurfaceContextMenu(event: MouseEvent) {
     if (!id) {
         return;
     }
-    const entity = entities.value.find((candidate) => candidate.identity.id === id);
+    const entity = pageEntities.value.byId.get(id);
     if (entity?.kind !== 'shape') {
         // Let the viewer's canonical comment handler build the context menu
         // for notes, text boxes, and markups. Shapes keep their dedicated
@@ -1296,7 +1395,7 @@ function handleSurfaceDblClick(event: MouseEvent) {
     const resolvedId = id ?? capturedClickAnnotationId;
     capturedClickAnnotationId = null;
     if (resolvedId) {
-        const entity = entities.value.find((candidate) => candidate.identity.id === resolvedId);
+        const entity = pageEntities.value.byId.get(resolvedId);
         if (entity?.kind === 'text-box') {
             beginTextBoxEdit(resolvedId, event);
         } else {
@@ -1306,7 +1405,8 @@ function handleSurfaceDblClick(event: MouseEvent) {
 }
 
 function currentTextBox(annotationId: AnnotationId) {
-    return htmlEntities.value.textBoxes.find((entity) => entity.identity.id === annotationId) ?? null;
+    const entity = pageEntities.value.byId.get(annotationId);
+    return entity?.kind === 'text-box' ? entity : null;
 }
 
 async function commitTextBox(
