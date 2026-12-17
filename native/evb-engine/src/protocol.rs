@@ -146,7 +146,7 @@ pub struct JobResult {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
     Progress { completed: u32, total: u32 },
-    Result { result: JobResult },
+    Result { result: Box<JobResult> },
     Error { code: String, message: String },
 }
 

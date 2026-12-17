@@ -157,11 +157,12 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         }
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::Search(_) => String::from("search"),
-        Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) => "result".to_string(),
+        Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) | Job::Optimize(_) => {
+            "result".to_string()
+        }
         Job::ScanDetect(_)
         | Job::ScanConvert(_)
         | Job::DjvuToPdf(_)
-        | Job::Optimize(_)
         | Job::ImagesToPdf(_)
         | Job::ImageExport(_) => identity(&host, request)?,
     };
@@ -255,7 +256,9 @@ pub fn run(json: &[u8], control: &Control, notify: &dyn Fn(u32, u32)) -> Event {
         }
     };
     match execute(&request, control, notify) {
-        Ok(result) => Event::Result { result },
+        Ok(result) => Event::Result {
+            result: Box::new(result),
+        },
         Err(error) => {
             let error = NativeErrorEnvelope::from_error(error.as_ref());
             Event::Error {

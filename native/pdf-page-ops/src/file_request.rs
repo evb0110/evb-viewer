@@ -37,6 +37,8 @@ pub enum FileOperation {
     DecodePageImageFile,
     ReadViewerData,
     ReadViewerSlice,
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    RenderPageTile,
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ReadCatalog,
@@ -298,6 +300,49 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             ExtractMrcLayerFile => return self.extract_mrc_layer_file(pages, tail, source_count),
             RenderScanCleanupRasterFile => {
                 return self.render_scan_cleanup_raster_file(after_page, pages, tail, source_count)
+            }
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+            RenderPageTile => {
+                use evb_pdf_tile::{SinglePageSlice, TileBackground};
+
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Tile<'a> {
+                    width: u32,
+                    height: u32,
+                    opaque: bool,
+                    matrix: [f64; 6],
+                    #[serde(borrow)]
+                    slice: &'a serde_json::value::RawValue,
+                }
+                let [page] = pages else {
+                    return Err("A tile needs one page".into());
+                };
+                if source_count != 1 || *page == 0 {
+                    return Err("A tile needs a single PDF and a one-based page".into());
+                }
+                let tile: Tile<'_> = serde_json::from_slice(tail)?;
+                let mut session =
+                    ViewerSourceSession::request(self.source(0), self.source_len(0)?)?;
+                let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                    &mut session,
+                    *page,
+                    tile.slice.get().as_bytes(),
+                    0,
+                )?;
+                let background = if tile.opaque {
+                    TileBackground::OpaqueWhite
+                } else {
+                    TileBackground::Transparent
+                };
+                let pixels = SinglePageSlice::open(slice)?.render_tile(
+                    tile.width,
+                    tile.height,
+                    background,
+                    tile.matrix,
+                )?;
+                self.sink().write_all(&pixels).map_err(io_domain_error)?;
+                return Ok(written_response(1));
             }
             DecodePageImageFile => {
                 return self.decode_page_image_file(after_page, pages, tail, source_count)

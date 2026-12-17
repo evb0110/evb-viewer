@@ -17,7 +17,6 @@ import { PDF_PAGE_DISPLAY_LIST_SCHEMA } from '@contracts/pdfPageDisplayList';
 import {
     PDF_PAGE_IMAGE_REPORT_SCHEMA,
     PDF_PAGE_IMAGE_REQUEST_SCHEMA,
-    PDF_VIEWER_SLICE_MAX_BYTES,
     resolvePdfPageImageEffectiveDimensions,
     type TPdfPageImageResult,
 } from '@contracts/pdfPageImage';
@@ -50,9 +49,6 @@ import { readingViewSourceOf, readRecentReadingViewOf } from '@electron/recentRe
 import { NativeToolBuildMismatchError } from '@electron/native-tools/runNativeToolCommand';
 import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
 import { runDesktopEngine } from '@electron/engine';
-import { resolvePdfTileWasmPath } from '@node-runtime/pdfPageOpsHost';
-import { loadVerifiedWasmModule, readExpectedDesktopWasmSha256 } from '@node-runtime/verifiedWasmLoader';
-import { openPdfPageTileSession } from '@wasm-runtime/pdfPageTile';
 import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { createLogger } from '@electron/utils/createLogger';
@@ -72,29 +68,6 @@ export { readExactPageGeometry, registerNativePdfSenderCleanup };
 
 const logger = createLogger('native-pdf-metadata');
 const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
-
-let cachedTileModulePromise: Promise<WebAssembly.Module> | null = null;
-
-function loadDesktopPdfTileWasmModule(): Promise<WebAssembly.Module> {
-    if (cachedTileModulePromise === null) {
-        const pending = (async () => {
-            const filePath = resolvePdfTileWasmPath();
-            if (!filePath) {
-                throw new Error('evb-pdf-tile.wasm was not found');
-            }
-            const expectedSha256 = readExpectedDesktopWasmSha256('pdf-tile', { stagedArtifactId: 'pdf-tile' });
-            const { module } = await loadVerifiedWasmModule({ role: 'pdf-tile', filePath, expectedSha256 });
-            return module;
-        })();
-        cachedTileModulePromise = pending;
-        void pending.catch(() => {
-            if (cachedTileModulePromise === pending) {
-                cachedTileModulePromise = null;
-            }
-        });
-    }
-    return cachedTileModulePromise;
-}
 
 const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
     'encrypted',
@@ -386,24 +359,14 @@ export async function handlePdfPageImage(
                     }
                 }
             }
-            const { intent, box, layerPolicy, layerIntent, hiddenAnnotationIds, annotationId, stamp, edits } = request;
+            const { pageNumber, width, height, matrix, opaque, ...slice } = request;
             const { output } = await runDesktopEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
-                        operation: 'readViewerSlice',
-                        pages: [request.pageNumber],
-                        afterPage: 0,
-                        payload: {
-                            intent,
-                            ...(box === undefined ? {} : { box }),
-                            ...(layerPolicy === undefined ? {} : { layerPolicy }),
-                            ...(layerIntent === undefined ? {} : { layerIntent }),
-                            ...(hiddenAnnotationIds === undefined ? {} : { hiddenAnnotationIds }),
-                            ...(annotationId === undefined ? {} : { annotationId }),
-                            ...(stamp === undefined ? {} : { stamp }),
-                            ...(edits === undefined ? {} : { edits }),
-                        },
+                        operation: 'renderPageTile',
+                        pages: [pageNumber],
+                        payload: { width, height, matrix, opaque, slice },
                     },
                 },
                 [physicalPath],
@@ -411,28 +374,13 @@ export async function handlePdfPageImage(
             );
             try {
                 if (output === null) {
-                    throw new Error('Native read-viewer-slice returned no slice');
+                    throw new Error('Native PDF tile produced no pixels');
                 }
-                const rawSlice = await readFile(output);
-                if (rawSlice.byteLength === 0 || rawSlice.byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
-                    throw new Error('Native read-viewer-slice payload is empty or exceeds bounds');
+                const pixels = await readFile(output);
+                if (pixels.byteLength !== expectedByteLength) {
+                    throw new Error('PDF tile renderer returned unexpected pixel byte length');
                 }
-                const slice = new Uint8Array(rawSlice.buffer, rawSlice.byteOffset, rawSlice.byteLength);
-                const tileModule = await loadDesktopPdfTileWasmModule();
-                const session = openPdfPageTileSession(tileModule, slice);
-                try {
-                    const pixels = session.render(request);
-                    if (
-                        !(pixels instanceof Uint8Array) ||
-                        !(pixels.buffer instanceof ArrayBuffer) ||
-                        pixels.byteLength !== expectedByteLength
-                    ) {
-                        throw new Error('PDF tile renderer returned unexpected pixel byte length');
-                    }
-                    return { pixels };
-                } finally {
-                    session.close();
-                }
+                return { pixels: new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength) };
             } finally {
                 if (output !== null) {
                     await rm(output, { force: true }).catch(() => undefined);
