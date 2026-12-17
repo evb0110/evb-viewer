@@ -14,8 +14,8 @@ import { lifecycle, openPdfFromChooser, settleActiveOpen } from './documentLifec
 import { showScanCleanupSurface } from './scanCleanupUiTestHelpers';
 
 const modelUrl = getOcrModelDownloadUrl('heb');
-const tesseract = 'evb-tesseract.wasm';
-const tesseractPath = browserWasmPath(tesseract);
+const engineWasm = 'evb-engine.wasm';
+const engineWasmPath = browserWasmPath(engineWasm);
 const compileWorker = 'browserToolPanelCompile.worker';
 const modelRequest = /tessdata_best|\.traineddata(?:[?#]|$)/u;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -262,7 +262,7 @@ async function moduleProbe(page: Page, cold: boolean) {
                 }
 
                 override postMessage(data: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
-                    if (this.workerUrl.includes('browserOcrEngine.worker') && data && Reflect.get(data, 'type') === preloadType) {
+                    if (this.workerUrl.includes('engine.worker') && data && Reflect.get(data, 'type') === preloadType) {
                         probe.handedOff.push({ path: Reflect.get(data, 'path'), digest: Reflect.get(data, 'digest') });
                     }
                     Reflect.apply(super.postMessage, this, [data, transfer ?? []]);
@@ -350,7 +350,7 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                 if (run === 'warm') {
                     try {
                         await expect
-                            .poll(async () => (await readProbe(page)).compiled.some(({ path }) => path.endsWith(tesseractPath)), {
+                            .poll(async () => (await readProbe(page)).compiled.some(({ path }) => path.endsWith(engineWasmPath)), {
                                 timeout: 10_000,
                             })
                             .toBe(true);
@@ -404,12 +404,12 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                     expect(fixture.requests.filter((url) => modelRequest.test(url))).toEqual(['/__models/heb.traineddata']);
                     const { handedOff } = await readProbe(page);
                     if (run === 'warm') {
-                        const digest = sha256(await readFile(resolve('public/wasm', tesseract)));
-                        expect(handedOff).toEqual([{ path: new URL(tesseractPath, origin).href, digest }]);
+                        const digest = sha256(await readFile(resolve('public/wasm', engineWasm)));
+                        expect(handedOff).toEqual([{ path: new URL(engineWasmPath, origin).href, digest }]);
                         expect(
                             trace
                                 .requests()
-                                .filter(({ url }) => url.endsWith(tesseractPath))
+                                .filter(({ url }) => url.endsWith(engineWasmPath))
                                 .map(({ target }) => target),
                         ).toEqual([expect.stringContaining(compileWorker)]);
                         const search = page.getByRole('tab', { name: 'Search', exact: true });
@@ -426,9 +426,9 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                         expect(
                             trace
                                 .requests()
-                                .filter(({ url }) => url.endsWith(tesseractPath))
+                                .filter(({ url }) => url.endsWith(engineWasmPath))
                                 .map(({ target }) => target),
-                        ).toEqual([expect.stringContaining('browserOcrEngine.worker')]);
+                        ).toEqual([expect.stringContaining('engine.worker')]);
                     }
                 }
                 await expect.poll(() => trace.liveCompilers.size).toBe(0);

@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 let server: Server;
 let origin = '';
 let bundlePath = '';
-let pageOpsWorkerBundlePath = '';
+let engineWorkerBundlePath = '';
+let storeWorkerBundlePath = '';
 let temporaryDirectory = '';
 let wasmBytes: Buffer;
 
@@ -19,36 +20,53 @@ beforeAll(async () => {
     await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-annotation-save-'));
     bundlePath = join(temporaryDirectory, 'browser-annotation-save-acceptance.js');
-    pageOpsWorkerBundlePath = join(temporaryDirectory, 'browser-page-ops.worker.js');
-    await build({
-        bundle: true,
-        entryPoints: [resolve(process.cwd(), 'tests/integration/browser/browserAnnotationSaveAcceptanceEntry.ts')],
-        format: 'esm',
-        outfile: bundlePath,
-        platform: 'browser',
-        sourcemap: false,
-        tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-    });
-    await build({
-        bundle: true,
-        entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/browserPageOps.worker.ts')],
-        format: 'esm',
-        outfile: pageOpsWorkerBundlePath,
-        platform: 'browser',
-        sourcemap: false,
-        tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-    });
-    wasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-    const pageOpsWorkerBytes = await readFile(pageOpsWorkerBundlePath);
+    engineWorkerBundlePath = join(temporaryDirectory, 'engine.worker.js');
+    storeWorkerBundlePath = join(temporaryDirectory, 'opfs-store.worker.js');
+    await Promise.all([
+        build({
+            bundle: true,
+            entryPoints: [resolve(process.cwd(), 'tests/integration/browser/browserAnnotationSaveAcceptanceEntry.ts')],
+            format: 'esm',
+            outfile: bundlePath,
+            platform: 'browser',
+            sourcemap: false,
+            tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+        }),
+        build({
+            bundle: true,
+            entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/engine.worker.ts')],
+            format: 'esm',
+            outfile: engineWorkerBundlePath,
+            platform: 'browser',
+            sourcemap: false,
+            tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+        }),
+        build({
+            bundle: true,
+            entryPoints: [resolve(process.cwd(), 'app/platform/browser/opfsStore.worker.ts')],
+            format: 'esm',
+            outfile: storeWorkerBundlePath,
+            platform: 'browser',
+            sourcemap: false,
+            tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+        }),
+    ]);
+    wasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-engine.wasm'));
+    const [engineWorkerBytes, storeWorkerBytes] = await Promise.all([readFile(engineWorkerBundlePath), readFile(storeWorkerBundlePath)]);
     server = createServer((_request, response) => {
-        if (_request.url === browserWasmPath('evb-pdf-page-ops.wasm')) {
+        if (_request.url === browserWasmPath('evb-engine.wasm')) {
             response.writeHead(200, { 'content-type': 'application/wasm' });
             response.end(wasmBytes);
             return;
         }
-        if (_request.url === '/browserPageOps.worker.ts') {
+        if (_request.url === '/engine.worker.ts') {
             response.writeHead(200, { 'content-type': 'text/javascript' });
-            response.end(pageOpsWorkerBytes);
+            response.end(engineWorkerBytes);
+            return;
+        }
+        if (_request.url === '/opfsStore.worker.ts') {
+            response.writeHead(200, { 'content-type': 'text/javascript' });
+            response.end(storeWorkerBytes);
             return;
         }
         response.writeHead(200, { 'content-type': 'text/html' });

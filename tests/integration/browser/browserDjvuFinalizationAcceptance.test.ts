@@ -30,7 +30,7 @@ beforeAll(async () => {
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
     });
     const saveWorkers = new Map<string, Buffer>();
-    for (const name of ['engine.worker', 'opfsStore.worker', 'browserDjvuEngine.worker', 'browserPageOps.worker']) {
+    for (const name of ['engine.worker', 'opfsStore.worker', 'browserDjvuEngine.worker']) {
         const path = join(temporaryDirectory, `${name}.js`);
         await build({
             bundle: true,
@@ -46,11 +46,7 @@ beforeAll(async () => {
     for (const file of ['mixed-dpi.djvu', 'indirect/index.djvu', 'indirect/low-dpi.djvu', 'indirect/high-dpi.djvu']) {
         mixedDpiFixtures.set(`/fixtures/${file}`, await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources', file)));
     }
-    const wasmPaths = new Set(
-        (['evb-engine.wasm', 'evb-djvu.wasm', 'evb-pdf-page-ops.wasm', 'evb-pdf-tile.wasm', 'evb-raster-io.wasm'] as const).map(
-            browserWasmPath,
-        ),
-    );
+    const wasmPaths = new Set((['evb-engine.wasm', 'evb-djvu.wasm', 'evb-pdf-tile.wasm'] as const).map(browserWasmPath));
     server = createServer((_request, response) => {
         const pathname = new URL(_request.url ?? '/', 'http://localhost').pathname;
         const worker = saveWorkers.get(pathname);

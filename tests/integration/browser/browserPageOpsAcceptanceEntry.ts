@@ -1,7 +1,7 @@
 // fallow-ignore-file unused-file -- bundled by browserPageOpsAcceptance.test.ts.
 
 import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import { wasmJobTelemetryRing } from '@wasm-runtime/wasmJobTelemetry';
+import { blobToUint8Array, runBrowserPdfOperation, toPdfBlob } from '@app/platform/browser-api/browserPdfOperation';
 import { PDFDocument, PDFDict, PDFHexString, PDFName, PDFNumber, PDFString } from 'pdf-lib';
 import type { PDFArray, PDFRef } from 'pdf-lib';
 import { createBrowserPageOpsCapability } from '@app/platform/browser-api/createBrowserPageOpsCapability';
@@ -16,8 +16,6 @@ import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createComb
 import { layoutPdfForPrint, preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
 import { readPdfCatalog } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import { isBrowserPageOpsWasmFailure } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import { appendPdfMutationsToBytes } from '@app/platform/browser/pdfPageEngine';
 import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
 
@@ -587,20 +585,25 @@ async function runBrowserBookmarkSaveAcceptance() {
             ...items.at(-1)!,
             title: 'Large web saved',
         };
-        const saved = await appendPdfMutationsToBytes(input, {
-            mutations: {
-                bookmarks: {
-                    items,
-                    totalPages: 1,
-                    untitledLabel: 'Untitled',
+        const saved = await runBrowserPdfOperation(
+            {
+                operation: 'saveMutationsReported',
+                afterPage: 0,
+                payload: {
+                    bookmarks: {
+                        items,
+                        totalPages: 1,
+                        untitledLabel: 'Untitled',
+                    },
+                    modifiedAt: 'D:20261013000000Z',
                 },
             },
-            modifiedAt: 'D:20261013000000Z',
-        });
-        if (isBrowserPageOpsWasmFailure(saved)) {
-            throw new Error(`Bookmark save failed: ${JSON.stringify(saved)}`);
+            [toPdfBlob(input)],
+        );
+        if (!saved.output) {
+            throw new Error(`Bookmark save produced no output: ${JSON.stringify(saved.report)}`);
         }
-        const reopened = await PDFDocument.load(saved.data);
+        const reopened = await PDFDocument.load(await blobToUint8Array(saved.output));
         let row = reopened.catalog.lookup(PDFName.of('Outlines'), PDFDict).lookupMaybe(PDFName.of('First'), PDFDict);
         const titles: string[] = [];
         while (row) {
@@ -841,19 +844,16 @@ const largeScenarios = {
 Reflect.set(globalThis, '__evbLargePageOps', largeScenarios);
 
 Reflect.set(globalThis, '__evbReadViewerSession', async (source: Blob) => {
-    wasmJobTelemetryRing.clear();
     const readPage = () => runBrowserPageOpsWorkerRequest('readViewerData', { source, query: { kind: 'page', pageNumber: 1 } });
     const first = await readPage();
     const second = await readPage();
     return {
         first,
         second,
-        reads: wasmJobTelemetryRing.snapshot().map((record) => record.io?.physicalReadCalls ?? 0),
     };
 });
 
-Reflect.set(globalThis, '__evbReadPageOpsTelemetry', async () => {
-    wasmJobTelemetryRing.clear();
+Reflect.set(globalThis, '__evbReadPageOpsStructure', async () => {
     const { bytes } = await createFixture();
     const source = new Blob([bytes], { type: 'application/pdf' });
     const result = await runBrowserPageOpsWorkerRequest(
@@ -866,13 +866,13 @@ Reflect.set(globalThis, '__evbReadPageOpsTelemetry', async () => {
         { dedicated: true, requireWorker: true },
     );
     if (result.status !== 'written' || !result.data) {
-        throw new Error(`Expected PageOps worker to return the edited PDF: ${JSON.stringify(result)}`);
+        throw new Error(`Expected document engine to return the edited PDF: ${JSON.stringify(result)}`);
     }
     return {
         pageCount: (await PDFDocument.load(result.data)).getPageCount(),
         length: result.length,
+        byteLength: result.data.byteLength,
         resultKeys: Object.keys(result).sort(),
-        records: wasmJobTelemetryRing.snapshot(),
     };
 });
 

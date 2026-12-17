@@ -14,13 +14,11 @@ const bucket = 'pw10c';
 const digest = (body: Buffer) => createHash('sha256').update(body).digest('hex');
 const asset = (key: string, body: Buffer<ArrayBuffer>) => ({ key, body, sha256: digest(body) });
 
-async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, pageOps: Buffer<ArrayBuffer>) {
+async function browserBuild(name: string, binary: Buffer<ArrayBuffer>) {
     const cohorts = browserWasmCohorts((source) => {
         switch (source) {
             case 'public/wasm/evb-engine.wasm':
                 return digest(binary);
-            case 'public/wasm/evb-pdf-page-ops.wasm':
-                return digest(pageOps);
             default:
                 return digest(Buffer.from(source));
         }
@@ -29,8 +27,7 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, pageOps: 
     const allMembers = cohorts.flatMap(({ members }) => members);
     const keyFor = (file: string) => allMembers.find(({ name }) => name === file)!.key;
     const wasm = asset(keyFor('evb-engine.wasm'), binary);
-    const pageEngine = asset(keyFor('evb-pdf-page-ops.wasm'), pageOps);
-    const threaded = keyFor('evb-scan-cleanup-threads.wasm');
+    const threaded = keyFor('evb-engine-threads.wasm');
     const worker = `_nuxt/engine-${name}.js`;
 
     const bundle = async (contents: string) => {
@@ -71,12 +68,10 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, pageOps: 
             asset(`_nuxt/app-${name}.js`, appCode),
             asset(worker, workerCode),
             wasm,
-            pageEngine,
             asset(threaded, binary),
         ].filter(({ key }) => isPublishedToMirror(key, engineKeys)),
         wasm,
         threaded,
-        pageEngine,
         worker,
     };
 }
@@ -116,10 +111,10 @@ async function runEngine(page: Page, pdf: Uint8Array) {
 }
 
 it('keeps both real engine workers usable across mirror rollover, failed updates and rollback', async () => {
-    const [binary, pageOps] = await Promise.all([readFile('public/wasm/evb-engine.wasm'), readFile('public/wasm/evb-pdf-page-ops.wasm')]);
-    const a = await browserBuild('A', binary, pageOps);
+    const binary = await readFile('public/wasm/evb-engine.wasm');
+    const a = await browserBuild('A', binary);
     // A custom section changes the actual engine bytes without altering its instruction or import ABI.
-    const b = await browserBuild('B', Buffer.concat([binary, Buffer.from([0, 2, 1, 66])]), pageOps);
+    const b = await browserBuild('B', Buffer.concat([binary, Buffer.from([0, 2, 1, 66])]));
     expect(a.wasm.key).not.toBe(b.wasm.key);
 
     const objects = new Map<string, { body: Buffer; headers: Record<string, string> }>();
@@ -195,7 +190,7 @@ it('keeps both real engine workers usable across mirror rollover, failed updates
         const receipt = await deploy(a);
         const context = await browser.newContext();
         const tabA = await context.newPage();
-        const warm = tabA.waitForResponse(`${origin}/${a.pageEngine.key}`);
+        const warm = tabA.waitForResponse(`${origin}/${a.wasm.key}`);
         await tabA.goto(origin);
         const warmed = await warm;
         expect(await warmed.finished()).toBeNull();

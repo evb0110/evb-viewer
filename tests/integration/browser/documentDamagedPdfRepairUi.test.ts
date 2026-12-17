@@ -1,33 +1,84 @@
+import { randomFillSync } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readEngineEvent } from '@contracts/engine';
+import type { Request } from '@contracts/engine.generated';
+import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
 import { PDFDocument } from 'pdf-lib';
+import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import { addNote, lifecycle, noteTexts, openPdfFromChooser, readDownloadBytes } from './documentLifecycleTestHelpers';
 
-/** Desktop's verdict for a PDF, from the browser's page tool (the same Rust function). */
+let engineModule: WebAssembly.Module | undefined;
+
+/** Desktop's verdict for a PDF, from the shared document engine (the same Rust function). */
 async function readAppendAdmission(bytes: Uint8Array) {
-    const module = new WebAssembly.Module(await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm')));
-    const {
-        memory,
-        evb_pdf_page_ops_alloc: alloc,
-        evb_pdf_page_ops_free: free,
-        evb_pdf_page_ops_append_admission: admit,
-    } = new WebAssembly.Instance(module, {
-        evb_host: Object.fromEntries(WebAssembly.Module.imports(module).map(({ name }) => [name, () => -1])),
+    engineModule ??= new WebAssembly.Module(await readFile(join(process.cwd(), 'public/wasm/evb-engine.wasm')));
+    const state: { memory?: WebAssembly.Memory } = {};
+    const view = (ptr: number, len: number) => new Uint8Array(state.memory!.buffer, ptr >>> 0, len >>> 0);
+    const exports = new WebAssembly.Instance(engineModule, {
+        env: { evb_now_ms: () => performance.now() },
+        evb_host: {
+            evb_host_random_fill(ptr: number, len: number) {
+                randomFillSync(view(ptr, len));
+                return 0;
+            },
+            evb_host_source_len: (index: number) => (index === 0 ? bytes.byteLength : -1),
+            evb_host_source_read(index: number, offset: number, ptr: number, len: number) {
+                if (index !== 0 || offset < 0 || offset + len > bytes.byteLength) {
+                    return -1;
+                }
+                view(ptr, len).set(bytes.subarray(offset, offset + len));
+                return 0;
+            },
+            evb_host_open: () => -1,
+            evb_host_write: () => -1,
+            evb_host_move: (_from: number, _fromLen: number, _to: number, toLen: number) => (toLen === 0 ? 0 : -1),
+            evb_host_progress: () => undefined,
+        },
     }).exports;
+    const {
+        memory: exportedMemory,
+        evb_engine_alloc: alloc,
+        evb_engine_free: free,
+        evb_engine_run: run,
+        evb_engine_output_ptr: outputPtr,
+        evb_engine_output_len: outputLen,
+    } = exports;
     if (
-        !(memory instanceof WebAssembly.Memory) ||
+        !(exportedMemory instanceof WebAssembly.Memory) ||
         typeof alloc !== 'function' ||
         typeof free !== 'function' ||
-        typeof admit !== 'function'
+        typeof run !== 'function' ||
+        typeof outputPtr !== 'function' ||
+        typeof outputLen !== 'function'
     ) {
-        throw new Error('The page tool has no append admission');
+        throw new Error('The document engine is missing required exports');
     }
-    const pointer = Number(alloc(bytes.byteLength));
-    new Uint8Array(memory.buffer, pointer, bytes.byteLength).set(bytes);
-    const verdict = Number(admit(pointer, bytes.byteLength));
-    free(pointer, bytes.byteLength);
-    return ['appendable', 'repairable', 'limited', 'unverified'][verdict] ?? `failed (${verdict})`;
+    state.memory = exportedMemory;
+    const request: Request = {
+        inputs: ['0'],
+        scratch: '',
+        job: { kind: 'pdf-operation', options: { operation: 'appendAdmission', afterPage: 0 } },
+        cores: 1,
+    };
+    const encoded = new TextEncoder().encode(JSON.stringify(request));
+    const pointer = Number(alloc(encoded.byteLength));
+    let status: number;
+    try {
+        view(pointer, encoded.byteLength).set(encoded);
+        status = Number(run(pointer, encoded.byteLength));
+    } finally {
+        free(pointer, encoded.byteLength);
+    }
+    if (status !== 0) {
+        return `failed (${status})`;
+    }
+    const event = readEngineEvent(new TextDecoder().decode(view(Number(outputPtr()), Number(outputLen())).slice()));
+    if (event.type !== 'result' || event.result.kind !== 'pdf-operation') {
+        throw new Error(`Unexpected engine reply for appendAdmission: ${JSON.stringify(event)}`);
+    }
+    return v.parse(PDF_APPEND_ADMISSION_SCHEMA, event.result.report.data, { abortEarly: true }).verdict;
 }
 
 const browserPdfRecoveryTimeoutMs = 120_000;

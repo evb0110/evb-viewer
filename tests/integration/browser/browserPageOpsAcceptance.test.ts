@@ -1,23 +1,67 @@
 import { spawnSync } from 'node:child_process';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { PDFDocument } from 'pdf-lib';
 import { chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { writeQpdfRangeFixture } from '../qpdfRangeFixture';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
+
+/** The large variants are sparse on disk: an inert gap crosses 2 GiB, or a single stream declares that extent. */
+async function writeRangePdfFixture(path: string, label: string, width: number, extent: 'dense' | 'sparse' | 'stream') {
+    const file = await open(path, 'w');
+    try {
+        let offset = 0;
+        const put = async (text: string) => {
+            const bytes = Buffer.from(text, 'ascii');
+            const { bytesWritten } = await file.write(bytes, 0, bytes.length, offset);
+            if (bytesWritten !== bytes.length) {
+                throw new Error('Short fixture write');
+            }
+            offset += bytesWritten;
+        };
+        await put('%PDF-1.7\n');
+        if (extent === 'sparse') {
+            offset += 2 ** 31 + 64 * 1024;
+        }
+        const objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`,
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        ];
+        const offsets: number[] = [];
+        for (const [index, object] of objects.entries()) {
+            offsets.push(offset);
+            await put(`${index + 1} 0 obj\n${object}\nendobj\n`);
+        }
+        const visible = `BT /F1 12 Tf 20 120 Td (${label}) Tj ET\n`;
+        const content = extent === 'dense' ? visible + 'q Q % dense padding\n'.repeat(120_000) : visible;
+        offsets.push(offset);
+        const streamLength = extent === 'stream' ? 2_254_857_830 : content.length;
+        await put(`5 0 obj\n<< /Length ${streamLength} >>\nstream\n`);
+        await put(content);
+        offset += streamLength - content.length;
+        await put('\nendstream\nendobj\n');
+        const xrefAt = offset;
+        await put(
+            `xref\n0 6\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}` +
+                `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`,
+        );
+    } finally {
+        await file.close();
+    }
+}
 
 let server: Server;
 let origin = '';
 let temporaryDirectory = '';
 
-// The page loads the entry as a module; the page-ops and store workers it starts resolve beside it, as in the app.
+// The page loads the entry as a module; the engine and store workers it starts resolve beside it, as in the app.
 const SERVED = {
     '/entry.js': 'entry.js',
-    '/browserPageOps.worker.ts': 'page-ops-worker.js',
     '/engine.worker.ts': 'engine-worker.js',
     '/opfsStore.worker.ts': 'opfs-store-worker.js',
 } as const;
@@ -37,7 +81,6 @@ beforeAll(async () => {
         });
     await Promise.all([
         bundle('tests/integration/browser/browserPageOpsAcceptanceEntry.ts', SERVED['/entry.js']),
-        bundle('app/platform/browser-api/browserPageOps.worker.ts', SERVED['/browserPageOps.worker.ts']),
         bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
         bundle('app/platform/browser/opfsStore.worker.ts', SERVED['/opfsStore.worker.ts']),
     ]);
@@ -45,10 +88,6 @@ beforeAll(async () => {
         ...Object.fromEntries(
             Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
-        [browserWasmPath('evb-pdf-page-ops.wasm')]: {
-            path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
-            type: 'application/wasm',
-        },
         [browserWasmPath('evb-engine.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-engine.wasm'), type: 'application/wasm' },
         '/pdf.worker.mjs': { path: resolve(process.cwd(), 'node_modules/pdfjs-dist/build/pdf.worker.mjs'), type: 'text/javascript' },
     };
@@ -91,7 +130,7 @@ async function openHarness(page: Page) {
 }
 
 describe('browser page-ops capability acceptance in Chromium', () => {
-    it('reuses the viewer parse across clones but rereads an equal-length replacement with the same file name', async () => {
+    it('rereads an equal-length replacement with the same file name through the document engine', async () => {
         const browser = await connectOrLaunchChromium();
         try {
             const page = await browser.newPage();
@@ -118,40 +157,22 @@ describe('browser page-ops capability acceptance in Chromium', () => {
                 );
                 expect(result.first).toMatchObject({ kind: 'page', view: [0, 0, width, 792] });
                 expect(result.second).toEqual(result.first);
-                expect(result.reads[0]).toBeGreaterThan(0);
-                expect(result.reads[1]).toBe(0);
             }
         } finally {
             await closeChromiumBrowser(browser);
         }
     });
 
-    it('records real PageOps worker phases and I/O in the window ring', async () => {
+    it('runs real pageStructure edits through the document engine worker', async () => {
         const browser = await connectOrLaunchChromium();
         try {
             const page = await browser.newPage();
             await openHarness(page);
-            const observed = await page.evaluate(async () => Reflect.get(globalThis, '__evbReadPageOpsTelemetry')());
+            const observed = await page.evaluate(async () => Reflect.get(globalThis, '__evbReadPageOpsStructure')());
             expect(observed.pageCount).toBe(2);
+            expect(observed.byteLength).toBe(observed.length);
+            expect(observed.length).toBeGreaterThan(0);
             expect(observed.resultKeys).toEqual(['data', 'length', 'pageCount', 'status']);
-            expect(observed.records).toMatchObject([
-                {
-                    engine: 'page-ops',
-                    host: 'browser',
-                    outcome: 'ok',
-                    trap: null,
-                    phases: {
-                        queueMs: expect.any(Number),
-                        compileReadyMs: expect.any(Number),
-                        instantiateMs: expect.any(Number),
-                        executeMs: expect.any(Number),
-                        releaseMs: expect.any(Number),
-                    },
-                },
-            ]);
-            expect(observed.records[0].io.hostReadCalls).toBeGreaterThan(0);
-            expect(observed.records[0].io.hostWriteCalls).toBeGreaterThan(0);
-            expect(observed.records[0].io.hostWriteBytes).toBeGreaterThanOrEqual(observed.length);
         } finally {
             await closeChromiumBrowser(browser);
         }
@@ -283,9 +304,9 @@ it('rewrites dense and sparse file-backed inputs through the real browser docume
     const sparse = join(temporaryDirectory, 'sparse-input.pdf');
     const oversized = join(temporaryDirectory, 'oversized-stream-input.pdf');
     await Promise.all([
-        writeQpdfRangeFixture(dense, 'Dense page', 211, 'dense'),
-        writeQpdfRangeFixture(sparse, 'Sparse page', 223, 'sparse'),
-        writeQpdfRangeFixture(oversized, 'Refused page', 227, 'stream'),
+        writeRangePdfFixture(dense, 'Dense page', 211, 'dense'),
+        writeRangePdfFixture(sparse, 'Sparse page', 223, 'sparse'),
+        writeRangePdfFixture(oversized, 'Refused page', 227, 'stream'),
     ]);
 
     const context = await chromium.launchPersistentContext(await mkdtemp(join(temporaryDirectory, 'structure-profile-')), {
