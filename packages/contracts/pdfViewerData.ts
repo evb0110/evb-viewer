@@ -1,3 +1,5 @@
+import { MAX_CATALOG_ENTRIES } from './browserPageOpsWasm.generated';
+import { PDF_PAGE_LABEL_STYLE_VALUES } from './pdfPageLabels';
 import {
     PDF_VIEWER_ANNOTATIONS_SCHEMA,
     PDF_VIEWER_ANNOTATION_INDEX_SCHEMA,
@@ -19,6 +21,7 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
     v.strictObject({ kind: v.literal('document') }),
     v.strictObject({ kind: v.literal('page'), pageNumber }),
     v.strictObject({ kind: v.literal('labels') }),
+    v.strictObject({ kind: v.literal('labelRanges') }),
     v.strictObject({
         kind: v.literal('annotations'),
         pageNumber,
@@ -131,6 +134,13 @@ const structureTree = v.custom<v.InferOutput<typeof structureElement>>((tree) =>
     return true;
 });
 
+const pageLabelRange = v.strictObject({
+    pageIndex,
+    style: v.exactOptional(v.picklist(PDF_PAGE_LABEL_STYLE_VALUES)),
+    prefix: v.exactOptional(v.string()),
+    start: v.exactOptional(pageNumber),
+});
+
 export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
     v.strictObject({ kind: v.literal('document'), pageCount: pageNumber, hasLabels: v.boolean(), hasDestinations: v.boolean() }),
     v.strictObject({
@@ -149,6 +159,10 @@ export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
     v.strictObject({ kind: v.literal('sourceDpi'), dpi: v.nullable(v.pipe(finite, v.minValue(0))) }),
     v.strictObject({ kind: v.literal('stampSize'), width: pageNumber, height: pageNumber }),
     v.strictObject({ kind: v.literal('labels'), labels: v.nullable(v.array(v.string())) }),
+    v.strictObject({
+        kind: v.literal('labelRanges'),
+        ranges: v.nullable(v.pipe(v.array(pageLabelRange), v.maxLength(MAX_CATALOG_ENTRIES))),
+    }),
     v.strictObject({ kind: v.literal('destination'), destination: v.nullable(explicitDestination) }),
     v.strictObject({ kind: v.literal('pageIndex'), pageIndex: v.nullable(pageIndex) }),
     v.strictObject({ kind: v.literal('text'), content: PDF_VIEWER_TEXT_CONTENT_SCHEMA }),

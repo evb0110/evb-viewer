@@ -196,6 +196,7 @@ export interface IRenderPdfAnnotationLayerOptions {
     annotations: readonly IRenderablePdfAnnotation[];
     renderForms?: boolean | undefined;
     imageResourcesPath?: string | undefined;
+    identityScope?: string | undefined;
 }
 
 export interface IPdfAnnotationLayerUpdateOptions {
@@ -217,6 +218,7 @@ export interface IAnnotationRenderContext {
     readonly pageBounds: IPageBounds;
     readonly dontFlip: boolean;
     readonly allocateClipPathId: () => string;
+    readonly allocateElementDomId: (annotationId: string) => string | null;
 }
 
 export interface IPageBounds {

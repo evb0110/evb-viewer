@@ -15,7 +15,6 @@
             <PopoverContent
                 class="app-popover"
                 :class="contentClass"
-                data-slot="content"
                 v-bind="contentOptions"
             >
                 <slot name="content" />

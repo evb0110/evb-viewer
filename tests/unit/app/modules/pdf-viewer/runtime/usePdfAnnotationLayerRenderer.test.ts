@@ -2,6 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
+import { ensurePdfPageIdentityScope, formatPdfAnnotationDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IRenderPdfAnnotationLayerOptions } from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
@@ -227,7 +228,9 @@ describe('usePdfAnnotationLayerRenderer', () => {
 
             expect(byId('contents-link').getAttribute('aria-label')).toBe('Go to page 7');
             expect(byId('contents-link').title).toBe('Ignored caption');
-            expect(byId('contents-link').id).toBe('pdfjs_internal_id_contents-link');
+            expect(byId('contents-link').id).toBe(
+                formatPdfAnnotationDomId(ensurePdfPageIdentityScope(annotationLayerDiv), 'contents-link'),
+            );
             expect(byId('caption-fallback-link').getAttribute('aria-label')).toBe('Go to page 2');
             expect(byId('blank-internal-link').getAttribute('aria-label')).toBe('Link to another place in this document');
             expect(byId('external-overlaid-link').getAttribute('aria-label')).toBe('Open Example Docs');
@@ -399,7 +402,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
 
             const deferred = Promise.withResolvers<HTMLElement>();
             const getAriaAttributes = vi.fn(async (annotationId: string, options?: { enableLinkOwnership?: boolean }) => {
-                if (annotationId !== 'pdfjs_internal_id_tagged-1') {
+                if (annotationId !== 'tagged-1') {
                     return null;
                 }
                 if (options?.enableLinkOwnership) {
@@ -493,7 +496,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
             });
             expect(anchor.getAttribute('aria-owns')).toBe('p1_link_0');
             expect(deferredMock.linkSpan.hasAttribute('role')).toBe(false);
-            expect(deferredMock.structTreeLayer.getAriaAttributes).toHaveBeenCalledWith('pdfjs_internal_id_tagged-1', {
+            expect(deferredMock.structTreeLayer.getAriaAttributes).toHaveBeenCalledWith('tagged-1', {
                 enableLinkOwnership: true,
             });
 

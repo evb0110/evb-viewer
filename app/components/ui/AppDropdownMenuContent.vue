@@ -7,19 +7,16 @@
             :is="sub ? DropdownMenuSubContent : DropdownMenuContent"
             class="app-dropdown"
             :class="contentClass"
-            data-slot="content"
             v-bind="contentOptions"
         >
             <div
                 role="presentation"
                 class="app-dropdown__viewport app-scrollbar app-scroll-region--balanced"
-                data-slot="viewport"
             >
                 <DropdownMenuGroup
                     v-for="(group, groupIndex) in groups"
                     :key="`group-${groupIndex}`"
                     class="app-dropdown__group"
-                    data-slot="group"
                 >
                     <template
                         v-for="(item, index) in group"
@@ -29,7 +26,6 @@
                             v-if="item.type === 'label'"
                             class="app-dropdown__label"
                             :class="item.class"
-                            data-slot="label"
                         >
                             <AppDropdownMenuItemBody
                                 :item="item"
@@ -51,7 +47,6 @@
                             v-else-if="item.type === 'separator'"
                             class="app-dropdown__separator"
                             :class="item.class"
-                            data-slot="separator"
                         />
                         <DropdownMenuSub v-else-if="item.children?.length">
                             <DropdownMenuSubTrigger

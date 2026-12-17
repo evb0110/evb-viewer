@@ -2,13 +2,11 @@
     <span
         class="app-badge"
         :class="[`app-badge--${color}`, `app-badge--${variant}`, `app-badge--${size}`]"
-        data-slot="base"
     >
         <slot>
             <span
                 v-if="label"
                 class="app-badge__label"
-                data-slot="label"
                 >{{ label }}</span
             >
         </slot>

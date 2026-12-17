@@ -8,21 +8,18 @@
         <SelectTrigger
             :id="field.id.value"
             class="app-select"
-            :class="[`app-select--${size}`, { 'app-select--leading': Boolean(icon) }]"
+            :class="[`app-select--${size}`, { 'app-select--leading': Boolean(icon), 'app-select--wrap': wrapValue }]"
             :aria-describedby="field.describedBy.value"
             :aria-invalid="field.invalid.value || undefined"
-            data-slot="base"
             v-bind="$attrs"
         >
             <span
                 v-if="icon"
                 class="app-select__leading"
-                data-slot="leading"
             >
                 <AppIcon
                     :name="icon"
                     class="app-select__icon"
-                    data-slot="leadingIcon"
                 />
             </span>
             <SelectValue
@@ -31,14 +28,10 @@
             >
                 {{ selectedLabel ?? placeholder ?? '\u00a0' }}
             </SelectValue>
-            <span
-                class="app-select__trailing"
-                data-slot="trailing"
-            >
+            <span class="app-select__trailing">
                 <AppIcon
                     name="i-ph-caret-down"
                     class="app-select__icon"
-                    data-slot="trailingIcon"
                 />
             </span>
         </SelectTrigger>
@@ -46,7 +39,6 @@
             <SelectContent
                 class="app-select-content"
                 :class="[`app-select-content--${size}`, contentClass]"
-                data-slot="content"
                 position="popper"
                 side="bottom"
                 :side-offset="8"
@@ -56,12 +48,8 @@
                 <div
                     role="presentation"
                     class="app-select-content__viewport app-scrollbar app-scroll-region--balanced"
-                    data-slot="viewport"
                 >
-                    <SelectGroup
-                        class="app-select-content__group"
-                        data-slot="group"
-                    >
+                    <SelectGroup class="app-select-content__group">
                         <SelectItem
                             v-for="item in items"
                             :key="String(item.value)"
@@ -69,39 +57,25 @@
                             :disabled="item.disabled === true"
                             class="app-select-content__item"
                             :class="item.class"
-                            data-slot="item"
                         >
                             <AppIcon
                                 v-if="item.icon"
                                 :name="item.icon"
                                 class="app-select-content__item-icon"
-                                data-slot="itemLeadingIcon"
                             />
-                            <span
-                                class="app-select-content__item-wrapper"
-                                data-slot="itemWrapper"
-                            >
-                                <SelectItemText
-                                    class="app-select-content__item-label"
-                                    data-slot="itemLabel"
-                                    >{{ item.label }}</SelectItemText
-                                >
+                            <span class="app-select-content__item-wrapper">
+                                <SelectItemText class="app-select-content__item-label">{{ item.label }}</SelectItemText>
                                 <span
                                     v-if="item.description"
                                     class="app-select-content__item-description"
-                                    data-slot="itemDescription"
                                     >{{ item.description }}</span
                                 >
                             </span>
-                            <span
-                                class="app-select-content__item-trailing"
-                                data-slot="itemTrailing"
-                            >
+                            <span class="app-select-content__item-trailing">
                                 <SelectItemIndicator as-child>
                                     <AppIcon
                                         name="i-ph-check"
                                         class="app-select-content__item-icon app-select-content__item-check"
-                                        data-slot="itemTrailingIcon"
                                     />
                                 </SelectItemIndicator>
                             </span>
@@ -135,6 +109,7 @@ const {
     modelValue = undefined,
     placeholder = undefined,
     size = 'md',
+    wrapValue = false,
     icon = undefined,
     disabled = false,
     id = undefined,
@@ -145,6 +120,8 @@ const {
     modelValue?: TItem['value'] | undefined;
     placeholder?: string | undefined;
     size?: 'xs' | 'sm' | 'md';
+    /** Lets long selected labels wrap across lines instead of truncating. */
+    wrapValue?: boolean;
     /** Leading icon inside the trigger, such as the selected language's flag. */
     icon?: string | undefined;
     disabled?: boolean;
@@ -210,18 +187,19 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
     /* The app's fields are dense: a md select is a 2rem row of 13px text. */
     .app-select--md {
         gap: var(--app-space-lg);
-        min-height: var(--app-control-height-sm);
+        min-block-size: var(--app-select-min-height, var(--app-control-height-sm));
         padding: var(--app-space-sm) var(--app-space-18xl) var(--app-space-sm) var(--app-space-6xl);
         border-radius: var(--app-control-radius);
-        font-size: var(--app-text-size-body-sm);
+        font-size: var(--app-select-font-size, var(--app-text-size-body-sm));
         line-height: var(--app-line-height-control);
     }
 
     .app-select--sm,
     .app-select--xs {
         gap: var(--app-space-lg);
+        min-block-size: var(--app-select-min-height, auto);
         padding: var(--app-space-lg) var(--app-space-18xl) var(--app-space-lg) var(--app-space-6xl);
-        font-size: var(--app-font-size-sm);
+        font-size: var(--app-select-font-size, var(--app-font-size-sm));
         line-height: var(--app-control-line-height-xs);
     }
 
@@ -233,7 +211,7 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
     @media (width >= 48rem) {
         .app-select--sm,
         .app-select--xs {
-            font-size: var(--app-font-size-xs);
+            font-size: var(--app-select-font-size, var(--app-font-size-xs));
         }
     }
 
@@ -251,6 +229,16 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         text-overflow: ellipsis;
         white-space: nowrap;
         pointer-events: none;
+    }
+
+    .app-select--wrap .app-select__value {
+        flex: 1;
+        min-inline-size: 0;
+        text-align: start;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        overflow-wrap: break-word;
     }
 
     .app-select__placeholder {
@@ -415,6 +403,18 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         align-items: center;
         gap: var(--app-space-lg);
         margin-inline-start: auto;
+    }
+
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-select-content__item {
+            min-block-size: var(--app-compact-touch-target);
+        }
+
+        html[data-shell-runtime='browser'] .app-select-content__item-label {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
     }
 }
 </style>

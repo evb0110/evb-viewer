@@ -54,7 +54,6 @@
         >
             <template #close>
                 <AppButton
-                    data-slot="close"
                     class="app-task-back"
                     icon="i-ph-arrow-left"
                     :aria-label="t('common.back')"
@@ -1410,8 +1409,13 @@ whenever(isRunning, () => {
 }
 
 /* Keep running-state setting values legible instead of dimming the whole rail. */
+.scan-cleanup-options-rail:disabled {
+    --app-input-disabled-opacity: 1;
+    --app-input-disabled-bg: var(--app-bg-muted);
+    --app-input-disabled-color: var(--app-text-toned);
+}
+
 .scan-cleanup-options-rail:disabled :deep(button[role='combobox']:disabled),
-.scan-cleanup-options-rail:disabled :deep(input[data-slot='base']:disabled),
 .scan-cleanup-options-rail:disabled :deep(.scan-cleanup-placement-trigger:disabled) {
     opacity: 1;
     background: var(--app-bg-muted);
@@ -1472,13 +1476,6 @@ html[data-shell-layout='compact'] .compact-scan-controls-switch :deep(button) {
 html[data-shell-layout='compact'] .compact-scan-mode-bar :deep(button) {
     inline-size: 100%;
     max-inline-size: none;
-}
-
-html[data-shell-layout='compact'] .compact-scan-mode-bar :deep(button [data-slot='label']),
-html[data-shell-layout='compact'] .compact-scan-controls-switch :deep(button [data-slot='label']) {
-    overflow: visible;
-    white-space: normal;
-    text-overflow: clip;
 }
 
 .compact-scan-controls-switch {

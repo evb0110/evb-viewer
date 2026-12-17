@@ -2,7 +2,6 @@
     <div
         class="app-input"
         :class="[`app-input--${size}`, `app-input--${color}`, { 'app-input--highlight': highlight }, rootClass]"
-        data-slot="root"
     >
         <input
             :id="field.id.value"
@@ -14,25 +13,21 @@
             :aria-invalid="field.invalid.value || undefined"
             class="app-input__base"
             :class="{ 'app-input__base--leading': Boolean(icon), 'app-input__base--trailing': Boolean(slots.trailing) }"
-            data-slot="base"
             v-bind="$attrs"
             @input="onInput"
         />
         <span
             v-if="icon"
             class="app-input__leading"
-            data-slot="leading"
         >
             <AppIcon
                 :name="icon"
                 class="app-input__icon"
-                data-slot="leadingIcon"
             />
         </span>
         <span
             v-if="slots.trailing"
             class="app-input__trailing"
-            data-slot="trailing"
         >
             <slot name="trailing" />
         </span>
@@ -113,6 +108,8 @@ defineExpose({ inputRef });
 
     .app-input__base {
         width: 100%;
+        min-inline-size: var(--app-input-min-width, 0);
+        min-block-size: var(--app-input-min-height, auto);
         appearance: none;
         border: 0;
         border-radius: var(--app-radius-md);
@@ -141,12 +138,14 @@ defineExpose({ inputRef });
 
     .app-input__base:disabled {
         cursor: not-allowed;
-        opacity: 0.75;
+        opacity: var(--app-input-disabled-opacity, 0.75);
+        background-color: var(--app-input-disabled-bg, var(--app-bg));
+        color: var(--app-input-disabled-color, var(--app-text-highlighted));
     }
 
     .app-input--xs .app-input__base {
         padding: var(--app-space-sm) var(--app-space-3xl);
-        font-size: var(--app-font-size-sm);
+        font-size: var(--app-input-font-size, var(--app-font-size-sm));
         line-height: var(--app-control-line-height-xs);
     }
 
@@ -156,30 +155,30 @@ defineExpose({ inputRef });
     }
 
     .app-input--sm .app-input__base {
-        font-size: var(--app-font-size-sm);
+        font-size: var(--app-input-font-size, var(--app-font-size-sm));
         line-height: var(--app-control-line-height-xs);
     }
 
     .app-input--md .app-input__base {
-        font-size: var(--app-font-size-base);
+        font-size: var(--app-input-font-size, var(--app-font-size-base));
         line-height: var(--app-control-line-height-sm);
     }
 
     .app-input--xl .app-input__base {
         padding: var(--app-space-3xl) var(--app-space-9xl);
-        font-size: var(--app-font-size-base);
+        font-size: var(--app-input-font-size, var(--app-font-size-base));
         line-height: var(--app-line-height-base);
     }
 
     @media (width >= 48rem) {
         .app-input--xs .app-input__base,
         .app-input--sm .app-input__base {
-            font-size: var(--app-font-size-xs);
+            font-size: var(--app-input-font-size, var(--app-font-size-xs));
             line-height: var(--app-line-height-xs);
         }
 
         .app-input--md .app-input__base {
-            font-size: var(--app-font-size-sm);
+            font-size: var(--app-input-font-size, var(--app-font-size-sm));
             line-height: var(--app-line-height-sm);
         }
     }
@@ -197,15 +196,20 @@ defineExpose({ inputRef });
     }
 
     .app-input--xs .app-input__base--trailing {
-        padding-inline-end: var(--app-space-17xl);
+        padding-inline-end: var(--app-input-padding-inline-end, var(--app-space-17xl));
     }
 
     .app-input--sm .app-input__base--trailing {
-        padding-inline-end: var(--app-space-18xl);
+        padding-inline-end: var(--app-input-padding-inline-end, var(--app-space-18xl));
     }
 
     .app-input--md .app-input__base--trailing {
-        padding-inline-end: var(--app-space-19xl);
+        padding-inline-end: var(--app-input-padding-inline-end, var(--app-space-19xl));
+    }
+
+    .app-input__base:placeholder-shown {
+        padding-inline-end: var(--app-input-placeholder-padding-inline-end, var(--app-input-padding-inline-end, revert-layer));
+        text-overflow: var(--app-input-placeholder-text-overflow, clip);
     }
 
     .app-input__leading,
@@ -223,7 +227,7 @@ defineExpose({ inputRef });
 
     .app-input__trailing {
         inset-inline-end: 0;
-        padding-inline-end: var(--app-space-6xl);
+        padding-inline-end: var(--app-input-trailing-padding-inline-end, var(--app-space-6xl));
     }
 
     .app-input--xs .app-input__leading {
@@ -231,7 +235,7 @@ defineExpose({ inputRef });
     }
 
     .app-input--xs .app-input__trailing {
-        padding-inline-end: var(--app-space-3xl);
+        padding-inline-end: var(--app-input-trailing-padding-inline-end, var(--app-space-3xl));
     }
 
     .app-input__icon {

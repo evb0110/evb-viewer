@@ -13,20 +13,17 @@
                 v-if="item.loading"
                 name="i-ph-circle-notch"
                 class="app-dropdown-item__leading-icon app-spin"
-                data-slot="itemLeadingIcon"
             />
             <AppIcon
                 v-else-if="item.icon"
                 :name="item.icon"
                 class="app-dropdown-item__leading-icon"
-                data-slot="itemLeadingIcon"
             />
         </slot>
 
         <span
             v-if="item.label || slots[item.slot ? `${item.slot}-label` : 'item-label']"
             class="app-dropdown-item__wrapper"
-            data-slot="itemWrapper"
         >
             <span
                 class="app-dropdown-item__label"
@@ -41,10 +38,7 @@
             </span>
         </span>
 
-        <span
-            class="app-dropdown-item__trailing"
-            data-slot="itemTrailing"
-        >
+        <span class="app-dropdown-item__trailing">
             <slot
                 :name="item.slot ? `${item.slot}-trailing` : 'item-trailing'"
                 :item="item"
@@ -54,12 +48,10 @@
                     v-if="hasChildren"
                     name="i-ph-caret-right"
                     class="app-dropdown-item__trailing-icon"
-                    data-slot="itemTrailingIcon"
                 />
                 <span
                     v-else-if="item.kbds?.length"
                     class="app-dropdown-item__kbds"
-                    data-slot="itemTrailingKbds"
                 >
                     <AppKbd
                         v-for="kbd in item.kbds"
@@ -72,7 +64,6 @@
                     v-else-if="item.trailingIcon"
                     :name="item.trailingIcon"
                     class="app-dropdown-item__trailing-icon"
-                    data-slot="itemTrailingIcon"
                 />
             </slot>
             <DropdownMenuItemIndicator
@@ -82,7 +73,6 @@
                 <AppIcon
                     name="i-ph-check"
                     class="app-dropdown-item__trailing-icon"
-                    data-slot="itemTrailingIcon"
                 />
             </DropdownMenuItemIndicator>
         </span>

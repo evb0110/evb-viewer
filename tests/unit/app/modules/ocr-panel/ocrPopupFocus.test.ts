@@ -394,8 +394,10 @@ describe('OcrPopup layout', () => {
         expect(popupSource).toMatch(
             /@container ocr-dialog \(width <= 28rem\) \{\s*\.section-row \{\s*grid-template-columns: minmax\(0, 1fr\)/u,
         );
-        expect(popupSource).toMatch(
-            /:where\(\.ocr-segmented\) :deep\(\[data-slot='label'\]\) \{[^}]*white-space: normal;\s*overflow-wrap: anywhere;/u,
+        const radioGroupSource = readFileSync('app/components/ui/AppRadioGroup.vue', 'utf8');
+        expect(popupSource).toMatch(/block\s+class="ocr-segmented"/u);
+        expect(radioGroupSource).toMatch(
+            /\.app-radio-group--block \.app-radio-group__label \{[^}]*white-space: normal;\s*overflow-wrap: var\(--app-radio-label-overflow-wrap, anywhere\);/u,
         );
         expect(popupSource).toMatch(
             /@media \(width <= 30rem\) \{\s*:global\(\.ocr-dialog-content\) \{\s*width: var\(--app-overlay-viewport-width\)/u,
