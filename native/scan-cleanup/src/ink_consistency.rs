@@ -216,7 +216,7 @@ struct GrowthCandidate {
 /// flattened source. Explicit thickness controls are gated by the caller.
 /// This is intentionally a trusted-mask mechanism: it does not constrain or
 /// lock binarization routes on pages that need a fresh gray-to-binary decision.
-/// The Rome fixture's dense body pages use authored masks and therefore bypass
+/// The illustrated-book fixture's dense body pages use authored masks and therefore bypass
 /// those thresholds entirely; document-level route-flapping policy remains a
 /// separate limitation for freshly binarized documents.
 pub fn stabilize_trusted_stroke_mass(

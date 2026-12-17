@@ -67,8 +67,8 @@ describe('eval-history library and CLI', () => {
         expect(record.metrics['summary.offenderCount']).toBe(0);
         expect(record.metrics['summary.subFloorComponentCount']).toBe(0);
         expect(record.metrics['summary.corpusMaxP95P50Ratio']).toBe(1.4);
-        expect(record.metrics['page.diyarbakir-clean.png.maxLineP95P50Ratio']).toBe(1.4);
-        expect(record.metrics['page.handschrift-clean.png.maxLineP95P50Ratio']).toBe(1.25);
+        expect(record.metrics['page.line-01-clean.png.maxLineP95P50Ratio']).toBe(1.4);
+        expect(record.metrics['page.line-02-clean.png.maxLineP95P50Ratio']).toBe(1.25);
 
         const failedRaw = structuredClone(raw);
         failedRaw.summary.offenderCount = 2;
@@ -92,7 +92,7 @@ describe('eval-history library and CLI', () => {
                     runId: String(i),
                     recordedAt: `2026-12-0${i}T02:30:00.000Z`,
                     metrics: {
-                        'page.handschrift-clean.png.maxLineP95P50Ratio': i <= 2 ? 1.9 : 1.15,
+                        'page.line-02-clean.png.maxLineP95P50Ratio': i <= 2 ? 1.9 : 1.15,
                     },
                 }),
             );
@@ -103,38 +103,38 @@ describe('eval-history library and CLI', () => {
                 runId: '50',
                 recordedAt: '2026-12-10T02:30:00.000Z',
                 status: 'fail',
-                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5 },
+                metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 2.5 },
             }),
             makeRecord({
                 runId: '51',
                 recordedAt: '2026-12-10T02:30:00.000Z',
                 runnerClass: { os: 'macOS', image: 'macos-15', arch: 'ARM64' },
-                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5 },
+                metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 2.5 },
             }),
             makeRecord({
                 runId: '52',
                 recordedAt: '2026-12-10T02:30:00.000Z',
                 identity: { dpi: 300 },
-                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5 },
+                metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 2.5 },
             }),
         );
 
         // Current matches median (1.15) and is under reference (1.25) -> pass.
         const greenCurrent = makeRecord({
             runId: '100',
-            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.16 },
+            metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 1.16 },
         });
         const passResult = compareEvalAgainstHistory(greenCurrent, history, reference);
         expect(passResult.verdict).toBe('pass');
         expect(passResult.comparableSamples).toBe(7);
         expect(passResult.breaches).toEqual([]);
-        expect(passResult.baselineSummary.metrics['page.handschrift-clean.png.maxLineP95P50Ratio']?.median).toBe(1.15);
+        expect(passResult.baselineSummary.metrics['page.line-02-clean.png.maxLineP95P50Ratio']?.median).toBe(1.15);
 
         // Current jumps from rolling median 1.15 to 1.24 (still below reference 1.25,
         // but above 1.15 + max(0.05, 0.03*1.15, 0) = 1.20) -> rolling breach!
         const rollingRegression = makeRecord({
             runId: '101',
-            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.24 },
+            metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 1.24 },
         });
         const rollingFail = compareEvalAgainstHistory(rollingRegression, history, reference);
         expect(rollingFail.verdict).toBe('fail');
@@ -151,18 +151,18 @@ describe('eval-history library and CLI', () => {
     it('catches slow drift past the pinned reference ceiling even when rolling median drifted upward', () => {
         const reference = makeRecord({
             runId: null,
-            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.25 },
+            metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 1.25 },
         });
         const driftedHistory = [1, 2, 3, 4].map((i) =>
             makeRecord({
                 runId: String(i),
                 recordedAt: `2026-12-0${i}T02:30:00.000Z`,
-                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.26 },
+                metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 1.26 },
             }),
         );
         const current = makeRecord({
             runId: '10',
-            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.265 },
+            metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 1.265 },
         });
 
         const result = compareEvalAgainstHistory(current, driftedHistory, reference);
@@ -209,7 +209,7 @@ describe('eval-history library and CLI', () => {
                 makeRecord({
                     runId: '97',
                     recordedAt: '2026-12-08T03:00:00.000Z',
-                    metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.9 },
+                    metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 2.9 },
                 }),
             ],
             [10, makeRecord({ runId: '10', recordedAt: '2026-12-08T02:30:00.000Z' })],
@@ -302,7 +302,7 @@ describe('eval-history library and CLI', () => {
                 makeRecord({
                     runId: '200',
                     recordedAt: '2026-12-20T02:30:00.000Z',
-                    metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.24 },
+                    metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 1.24 },
                 }),
             ],
         ]);
@@ -322,7 +322,7 @@ describe('eval-history library and CLI', () => {
                 makeRecord({
                     runId: String(100 - index),
                     recordedAt: `2026-12-${String(9 - index).padStart(2, '0')}T02:30:00.000Z`,
-                    metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.15 },
+                    metrics: { 'page.line-02-clean.png.maxLineP95P50Ratio': 1.15 },
                 }),
             );
         }
@@ -389,7 +389,7 @@ describe('eval-history library and CLI', () => {
 
             // Tamper with a metric above reference -> CLI exits 1.
             const regressed = JSON.parse(readFileSync(wrappedPath, 'utf8')) as IEvalRecord;
-            regressed.metrics['page.diyarbakir-clean.png.maxLineP95P50Ratio'] = 1.9;
+            regressed.metrics['page.line-01-clean.png.maxLineP95P50Ratio'] = 1.9;
             writeFileSync(wrappedPath, JSON.stringify(regressed, null, 2));
 
             const failRun = spawnSync(

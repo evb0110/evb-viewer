@@ -5,9 +5,9 @@
   "canvasScope": "document",
   "pages": [
     {
-      "inputPath": "native/scan-cleanup/tests/fixtures/rescue/luther-p5-diyarbakir-line.png",
+      "inputPath": "native/scan-cleanup/tests/fixtures/rescue/line-01-mixed-stroke.png",
       "sourcePageIndex": 0,
-      "pageMetadataPath": ".devkit/tmp/stroke-weight-oracle/diyarbakir-page.json",
+      "pageMetadataPath": ".devkit/tmp/stroke-weight-oracle/line-01-page.json",
       "options": {
         "dpi": 300,
         "sourceDpi": 300,
@@ -23,15 +23,15 @@
       },
       "outputs": [
         {
-          "outputPath": ".devkit/tmp/stroke-weight-oracle/diyarbakir-clean.png",
-          "metadataPath": ".devkit/tmp/stroke-weight-oracle/diyarbakir-clean.json"
+          "outputPath": ".devkit/tmp/stroke-weight-oracle/line-01-clean.png",
+          "metadataPath": ".devkit/tmp/stroke-weight-oracle/line-01-clean.json"
         }
       ]
     },
     {
-      "inputPath": "native/scan-cleanup/tests/fixtures/rescue/luther-p5-wahrscheinlich-line.png",
+      "inputPath": "native/scan-cleanup/tests/fixtures/rescue/line-03-long-word.png",
       "sourcePageIndex": 1,
-      "pageMetadataPath": ".devkit/tmp/stroke-weight-oracle/wahrscheinlich-page.json",
+      "pageMetadataPath": ".devkit/tmp/stroke-weight-oracle/line-03-page.json",
       "options": {
         "dpi": 300,
         "sourceDpi": 300,
@@ -47,15 +47,15 @@
       },
       "outputs": [
         {
-          "outputPath": ".devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.png",
-          "metadataPath": ".devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.json"
+          "outputPath": ".devkit/tmp/stroke-weight-oracle/line-03-clean.png",
+          "metadataPath": ".devkit/tmp/stroke-weight-oracle/line-03-clean.json"
         }
       ]
     },
     {
-      "inputPath": "native/scan-cleanup/tests/fixtures/rescue/luther-p5-handschrift-body-line.png",
+      "inputPath": "native/scan-cleanup/tests/fixtures/rescue/line-02-body.png",
       "sourcePageIndex": 2,
-      "pageMetadataPath": ".devkit/tmp/stroke-weight-oracle/handschrift-page.json",
+      "pageMetadataPath": ".devkit/tmp/stroke-weight-oracle/line-02-page.json",
       "options": {
         "dpi": 300,
         "sourceDpi": 300,
@@ -71,8 +71,8 @@
       },
       "outputs": [
         {
-          "outputPath": ".devkit/tmp/stroke-weight-oracle/handschrift-clean.png",
-          "metadataPath": ".devkit/tmp/stroke-weight-oracle/handschrift-clean.json"
+          "outputPath": ".devkit/tmp/stroke-weight-oracle/line-02-clean.png",
+          "metadataPath": ".devkit/tmp/stroke-weight-oracle/line-02-clean.json"
         }
       ]
     }

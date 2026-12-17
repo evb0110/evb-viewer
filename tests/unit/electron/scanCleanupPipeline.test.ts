@@ -4128,11 +4128,11 @@ if (process.env.EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS === '1' && missingParityTool
 }
 
 const PARITY_GLYPH_FIXTURES = [
-    'native/scan-cleanup/tests/fixtures/glyphs/bedjan-p2-speckles-input.png',
-    'native/scan-cleanup/tests/fixtures/glyphs/hebrew-bhs-p126-niqqud-input.png',
-    'native/scan-cleanup/tests/fixtures/glyphs/arabic-wright-p82-dots-input.png',
+    'native/scan-cleanup/tests/fixtures/glyphs/toc-speckles-input.png',
+    'native/scan-cleanup/tests/fixtures/glyphs/pointed-diacritics-input.png',
+    'native/scan-cleanup/tests/fixtures/glyphs/arabic-dots-input.png',
 ];
-const PARITY_SPREAD_FIXTURE = 'native/scan-cleanup/tests/fixtures/split/spread-luther-soft-gutter-p00001.png';
+const PARITY_SPREAD_FIXTURE = 'native/scan-cleanup/tests/fixtures/split/spread-soft-gutter-01.png';
 const PARITY_RELEASE_PDF = 'tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf';
 
 interface IParityRaster {

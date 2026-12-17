@@ -167,7 +167,7 @@ fn auto_resolved_bw_does_not_receive_explicit_bw_capture_correction() {
 #[test]
 fn crisp_archival_book_crop_keeps_legacy_monochrome_pixels() {
     let source = decode_gray(
-        include_bytes!("../fixtures/rescue/luther-p5-diyarbakir-line.png"),
+        include_bytes!("../fixtures/rescue/line-01-mixed-stroke.png"),
         160_000_000,
         40_000,
     )
