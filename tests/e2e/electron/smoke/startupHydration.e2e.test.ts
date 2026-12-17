@@ -133,7 +133,7 @@ describe.skipIf(process.platform === 'win32')('Electron E2E - literal POSIX quot
             // The first canvas can paint before its selectable text has arrived.
             const { page } = session;
             await expect
-                .poll(() => page.$eval('.workspace-host[data-workspace-active="true"] .textLayer', (element) => element.textContent))
+                .poll(() => page.$eval('.workspace-host[data-workspace-active="true"] .text-layer', (element) => element.textContent))
                 .toContain('Hello Arabic world');
         } catch (error) {
             await session?.captureFailureArtifacts('quoted-cold-launch');

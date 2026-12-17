@@ -423,22 +423,14 @@ defineExpose(
     overflow-anchor: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] [data-document-viewer-chassis-viewport] {
-        padding-block-start: var(--app-compact-topbar-inset);
-        scroll-padding-block-start: var(--app-compact-topbar-inset);
-    }
+html[data-shell-layout='compact'] [data-document-viewer-chassis-viewport] {
+    padding-block-start: var(--app-compact-topbar-inset);
+    scroll-padding-block-start: var(--app-compact-topbar-inset);
+}
 
-    html[data-shell-runtime='browser'] [data-document-viewer-chassis-viewport]:focus-visible {
-        outline: none;
-        box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-        @media (forced-colors: active) {
-            outline: 2px solid Highlight;
-            outline-offset: -2px;
-        }
-    }
+html[data-shell-layout='compact'] [data-document-viewer-chassis-viewport]:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
 }
 
 /* Reserve the scrollbar gutter for the opening skeleton. Keep this default

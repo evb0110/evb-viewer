@@ -69,7 +69,7 @@ describe('clearPdfSelectionForLayerTeardown', () => {
 
     it('clears a detached selection endpoint after virtualization removes its page', () => {
         const page = createElement(['page_container']);
-        const textLayer = createElement(['textLayer'], page);
+        const textLayer = createElement(['text-layer'], page);
         const text = createText(textLayer);
         page.remove();
         const selection = createSelection(text);

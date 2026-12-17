@@ -242,13 +242,18 @@ watch(
 
 <style scoped>
 .document-activity-chip {
+    --app-activity-chip-max-inline-size: 24rem;
+    --app-activity-row-block-size: 2.75rem;
+}
+
+.document-activity-chip {
     position: absolute;
-    inset-block-end: var(--app-activity-chip-gutter);
-    inset-inline-end: var(--app-activity-chip-gutter);
+    inset-block-end: var(--app-space-9xl);
+    inset-inline-end: var(--app-space-9xl);
     z-index: var(--app-z-progress);
     display: flex;
     flex-direction: column;
-    inline-size: min(var(--app-activity-chip-max-inline-size), 100% - 2 * var(--app-activity-chip-gutter));
+    inline-size: min(var(--app-activity-chip-max-inline-size), 100% - 2 * var(--app-space-9xl));
     box-sizing: border-box;
     overflow: hidden;
     border: 1px solid var(--app-border);
@@ -257,11 +262,8 @@ watch(
     box-shadow: var(--app-shadow-popup);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .document-activity-chip {
-        inset-block-end: calc(var(--app-activity-chip-gutter) + var(--app-bottom-lane-inset));
-    }
+html[data-shell-layout='compact'] .document-activity-chip {
+    inset-block-end: calc(var(--app-space-9xl) + var(--app-bottom-lane-inset));
 }
 
 .document-activity-chip[hidden] {
@@ -323,7 +325,7 @@ watch(
     min-inline-size: 0;
     overflow: hidden;
     color: var(--app-text-muted);
-    font-size: var(--app-activity-detail-font-size);
+    font-size: var(--app-text-size-micro);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -349,76 +351,67 @@ watch(
     display: flex;
     justify-content: center;
     color: var(--app-text-muted);
-    font-size: var(--app-activity-detail-font-size);
+    font-size: var(--app-text-size-micro);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .document-activity-chip.is-reader {
-        position: static;
-        inline-size: 100%;
-        max-block-size: 33dvh;
-        flex: none;
-        overflow-y: auto;
-        border: 0;
-        border-block-start: 1px solid var(--app-border);
-        border-radius: 0;
-        margin-block-end: var(--app-bottom-lane-inset);
-        box-shadow: none;
-    }
+html[data-shell-layout='compact'] .document-activity-chip.is-reader {
+    position: static;
+    inline-size: 100%;
+    max-block-size: 33dvh;
+    flex: none;
+    overflow-y: auto;
+    border: 0;
+    border-block-start: 1px solid var(--app-border);
+    border-radius: 0;
+    margin-block-end: var(--app-bottom-lane-inset);
+    box-shadow: none;
+}
 
-    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-row {
-        block-size: auto;
-        min-block-size: var(--app-activity-row-block-size);
-        grid-template-rows: auto auto;
-        padding-block: var(--app-space-sm);
-    }
+html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-row {
+    block-size: auto;
+    min-block-size: var(--app-activity-row-block-size);
+    grid-template-rows: auto auto;
+    padding-block: var(--app-space-sm);
+}
 
-    html[data-shell-runtime='browser'] .document-activity-chip.is-reader :is(.document-activity-label, .document-activity-detail) {
-        overflow: visible;
-        overflow-wrap: anywhere;
-        white-space: normal;
-        line-height: var(--app-line-height-text);
-    }
+html[data-shell-layout='compact'] .document-activity-chip.is-reader :is(.document-activity-label, .document-activity-detail) {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: var(--app-line-height-text);
+}
 
-    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions {
-        flex-wrap: wrap;
-        align-items: stretch;
-    }
+html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-actions {
+    flex-wrap: wrap;
+    align-items: stretch;
 }
 
 .document-activity-chip.is-reader .document-activity-actions:empty {
     display: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions :deep(button) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        flex: 1 1 min-content;
-        justify-content: center;
-    }
+html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-actions :deep(button) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    flex: 1 1 min-content;
+    justify-content: center;
+}
 
-    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions :deep(button [data-slot='label']) {
-        overflow: visible;
-        white-space: normal;
-        overflow-wrap: break-word;
-        line-height: var(--app-line-height-text);
-    }
+html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-actions :deep(button [data-slot='label']) {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: break-word;
+    line-height: var(--app-line-height-text);
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 400px) {
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-label-only {
-            grid-row: 1 / 3;
-        }
+    html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-label-only {
+        grid-row: 1 / 3;
+    }
 
-        html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-row:not(.document-activity-overflow) {
-            grid-template: 'spinner label' auto 'spinner detail' auto 'actions actions' auto / auto minmax(0, 1fr);
-        }
+    html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-row:not(.document-activity-overflow) {
+        grid-template: 'spinner label' auto 'spinner detail' auto 'actions actions' auto / auto minmax(0, 1fr);
     }
 }
 </style>

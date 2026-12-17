@@ -198,6 +198,13 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 </script>
 
 <style scoped>
+.combine-file-list {
+    --app-combine-file-row-min-height: 3.25rem;
+    --app-combine-file-icon-width: 1.55rem;
+    --app-combine-file-icon-height: 1.85rem;
+    --app-combine-small-row-columns: var(--app-combine-drag-handle-width) 1.5rem 1.75rem minmax(0, 1fr);
+}
+
 .combine-file-grip-icon {
     width: var(--app-control-icon-sm);
     height: var(--app-control-icon-sm);
@@ -218,11 +225,8 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     list-style: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .combine-file-list {
-        max-height: none;
-    }
+html[data-shell-layout='compact'] .combine-file-list {
+    max-height: none;
 }
 
 /* Inset shadow draws the hairline divider without changing row height, so
@@ -231,7 +235,7 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     display: grid;
     grid-template-columns: var(--app-combine-file-row-columns);
     align-items: center;
-    gap: var(--app-combine-file-row-gap);
+    gap: var(--app-space-7xl);
     min-height: var(--app-combine-file-row-min-height);
     padding-block: var(--app-space-2xl);
     padding-inline: var(--app-space-13xl) var(--app-space-8xl);
@@ -286,11 +290,6 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     box-shadow:
         inset 0 0 0 var(--app-hairline-height) var(--app-primary),
         var(--app-shadow-popup);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .combine-file-index {
@@ -309,7 +308,7 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: var(--app-combine-file-copy-gap);
+    gap: var(--app-space-2xs);
 }
 
 .combine-file-copy strong {
@@ -347,11 +346,6 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 .combine-row-actions :deep(button:focus-visible) {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 @container (max-width: 520px) {

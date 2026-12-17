@@ -2344,6 +2344,10 @@ watch(
 }
 </style>
 <style scoped>
+.preview-pane {
+    --app-color-white: #fff;
+}
+
 .preview-status-icon {
     width: var(--app-control-icon-lg);
     height: var(--app-control-icon-lg);
@@ -2444,8 +2448,8 @@ watch(
     position: absolute;
     inset-inline-start: 50%;
     inset-block-start: 50%;
-    width: var(--app-scan-cutter-handle-width);
-    height: var(--app-scan-cutter-handle-height);
+    width: var(--app-space-16xl);
+    height: var(--app-space-13xl);
     justify-content: center;
     border: var(--app-hairline-height) solid var(--app-primary);
     border-radius: var(--app-radius-md);
@@ -2678,8 +2682,8 @@ watch(
 :deep(.content-handle::after) {
     position: absolute;
     inset: 50% auto auto 50%;
-    width: var(--app-scan-content-handle-size);
-    height: var(--app-scan-content-handle-size);
+    width: var(--app-space-9xl);
+    height: var(--app-space-9xl);
     border: var(--app-hairline-height) solid var(--paper-ink);
     border-radius: var(--app-radius-xs);
     background: var(--app-color-white);
@@ -2753,24 +2757,22 @@ watch(
 .preview-surface.is-disabled .preview-empty-layer :deep(*) {
     pointer-events: none;
 }
-/* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .preview-viewport-stage-slot :deep(.scan-cleanup-stable-width-value) {
-        overflow: visible;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
 
-    html[data-shell-runtime='browser'] .preview-size-review-action :deep([data-slot='label']) {
-        overflow: visible;
-        white-space: normal;
-        text-overflow: clip;
-    }
+html[data-shell-layout='compact'] .preview-viewport-stage-slot :deep(.scan-cleanup-stable-width-value) {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
 
-    html[data-shell-runtime='browser'] .preview-header :deep(button) {
-        min-width: var(--app-compact-touch-target);
-        min-height: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .preview-size-review-action :deep([data-slot='label']) {
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
+}
+
+html[data-shell-layout='compact'] .preview-header :deep(button) {
+    min-width: var(--app-compact-touch-target);
+    min-height: var(--app-compact-touch-target);
 }
 
 @keyframes preview-skeleton-pulse {

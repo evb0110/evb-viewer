@@ -50,7 +50,7 @@ export function createPdfNavigationCommitRefiner(options: ICreatePdfNavigationCo
             }
             logPdfRenderTrace('navigation-text-anchor-refined', () => {
                 const pageElement = container.querySelector<HTMLElement>(`.page_container[data-page="${textAnchor.page}"]`);
-                const textLayer = pageElement?.querySelector<HTMLElement>('.text-layer, .textLayer');
+                const textLayer = pageElement?.querySelector<HTMLElement>('.text-layer');
                 return {
                     intentId: intent.id,
                     page: textAnchor.page,

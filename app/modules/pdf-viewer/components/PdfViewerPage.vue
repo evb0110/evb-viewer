@@ -45,8 +45,8 @@
                 {{ renderErrorLabel }}
             </div>
         </div>
-        <div class="text-layer textLayer"></div>
-        <div class="annotation-layer annotationLayer"></div>
+        <div class="text-layer"></div>
+        <div class="annotation-layer"></div>
         <PdfAnnotationEditorLayer
             v-if="shouldMountAnnotationEditorLayer"
             :page-index="page - 1"

@@ -715,7 +715,7 @@ export async function collectAnnotationOwnershipDebugState(page: Page): Promise<
     const result = await page.evaluate(() => {
         const staticLayer = document.querySelector<HTMLElement>(
             '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"] .annotation-layer, ' +
-                '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"] .annotationLayer',
+                '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"] .annotation-layer',
         );
         const editorLayer = document.querySelector<HTMLElement>(
             '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"] .pdf-annotation-editor-layer',

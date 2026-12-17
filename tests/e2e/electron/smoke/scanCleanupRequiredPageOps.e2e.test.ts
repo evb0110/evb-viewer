@@ -291,7 +291,7 @@ describe('scan cleanup completed output recovery', () => {
                     canvas.height > 0 &&
                     canvas.bottom > viewport.top &&
                     canvas.top < viewport.bottom &&
-                    container?.querySelector('.textLayer, .text-layer')?.textContent?.includes('Page 4 sample text for annotations') &&
+                    container?.querySelector('.text-layer')?.textContent?.includes('Page 4 sample text for annotations') &&
                     document.querySelector('#editor-global-toolbar-host .zoom-controls-display-value')?.textContent?.trim() === zoom,
                 );
             },

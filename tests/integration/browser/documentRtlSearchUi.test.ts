@@ -160,7 +160,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                     await page.waitForFunction(
                         () =>
                             document
-                                .querySelector('.page_container[data-page="1"] .textLayer')
+                                .querySelector('.page_container[data-page="1"] .text-layer')
                                 ?.getAttribute('data-pdf-text-layer-ready') === 'true',
                         undefined,
                         { timeout: 30000 },
@@ -204,7 +204,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                                       return range;
                                   });
                         return ranges.map((range) => {
-                            const layer = range.startContainer.parentElement?.closest('.textLayer');
+                            const layer = range.startContainer.parentElement?.closest('.text-layer');
                             const run = [...(layer?.children ?? [])].find((child) => child.contains(range.startContainer));
                             const ink = document.createRange();
                             if (run) {
@@ -423,7 +423,7 @@ describe('saved RTL OCR search', () => {
                     page.evaluate((word) => {
                         const pageNumber = /[\u0590-\u05ff]/u.test(word) ? 2 : 1;
                         const container = document.querySelector(`.page_container[data-page="${pageNumber}"]`);
-                        const layer = container?.querySelector('.textLayer');
+                        const layer = container?.querySelector('.text-layer');
                         const spans = [...(layer?.querySelectorAll<HTMLSpanElement>(':scope > span') ?? [])];
                         const clean = (text: string) => text.replace(/[\p{M}\s]/gu, '');
                         const texts = spans.map((span) => clean(span.textContent ?? ''));
@@ -475,7 +475,7 @@ describe('saved RTL OCR search', () => {
                 await page.waitForFunction(
                     (pageNumber) =>
                         document
-                            .querySelector(`.page_container[data-page="${pageNumber}"] .textLayer`)
+                            .querySelector(`.page_container[data-page="${pageNumber}"] .text-layer`)
                             ?.getAttribute('data-pdf-text-layer-ready') === 'true',
                     index === 2 ? 2 : 1,
                 );
