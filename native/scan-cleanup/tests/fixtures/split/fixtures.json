@@ -4,7 +4,7 @@
     "expected": "single-uncut-page",
     "family": "hard-case",
     "file": "hard-01-digital-rtl-wide.png",
-    "effectiveDpi": 76.96693272519954,
+    "effectiveDpi": 77.0,
     "maxDimension": 900
   },
   {
@@ -12,7 +12,7 @@
     "expected": "single-uncut-page",
     "family": "hard-case",
     "file": "hard-02-dict-bilingual.png",
-    "effectiveDpi": 99.3694334715509,
+    "effectiveDpi": 103.0,
     "maxDimension": 900
   },
   {
@@ -28,7 +28,7 @@
     "expected": "single-uncut-page",
     "family": "hard-case",
     "file": "hard-04-dict-two-column.png",
-    "effectiveDpi": 106.10757146295813,
+    "effectiveDpi": 107.8,
     "maxDimension": 900
   },
   {
@@ -36,7 +36,7 @@
     "expected": "single-uncut-page",
     "family": "hard-case",
     "file": "hard-05-digital-two-column.png",
-    "effectiveDpi": 87.09677419354838,
+    "effectiveDpi": 87.1,
     "maxDimension": 900
   },
   {
@@ -44,15 +44,15 @@
     "expected": "single-uncut-page",
     "family": "hard-case",
     "file": "hard-06-digital-dict.png",
-    "effectiveDpi": 81.64931618697693,
+    "effectiveDpi": 81.6,
     "maxDimension": 900
   },
   {
-    "id": "hard-07-grammar-tables",
+    "id": "hard-07-grammar-dense",
     "expected": "single-uncut-page",
     "family": "hard-case",
-    "file": "hard-07-grammar-tables.png",
-    "effectiveDpi": 81.81818181818181,
+    "file": "hard-07-grammar-dense.png",
+    "effectiveDpi": 155.7,
     "maxDimension": 900
   },
   {
@@ -60,7 +60,7 @@
     "expected": "single-uncut-page",
     "family": "hard-case",
     "file": "hard-08-sparse-word-lists.png",
-    "effectiveDpi": 76.95596408721676,
+    "effectiveDpi": 124.0,
     "maxDimension": 900
   },
   {
@@ -68,7 +68,7 @@
     "expected": "single-uncut-page",
     "family": "hard-case",
     "file": "hard-09-digital-list.png",
-    "effectiveDpi": 90.00300010000333,
+    "effectiveDpi": 90.0,
     "maxDimension": 900
   },
   {
@@ -132,48 +132,48 @@
     "expected": "two-page-spread",
     "family": "spread-control",
     "file": "spread-bilevel-edge-01.png",
-    "effectiveDpi": 108.07565295706995,
-    "maxDimension": 1200
+    "effectiveDpi": 113.6,
+    "maxDimension": 1128
   },
   {
     "id": "spread-bilevel-edge-02",
     "expected": "two-page-spread",
     "family": "spread-control",
     "file": "spread-bilevel-edge-02.png",
-    "effectiveDpi": 109.7560975609756,
-    "maxDimension": 1200
+    "effectiveDpi": 113.6,
+    "maxDimension": 1129
   },
   {
     "id": "spread-bilevel-edge-03",
     "expected": "two-page-spread",
     "family": "spread-control",
     "file": "spread-bilevel-edge-03.png",
-    "effectiveDpi": 110.29411764705883,
-    "maxDimension": 1200
+    "effectiveDpi": 113.6,
+    "maxDimension": 1144
   },
   {
     "id": "spread-bilevel-edge-04",
     "expected": "two-page-spread",
     "family": "spread-control",
     "file": "spread-bilevel-edge-04.png",
-    "effectiveDpi": 110.29411764705883,
-    "maxDimension": 1200
+    "effectiveDpi": 113.6,
+    "maxDimension": 1125
   },
   {
     "id": "spread-bilevel-edge-05",
     "expected": "two-page-spread",
     "family": "spread-control",
     "file": "spread-bilevel-edge-05.png",
-    "effectiveDpi": 110.29411764705883,
-    "maxDimension": 1200
+    "effectiveDpi": 113.6,
+    "maxDimension": 1152
   },
   {
     "id": "spread-bilevel-edge-06",
     "expected": "two-page-spread",
     "family": "spread-control",
     "file": "spread-bilevel-edge-06.png",
-    "effectiveDpi": 110.29411764705883,
-    "maxDimension": 1200
+    "effectiveDpi": 113.6,
+    "maxDimension": 1138
   },
   {
     "id": "spread-polyglot-01",
@@ -228,17 +228,17 @@
     "expected": "two-page-spread",
     "family": "spread-control",
     "file": "spread-dict-01.png",
-    "effectiveDpi": 150.0,
-    "maxDimension": 2400
+    "effectiveDpi": 227.3,
+    "maxDimension": 2252
   },
   {
     "id": "spread-soft-gutter-01",
     "expected": "two-page-spread",
     "family": "soft-gutter",
     "file": "spread-soft-gutter-01.png",
-    "effectiveDpi": 81.7067635043123,
+    "effectiveDpi": 109.0,
     "maxDimension": 1200,
-    "expectedCutterRatio": 0.54,
+    "expectedCutterRatio": 0.4979,
     "cutterToleranceRatio": 0.03
   },
   {
@@ -246,9 +246,9 @@
     "expected": "two-page-spread",
     "family": "soft-gutter",
     "file": "spread-soft-gutter-02.png",
-    "effectiveDpi": 81.7067635043123,
+    "effectiveDpi": 109.0,
     "maxDimension": 1200,
-    "expectedCutterRatio": 0.54,
+    "expectedCutterRatio": 0.4888,
     "cutterToleranceRatio": 0.03
   },
   {
@@ -256,9 +256,9 @@
     "expected": "two-page-spread",
     "family": "soft-gutter",
     "file": "spread-soft-gutter-03.png",
-    "effectiveDpi": 81.7067635043123,
+    "effectiveDpi": 109.0,
     "maxDimension": 1200,
-    "expectedCutterRatio": 0.54,
+    "expectedCutterRatio": 0.4883,
     "cutterToleranceRatio": 0.03
   },
   {
@@ -266,19 +266,19 @@
     "expected": "two-page-spread",
     "family": "soft-gutter",
     "file": "spread-soft-gutter-04.png",
-    "effectiveDpi": 81.7067635043123,
+    "effectiveDpi": 109.0,
     "maxDimension": 1200,
-    "expectedCutterRatio": 0.54,
+    "expectedCutterRatio": 0.4921,
     "cutterToleranceRatio": 0.03
   },
   {
-    "id": "spread-soft-gutter-plate-01",
+    "id": "spread-soft-gutter-sparse-leaf-01",
     "expected": "two-page-spread",
     "family": "soft-gutter",
-    "file": "spread-soft-gutter-plate-01.png",
-    "effectiveDpi": 82.15426745778184,
+    "file": "spread-soft-gutter-sparse-leaf-01.png",
+    "effectiveDpi": 109.0,
     "maxDimension": 1200,
-    "expectedCutterRatio": 0.522,
+    "expectedCutterRatio": 0.4958,
     "cutterToleranceRatio": 0.03
   }
 ]

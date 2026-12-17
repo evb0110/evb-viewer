@@ -55,14 +55,35 @@ const PLACEHOLDER_HOME_NAMES = new Set([
 // machine. Provenance for public-domain sources belongs in the fixture README.
 const PRIVATE_PROVENANCE_KEYS = ['relativePdf', 'sourceNote', 'localPath', 'sourcePath'];
 
-function trackedTextFiles() {
-    const patterns = TEXT_EXTENSIONS.map((extension) => `*.${extension}`);
-    const git = spawnSync('git', ['ls-files', '-z', '--', ...patterns], { cwd: ROOT, encoding: 'utf8' });
+// Directories of committed raster crops from printed books. Each image must be
+// named in the directory README together with its public-domain source or its
+// synthetic origin, so copyrighted pages cannot slip in undocumented.
+const RASTER_FIXTURE_DIRECTORIES = [
+    'native/evb-image-codecs/tests/fixtures',
+    'native/scan-cleanup/tests/fixtures/blank',
+    'native/scan-cleanup/tests/fixtures/content-box',
+    'native/scan-cleanup/tests/fixtures/glyphs',
+    'native/scan-cleanup/tests/fixtures/leaf-edge',
+    'native/scan-cleanup/tests/fixtures/pencil',
+    'native/scan-cleanup/tests/fixtures/phone-form',
+    'native/scan-cleanup/tests/fixtures/rescue',
+    'native/scan-cleanup/tests/fixtures/split',
+];
+const RASTER_EXTENSIONS = ['jpeg', 'jpg', 'png'];
+const LICENSE_BASIS = /public\s+domain|synthetic|generated|no\s+printed\s+matter/iu;
+
+// Lists tracked files matching the git pathspecs, or the working tree when the
+// checkout has no git metadata (source snapshots).
+function trackedFiles(patterns: string[]) {
+    const git = spawnSync('git', ['ls-files', '-z', '--', ...patterns.map((pattern) => `:(glob)${pattern}`)], {
+        cwd: ROOT,
+        encoding: 'utf8',
+    });
     if (git.status === 0) {
         return git.stdout.split('\0').filter(Boolean);
     }
     return globSync(
-        TEXT_EXTENSIONS.map((extension) => `**/*.${extension}`),
+        patterns.map((pattern) => (pattern.includes('/') ? pattern : `**/${pattern}`)),
         {
             cwd: ROOT,
             exclude: ['.git', '.devkit', '.nuxt', '.output', '**/node_modules', '**/target', '**/dist', '**/dist-electron'],
@@ -70,7 +91,7 @@ function trackedTextFiles() {
     ).sort();
 }
 
-const files = trackedTextFiles();
+const files = trackedFiles(TEXT_EXTENSIONS.map((extension) => `**/*.${extension}`));
 
 function readText(file: string) {
     try {
@@ -89,6 +110,28 @@ describe('private provenance policy', () => {
                 const name = match[1]?.toLowerCase() ?? '';
                 if (!PLACEHOLDER_HOME_NAMES.has(name)) {
                     offenders.push(`${file}: ${match[0]} (use a placeholder such as /Users/example)`);
+                }
+            }
+        }
+        expect(offenders).toEqual([]);
+    });
+
+    it('documents the source and license of every committed scan raster fixture', () => {
+        const rasterFiles = trackedFiles(
+            RASTER_FIXTURE_DIRECTORIES.flatMap((directory) => RASTER_EXTENSIONS.map((extension) => `${directory}/*.${extension}`)),
+        );
+        expect(rasterFiles.length).toBeGreaterThan(0);
+        const offenders: string[] = [];
+        for (const directory of RASTER_FIXTURE_DIRECTORIES) {
+            const readme = readText(`${directory}/README.md`);
+            const images = rasterFiles.filter((file) => file.slice(0, file.lastIndexOf('/')) === directory);
+            if (images.length > 0 && !LICENSE_BASIS.test(readme)) {
+                offenders.push(`${directory}/README.md: state the license basis (public domain, synthetic, or no printed matter)`);
+            }
+            for (const image of images) {
+                const name = image.slice(image.lastIndexOf('/') + 1);
+                if (!readme.includes(`\`${name}\``)) {
+                    offenders.push(`${image}: name it in ${directory}/README.md with its source`);
                 }
             }
         }

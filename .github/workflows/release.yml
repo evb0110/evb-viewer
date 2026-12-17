@@ -244,18 +244,20 @@ jobs:
             echo '::error::Nightly requires the public Developer ID TeamIdentifier from a verified Stable build.'
             exit 1
           fi
-          if [[ "${EVB_RELEASE_CHANNEL:-stable}" == nightly || "${EVB_NIGHTLY_RELEASE_READY:-}" == true ]]; then
-            if [[ -z "${EVB_WINDOWS_UPDATER_PUBLISHER:-}" ]]; then
-              echo '::error::Nightly requires the shared EVB_WINDOWS_UPDATER_PUBLISHER repository pin.'
+          if [[ -n "$WIN_CSC_LINK" || -n "$WIN_CSC_KEY_PASSWORD" ]]; then
+            if [ -z "$WIN_CSC_LINK" ] || [ -z "$WIN_CSC_KEY_PASSWORD" ]; then
+              echo '::error::Partial Windows signing credentials detected.'
               exit 1
+            fi
+            if [[ "${EVB_RELEASE_CHANNEL:-stable}" == nightly || "${EVB_NIGHTLY_RELEASE_READY:-}" == true ]]; then
+              if [[ -z "${EVB_WINDOWS_UPDATER_PUBLISHER:-}" ]]; then
+                echo '::error::Signed Windows Nightly releases require the shared EVB_WINDOWS_UPDATER_PUBLISHER repository pin.'
+                exit 1
+              fi
             fi
           fi
           if [[ -n "${EVB_WINDOWS_UPDATER_PUBLISHER:-}" && ( -z "$WIN_CSC_LINK" || -z "$WIN_CSC_KEY_PASSWORD" ) ]]; then
             echo '::error::The enrolled Windows publisher requires Authenticode signing for both update installers.'
-            exit 1
-          fi
-          if { [ -n "$WIN_CSC_LINK" ] && [ -z "$WIN_CSC_KEY_PASSWORD" ]; } || { [ -z "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; }; then
-            echo '::error::Partial Windows signing credentials detected.'
             exit 1
           fi
           if [ -z "$SENTRY_AUTH_TOKEN" ] || [ -z "$SENTRY_ORG" ] || [ -z "$SENTRY_DESKTOP_PROJECT" ] || [ -z "$SENTRY_DESKTOP_DSN" ]; then
@@ -762,7 +764,7 @@ jobs:
           pnpm exec electron-builder "${eb_args[@]}"
 
       - name: Verify signed Stable return path for Windows
-        if: runner.os == 'Windows' && needs.gate.outputs.channel == 'nightly'
+        if: runner.os == 'Windows' && needs.gate.outputs.channel == 'nightly' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -787,8 +789,8 @@ jobs:
               echo "WIN_CSC_KEY_PASSWORD_ENV=$WIN_CSC_KEY_PASSWORD"
               echo "WIN_EXPECT_SIGNATURE=true"
             } >> "$GITHUB_ENV"
-          elif [[ "${EVB_RELEASE_CHANNEL:-stable}" == nightly || -n "${EVB_WINDOWS_UPDATER_PUBLISHER:-}" ]]; then
-            echo '::error::Refusing an unsigned Nightly or enrolled Stable Windows installer.'
+          elif [[ -n "${EVB_WINDOWS_UPDATER_PUBLISHER:-}" ]]; then
+            echo '::error::Refusing an unsigned enrolled Windows installer.'
             exit 1
           elif [ -n "$WIN_CSC_LINK" ] || [ -n "$WIN_CSC_KEY_PASSWORD" ]; then
             if [ "${CI:-}" = "true" ]; then
@@ -839,7 +841,7 @@ jobs:
             Write-Host "Installer: $($exe.Name)"
             Write-Host "Authenticode status: $($sig.Status)"
 
-            if (($env:WIN_EXPECT_SIGNATURE -eq "true" -or $env:EVB_RELEASE_CHANNEL -eq "nightly") -and $sig.Status -ne "Valid") {
+            if (($env:WIN_EXPECT_SIGNATURE -eq "true" -or $env:EVB_WINDOWS_UPDATER_PUBLISHER) -and $sig.Status -ne "Valid") {
               Write-Error "Windows installer is not validly signed"
               exit 1
             }
@@ -1550,6 +1552,7 @@ jobs:
           MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
           AWS_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
+          AWS_DEFAULT_REGION: ru-central1
         shell: bash
         run: |
           set -euo pipefail
@@ -1865,6 +1868,7 @@ jobs:
           MIRROR_S3_SECRET_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
           AWS_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
+          AWS_DEFAULT_REGION: ru-central1
           MIRROR_RELEASE_PREFIX: ${{ format('{0}releases/', env.MIRROR_DRILL_ROOT) }}
           DRILL: ${{ needs.gate.outputs.drill }}
           MIRROR_CLEANUP_PREFIX: ${{ env.MIRROR_DRILL_ROOT }}

@@ -39,6 +39,69 @@ const ICONIFY_COLLECTION_SCHEMA = v.object({
 });
 
 const SVG_ROOT_ATTRIBUTES_KEPT_ON_RENDER = new Set(['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin']);
+const SVG_ID_DEFINITION_PATTERN = /\sid=(["'])([^\s"']+)\1/gu;
+const REGEX_META_PATTERN = /[.*+?^${}()|[\]\\]/gu;
+const NON_ID_CHAR_PATTERN = /[^a-zA-Z0-9-]/gu;
+
+function buildIconIdPrefix(iconKey: string) {
+    const { prefix, name } = splitIconName(iconKey);
+    const safePrefix = prefix.replace(NON_ID_CHAR_PATTERN, '_');
+    const safeName = name.replace(NON_ID_CHAR_PATTERN, '_');
+    return `evb-icon_${safePrefix}_${safeName}`;
+}
+
+/**
+ * Rewrites internal SVG `id` definitions and references (`url(#id)`,
+ * `href="#id"`, SMIL events) at build time with a deterministic prefix unique
+ * to `iconKey`. Icons with internal IDs (such as flags) then render without
+ * runtime ID rewriting or cross-icon collisions on the same page.
+ */
+export function prefixSvgIds(body: string, iconKey: string): string {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const match of body.matchAll(SVG_ID_DEFINITION_PATTERN)) {
+        const id = match[2];
+        if (id && !seen.has(id)) {
+            seen.add(id);
+            ids.push(id);
+        }
+    }
+    if (ids.length === 0) {
+        return body;
+    }
+
+    const prefix = buildIconIdPrefix(iconKey);
+    const idMap = new Map<string, string>();
+    for (const [index, id] of ids.entries()) {
+        idMap.set(id, `${prefix}_${index}`);
+    }
+
+    const escaped = ids.toSorted((a, b) => b.length - a.length).map((id) => id.replace(REGEX_META_PATTERN, '\\$&'));
+    const idGroup = `(${escaped.join('|')})`;
+    const refPattern = new RegExp(
+        `(\\bid=["'])${idGroup}(?=["'])|(url\\(#)${idGroup}(?=\\))|(\\b(?:xlink:)?href=["']#)${idGroup}(?=["'])|([;"'])${idGroup}(?=\\.[a-z])`,
+        'gu',
+    );
+    return body.replace(
+        refPattern,
+        (
+            full,
+            defPrefix: string | undefined,
+            defId: string | undefined,
+            urlPrefix: string | undefined,
+            urlId: string | undefined,
+            hrefPrefix: string | undefined,
+            hrefId: string | undefined,
+            smilPrefix: string | undefined,
+            smilId: string | undefined,
+        ) => {
+            const prefixToken = defPrefix ?? urlPrefix ?? hrefPrefix ?? smilPrefix;
+            const matchedId = defId ?? urlId ?? hrefId ?? smilId;
+            const next = matchedId ? idMap.get(matchedId) : undefined;
+            return prefixToken && next ? `${prefixToken}${next}` : full;
+        },
+    );
+}
 
 function splitIconName(iconName: string) {
     const segments = iconName.split(':');
@@ -76,8 +139,9 @@ function readCustomCollection(rootDir: string, collection: ICustomIconCollection
                 attributes[name] = value;
             }
         }
-        icons.set(`${collection.prefix}:${fileName.slice(0, -'.svg'.length)}`, {
-            body: parsed.body.trim(),
+        const iconKey = `${collection.prefix}:${fileName.slice(0, -'.svg'.length)}`;
+        icons.set(iconKey, {
+            body: prefixSvgIds(parsed.body.trim(), iconKey),
             viewBox,
             attributes,
         });
@@ -113,8 +177,13 @@ export function buildIconBundle(rootDir: string, options: IIconBundleOptions): R
             if (!data) {
                 throw new Error(`Icons missing from @iconify-json/${prefix}: ${name}`);
             }
+            const iconKey = `${prefix}:${name}`;
             const svg = iconToSVG(data);
-            bundle[`${prefix}:${name}`] = { body: svg.body, viewBox: svg.attributes.viewBox, attributes: {} };
+            bundle[iconKey] = {
+                body: prefixSvgIds(svg.body, iconKey),
+                viewBox: svg.attributes.viewBox,
+                attributes: {},
+            };
         }
     }
 

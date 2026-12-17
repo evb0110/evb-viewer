@@ -19,9 +19,13 @@ const AI_CRAWLERS = [
 ];
 
 export default defineEventHandler((event) => {
-    const siteUrl = resolveSiteUrl(event);
-
     setHeader(event, 'content-type', 'text/plain; charset=utf-8');
+
+    if (process.env.EVB_NOINDEX === '1') {
+        return 'User-agent: *\nDisallow: /\n';
+    }
+
+    const siteUrl = resolveSiteUrl(event);
 
     const lines = ['User-agent: *', 'Allow: /', 'Disallow: /electron', 'Disallow: /workspace', 'Disallow: /_nuxt/', 'Disallow: /api/', ''];
 
