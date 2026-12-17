@@ -441,10 +441,9 @@
                         class="app-inspector-note progress-text"
                         :aria-hidden="isCompactViewport ? 'true' : undefined"
                     >
-                        <I18nT
+                        <AppTranslation
                             v-if="viewState === 'running' && progress.phase === 'processing'"
                             keypath="ocr.processingPages"
-                            scope="global"
                         >
                             <template #processed>
                                 <span
@@ -456,7 +455,7 @@
                             <template #total>
                                 <span class="progress-page-count">{{ progress.totalPages }}</span>
                             </template>
-                        </I18nT>
+                        </AppTranslation>
                         <template v-else>{{ viewState === 'applying' ? applyingStatusText : progressStatusText }}</template>
                     </span>
                     <span
@@ -596,7 +595,6 @@ import type { TOcrPageRange } from '@app/utils/ocr/ocrTypes';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 import { useMediaQuery } from '@vueuse/core';
 import { useCompactViewport } from '@app/composables/useCompactViewport';
-import { I18nT } from 'vue-i18n';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { OCR_LANGUAGE_NAME_KEYS } from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
 import { isInstalledAndroidApp } from '@app/utils/platform';

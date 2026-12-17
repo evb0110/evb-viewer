@@ -291,13 +291,6 @@
     {
       "files": ["app/**/*.{ts,vue}", "landing/app/**/*.{ts,vue}"],
       "rules": {
-        "no-restricted-globals": [
-          "error",
-          {
-            "name": "useI18n",
-            "message": "Use useTypedI18n() to keep localized messages typed."
-          }
-        ],
         "no-restricted-imports": [
           "error",
           {
@@ -316,32 +309,10 @@
                 "name": "vue",
                 "importNames": ["queuePostFlushCb", "queueJob", "queuePreFlushCb"],
                 "message": "Do not import undocumented internal Vue scheduler APIs; use nextTick() or {flush: 'post'} watchers."
-              },
-              {
-                "name": "vue-i18n",
-                "importNames": ["useI18n"],
-                "message": "Use useTypedI18n()."
-              },
-              {
-                "name": "#imports",
-                "importNames": ["useI18n"],
-                "message": "Use useTypedI18n()."
-              },
-              {
-                "name": "#i18n",
-                "importNames": ["useI18n"],
-                "message": "Use useTypedI18n()."
               }
             ]
           }
         ]
-      }
-    },
-    {
-      "files": ["app/composables/useTypedI18n.ts", "landing/app/composables/useTypedI18n.ts"],
-      "rules": {
-        "no-restricted-globals": "off",
-        "no-restricted-imports": "off"
       }
     },
     {

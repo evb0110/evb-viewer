@@ -15,15 +15,15 @@
 import { normalizeSiteUrl, SEO_IMAGE_PATH } from '~~/shared/seo';
 import SiteFooter from '~/components/SiteFooter.vue';
 import SiteHeader from '~/components/SiteHeader.vue';
+import { parseLocalizedRouteName } from '~~/shared/localeRoutes';
 
 const { t, locale } = useTypedI18n();
 const route = useRoute();
-const routeBaseName = useRouteBaseName();
 const runtimeConfig = useRuntimeConfig();
 
 const siteUrl = computed(() => normalizeSiteUrl(runtimeConfig.public.siteUrl));
 const ogImage = computed(() => `${siteUrl.value}${SEO_IMAGE_PATH}`);
-const isHomeRoute = computed(() => route.path === '/' || routeBaseName(route) === 'index');
+const isHomeRoute = computed(() => route.path === '/' || parseLocalizedRouteName(route.name)?.baseName === 'index');
 const showSiteHeader = computed(() => !isHomeRoute.value);
 const showSiteFooter = computed(() => !isHomeRoute.value);
 
@@ -38,7 +38,7 @@ const websiteSchema = computed(() =>
   }),
 );
 
-const localeHead = useLocaleHead({ seo: true });
+const localeHead = useLocaleHead();
 const fontPreloadLinks = computed(() => {
   const fonts = ['/fonts/space-grotesk-latin.woff2', '/fonts/ibm-plex-mono-400-latin.woff2', '/fonts/ibm-plex-mono-500-latin.woff2'];
 

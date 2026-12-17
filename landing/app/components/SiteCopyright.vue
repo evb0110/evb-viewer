@@ -1,8 +1,7 @@
 <template>
-  <I18nT
+  <LandingTranslation
     keypath="footer.copyright"
     tag="span"
-    scope="global"
   >
     <template #author>
       <a
@@ -13,12 +12,10 @@
         >{{ t('footer.author') }}</a
       >
     </template>
-  </I18nT>
+  </LandingTranslation>
 </template>
 
 <script setup lang="ts">
-import { I18nT } from 'vue-i18n';
-
 const { t } = useTypedI18n();
 </script>
 

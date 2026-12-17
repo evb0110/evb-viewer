@@ -35,7 +35,7 @@ describe('continuous DjVu navigation in Chromium', () => {
                     import * as Vue from 'vue';
                     import { useDocumentPageSourceRuntime } from '@app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime';
                     import { createDocumentViewerRuntime, documentViewerRuntimeKey } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-                    Object.assign(globalThis, Vue, { useI18n: () => ({ t: key => key, locale: Vue.ref('en') }) });
+                    Object.assign(globalThis, Vue);
                     const { createApp, defineComponent, h, provide, reactive, ref } = Vue;
                     const authority = createDocumentViewerRuntime(ref('djvu'));
                     const props = reactive({ continuousScroll: true, currentPage: 1,

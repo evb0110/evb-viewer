@@ -1,6 +1,5 @@
-import { isLocaleMessageSource } from '@i18n-core';
 import { resolveRendererAppVersion } from '@app/utils/appVersion';
-import { createPluginTranslate, readNuxtI18nLocale } from '@app/utils/createPluginTranslate';
+import { appTranslate as t } from '@app/utils/appLocaleRuntime';
 import { isAutomationSession } from '@app/utils/isAutomationSession';
 
 // The monitor is a development aid that automation sessions also load, so
@@ -12,14 +11,6 @@ export default defineNuxtPlugin(async (nuxtApp) => {
     }
 
     const toast = useToast();
-    const t = createPluginTranslate(
-        (locale) => {
-            const composer: unknown = nuxtApp.$i18n;
-            return isLocaleMessageSource(composer) ? composer.getLocaleMessage(locale) : {};
-        },
-        () => readNuxtI18nLocale(nuxtApp.$i18n),
-    );
-
     let disposed = false;
     let monitor: { dispose: () => void } | null = null;
     function cleanup() {

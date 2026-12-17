@@ -32,7 +32,7 @@ describe('fileRequiresIsolation', () => {
         const cleanSpec = join(tempDir, 'clean.test.ts');
         const helperImporterSpec = join(tempDir, 'helperImporter.test.ts');
 
-        writeFileSync(doUnmockSpec, "import { vi } from 'vitest';\nvi.doUnmock('vue-i18n');\n");
+        writeFileSync(doUnmockSpec, "import { vi } from 'vitest';\nvi.doUnmock('vue');\n");
         writeFileSync(cleanSpec, "import { expect, it } from 'vitest';\nit('ok', () => expect(1).toBe(1));\n");
         writeFileSync(
             helperImporterSpec,

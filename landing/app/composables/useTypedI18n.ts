@@ -1,42 +1,29 @@
 import type { TLocale, TTranslateFn } from '~/i18n/locales';
-import type { TI18nComposer } from '~/types/i18nComposer';
-import { useI18n } from 'vue-i18n';
-import {
-    DEFAULT_LOCALE,
-    createTypedI18nComposer,
-    formatTranslationLeaf,
-    getNestedTranslationLeaf,
-    normalizeTranslationParams,
-    resolveLocale,
-} from '~/i18n/core';
+import { localizeRouteName, parseLocalizedRouteName } from '~~/shared/localeRoutes';
 
 export function useTypedI18n() {
-    const composer = useI18n() as TI18nComposer;
-    const typedComposer = createTypedI18nComposer<typeof composer, typeof composer.t, TLocale>(composer);
-    const locale = computed<TLocale>(() => resolveLocale(composer.locale.value));
-    const baseTranslate = composer.t.bind(composer);
-    const t: TTranslateFn = (key, ...args) => {
-        const params = normalizeTranslationParams(args[0]);
-        const translated = params === undefined ? baseTranslate(key) : baseTranslate(key, params);
+    const runtime = useNuxtApp().$localeRuntime;
+    const route = useRoute();
+    const t: TTranslateFn = (key, params) => runtime.translate(key, params);
 
-        if (translated !== key || typeof composer.getLocaleMessage !== 'function') {
-            return translated;
+    // The URL owns the locale, so switching language opens the same page under
+    // the other locale's path; the route middleware then applies it.
+    async function setLocale(locale: TLocale) {
+        const localized = parseLocalizedRouteName(route.name);
+        if (!localized) {
+            return;
         }
-
-        const currentLocale = locale.value;
-        const primaryMessages = composer.getLocaleMessage(currentLocale);
-        const fallbackMessages = composer.getLocaleMessage(DEFAULT_LOCALE);
-        const primary = getNestedTranslationLeaf(primaryMessages, key);
-        const fallback = getNestedTranslationLeaf(fallbackMessages, key);
-        const leaf = primary ?? fallback ?? key;
-        return formatTranslationLeaf(leaf, params, currentLocale);
-    };
+        await navigateTo({
+            name: localizeRouteName(localized.baseName, locale),
+            params: route.params,
+            query: route.query,
+            hash: route.hash,
+        });
+    }
 
     return {
-        ...typedComposer,
-        locale,
+        locale: computed<TLocale>(() => runtime.locale.value),
         t,
+        setLocale,
     };
 }
-
-export type TLandingTypedI18nComposer = ReturnType<typeof useTypedI18n>;

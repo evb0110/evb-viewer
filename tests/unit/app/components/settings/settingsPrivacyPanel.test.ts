@@ -296,13 +296,6 @@ function mountSettingsRoot(retained = false) {
         preference: 'light',
         value: 'light',
     }));
-    vi.stubGlobal('useLocaleHead', () =>
-        ref({
-            htmlAttrs: {},
-            meta: [],
-            link: [],
-        }),
-    );
     vi.stubGlobal('useHead', vi.fn());
     vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: '1.2.3' } }));
     synchronizedSettings.value = {

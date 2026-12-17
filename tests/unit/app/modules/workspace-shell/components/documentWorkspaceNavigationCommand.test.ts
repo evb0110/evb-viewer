@@ -23,21 +23,8 @@ import type * as PlatformDocuments from '@app/utils/platformDocuments';
 import { seedOpeningSource } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import DocumentWorkspace from '@app/modules/workspace-shell/components/DocumentWorkspace.vue';
 import DocumentSessionHost from '@app/modules/workspace-shell/components/DocumentSessionHost.vue';
-import type * as VueI18n from 'vue-i18n';
 
-vi.mock('vue-i18n', async (importOriginal) => {
-    const module = await importOriginal<typeof VueI18n>();
-    const { default: messages } = await import('@i18n-app/messages/en');
-    const i18n = module.createI18n<[typeof messages], 'en', false>({
-        legacy: false,
-        locale: 'en',
-        messages: { en: messages },
-    });
-    return {
-        ...module,
-        useI18n: () => i18n.global,
-    };
-});
+vi.mock('@app/utils/appLocaleRuntime', async (importOriginal) => importOriginal());
 
 const recentReadingViews = vi.hoisted(() => ({
     readingView: vi.fn(),

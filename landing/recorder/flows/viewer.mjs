@@ -34,7 +34,8 @@ export function prepare({ profile, userData, repo }) {
 
 export default async function flow(win, rec, { app, documentPath, folder, userData }) {
     // Labels come from the app's own messages, so one flow records every interface language.
-    const t = (key) => win.evaluate((k) => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$t(k), key);
+    const t = (key) =>
+        win.evaluate((k) => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$localeRuntime.translate(k), key);
     // Show home-relative folders instead of this machine's scratch profile, including in title attributes.
     const tidy = () =>
         win.evaluate(

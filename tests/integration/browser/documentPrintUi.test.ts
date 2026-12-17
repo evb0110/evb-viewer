@@ -259,16 +259,11 @@ describe('browser document lifecycle UI', () => {
             // Measure the mounted dialog, including its modal gutter, font and
             // button slots, for every shipped translation and an unbroken word.
             for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
-                await page.evaluate(
-                    async ({ locale, messages }) => {
-                        const app = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__');
-                        const i18n = app.$nuxt.$i18n;
-                        i18n.setLocaleMessage(locale, messages);
-                        await i18n.setLocale(locale);
-                        await document.fonts.ready;
-                    },
-                    { locale, messages },
-                );
+                await page.evaluate(async (locale) => {
+                    const app = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__');
+                    await app.$nuxt.$localeRuntime.setLocale(locale);
+                    await document.fonts.ready;
+                }, locale);
                 const labels = [
                     messages.print.layoutSingle,
                     messages.print.layoutFacing,
@@ -323,7 +318,7 @@ describe('browser document lifecycle UI', () => {
                     await page.evaluate(
                         ({ locale, messages, compound }) => {
                             const app = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__');
-                            app.$nuxt.$i18n.setLocaleMessage(locale, {
+                            app.$nuxt.$localeRuntime.setLocaleMessage(locale, {
                                 ...messages,
                                 print: { ...messages.print, layoutFacingFirstSingle: compound },
                             });
@@ -347,7 +342,7 @@ describe('browser document lifecycle UI', () => {
             }
             await page.evaluate(async () => {
                 const app = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__');
-                await app.$nuxt.$i18n.setLocale('en');
+                await app.$nuxt.$localeRuntime.setLocale('en');
             });
             await page
                 .getByRole('button', {

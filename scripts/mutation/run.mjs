@@ -726,7 +726,6 @@ export function renderUnitCoreVitestConfig(testFile) {
         "            '@server': r('server'),",
         "            '@landing': r('landing'),",
         "            '~/i18n': r('landing/app/i18n'),",
-        "            '~/types/i18nComposer': r('landing/app/types/i18nComposer.ts'),",
         "            '@tests': r('tests'),",
         "            '@root-package': r('package.json'),",
         "            electron: r('tests/mocks/electron.ts'),",

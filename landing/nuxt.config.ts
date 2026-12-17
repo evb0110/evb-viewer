@@ -4,11 +4,11 @@ import {
     DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
     DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
 } from '../packages/contracts/updateMirrorDefaults.mjs';
-import { DEFAULT_LOCALE, LOCALE_CODES } from '../packages/i18n-core/localeCodes';
-import { LOCALE_DEFINITIONS } from '../packages/i18n-core/localeDefinitions';
+import type { NuxtPage } from 'nuxt/schema';
+import { LOCALE_CODES, type TLocale } from '../packages/i18n-core/localeCodes';
 import { USAGE_ANALYTICS_DEFAULT_ENDPOINT, USAGE_ANALYTICS_WEBSITE_IDS } from '../packages/usage-analytics/defaults';
 import { parseUsageAnalyticsOrigin } from '../packages/usage-analytics/usageAnalytics';
-import { tutorialRoutes } from './shared/tutorials';
+import { LANDING_PAGE_PATHS, localizeLandingPath, localizeRouteName } from './shared/localeRoutes';
 
 const isolatedNuxtBuildDir = process.env.EVB_NUXT_BUILD_DIR?.trim();
 const enableNuxtCompatibilityV5 = process.env.EVB_NUXT_COMPATIBILITY_VERSION === '5';
@@ -48,12 +48,31 @@ const landingHomePageHeaders = withLandingSecurityHeaders({
     vary: 'Cookie, User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Arch, Sec-CH-Prefers-Color-Scheme',
 });
 
+// Each page also exists under every other locale's prefix (`prefix_except_default`);
+// route names carry the locale so the app can read it from the matched route.
+function localizePage(page: NuxtPage, locale: TLocale, isRoot: boolean): NuxtPage {
+    return {
+        ...page,
+        ...(page.name ? { name: localizeRouteName(page.name, locale) } : {}),
+        path: isRoot ? localizeLandingPath(page.path, locale) : page.path,
+        ...(page.children ? { children: page.children.map((child) => localizePage(child, locale, false)) } : {}),
+    };
+}
+
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
     ...(isolatedNuxtBuildDir ? { buildDir: isolatedNuxtBuildDir } : {}),
     ...(enableNuxtCompatibilityV5 ? { future: { compatibilityVersion: 5 as const } } : {}),
 
-    modules: ['@nuxtjs/i18n', '@nuxtjs/sitemap', '../packages/icons/nuxtModule'],
+    modules: [
+        '../packages/icons/nuxtModule',
+        (_options, nuxt) => {
+            nuxt.hook('pages:extend', (pages) => {
+                const localized = LOCALE_CODES.flatMap((locale) => pages.map((page) => localizePage(page, locale, true)));
+                pages.splice(0, pages.length, ...localized);
+            });
+        },
+    ],
 
     devtools: { enabled: false },
 
@@ -130,55 +149,28 @@ export default defineNuxtConfig({
 
     routeRules: {
         ...Object.fromEntries(
-            LOCALE_CODES.flatMap((code) => {
-                const prefix = code === DEFAULT_LOCALE ? '' : `/${code}`;
-                return [
-                    [prefix || '/', { headers: landingHomePageHeaders }],
-                    ...['/features', '/docs', '/privacy', '/tutorials', ...tutorialRoutes].map((route) => [
-                        `${prefix}${route}`,
-                        { prerender: true, headers: withLandingSecurityHeaders() },
-                    ]),
-                ];
-            }),
+            LOCALE_CODES.flatMap((code) =>
+                LANDING_PAGE_PATHS.map((path) => [
+                    localizeLandingPath(path, code),
+                    path === '/' ? { headers: landingHomePageHeaders } : { prerender: true, headers: withLandingSecurityHeaders() },
+                ]),
+            ),
         ),
         '/robots.txt': {
             prerender: true,
             headers: withLandingSecurityHeaders(),
         },
+        '/sitemap.xml': {
+            prerender: true,
+            headers: withLandingSecurityHeaders(),
+        },
+        // Sitemap URLs search consoles may still hold from the former generator.
+        '/sitemap_index.xml': { redirect: { to: '/sitemap.xml', statusCode: 301 } },
+        '/__sitemap__/**': { redirect: { to: '/sitemap.xml', statusCode: 301 } },
         '/api/**': { headers: withLandingSecurityHeaders({ 'cache-control': 'private, no-store, max-age=0' }) },
         '/fonts/**': { headers: withLandingSecurityHeaders({ 'cache-control': 'public, max-age=86400, stale-while-revalidate=604800' }) },
         '/films/**': { headers: withLandingSecurityHeaders({ 'cache-control': 'public, max-age=86400' }) },
         '/**': { headers: landingSecurityHeaders },
-    },
-
-    sitemap: {
-        autoI18n: true,
-        xslColumns: [
-            {
-                label: 'URL',
-                width: '65%',
-            },
-            {
-                label: 'Last Modified',
-                select: 'sitemap:lastmod',
-                width: '35%',
-            },
-        ],
-    },
-
-    i18n: {
-        restructureDir: 'app',
-        locales: LOCALE_DEFINITIONS.map((locale) => ({ ...locale })),
-        defaultLocale: DEFAULT_LOCALE,
-        baseUrl: process.env.NUXT_PUBLIC_SITE_URL || process.env.NUXT_SITE_URL || 'https://evb-viewer.com',
-        langDir: 'locales/',
-        strategy: 'prefix_except_default',
-        detectBrowserLanguage: {
-            useCookie: true,
-            cookieKey: 'i18n_locale',
-            cookieSecure: process.env.NODE_ENV === 'production',
-            redirectOn: 'root',
-        },
     },
 
     // Validated against each @iconify-json collection when Nuxt loads.
