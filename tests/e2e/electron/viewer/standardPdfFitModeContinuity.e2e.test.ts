@@ -970,7 +970,7 @@ describe('standard PDF.js fit-mode continuity', () => {
         for (let attempt = 0; attempt < 5 && afterScroll.mostVisiblePage === beforeScroll.mostVisiblePage; attempt += 1) {
             const wheel = await wheelPdfViewportAndWaitForSettlement(session.page, 1_200, SETTLE_TIMEOUT_MS);
             expect(wheel.scrollEventCount).toBeGreaterThan(0);
-            await delay(250);
+            await waitForAnimationFrames(session.page, 2);
             afterScroll = await readViewerAuthorityState(session);
         }
         console.info(
