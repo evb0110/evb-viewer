@@ -364,7 +364,7 @@ export default {
             colArch: 'Требования',
             colInstallers: 'Установка',
             web: 'Веб-приложение',
-            webArch: 'Chrome или Edge 111+, Firefox 114+, Safari 16.4+',
+            webArch: 'Chrome или Edge 128+, Firefox 125+, Safari 17.4+',
             webInstallers: 'Без установки',
             unsupportedNote:
                 'Windows 7, 8 и 8.1 и Mac с процессорами Intel не поддерживаются. В браузерах без доступа к файловой системе, например Firefox и Safari, при сохранении скачивается копия.',

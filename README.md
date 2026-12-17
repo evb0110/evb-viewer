@@ -51,7 +51,7 @@ user guide. Every release ships `SHA256SUMS` and build provenance files.
 | macOS | macOS 14 Sonoma or later, Apple Silicon |
 | Windows | Windows 10 or 11, x64 or ARM64 |
 | Linux | glibc 2.35 or later (Ubuntu 22.04, Debian 12 or newer), x64 or ARM64 |
-| Browser | Chrome or Edge 111, Firefox 114, Safari 16.4, or later |
+| Browser | Chrome or Edge 128, Firefox 125, Safari 17.4, or later |
 
 Windows 7, 8 and 8.1 and Intel Macs are not supported. The browser build needs
 WebAssembly and the origin private file system. In browsers without the File
