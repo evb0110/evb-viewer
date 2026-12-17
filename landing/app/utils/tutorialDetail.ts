@@ -1,4 +1,4 @@
-import type { TTutorialFilm } from '~/utils/tutorial';
+import type { TTutorialFilm } from '~/utils/tutorialCatalog';
 import { detailScale, gestureAt, tutorialFps } from '~~/shared/tutorialGesture';
 
 type TDetail = TTutorialFilm['details'][number];

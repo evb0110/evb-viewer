@@ -187,7 +187,8 @@
 import { useMounted, useElementSize, useDevicePixelRatio } from '@vueuse/core';
 import { drawDetail } from '~/utils/tutorialDetail';
 import { tutorialFps } from '~~/shared/tutorialGesture';
-import { formatLessonTime, type ITutorialStep, type TTutorialFilm } from '~/utils/tutorial';
+import { formatLessonTime } from '~/utils/tutorial';
+import type { ITutorialStep, TTutorialFilm } from '~/utils/tutorialCatalog';
 
 const props = defineProps<{
   readonly film: TTutorialFilm;

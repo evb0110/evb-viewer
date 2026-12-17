@@ -18,21 +18,10 @@
     "@iconify/utils": "3.1.7",
     "@vueuse/core": "15.0.0",
     "nuxt": "4.6.4",
-    "reka-ui": "2.10.4",
     "valibot": "1.5.0",
     "vue-router": "^5.3.1"
   },
   "devDependencies": {
-    "@remotion/bundler": "4.0.527",
-    "@remotion/renderer": "4.0.527",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "dom-to-svg": "^0.12.2",
-    "esbuild": "^0.28.2",
-    "playwright-core": "1.63.0",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "remotion": "4.0.527",
     "typescript": "^6.0.3",
     "vue-tsc": "3.3.11"
   }

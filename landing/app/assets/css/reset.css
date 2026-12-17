@@ -296,12 +296,6 @@
   }
 }
 
-@keyframes app-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes app-scale-in {
   from {
     opacity: 0;
@@ -314,38 +308,6 @@
   }
 }
 
-@keyframes app-scale-out {
-  from {
-    opacity: 1;
-    transform: scale(1);
-  }
-
-  to {
-    opacity: 0;
-    transform: scale(0.95);
-  }
-}
-
-@keyframes app-fade-in {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes app-fade-out {
-  from {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0;
-  }
-}
-
 /* With reduced motion an overlay fades instead of scaling. */
 @media (prefers-reduced-motion: reduce) {
   @keyframes app-scale-in {
@@ -355,16 +317,6 @@
 
     to {
       opacity: 1;
-    }
-  }
-
-  @keyframes app-scale-out {
-    from {
-      opacity: 1;
-    }
-
-    to {
-      opacity: 0;
     }
   }
 }

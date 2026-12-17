@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import type { Browser } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { buildNuxtDevServerEnv } from '@scripts/electron-run/electronRunLaunchConfig';
 import { findFreePort, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
@@ -532,6 +532,71 @@ it('does not advertise Android on prerendered pages for a cohort without an APK'
         }
     } finally {
         await context.close();
+    }
+});
+
+it('opens the language menu by keyboard, pointer and touch, and dismisses it in place', async () => {
+    const focused = (page: Page) =>
+        page.evaluate(() => document.activeElement?.textContent?.trim() || document.activeElement?.getAttribute('aria-label'));
+    const desktop = await browser.newContext();
+    try {
+        const page = await desktop.newPage();
+        await page.goto(origin + '/features');
+        const trigger = page.locator('.language-switcher-trigger');
+        const menu = page.locator('.language-switcher-menu');
+        await trigger.focus();
+        await page.keyboard.press('Enter');
+        expect(await trigger.getAttribute('aria-expanded')).toBe('true');
+        expect(await trigger.getAttribute('aria-controls')).toBe(await menu.getAttribute('id'));
+        expect(await focused(page)).toBe('English');
+        await page.keyboard.press('Tab');
+        expect(await focused(page)).toBe('Русский');
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'detached' });
+        expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+        expect(await focused(page)).toBe('English');
+        await page.keyboard.press('Space');
+        await menu.waitFor();
+        for (let option = 0; option < 9; option++) {
+            await page.keyboard.press('Tab');
+        }
+        await menu.waitFor({ state: 'detached' });
+
+        await trigger.click();
+        await menu.waitFor();
+        await page.locator('h1').click();
+        await menu.waitFor({ state: 'detached' });
+        await trigger.click();
+        await trigger.click();
+        await menu.waitFor({ state: 'detached' });
+        await trigger.click();
+        await menu.getByRole('button', { name: 'Français', exact: true }).click();
+        await page.waitForURL(origin + '/fr/features');
+        expect(await focused(page)).toBe('Français');
+    } finally {
+        await desktop.close();
+    }
+
+    const phone = await browser.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
+    try {
+        const page = await phone.newPage();
+        await page.goto(origin + '/features');
+        const trigger = page.locator('.language-switcher-trigger');
+        const menu = page.locator('.language-switcher-menu');
+        await trigger.tap();
+        await menu.waitFor();
+        const bounds = await menu.boundingBox();
+        expect(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 320).toBe(true);
+        // The open menu covers the heading's centre on a phone, so tap its uncovered start.
+        await page.locator('h1').tap({ position: { x: 4, y: 4 } });
+        await menu.waitFor({ state: 'detached' });
+        await trigger.tap();
+        await menu.getByRole('button', { name: 'Deutsch', exact: true }).tap();
+        await page.waitForURL(origin + '/de/features');
+        await menu.waitFor({ state: 'detached' });
+        expect(await trigger.getAttribute('aria-label')).toBe('Deutsch');
+    } finally {
+        await phone.close();
     }
 });
 
