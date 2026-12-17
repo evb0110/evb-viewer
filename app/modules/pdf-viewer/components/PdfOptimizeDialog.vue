@@ -569,20 +569,19 @@ import {
     PDF_OPTIMIZE_DPI_BOUNDS,
     PDF_OPTIMIZE_PRESET_SETTINGS,
     PDF_OPTIMIZE_QUALITY_BOUNDS,
-    recommendPdfOptimizePreset,
     resolvePdfOptimizeSettings,
 } from '@pdf-core/pdfOptimization';
 import { isEqual, range } from 'es-toolkit';
 
 type TNamedPreset = Exclude<TPdfOptimizePreset, 'custom'>;
 type TDpiChoice = 'original' | 300 | 200 | 150 | 'custom';
-type TBooleanSetting = 'recompressFlateImages' | 'losslessImageOptimization' | 'stripThumbnails' | 'linearize';
+type TBooleanSetting = 'recompressFlateImages' | 'losslessImageOptimization' | 'stripThumbnails';
 
 interface IOptimizeDialogNotice {
     kind: 'notSmaller' | 'invalid' | 'documentChanged' | 'failed';
     title: string;
     message: string;
-    suggestion: 'switchToHighQuality' | 'disableLinearize' | 'openCustom' | null;
+    suggestion: 'switchToHighQuality' | 'openCustom' | null;
     options: IPdfOptimizeOptions | null;
 }
 
@@ -723,13 +722,7 @@ const presetOptions = computed(() =>
         }),
     ),
 );
-const recommendedPreset = computed<TNamedPreset | null>(() => {
-    if (!inspection.data) {
-        return null;
-    }
-    const recommended = recommendPdfOptimizePreset(inspection.data);
-    return recommended === 'custom' ? null : recommended;
-});
+const recommendedPreset = computed<TNamedPreset | null>(() => inspection.data?.recommendedPreset ?? null);
 const isIneligible = computed(() => inspection.status === 'ineligible');
 const pdfaLevel = computed(() => inspection.pdfaLevel ?? inspection.data?.pdfaLevel ?? null);
 const needsPdfaConsent = computed(() => pdfaLevel.value !== null && !allowRemovePdfa.value);
@@ -981,11 +974,6 @@ const advancedOptions = computed(
                 label: t('optimizePdf.custom.stripThumbnails'),
                 disabled: false,
             },
-            {
-                key: 'linearize',
-                label: t('optimizePdf.custom.linearize'),
-                disabled: false,
-            },
         ] satisfies Array<{
             key: TBooleanSetting;
             label: string;
@@ -1047,7 +1035,6 @@ const noticeAction = computed(() => {
     }
     const labels = {
         switchToHighQuality: t('optimizePdf.notice.tryHighQuality'),
-        disableLinearize: t('optimizePdf.notice.tryWithoutLinearize'),
         openCustom: t('optimizePdf.notice.customize'),
     };
     return {
@@ -1061,10 +1048,6 @@ function applySuggestion(suggestion: NonNullable<IOptimizeDialogNotice['suggesti
         case 'switchToHighQuality':
             userSelectedPreset = true;
             applyPreset('highQuality');
-            handleSubmit();
-            return;
-        case 'disableLinearize':
-            updateSetting('linearize', false);
             handleSubmit();
             return;
         case 'openCustom':
@@ -1177,9 +1160,6 @@ const diagnosticChips = computed(() => {
     }
     if (diagnostics.thumbnailsStripped > 0) {
         chips.push({ id: 'thumbnailsRemoved', label: t('optimizePdf.ready.thumbnailsRemoved', { count: diagnostics.thumbnailsStripped }) });
-    }
-    if (diagnostics.linearizeRequested) {
-        chips.push({ id: 'linearized', label: t('optimizePdf.ready.linearized') });
     }
     return chips;
 });

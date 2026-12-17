@@ -19,7 +19,6 @@ interface IOptimizeCall {
     candidatePath: string;
     options: IPdfOptimizeOptions;
     signal: AbortSignal | undefined;
-    cancelGroup: string | undefined;
 }
 
 const state = vi.hoisted(() => ({
@@ -93,7 +92,6 @@ vi.mock('@electron/features/documents/main/pdfOptimizationPasses', () => ({
     }),
 }));
 vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
-    normalizePdfOptimizeOptions: (value: IPdfOptimizeOptions) => value,
     assertPdfOptimizationEligible: async () => ({
         isSigned: false,
         isEncrypted: false,
@@ -108,9 +106,9 @@ vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
         sourcePath: string,
         candidatePath: string,
         options: IPdfOptimizeOptions,
-        optimizeOptions: { signal?: AbortSignal; cancelGroup?: string },
+        optimizeOptions: { signal?: AbortSignal },
     ) => {
-        const call = { sourcePath, candidatePath, options, signal: optimizeOptions.signal, cancelGroup: optimizeOptions.cancelGroup };
+        const call = { sourcePath, candidatePath, options, signal: optimizeOptions.signal };
         state.optimizeCalls.push(call);
         if (state.optimizeImpl) {
             return state.optimizeImpl(call);

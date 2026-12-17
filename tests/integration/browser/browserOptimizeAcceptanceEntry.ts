@@ -13,7 +13,7 @@ export interface IOptimizeFixtureLayout {
     gapBytes: number;
     /** The page's one content stream: zeros past 2 GiB make a single stream wasm32 cannot hold. */
     contentBytes: number;
-    /** Catalog-referenced `/JPXDecode` streams of zeros, which qpdf never decodes and copies as they are. */
+    /** Catalog-referenced `/JPXDecode` streams of zeros, copied verbatim by the structural rewrite. */
     jpxStreams: number;
     jpxStreamBytes: number;
 }

@@ -48,7 +48,6 @@ import { assertDestinationWritable } from '@electron/file-access/documentPublica
 import { addRecentFile } from '@electron/recentFiles';
 import { updateRecentFilesMenu } from '@electron/menu';
 import { te } from '@electron/te';
-import { openCommandCancellationScope, type ICommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
 import { openPdfRasterJob, PdfRasterHostError, type IPdfRasterJob } from '@electron/pdf/pdfRasterHost';
 import { isAbortError } from '@electron/utils/abort';
 import { getAppTempDir } from '@electron/utils/appTempDir';
@@ -61,11 +60,7 @@ import { createManagedScratchTempDir, removeManagedScratchTempDir, usingManagedS
 import { isReservedTempPath } from '@electron/utils/pathValidator';
 import { showSaveDialogWithExtension } from '@electron/features/documents/main/documentDialogCommon';
 import { createOptimizeProgressReporter, getSuggestedOptimizeName } from '@electron/features/documents/main/handleOptimizePdfAsCopy';
-import {
-    assertPdfOptimizationEligible,
-    normalizePdfOptimizeOptions,
-    optimizePdfCandidateFile,
-} from '@electron/features/documents/main/pdfOptimization';
+import { assertPdfOptimizationEligible, optimizePdfCandidateFile } from '@electron/features/documents/main/pdfOptimization';
 import { inspectPdfOptimize } from '@electron/features/documents/main/pdfOptimizationPasses';
 import type { IDocumentsDialogContext, IDocumentsWebContentsContext } from '@electron/features/documents/documentsContexts';
 
@@ -118,8 +113,6 @@ interface IActiveOptimizeRun {
     senderId: number;
     documentRef: string | null;
     controller: AbortController;
-    /** Owns every PageOps, qpdf and native command of the run until they settle. */
-    cancellation: ICommandCancellationScope;
 }
 
 function isDocumentStillOpenWithRef(workingPath: string, senderId: number, expectedRef: string) {
@@ -247,7 +240,7 @@ export async function inspectPdfForOptimization(
             // A document Optimize refuses says so here, before the reader picks a preset.
             // PDF/A is inspected normally and returned so the dialog can ask for consent to remove it.
             const conformance = await assertPdfOptimizationEligible(physicalPath, undefined, { allowRemovePdfa: true });
-            const [{ size }, report] = await Promise.all([stat(physicalPath), inspectPdfOptimize(physicalPath, {})]);
+            const [{ size }, report] = await Promise.all([stat(physicalPath), inspectPdfOptimize(physicalPath)]);
             if (expected !== null) {
                 await assertWorkingCopyRevisionCurrent(path, expected, context.senderId);
             }
@@ -277,12 +270,11 @@ function notReadyResult(outcome: 'cancelled', preset: TPdfOptimizePreset): IPdfO
 export async function prepareOptimizedPdfCandidate(
     context: IDocumentsWebContentsContext,
     workingPath: string,
-    rawOptions: IPdfOptimizeOptions,
+    options: IPdfOptimizeOptions,
     rawRequestId?: string,
     revisionOptions?: IDocumentMutationRevisionOptions,
 ): Promise<IPdfOptimizeCandidateResult> {
     const path = requireWorkingPath(workingPath);
-    const options = normalizePdfOptimizeOptions(rawOptions);
     const requestId: TRequestId = parseRequestId(normalizeOptionalIpcRequestId(rawRequestId)) ?? createRequestId('pdf-optimize');
     const expected = normalizeExpectedDocumentRevisionToken(revisionOptions);
     const { senderId } = context;
@@ -294,7 +286,6 @@ export async function prepareOptimizedPdfCandidate(
         senderId,
         documentRef: null,
         controller: new AbortController(),
-        cancellation: openCommandCancellationScope({ name: `pdf-optimize:${senderId}:${requestId}` }),
     };
     activeRuns.set(key, run);
     const { signal } = run.controller;
@@ -315,7 +306,6 @@ export async function prepareOptimizedPdfCandidate(
                 optimizePdfCandidateFile(sourcePath, stagedPath, options, {
                     requestId,
                     signal,
-                    cancelGroup: run.cancellation.name,
                     onProgress: createOptimizeProgressReporter(context, requestId),
                 }),
             { ownerWebContentsId: senderId },
@@ -392,8 +382,6 @@ export async function prepareOptimizedPdfCandidate(
         if (activeRuns.get(key) === run) {
             activeRuns.delete(key);
         }
-        // Every command of the run settled with it; a canceled run stays canceled until here.
-        run.cancellation.close();
         if (!stored) {
             if (stagedDir !== null) {
                 await removeStagedDir(stagedDir);
@@ -412,7 +400,6 @@ export function cancelPdfOptimize(context: Pick<IDocumentsWebContentsContext, 's
         return Promise.resolve({ canceled: false });
     }
     run.controller.abort();
-    run.cancellation.cancel();
     return Promise.resolve({ canceled: true });
 }
 
@@ -835,7 +822,6 @@ export async function discardOptimizedPdfCandidatesForDocument(senderId: number,
     for (const run of activeRuns.values()) {
         if (run.senderId === senderId && (run.documentRef === documentRef || run.documentRef === workingPath)) {
             run.controller.abort();
-            run.cancellation.cancel();
         }
     }
     await Promise.all(
@@ -855,7 +841,6 @@ export async function releaseOptimizePdfStateForSender(senderId: number) {
     for (const run of activeRuns.values()) {
         if (run.senderId === senderId) {
             run.controller.abort();
-            run.cancellation.cancel();
         }
     }
     await Promise.all([...candidates.values()].filter((candidate) => candidate.senderId === senderId).map(dropCandidate));

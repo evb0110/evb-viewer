@@ -10,6 +10,7 @@
 
 use super::*;
 use serde::Serialize;
+use ts_rs::TS;
 
 const INSPECT_PDF_OPTIMIZE_FORMAT: &str = "evb-pdf-inspect-optimize";
 /// Pages walked and classified before the report is marked partial.
@@ -19,9 +20,43 @@ const MAX_INSPECT_CONTENT_BYTES: usize = 256 * 1024 * 1024;
 /// Streams inventoried before the byte breakdown is marked partial.
 const MAX_INSPECT_STREAMS: usize = 500_000;
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct BytesBreakdown {
+pub enum OptimizePreset {
+    Lossless,
+    HighQuality,
+    BalancedScanned,
+    SmallScanned,
+    BlackAndWhite,
+    Custom,
+}
+
+impl BytesBreakdown {
+    pub(crate) fn recommend(&self, pages: u32, images: u32, scans: u32) -> OptimizePreset {
+        let image_bytes = self.jpeg_images
+            + self.flate_or_raw_images
+            + self.monochrome_images
+            + self.other_images;
+        let total = image_bytes + self.fonts + self.content_streams + self.thumbnails + self.other;
+        if pages == 0
+            || images == 0
+            || image_bytes == 0
+            || (image_bytes as f64) < total as f64 * 0.4
+            || self.monochrome_images as f64 >= image_bytes as f64 * 0.5
+        {
+            OptimizePreset::Lossless
+        } else if scans >= pages.div_ceil(2) {
+            OptimizePreset::BalancedScanned
+        } else {
+            OptimizePreset::HighQuality
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BytesBreakdown {
     jpeg_images: u64,
     flate_or_raw_images: u64,
     monochrome_images: u64,
@@ -57,6 +92,7 @@ struct PageSummary {
 struct InspectPdfOptimizeReport {
     format: &'static str,
     page_count: u32,
+    recommended_preset: OptimizePreset,
     bytes_breakdown: BytesBreakdown,
     is_partial: bool,
     image_summary: ImageSummary,
@@ -375,6 +411,11 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
     Ok(InspectPdfOptimizeReport {
         format: INSPECT_PDF_OPTIMIZE_FORMAT,
         page_count,
+        recommended_preset: breakdown.recommend(
+            page_count,
+            summary.image_count,
+            pages.scanned_eligible_pages,
+        ),
         bytes_breakdown: breakdown,
         is_partial,
         image_summary: summary,

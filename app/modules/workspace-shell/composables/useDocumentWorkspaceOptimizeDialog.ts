@@ -52,7 +52,7 @@ export interface IPdfOptimizeDialogInspection {
 }
 
 /** A one-click change to the settings that may get a smaller copy. */
-export type TPdfOptimizeSuggestion = 'switchToHighQuality' | 'disableLinearize' | 'openCustom';
+export type TPdfOptimizeSuggestion = 'switchToHighQuality' | 'openCustom';
 
 export interface IPdfOptimizeDialogNotice {
     kind: 'notSmaller' | 'invalid' | 'documentChanged' | 'failed';
@@ -483,9 +483,6 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             suggestion,
             options,
         });
-        if (settings.linearize) {
-            return notice(t('optimizePdf.notice.linearize'), 'disableLinearize');
-        }
         if (settings.mode === 'lossless') {
             return inspection === null || inspection.imageSummary.imageCount > 0
                 ? notice(t('optimizePdf.notice.losslessNothing'), 'switchToHighQuality')

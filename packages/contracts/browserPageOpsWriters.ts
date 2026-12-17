@@ -187,6 +187,7 @@ export type IClassifyPageImagesReport = v.InferOutput<typeof CLASSIFY_PAGE_IMAGE
  */
 export const INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA = v.object({
     format: v.literal('evb-pdf-inspect-optimize'),
+    recommendedPreset: v.exactOptional(v.picklist(['lossless', 'highQuality', 'balancedScanned'])),
     pageCount: nonNegativeIntegerSchema,
     bytesBreakdown: v.object({
         jpegImages: byteCountSchema,

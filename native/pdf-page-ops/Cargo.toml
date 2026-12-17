@@ -13,16 +13,18 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 standalone-wasm = []
+optimization = ["dep:evb-pdf-tile", "dep:evb-pdf-image-combine"]
+
 
 [dependencies]
 getrandom = "0.4.3"
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-pdf-reader = { version = "0.1.3", git = "https://github.com/evb0110/evb-pdf-rs", rev = "61e4c72312df3b658bb684c1bd3842b1edc64998" }
+ts-rs = "12.0.1"
 lopdf = { version = "0.47.0", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 sha2 = "0.11"
-ts-rs = "12.0.1"
 
 harfrust = "0.13.3"
 hayro-font = { version = "0.6.0", default-features = false, features = ["embed-fonts"] }
@@ -37,9 +39,17 @@ flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] 
 base64 = "0.23.1"
 subsetter = { version = "0.2.6", default-features = false }
 # Optimizing images and scan-raster rendering share the leaf codec and primitive
-# crates directly without pulling in scan-cleanup or pdf-image-combine.
+# crates directly without pulling in scan-cleanup.
 evb-image-codecs = { version = "0.1.0", path = "../evb-image-codecs" }
 scan-primitives = { version = "0.1.0", path = "../scan-primitives" }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+evb-pdf-tile = { version = "0.1.3", git = "https://github.com/evb0110/evb-pdf-rs", rev = "61e4c72312df3b658bb684c1bd3842b1edc64998" }
+evb-pdf-image-combine = { path = "../pdf-image-combine", default-features = false }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+evb-pdf-tile = { version = "0.1.3", git = "https://github.com/evb0110/evb-pdf-rs", rev = "61e4c72312df3b658bb684c1bd3842b1edc64998", optional = true }
+evb-pdf-image-combine = { path = "../pdf-image-combine", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

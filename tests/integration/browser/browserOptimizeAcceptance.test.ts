@@ -15,7 +15,7 @@ let temporaryDirectory = '';
 const SERVED = {
     '/entry.js': 'entry.js',
     '/browserPageOps.worker.ts': 'page-ops-worker.js',
-    '/browserQpdfEngine.worker.ts': 'qpdf-worker.js',
+    '/engine.worker.ts': 'engine-worker.js',
     '/opfsStore.worker.ts': 'opfs-store-worker.js',
 } as const;
 
@@ -35,7 +35,7 @@ beforeAll(async () => {
     await Promise.all([
         bundle('tests/integration/browser/browserOptimizeAcceptanceEntry.ts', SERVED['/entry.js']),
         bundle('app/platform/browser-api/browserPageOps.worker.ts', SERVED['/browserPageOps.worker.ts']),
-        bundle('app/platform/browser-api/browserQpdfEngine.worker.ts', SERVED['/browserQpdfEngine.worker.ts']),
+        bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
         bundle('app/platform/browser/opfsStore.worker.ts', SERVED['/opfsStore.worker.ts']),
     ]);
     const files: Record<string, { path: string; type: string }> = {
@@ -46,8 +46,7 @@ beforeAll(async () => {
             path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
             type: 'application/wasm',
         },
-        [browserWasmPath('evb-qpdf.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-qpdf.wasm'), type: 'application/wasm' },
-        [browserWasmPath('evb-qpdf.mjs')]: { path: resolve(process.cwd(), 'public/wasm/evb-qpdf.mjs'), type: 'text/javascript' },
+        [browserWasmPath('evb-engine.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-engine.wasm'), type: 'application/wasm' },
     };
     server = createServer((request, response) => {
         const file = files[(request.url ?? '').split('?')[0]!];

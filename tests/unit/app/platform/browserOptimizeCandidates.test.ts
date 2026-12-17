@@ -1,7 +1,6 @@
+import type { IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
 import { decodePng, encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SerializableError } from '@contracts/serializableError';
-import type { IRecompressImagesInstructions } from '@contracts/browserPageOpsWriters';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createRequestId } from '@contracts/shared';
@@ -13,19 +12,10 @@ const state = vi.hoisted(() => ({
     source: new Uint8Array(),
     sourceBlob: null as Blob | null,
     compacted: new Uint8Array(),
-    /** The revision each recompression pass appends; none by default. */
-    appended: new Uint8Array(),
-    /** Whether the store gives documents files a worker writes by position. */
-    keepsFiles: true,
     stored: new Map<string, { bytes: Uint8Array; retention: unknown }>(),
-    /** Store files workers wrote, by the path the store lent them. */
-    files: new Map<string, Uint8Array>(),
     nextStored: 0,
-    recompress: [] as Array<{ instructions: IRecompressImagesInstructions; signal?: AbortSignal; source: Blob; output: string | null }>,
-    holdRecompress: null as null | ((signal: AbortSignal) => Promise<void>),
-    qpdf: [] as Array<{ input: Blob; outputFile: string | null }>,
-    /** Replaces the qpdf rewrite's answer; it writes `compacted` by default. */
-    failQpdf: null as null | ((signal: AbortSignal) => Promise<never>),
+    runs: [] as Array<{ source: Blob; options: IPdfOptimizeOptions }>,
+    holdRun: null as null | ((signal: AbortSignal) => Promise<void>),
     hashed: [] as Blob[],
     published: [] as Array<{
         path: string;
@@ -38,7 +28,6 @@ const state = vi.hoisted(() => ({
     publishResult: 'saved' as 'saved' | 'cancelled',
     pickCalls: 0,
     pickCanceled: false,
-    validations: [] as Blob[],
     valid: true,
     holdPreview: null as null | ((signal: AbortSignal) => Promise<void>),
     cleanedPages: 0,
@@ -47,7 +36,6 @@ const state = vi.hoisted(() => ({
     renders: [] as Array<{ scale: number; annotations: 'include' | 'exclude'; width?: number; height?: number }>,
     /** Bytes the canvas encoder returns for a preview of this size; a real PNG when null. */
     previewPngBytes: null as null | ((width: number, height: number) => number),
-    pdfaLevel: null as string | null,
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
@@ -65,21 +53,11 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
             }
         },
         getSourceRef: async () => requireDocumentRef('/browser/source.pdf'),
-        keepsFiles: async () => state.keepsFiles,
-        createStoredDocument: async (_name: string, bytes: Uint8Array, options: { retention?: unknown }) => {
+        keepsFiles: async () => true,
+        createStoredDocument: async (_name: string, data: Blob, options: { retention?: unknown }) => {
             const ref = requireDocumentRef(`/browser/staged-${(state.nextStored += 1)}.pdf`);
-            state.stored.set(ref, { bytes, retention: options.retention });
+            state.stored.set(ref, { bytes: new Uint8Array(await data.arrayBuffer()), retention: options.retention });
             return ref;
-        },
-        // As the store rewrites a document: a worker fills the file it lends, or the writer returns bytes.
-        rewrite: async (ref: string, _token: unknown, write: (source: Blob, output: string | null) => Promise<Uint8Array | undefined>) => {
-            const output = state.keepsFiles ? `documents/${ref.split('/').pop()}/r2.pdf` : null;
-            const bytes = await write(new Blob([]), output);
-            const written = output === null ? bytes : state.files.get(output);
-            if (!written || (output !== null && bytes !== undefined)) {
-                throw new Error('The rewrite wrote no bytes');
-            }
-            state.stored.get(ref)!.bytes = written;
         },
         readableBlob: async (ref: string) => new Blob([state.stored.get(ref)!.bytes as Uint8Array<ArrayBuffer>]),
         remove: async (ref: string) => {
@@ -92,50 +70,34 @@ vi.mock('@app/platform/browser/browserStagedArtifact', () => ({
     createBrowserStoreStagedArtifact: async (_store: unknown, ref: string) => ({ path: ref }),
 }));
 
-vi.mock('@app/platform/browser-api/browserPdfValidation', () => ({
-    analyzeBrowserPdfConformance: async () => ({
-        isSigned: false,
-        isEncrypted: false,
-        isTagged: false,
-        pdfaLevel: state.pdfaLevel,
-        hasAcroForm: false,
-        hasXfa: false,
-        canIncrementalSave: true,
-        saveRestrictions: [],
-    }),
-    analyzeBrowserPdfConformanceData: async (source: Blob) => {
-        if (!(source instanceof Blob)) {
-            throw new Error('Conformance must read the document by range');
-        }
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
+    runBrowserEngine: async ({ options }: { options: IPdfOptimizeOptions }, [source]: [Blob], { signal }: { signal: AbortSignal }) => {
+        state.runs.push({ source, options });
+        await state.holdRun?.(signal);
+        const outcome = state.compacted.length >= source.size ? 'not-smaller' : state.valid ? 'ready' : 'invalid';
         return {
-            isSigned: false,
-            isEncrypted: false,
-            isTagged: false,
-            pdfaLevel: state.pdfaLevel,
-            hasAcroForm: false,
-            hasXfa: false,
-            canIncrementalSave: true,
-            saveRestrictions: [],
+            output: outcome === 'ready' ? new Blob([state.compacted.slice()]) : null,
+            report: {
+                outcome,
+                preset: options.preset,
+                pageCount: 2,
+                optimizedPages: 1,
+                originalBytes: source.size,
+                optimizedBytes: state.compacted.length,
+                validationError: state.valid ? null : 'damaged',
+                warnings: [],
+                diagnostics: {
+                    replacedPages: 0,
+                    recompressedImages: 0,
+                    flateConvertedImages: 0,
+                    losslessJpegStripped: 3,
+                    losslessBilevelReencoded: 1,
+                    thumbnailsStripped: 0,
+                    linearizeRequested: false,
+                    changedPageNumbers: [2],
+                },
+            },
         };
-    },
-    validateBrowserPdfFile: async (candidate: Blob) => {
-        state.validations.push(candidate);
-        return state.valid
-            ? { isValid: true, tool: 'qpdf', errors: [], warnings: [] }
-            : { isValid: false, tool: 'qpdf', errors: ['damaged'], warnings: [] };
-    },
-}));
-
-// The qpdf worker writes the rewrite into the store file it is lent, or returns it when it is lent none.
-vi.mock('@app/platform/browser-api/browserQpdfEngineClient', () => ({
-    runBrowserQpdfOptimizeRewrite: async (input: Blob, _optimize: unknown, options: { outputFile?: string; signal: AbortSignal }) => {
-        state.qpdf.push({ input, outputFile: options.outputFile ?? null });
-        await state.failQpdf?.(options.signal);
-        if (options.outputFile === undefined) {
-            return { exitCode: 0, stdout: '', stderr: '', output: state.compacted.slice() };
-        }
-        state.files.set(options.outputFile, state.compacted.slice());
-        return { exitCode: 0, stdout: '', stderr: '', output: new File([state.compacted as Uint8Array<ArrayBuffer>], 'r2.pdf') };
     },
 }));
 
@@ -171,51 +133,9 @@ vi.mock('@app/platform/browser-api/browserFilePickerAdapter', () => ({
 vi.mock('@app/platform/browser-api/documentsMenuCapability', () => ({ emitBrowserPdfOptimizeProgress: () => undefined }));
 
 vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
-    readPdfPageCount: async () => 2,
-    inspectPdfOptimize: async () => {
-        throw new Error('not used');
-    },
-    // No scan page qualifies, so a lossy run renders nothing.
-    classifyPdfPageImages: async () => ({ format: 'evb-pdf-classify-page-images', pageCount: 2, pages: [] }),
-    replacePdfPageImages: async () => {
-        throw new Error('no page is replaced');
-    },
     sha256PdfSourceFile: async (source: Blob) => {
         state.hashed.push(source);
         return { sha256: '0'.repeat(64), byteLength: source.size };
-    },
-    // The worker writes the appended revision into the store file it is lent, or returns it when it is lent none.
-    recompressPdfImages: async (
-        source: Blob,
-        instructions: IRecompressImagesInstructions,
-        output: string | null,
-        options: { signal?: AbortSignal },
-    ) => {
-        state.recompress.push({ instructions, source, output, ...(options.signal ? { signal: options.signal } : {}) });
-        await state.holdRecompress?.(options.signal!);
-        if (output !== null) {
-            state.files.set(output, state.appended.slice());
-        }
-        return {
-            status: 'written',
-            length: state.appended.byteLength,
-            ...(output === null ? { data: state.appended.slice() } : {}),
-            pageCount: 2,
-            report: {
-                format: 'evb-pdf-recompress-images',
-                images: [],
-                pages: [2],
-                summary: {
-                    jpegRecompressed: 0,
-                    flateConverted: 0,
-                    losslessJpegStripped: 3,
-                    losslessBilevelReencoded: 1,
-                    thumbnailsStripped: 0,
-                    notSmaller: 0,
-                    unsupported: 0,
-                },
-            },
-        };
     },
 }));
 
@@ -308,17 +228,11 @@ describe('browser Optimize PDF candidates', () => {
         state.source = new Uint8Array(1000).fill(7);
         state.sourceBlob = null;
         state.compacted = new Uint8Array(400).fill(3);
-        state.appended = new Uint8Array();
-        state.keepsFiles = true;
         state.stored = new Map();
-        state.files = new Map();
         state.nextStored = 0;
-        state.recompress = [];
-        state.holdRecompress = null;
-        state.qpdf = [];
-        state.failQpdf = null;
+        state.runs = [];
+        state.holdRun = null;
         state.hashed = [];
-        state.validations = [];
         state.valid = true;
         state.published = [];
         state.holdPublish = null;
@@ -372,7 +286,7 @@ describe('browser Optimize PDF candidates', () => {
 
     it('cancels a run in its worker by request ID and resolves cancelled', async () => {
         const started = Promise.withResolvers<AbortSignal>();
-        state.holdRecompress = (signal) => {
+        state.holdRun = (signal) => {
             started.resolve(signal);
             return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
         };
@@ -446,7 +360,7 @@ describe('browser Optimize PDF candidates', () => {
         await expect(methods.capturePdfOptimizeDraftSample(WORKING, 2, request, revision)).rejects.toThrow('stale revision');
         expect(state.renders).toHaveLength(1);
         expect(state.stored.size).toBe(0);
-        expect(state.qpdf).toEqual([]);
+        expect(state.runs).toEqual([]);
         expect(state.pickCalls).toBe(0);
     });
 
@@ -471,37 +385,6 @@ describe('browser Optimize PDF candidates', () => {
         await expect(capture).resolves.toBeNull();
         expect(state.cleanedPages).toBe(1);
         expect(state.destroyedDocuments).toBe(1);
-    });
-
-    it('refuses a lossy run whose working set would pass the device budget before reading the document', async () => {
-        const { resolveBrowserOptimizeMemoryBudgetBytes, prepareBrowserOptimizedPdfCandidate } = await loadOptimizer();
-        expect(resolveBrowserOptimizeMemoryBudgetBytes(8)).toBe(2 * 1024 ** 3);
-        expect(resolveBrowserOptimizeMemoryBudgetBytes(undefined)).toBe(1024 ** 3);
-        expect(resolveBrowserOptimizeMemoryBudgetBytes(0.5)).toBe(512 * 1024 ** 2);
-        vi.stubGlobal('navigator', { deviceMemory: 0.5 });
-        // Without store files a pass's output is held in memory, so the budget applies.
-        state.keepsFiles = false;
-        try {
-            const failRead = () => {
-                throw new Error('Oversized source must be refused before reading bytes');
-            };
-            state.sourceBlob = {
-                size: 129 * 1024 * 1024,
-                type: 'application/pdf',
-                arrayBuffer: failRead,
-                bytes: failRead,
-                slice: failRead,
-                stream: failRead,
-                text: failRead,
-            } as unknown as Blob;
-            await expect(prepareBrowserOptimizedPdfCandidate(WORKING, { preset: 'balancedScanned' })).rejects.toMatchObject({
-                code: 'browser-byte-limit',
-            });
-            expect(state.recompress).toEqual([]);
-        } finally {
-            state.sourceBlob = null;
-            vi.unstubAllGlobals();
-        }
     });
 });
 
@@ -550,17 +433,11 @@ describe('browser Optimize PDF over store files', () => {
         state.source = new Uint8Array(1000).fill(7);
         state.sourceBlob = null;
         state.compacted = new Uint8Array(400).fill(3);
-        state.appended = new Uint8Array();
-        state.keepsFiles = true;
         state.stored = new Map();
-        state.files = new Map();
         state.nextStored = 0;
-        state.recompress = [];
-        state.holdRecompress = null;
-        state.qpdf = [];
-        state.failQpdf = null;
+        state.runs = [];
+        state.holdRun = null;
         state.hashed = [];
-        state.validations = [];
         state.valid = true;
     });
 
@@ -568,7 +445,7 @@ describe('browser Optimize PDF over store files', () => {
         vi.unstubAllGlobals();
     });
 
-    it('optimizes a document past the qpdf input ceiling and the memory budget, never reading it in the window', async () => {
+    it('passes a large snapshot to the engine without reading it in the window', async () => {
         vi.stubGlobal('navigator', { deviceMemory: 0.5 });
         const source = new UnreadableBlob(2 * 1024 ** 3 + 300 * 1024 ** 2);
         state.sourceBlob = source;
@@ -577,53 +454,8 @@ describe('browser Optimize PDF over store files', () => {
         const result = await prepareBrowserOptimizedPdfCandidate(WORKING, { preset: 'balancedScanned' });
 
         expect(result).toMatchObject({ outcome: 'ready', originalBytes: source.size, optimizedBytes: 400 });
-        expect(state.recompress.map((pass) => pass.source)).toEqual([source, source]);
-        expect(state.qpdf.map((pass) => pass.input)).toEqual([source]);
+        expect(state.runs.map((run) => run.source)).toEqual([source]);
         expect(state.stored.size).toBe(1);
-    });
-
-    it.each([
-        ['a full store', () => new DOMException("The browser's storage is full", 'QuotaExceededError'), { name: 'QuotaExceededError' }],
-        [
-            'a stream past wasm32 limits',
-            () => new SerializableError({ code: 'too-large', message: 'qpdf exceeded WebAssembly memory or single-stream limits' }),
-            { code: 'too-large', message: expect.stringContaining('Optimize PDF could not compact working-optimized.pdf: qpdf exceeded') },
-        ],
-        [
-            'a failed rewrite',
-            () => new Error('qpdf exited with code 2: damaged'),
-            { message: expect.stringContaining('could not compact') },
-        ],
-    ])('removes every document the run wrote when the rewrite fails with %s', async (_label, createError, expected) => {
-        state.appended = new Uint8Array(30).fill(5);
-        state.failQpdf = async () => {
-            throw createError();
-        };
-        const { prepareBrowserOptimizedPdfCandidate } = await loadOptimizer();
-
-        await expect(prepareBrowserOptimizedPdfCandidate(WORKING, { preset: 'lossless' })).rejects.toMatchObject(expected);
-        // The appended revision and the candidate were written, and both are gone.
-        expect(state.nextStored).toBe(2);
-        expect(state.stored.size).toBe(0);
-    });
-
-    it('removes every document the run wrote when it is canceled during the rewrite', async () => {
-        state.appended = new Uint8Array(30).fill(5);
-        const started = Promise.withResolvers<void>();
-        state.failQpdf = (signal) => {
-            started.resolve();
-            return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-        };
-        const { prepareBrowserOptimizedPdfCandidate, cancelBrowserPdfOptimize } = await loadOptimizer();
-        const requestId = createRequestId('optimize-cancel-rewrite');
-
-        const pending = prepareBrowserOptimizedPdfCandidate(WORKING, { preset: 'lossless' }, requestId);
-        await started.promise;
-        expect(state.stored.size).toBe(2);
-        cancelBrowserPdfOptimize(requestId);
-
-        await expect(pending).resolves.toMatchObject({ outcome: 'cancelled' });
-        expect(state.stored.size).toBe(0);
     });
 
     it('keeps nothing for an invalid copy', async () => {
@@ -645,22 +477,15 @@ describe('browser Optimize PDF capability methods', () => {
         state.source = new Uint8Array(1000).fill(7);
         state.sourceBlob = null;
         state.compacted = new Uint8Array(400).fill(3);
-        state.appended = new Uint8Array();
-        state.keepsFiles = true;
         state.stored = new Map();
-        state.files = new Map();
-        state.recompress = [];
-        state.holdRecompress = null;
-        state.qpdf = [];
-        state.failQpdf = null;
+        state.runs = [];
+        state.holdRun = null;
         state.hashed = [];
-        state.validations = [];
         state.valid = true;
         state.published = [];
         state.publishResult = 'saved';
         state.pickCalls = 0;
         state.pickCanceled = false;
-        state.pdfaLevel = null;
     });
 
     it('passes custom settings through instead of keeping only the preset', async () => {
@@ -671,9 +496,10 @@ describe('browser Optimize PDF capability methods', () => {
             settings: { mode: 'lossless', losslessImageOptimization: false, stripThumbnails: true },
         });
 
-        expect(state.recompress.map(({ instructions }) => instructions)).toEqual([
-            { losslessOnly: true, maxByteRatio: 1, stripThumbnails: true, skipPages: [1, 2] },
-        ]);
+        expect(state.runs[0]?.options).toEqual({
+            preset: 'custom',
+            settings: { mode: 'lossless', losslessImageOptimization: false, stripThumbnails: true },
+        });
         await expect(browserOptimizeMethods.prepareOptimizedPdfCandidate(WORKING, { preset: 'fast' as never })).rejects.toThrow(
             'Invalid PDF optimize options',
         );
@@ -703,23 +529,9 @@ describe('browser Optimize PDF capability methods', () => {
         expect(state.published[0]!.forbidOverwriteOriginal).toBe(true);
     });
 
-    it('refuses PDF/A without removePdfa and forwards stripPdfa when accepted', async () => {
+    it('forwards explicit consent to remove PDF/A identifiers', async () => {
         const { browserOptimizeMethods } = await import('@app/platform/browser-api/browserOptimizeMethods');
-        state.pdfaLevel = 'PDF/A-3B';
-
-        await expect(browserOptimizeMethods.prepareOptimizedPdfCandidate(WORKING, { preset: 'lossless' })).rejects.toThrow(
-            /PDF\/A-3B PDF/u,
-        );
-        expect(state.recompress).toHaveLength(0);
-
-        const ready = await browserOptimizeMethods.prepareOptimizedPdfCandidate(WORKING, {
-            preset: 'custom',
-            settings: { mode: 'lossless', losslessImageOptimization: false },
-            removePdfa: true,
-        });
-        expect(ready.outcome).toBe('ready');
-        expect(state.recompress.map(({ instructions }) => instructions)).toEqual([
-            { losslessOnly: true, maxByteRatio: 1, stripThumbnails: false, stripPdfa: true, skipPages: [1, 2] },
-        ]);
+        await browserOptimizeMethods.prepareOptimizedPdfCandidate(WORKING, { preset: 'lossless', removePdfa: true });
+        expect(state.runs[0]?.options).toEqual({ preset: 'lossless', removePdfa: true });
     });
 });

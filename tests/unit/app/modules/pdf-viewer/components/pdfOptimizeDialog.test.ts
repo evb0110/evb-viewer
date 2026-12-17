@@ -176,6 +176,7 @@ const CheckboxStub = defineComponent({
 });
 
 const INSPECTION: IPdfOptimizeInspection = {
+    recommendedPreset: 'balancedScanned',
     pageCount: 24,
     fileBytes: 20 * 1024 * 1024,
     isPartial: false,
@@ -250,7 +251,7 @@ type TDialogProps = Partial<{
         kind: 'notSmaller' | 'invalid' | 'documentChanged' | 'failed';
         title: string;
         message: string;
-        suggestion: 'switchToHighQuality' | 'disableLinearize' | 'openCustom' | null;
+        suggestion: 'switchToHighQuality' | 'openCustom' | null;
         options: IPdfOptimizeOptions | null;
     } | null;
     candidate: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> | null;

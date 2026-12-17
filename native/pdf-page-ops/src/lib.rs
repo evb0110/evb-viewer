@@ -56,6 +56,8 @@ mod note_markers;
 mod note_placement;
 mod ocr_layer;
 mod ocr_layer_contents;
+#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+pub mod optimization;
 mod outline;
 mod overlay_destinations;
 mod overlay_sources;
