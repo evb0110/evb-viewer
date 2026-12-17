@@ -63,3 +63,73 @@ fn fingerprint() {
         json!({"bytes":golden["bytes"],"sha256":golden["sha256"]})
     );
 }
+
+#[test]
+fn save_and_reopen_an_annotation_without_writing_the_input() {
+    let scratch = std::env::temp_dir().join(format!("evb-edit-{}", std::process::id()));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/release/packaged-core-smoke.pdf");
+    let original = fs::read(&source).unwrap();
+    let run_job = |file: &Path, options: Value| {
+        let request = json!({
+            "inputs":[file], "scratch":scratch,
+            "job":{"kind":"pdf-operation","options":options},
+        });
+        let response = run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        );
+        let event = serde_json::to_value(response).unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        event["result"].clone()
+    };
+    let save = run_job(
+        &source,
+        json!({
+            "operation":"saveMutationsReported",
+            "payload":{
+                "modifiedAt":"D:20261127120000Z",
+                "freeTextNotes":[{
+                    "author":"tester", "color":null, "createdAt":1, "pageIndex":0,
+                    "stableKey":"roundtrip", "text":"Saved by the document engine",
+                    "markerRect":{"height":0.08,"left":0.2,"top":0.2,"width":0.3}
+                }]
+            }
+        }),
+    );
+    let output = scratch.join(save["output"].as_str().unwrap());
+    let bytes = fs::read(&output).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert!(bytes.starts_with(&original) && bytes.len() > original.len());
+    assert_eq!(save["report"]["appended"], true);
+    assert_eq!(save["report"]["pageCount"], 2);
+    assert_eq!(save["report"]["bytes"], bytes.len());
+    let identity = &save["report"]["data"]["identityBindings"][0];
+    assert_eq!(identity["annotationId"], "roundtrip");
+    let saved = scratch.join("saved.pdf");
+    fs::rename(output, &saved).unwrap();
+    let parsed = run_job(&saved, json!({"operation":"parseAnnotationsToSink"}));
+    let jsonl = fs::read_to_string(scratch.join(parsed["output"].as_str().unwrap())).unwrap();
+    let chunk: Value = serde_json::from_str(jsonl.lines().nth(1).unwrap()).unwrap();
+    let note = &chunk["entries"][0];
+    assert_eq!(note["contents"], "Saved by the document engine");
+    assert_eq!(note["name"], identity["annotationId"]);
+    assert_eq!(
+        format!("{} {} R", note["objectNumber"], note["generationNumber"]),
+        identity["pdfRef"].as_str().unwrap()
+    );
+    let extracted = run_job(&saved, json!({"operation":"extractPages","pages":[1]}));
+    assert_eq!(extracted["report"]["pageCount"], 1);
+    assert_eq!(extracted["report"]["appended"], false);
+    let selected = scratch.join("selected.pdf");
+    fs::rename(
+        scratch.join(extracted["output"].as_str().unwrap()),
+        &selected,
+    )
+    .unwrap();
+    let read = run_job(&selected, json!({"operation":"readPageSizes"}));
+    assert!(read["output"].is_null());
+    assert_eq!(read["report"]["data"]["pageCount"], 1);
+    fs::remove_dir_all(scratch).unwrap();
+}

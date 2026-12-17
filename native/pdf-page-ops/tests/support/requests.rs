@@ -107,14 +107,7 @@ pub(crate) fn execute(
     if let Some(stage) = host.0.stage.take() {
         stage.publish()?;
     }
-    let kind = u32::from_le_bytes(reply[..4].try_into()?);
-    let header = match kind {
-        3 => 8,
-        5 => 8,
-        11 => 16,
-        _ => return Err(format!("Unexpected file response kind {kind}").into()),
-    };
-    Ok(reply[header..].to_vec())
+    Ok(reply.data)
 }
 
 pub(crate) fn run(

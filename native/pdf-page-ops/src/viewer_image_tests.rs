@@ -896,7 +896,7 @@ fn file_request_runner_executes_op52_and_op53_with_page_binding() {
             payload: &[],
         })
         .unwrap();
-    let json52 = &resp52[crate::wasm_abi::BYTES_HEADER.bytes..];
+    let json52 = &resp52.data;
     let dl1: serde_json::Value = serde_json::from_slice(json52).unwrap();
     assert_eq!(dl1[0]["op"], "image");
     assert_eq!(dl1[0]["resource"], "ImA");
@@ -911,8 +911,7 @@ fn file_request_runner_executes_op52_and_op53_with_page_binding() {
             payload: br#"{"pageNumber":1,"resource":"ImA"}"#,
         })
         .unwrap();
-    let rep_a: serde_json::Value =
-        serde_json::from_slice(&resp53_a[crate::wasm_abi::WRITTEN_HEADER.bytes..]).unwrap();
+    let rep_a: serde_json::Value = serde_json::from_slice(&resp53_a.data).unwrap();
     assert_eq!(rep_a["status"], "decoded");
     assert_eq!(rep_a["byteLength"], 4);
     assert_eq!(*host.sink.borrow(), vec![12, 34, 56, 255]);
@@ -928,8 +927,7 @@ fn file_request_runner_executes_op52_and_op53_with_page_binding() {
             payload: br#"{"pageNumber":2,"resource":"ImA"}"#,
         })
         .unwrap();
-    let rep_cross: serde_json::Value =
-        serde_json::from_slice(&resp53_cross[crate::wasm_abi::WRITTEN_HEADER.bytes..]).unwrap();
+    let rep_cross: serde_json::Value = serde_json::from_slice(&resp53_cross.data).unwrap();
     assert_eq!(rep_cross["status"], "unsupported");
     assert!(host.sink.borrow().is_empty());
 
@@ -943,8 +941,7 @@ fn file_request_runner_executes_op52_and_op53_with_page_binding() {
             payload: br#"{"pageNumber":2,"resource":"ImB"}"#,
         })
         .unwrap();
-    let rep_b: serde_json::Value =
-        serde_json::from_slice(&resp53_b[crate::wasm_abi::WRITTEN_HEADER.bytes..]).unwrap();
+    let rep_b: serde_json::Value = serde_json::from_slice(&resp53_b.data).unwrap();
     assert_eq!(rep_b["status"], "decoded");
     assert_eq!(*host.sink.borrow(), vec![200, 200, 200, 255]);
 }

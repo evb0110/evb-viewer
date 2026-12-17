@@ -27,10 +27,35 @@ pub enum Job {
     DjvuToPdf(DjvuOptions),
     Fingerprint,
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
+    PdfOperation(PdfOptions),
     PdfStructure(evb_pdf_page_ops::structure::Operation),
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     Search(evb_pdf_search::job::SearchTask),
     ImagesToPdf(ImageOptions),
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PdfOptions {
+    pub operation: evb_pdf_page_ops::FileOperation,
+    #[cfg_attr(test, ts(optional))]
+    pub pages: Option<Vec<u32>>,
+    #[cfg_attr(test, ts(optional))]
+    pub after_page: Option<u32>,
+    #[cfg_attr(test, ts(optional, type = "unknown"))]
+    pub payload: Option<Box<serde_json::value::RawValue>>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PdfReport {
+    pub page_count: u32,
+    pub bytes: u64,
+    pub appended: bool,
+    #[cfg_attr(test, ts(type = "unknown"))]
+    pub data: Option<Box<serde_json::value::RawValue>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +120,7 @@ pub enum Outcome {
     DjvuToPdf(DjvuReport),
     Fingerprint(Fingerprint),
     Optimize(evb_pdf_page_ops::optimization::Report),
+    PdfOperation(PdfReport),
     PdfStructure(evb_pdf_page_ops::structure::Report),
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     Search(evb_pdf_search::job::SearchReport),

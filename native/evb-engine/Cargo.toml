@@ -17,7 +17,7 @@ evb-pdf-page-ops = { path = "../pdf-page-ops", features = ["optimization"] }
 evb-native-support = { path = "../evb-native-support" }
 evb-pdf-image-combine = { path = "../pdf-image-combine", default-features = false }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.11"
 
 [target.'cfg(target_os = "android")'.dependencies]

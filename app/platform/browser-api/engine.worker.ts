@@ -37,7 +37,20 @@ function createFiles(inputs: readonly Blob[]) {
     let next = inputs.length;
     function get(index: number) {
         const chunks = files.get(index);
-        return inputs[index] ?? (chunks ? new Blob(chunks) : undefined);
+        if (!chunks) {
+            return inputs[index];
+        }
+        if (chunks.length !== 1) {
+            files.set(index, [new Blob(chunks)]);
+        }
+        return files.get(index)?.[0];
+    }
+
+    function writeStage(bytes: Uint8Array) {
+        if (!stage || stage.write(bytes, { at: position }) !== bytes.byteLength) {
+            throw new DOMException('The document store is full', 'QuotaExceededError');
+        }
+        position += bytes.byteLength;
     }
     function imports(memory: () => WebAssembly.Memory) {
         const view = (ptr: number, len: number) => new Uint8Array(memory().buffer, ptr >>> 0, len >>> 0);
@@ -45,8 +58,12 @@ function createFiles(inputs: readonly Blob[]) {
         return {
             evb_host: {
                 evb_host_random_fill: (ptr: number, len: number) => fillCheckedWasmCryptoRandom(memory, ptr, len),
-                evb_host_source_len: (index: number) => get(index)?.size ?? -1,
+                evb_host_source_len: (index: number) => (index === stageIndex && stage ? position : (get(index)?.size ?? -1)),
                 evb_host_source_read(index: number, offset: number, ptr: number, len: number) {
+                    if (stage && index === stageIndex) {
+                        const target = view(ptr, len);
+                        return stage.read(target, { at: offset }) === target.byteLength ? 0 : -1;
+                    }
                     const file = get(index);
                     if (!file || offset + len > file.size) {
                         return -1;
@@ -66,22 +83,26 @@ function createFiles(inputs: readonly Blob[]) {
                     }
                     const index = handles.get(path) ?? next++;
                     handles.set(path, index);
+                    // Mode 2 starts an incremental revision from input zero.
+                    const base = create === 2 ? inputs[0] : undefined;
                     if (stage && path.endsWith('/output')) {
                         stageIndex = index;
                         position = 0;
                         stage.truncate(0);
+                        if (base) {
+                            const chunk = 1024 * 1024;
+                            for (let offset = 0; offset < base.size; offset += chunk) {
+                                writeStage(new Uint8Array(reader.readAsArrayBuffer(base.slice(offset, offset + chunk))));
+                            }
+                        }
                     } else {
-                        files.set(index, []);
+                        files.set(index, base ? [base] : []);
                     }
                     return index;
                 },
                 evb_host_write(index: number, ptr: number, len: number) {
                     if (index === stageIndex && stage) {
-                        const bytes = view(ptr, len);
-                        if (stage.write(bytes, { at: position }) !== bytes.byteLength) {
-                            throw new DOMException('The document store is full', 'QuotaExceededError');
-                        }
-                        position += bytes.byteLength;
+                        writeStage(view(ptr, len));
                         return 0;
                     }
                     const file = files.get(index);

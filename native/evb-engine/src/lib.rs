@@ -4,6 +4,7 @@
 mod android;
 #[cfg(not(target_family = "wasm"))]
 mod files;
+mod page;
 mod pdf;
 mod protocol;
 #[cfg(target_family = "wasm")]
@@ -145,12 +146,17 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
     let id = match &request.job {
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::Search(evb_pdf_search::job::SearchTask::Clear) => String::from("search"),
+        Job::PdfOperation(options)
+            if options.operation == evb_pdf_page_ops::FileOperation::TextBoxAppearance =>
+        {
+            "result".to_string()
+        }
         _ if request.inputs.is_empty() => {
             return Err("A document job needs at least one input".into())
         }
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::Search(_) => String::from("search"),
-        Job::Fingerprint | Job::PdfStructure(_) => "result".to_string(),
+        Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) => "result".to_string(),
         Job::DjvuToPdf(_) | Job::Optimize(_) | Job::ImagesToPdf(_) => identity(&host, request)?,
     };
     host.files.prepare(&id)?;
@@ -192,6 +198,9 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         }
         Job::Optimize(options) => {
             Outcome::Optimize(evb_pdf_page_ops::optimization::optimize(&host, options)?)
+        }
+        Job::PdfOperation(options) => {
+            Outcome::PdfOperation(page::execute(&host.files, request.inputs.len(), options)?)
         }
         Job::PdfStructure(op) => {
             Outcome::PdfStructure(pdf::structure(&host, op, request.inputs.len())?)

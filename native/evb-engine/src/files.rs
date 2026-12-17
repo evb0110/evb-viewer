@@ -69,6 +69,22 @@ impl<'a> Files<'a> {
         )?)))
     }
 
+    pub fn append_input(&self) -> io::Result<Box<dyn Write + '_>> {
+        let path = self.root.join("output");
+        let source = self.inputs.first().ok_or(io::ErrorKind::InvalidInput)?;
+        // fs::copy uses copy-on-write where available, including APFS.
+        fs::copy(source, &path)?;
+        Ok(Box::new(BufWriter::new(
+            File::options().append(true).open(path)?,
+        )))
+    }
+
+    pub fn read_output(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let mut file = File::open(self.root.join("output"))?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
+    }
+
     pub fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
         match fs::read(self.root.join(name)) {
             Ok(data) => Ok(Some(data)),

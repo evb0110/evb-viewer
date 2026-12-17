@@ -83,12 +83,12 @@ fn run(
             payload,
         })
         .map_err(|error| error.to_string())?;
-    Ok((reply, std::mem::take(&mut *host.sink.borrow_mut())))
+    Ok((reply.data, std::mem::take(&mut *host.sink.borrow_mut())))
 }
 
 fn json_reply(outcome: &Outcome) -> Option<serde_json::Value> {
     let (reply, _) = outcome.as_ref().ok()?;
-    serde_json::from_slice(reply.get(crate::wasm_abi::BYTES_HEADER.bytes..)?).ok()
+    serde_json::from_slice(reply).ok()
 }
 
 /// Image resource names a page's display list paints.
@@ -511,7 +511,7 @@ fn viewer_sessions_are_bounded_and_close() {
             payload: b"close",
         })
         .unwrap();
-    assert_eq!(closed, encode_bytes(RESPONSE_JSON, b"{}".to_vec()).unwrap());
+    assert_eq!(closed.data, b"{}");
     assert_eq!(open(&runner), [4, 6, 3]);
     // A failed read drops its session.
     assert!(run(

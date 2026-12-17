@@ -114,7 +114,7 @@ pub(crate) use catalog::*;
 pub(crate) use conformance::*;
 pub(crate) use content_parse::*;
 pub(crate) use decrypt::*;
-pub use file_request::{FileOperation, FileRequest, FileRequestIo, FileRequestRunner};
+pub use file_request::{FileOperation, FileReport, FileRequest, FileRequestIo, FileRequestRunner};
 pub(crate) use incremental::*;
 pub(crate) use incremental_document::*;
 pub(crate) use input::*;

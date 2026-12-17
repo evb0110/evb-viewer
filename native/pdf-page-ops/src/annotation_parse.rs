@@ -502,7 +502,8 @@ fn annotation_parse_base_of<S: ByteSource>(
     Ok(incremental)
 }
 
-/// The browser's annotation parse of a document read by range.
+/// Test oracle for the streamed annotation sidecar.
+#[cfg(test)]
 pub(crate) fn annotation_parse_from_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -558,6 +559,7 @@ pub(crate) fn write_annotation_parse_from_source<S: ByteSource>(
     Ok(page_count)
 }
 
+#[cfg(test)]
 pub(crate) fn serialize_annotation_parse(
     document: &impl PdfObjectSource,
     modified_at: &str,

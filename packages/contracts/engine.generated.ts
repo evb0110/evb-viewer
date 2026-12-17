@@ -8,15 +8,17 @@ export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu
 
 export type Event = { "type": "progress", completed: number, total: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "cropFile" | "removeCropFile" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+
 export type Fingerprint = { bytes: number, sha256: string, };
 
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, };
 
 export type ImageReport = { pageCount: number, };
 
-export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions };
+export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions };
 
-export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport });
+export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport });
 
 export type OptimizeColor = "original" | "grayscale" | "blackAndWhite";
 
@@ -35,6 +37,10 @@ export type OptimizePreset = "lossless" | "highQuality" | "balancedScanned" | "s
 export type OptimizeReport = { outcome: OptimizeOutcome, preset: OptimizePreset, originalBytes: number, optimizedBytes: number, optimizedPages: number, pageCount: number, diagnostics: OptimizeDiagnostics, validationError: string | null, warnings: Array<string>, };
 
 export type OptimizeScope = "all" | "embeddedImagesOnly";
+
+export type PdfOptions = { operation: FileOperation, pages?: Array<number>, afterPage?: number, payload?: unknown, };
+
+export type PdfReport = { pageCount: number, bytes: number, appended: boolean, data: unknown, };
 
 export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, };
 

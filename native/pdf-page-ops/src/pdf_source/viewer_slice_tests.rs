@@ -1619,14 +1619,12 @@ fn widget_inheritance_is_local_masked_and_bounded() {
 
 #[test]
 fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_admission() {
-    use crate::wasm_abi::{
-        encode_bytes, finish_framed_bytes, BYTES_HEADER, RESPONSE_VIEWER_SLICE, U32_BYTES,
-    };
+    use crate::wasm_abi::{encode_bytes, finish_framed_bytes, BYTES_HEADER, RESPONSE_VIEWER_SLICE};
     use crate::{FileOperation, FileRequest, FileRequestIo, FileRequestRunner};
     use std::io::Write as _;
 
     #[derive(Clone)]
-    struct MemHost<'a>(&'a [u8]);
+    struct MemHost<'a>(&'a [u8], &'a std::cell::RefCell<Vec<u8>>);
 
     impl FileRequestIo for MemHost<'_> {
         fn source_len(&self, source: u32) -> io::Result<u64> {
@@ -1645,8 +1643,11 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         fn source_copy(&self, _source: u32, _offset: u64, _len: u64, _at: u64) -> io::Result<bool> {
             Ok(false)
         }
-        fn sink_write(&self, _offset: u64, _buffer: &[u8]) -> io::Result<()> {
-            Err(io::Error::other("unexpected sink write"))
+        fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()> {
+            let mut output = self.1.borrow_mut();
+            assert_eq!(offset, output.len() as u64);
+            output.extend_from_slice(buffer);
+            Ok(())
         }
         fn sink_read(&self, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
             Err(io::Error::other("unexpected sink read"))
@@ -1698,7 +1699,7 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
     );
 
     // 2. Ordinary page with a large stream source: exact byte-for-byte parity between
-    //    FileRequestRunner::execute(ReadViewerSlice) and encode_bytes(read_viewer_slice),
+    //    FileRequestRunner::execute(ReadViewerSlice) and read_viewer_slice,
     //    plus exact max_bytes payload boundary with BYTES_HEADER prefix reserved.
     let mut doc = Document::with_version("1.7");
     let root_pages = doc.new_object_id();
@@ -1763,7 +1764,8 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
     doc.trailer.set("Root", catalog_id);
     let pdf_bytes = save_pdf(&mut doc);
 
-    let runner = FileRequestRunner::new(MemHost(&pdf_bytes));
+    let output = std::cell::RefCell::new(Vec::new());
+    let runner = FileRequestRunner::new(MemHost(&pdf_bytes, &output));
     let stamp_tail = format!(
         r#"{{"intent":"none","stamp":{{"num":{},"gen":{}}}}}"#,
         img_id.0, img_id.1
@@ -1774,8 +1776,7 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         stamp_tail.as_bytes(),
     ] {
         let raw = read_viewer_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, tail).unwrap();
-        let expected = encode_bytes(RESPONSE_VIEWER_SLICE, raw.clone()).unwrap();
-        let framed = runner
+        let reply = runner
             .execute(FileRequest {
                 operation: FileOperation::ReadViewerSlice,
                 source_count: 1,
@@ -1784,15 +1785,8 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
                 payload: tail,
             })
             .unwrap();
-        assert_eq!(framed, expected);
-        assert_eq!(
-            u32::from_le_bytes(framed[..U32_BYTES].try_into().unwrap()),
-            RESPONSE_VIEWER_SLICE
-        );
-        assert_eq!(
-            u32::from_le_bytes(framed[U32_BYTES..BYTES_HEADER.bytes].try_into().unwrap()) as usize,
-            raw.len()
-        );
+        assert!(reply.data.is_empty());
+        assert_eq!(output.take(), raw);
     }
 
     // Exact max_bytes boundary holds identically with BYTES_HEADER prefix reserved.

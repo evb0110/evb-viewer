@@ -91,8 +91,23 @@ impl<'a> Files<'a> {
     }
 
     pub fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+        self.open_writer(name, 1)
+    }
+
+    pub fn append_input(&self) -> io::Result<Box<dyn Write + '_>> {
+        self.open_writer("output", 2)
+    }
+
+    pub fn read_output(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let path = self.name("output");
+        let handle = unsafe { evb_host_open(path.as_ptr(), path.len(), 0) };
+        let index = usize::try_from(handle).map_err(io::Error::other)?;
+        self.read_at(index, offset, buffer)
+    }
+
+    fn open_writer(&self, name: &str, mode: i32) -> io::Result<Box<dyn Write + '_>> {
         let path = self.name(name);
-        let handle = unsafe { evb_host_open(path.as_ptr(), path.len(), 1) };
+        let handle = unsafe { evb_host_open(path.as_ptr(), path.len(), mode) };
         if name == "output" {
             self.written.set(true);
         }
