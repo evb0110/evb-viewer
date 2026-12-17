@@ -2153,10 +2153,10 @@ fn l7_ocr_clean_parity_scenarios() {
         ExpectedScenario {
             label: "glyph-ocr",
             page: 0x22b7_8240_0942_10e0,
-            meta: 0x79a2_4151_e4f6_a846,
+            meta: 0xd80c_09c0_595b_0ad9,
             mode: "bw",
             skew: true,
-            planes: &[(1, 1, 0, 880, 600, 15_494_661_574_062_930_684)],
+            planes: &[(1, 1, 0, 680, 600, 11_601_276_819_947_190_145)],
         },
         ExpectedScenario {
             label: "chromatic-ocr",

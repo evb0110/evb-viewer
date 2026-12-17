@@ -15,3 +15,6 @@ This fixture checks the cases an ink-count-only test can miss: filled counters
 make print less legible even while most solid pixels remain dark, and fixing
 those counters by increasing a single global cutoff can erase faint handwriting.
 Render the same JPEG pixels on both normal and nominal-72-DPI PDF grids.
+
+Files: `photo-soft.jpg` is the soft photographed capture, `photo-soft-witness.png`
+its witness mask, and `archival.jpg` the sharp grayscale control form.

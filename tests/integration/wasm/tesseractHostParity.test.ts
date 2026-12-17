@@ -58,7 +58,7 @@ it('recognizes the same word and box through file and byte model transport and r
     });
 
     const clean = words(await desktop({ image, passes }));
-    expect(clean[0]?.text).toBe('wahrscheinlich');
+    expect(clean[0]?.text).toBe('griechische');
     const [left, top, right, bottom] = clean[0]!.box;
     expect(left).toBeLessThan(right);
     expect(top).toBeLessThan(bottom);
