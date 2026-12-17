@@ -854,6 +854,11 @@ export async function ensureSidebarOpen(page: Page, timeoutMs = DEFAULT_TIMEOUT_
         if (!sidebar) {
             return false;
         }
+        // A sidebar that is sliding closed still measures open; its wrapper says
+        // where it is heading.
+        if (sidebar.closest('.sidebar-wrapper')?.classList.contains('is-closed')) {
+            return false;
+        }
         const rect = sidebar.getBoundingClientRect();
         const style = window.getComputedStyle(sidebar);
         return rect.width > 10 && rect.height > 10 && style.display !== 'none' && style.visibility !== 'hidden';
@@ -887,8 +892,10 @@ export async function ensureSidebarOpen(page: Page, timeoutMs = DEFAULT_TIMEOUT_
             const style = window.getComputedStyle(sidebar);
             // The panel takes its open width at once while the wrapper slides open
             // over it, so the panel measures visible before it can take a click.
-            const wrapperRect = sidebar.closest('.sidebar-wrapper')?.getBoundingClientRect();
+            const wrapper = sidebar.closest('.sidebar-wrapper');
+            const wrapperRect = wrapper?.getBoundingClientRect();
             return (
+                !wrapper?.classList.contains('is-closed') &&
                 rect.width > 10 &&
                 rect.height > 10 &&
                 style.display !== 'none' &&
