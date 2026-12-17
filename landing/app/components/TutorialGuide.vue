@@ -18,7 +18,7 @@
     >{{ t('tutorials.failed') }}</p
   >
   <span
-    class="sr-only"
+    class="landing-visually-hidden"
     role="status"
     >{{ announcement }}</span
   >

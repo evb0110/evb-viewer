@@ -31,9 +31,9 @@
             class="pdf-bookmark-item-drag-handle"
             aria-hidden="true"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-dots-six-vertical"
-                class="size-3.5"
+                class="document-bookmark-item__grip-icon"
             />
         </span>
         <button
@@ -46,9 +46,9 @@
             @click.stop="emit('toggle-expand', item.id)"
             @keydown.enter.stop
             @keydown.space.stop
-            ><UIcon
+            ><AppIcon
                 :name="isExpanded ? 'i-ph-caret-down' : 'i-ph-caret-right'"
-                class="size-4"
+                class="document-bookmark-item__icon"
         /></button>
         <span
             v-else
@@ -99,9 +99,9 @@
                 @click.stop="openActionsFromButton"
                 @keydown.enter.stop
                 @keydown.space.stop
-                ><UIcon
+                ><AppIcon
                     name="i-ph-dots-three"
-                    class="size-4"
+                    class="document-bookmark-item__icon"
             /></button>
         </AppTooltip>
     </div>
@@ -254,6 +254,16 @@ function handleDrop(event: DragEvent) {
 </script>
 
 <style scoped>
+.document-bookmark-item__grip-icon {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+}
+
+.document-bookmark-item__icon {
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+}
+
 .document-bookmark-item__row {
     position: relative;
     box-sizing: border-box;
@@ -287,7 +297,7 @@ function handleDrop(event: DragEvent) {
 .document-bookmark-item__row.is-active {
     border-color: var(--app-control-active-border);
     background: var(--app-control-active-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .document-bookmark-item__row.is-selected {
@@ -335,7 +345,7 @@ function handleDrop(event: DragEvent) {
     right: var(--app-outline-row-inset);
     height: var(--app-drop-indicator-height);
     border-radius: var(--app-outline-drop-indicator-radius);
-    background: color-mix(in srgb, var(--ui-primary) 72%, transparent 28%);
+    background: color-mix(in srgb, var(--app-primary) 72%, transparent 28%);
 }
 
 .document-bookmark-item__row.is-drop-before::before {
@@ -347,7 +357,7 @@ function handleDrop(event: DragEvent) {
 }
 
 .document-bookmark-item__row.is-drop-child {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-primary) 45%, transparent 55%);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-primary) 45%, transparent 55%);
 }
 
 .pdf-bookmark-item-drag-handle {
@@ -356,7 +366,7 @@ function handleDrop(event: DragEvent) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     opacity: 0.8;
 }
 
@@ -369,13 +379,13 @@ function handleDrop(event: DragEvent) {
     padding: 0;
     border: none;
     background: none;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: pointer;
     border-radius: var(--app-outline-action-radius);
 }
 
 .document-bookmark-item__toggle:hover {
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
 }
 
 .document-bookmark-item__spacer {
@@ -413,10 +423,10 @@ function handleDrop(event: DragEvent) {
     flex: 1;
     min-width: 0;
     margin-inline-start: calc(-1 * (var(--bookmark-input-border-width) + var(--bookmark-input-padding-inline)));
-    border: var(--bookmark-input-border-width) solid color-mix(in srgb, var(--ui-primary) 45%, var(--ui-border) 55%);
+    border: var(--bookmark-input-border-width) solid color-mix(in srgb, var(--app-primary) 45%, var(--app-border) 55%);
     border-radius: var(--app-outline-action-radius);
-    background: var(--ui-bg);
-    color: var(--ui-text-highlighted);
+    background: var(--app-bg);
+    color: var(--app-text-highlighted);
     font-size: var(--app-sidebar-row-font-size);
     font-weight: 500;
     font-style: normal;
@@ -434,7 +444,7 @@ function handleDrop(event: DragEvent) {
 
 .pdf-bookmark-item-input:focus {
     outline: none;
-    border-color: var(--ui-primary);
+    border-color: var(--app-primary);
 }
 
 .pdf-bookmark-item-actions-trigger {
@@ -444,7 +454,7 @@ function handleDrop(event: DragEvent) {
     border: 1px solid transparent;
     border-radius: var(--app-radius-sm);
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -454,9 +464,9 @@ function handleDrop(event: DragEvent) {
 }
 
 .pdf-bookmark-item-actions-trigger:hover {
-    color: var(--ui-text-highlighted);
-    border-color: var(--ui-border);
-    background: var(--ui-bg-elevated);
+    color: var(--app-text-highlighted);
+    border-color: var(--app-border);
+    background: var(--app-bg-elevated);
 }
 
 .document-bookmark-item__row:hover .pdf-bookmark-item-actions-trigger,

@@ -23,28 +23,28 @@
         v-if="isCompactViewport"
         class="ocr-setting-help-inline"
     >
-        <summary :aria-label="triggerLabel"><UIcon name="i-ph-info" /></summary>
+        <summary :aria-label="triggerLabel"><AppIcon name="i-ph-info" /></summary>
         <ReuseHelpContent />
     </details>
-    <UPopover
+    <AppPopover
         v-else-if="usesPopover"
         :content="popoverContent"
-        :ui="{ content: 'ocr-setting-help-popover' }"
+        content-class="ocr-setting-help-popover"
     >
-        <UButton
+        <AppButton
             v-bind="triggerProps"
             class="ocr-setting-help-trigger is-touch"
             :aria-label="triggerLabel"
         />
         <template #content><ReuseHelpContent /></template>
-    </UPopover>
+    </AppPopover>
     <AppTooltip
         v-else
         usefulness="always"
         :delay-duration="150"
         class="ocr-setting-help"
     >
-        <UButton
+        <AppButton
             v-bind="triggerProps"
             class="ocr-setting-help-trigger"
             :aria-label="triggerLabel"
@@ -82,11 +82,15 @@ const triggerProps = {
     size: 'xs',
     square: true,
     icon: 'i-ph-info',
-    ui: { leadingIcon: 'size-3.5' },
 } as const;
 </script>
 
 <style scoped>
+.ocr-setting-help-trigger :deep([data-slot='leadingIcon']) {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+}
+
 .ocr-setting-help-inline summary {
     display: flex;
     align-items: center;
@@ -97,7 +101,7 @@ const triggerProps = {
 }
 
 .ocr-setting-help-trigger {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .ocr-setting-help-trigger.is-touch {
@@ -108,7 +112,7 @@ const triggerProps = {
 
 .ocr-setting-help-trigger:hover,
 .ocr-setting-help-trigger:focus-visible {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 :global(.ocr-setting-help-popover) {
@@ -151,7 +155,7 @@ const triggerProps = {
 .ocr-setting-help-term {
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-semibold);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .ocr-setting-help-description {

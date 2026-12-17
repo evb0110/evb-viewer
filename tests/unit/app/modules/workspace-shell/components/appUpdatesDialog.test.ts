@@ -22,7 +22,7 @@ const AppTooltip = defineComponent({
         return () => h('span', { 'data-tooltip': props.text, 'data-tooltip-usefulness': props.usefulness }, slots.default?.());
     },
 });
-const UIcon = defineComponent({
+const AppIcon = defineComponent({
     props: { name: String },
     setup(props) {
         return () => h('span', { 'data-icon': props.name });
@@ -45,7 +45,7 @@ describe('AppUpdateStatusItem', () => {
         });
         const app = createApp({ render: () => h(AppUpdateStatusItem, { status: current.value, appVersion, onCheck }) });
         app.component('AppTooltip', AppTooltip);
-        app.component('UIcon', UIcon);
+        app.component('AppIcon', AppIcon);
         app.mount(host);
         onTestFinished(() => app.unmount());
         return {
@@ -167,7 +167,7 @@ describe('AppUpdateStatusItem', () => {
                 h(AppUpdateStatusItem, { status: current.value, appVersion: '1.2.3', onDownload: download, onOpenReady: openReady }),
         });
         app.component('AppTooltip', AppTooltip);
-        app.component('UIcon', UIcon);
+        app.component('AppIcon', AppIcon);
         app.mount(host);
         onTestFinished(() => app.unmount());
 
@@ -212,7 +212,7 @@ describe('AppUpdateStatusItem', () => {
             render: () => h(AppUpdateStatusItem, { status: current.value, appVersion: '1.2.3' }),
         });
         app.component('AppTooltip', AppTooltip);
-        app.component('UIcon', UIcon);
+        app.component('AppIcon', AppIcon);
         app.mount(host);
         onTestFinished(() => {
             app.unmount();

@@ -17,7 +17,7 @@ App styles are standard CSS: Vue SFCs use `<style scoped>` and shared sheets in 
 
 - **Keyboard focus:** draw an inset ring inside clipped groups with `outline: none; box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);`, and keep a `2px solid Highlight` outline (offset `-2px`) in a nested `@media (forced-colors: active)` block so focus stays visible in forced-colors mode.
 - **Selection:**
-    - _Single-choice segments_ (including hidden-indicator radio groups and grouped `app-choice-toggle` buttons) use `--ui-primary` with `--ui-primary-fg`. Keep the contrasting keyboard outline inside the fill. Panel-scope tabs remain underlined.
+    - _Single-choice segments_ (including hidden-indicator radio groups and grouped `app-choice-toggle` buttons) use `--app-primary` with `--app-primary-fg`. Keep the contrasting keyboard outline inside the fill. Panel-scope tabs remain underlined.
     - _Supporting selection_ (visible-dot radios, chips, search option toggles) uses `--app-choice-selected-bg` and `--app-choice-selected-border`.
     - _Standalone toggle / current row_: `--app-control-active-bg` and `--app-control-active-border`.
     - _Row hover_: `--app-sidebar-control-hover-bg`. Keep focus visible on selected rows.
@@ -27,14 +27,17 @@ App styles are standard CSS: Vue SFCs use `<style scoped>` and shared sheets in 
 ## Shared components
 
 - **`AppSegmentedControl` (`app/components/AppSegmentedControl.vue`):**
-    - Default (`variant="group"`) presents mutually exclusive inline choices whose labels fit the available width (such as rotation, reading order, or despeckle level) on one continuous bordered surface using `--ui-bg`, `--app-field-border`, and `--ui-primary` for the selected cell. Use it to select a persistent value, and use buttons when reapplying a preset or running an action. Supports `ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown`/`Home`/`End` keyboard navigation and RTL mirroring.
-    - `variant="tabs"`: panel-edge scope switcher (such as Document vs Page scope). Uses an underline accent (`--ui-primary`) so scope changes stay visually distinct from filled value segments inside the panel.
+    - Default (`variant="group"`) presents mutually exclusive inline choices whose labels fit the available width (such as rotation, reading order, or despeckle level) on one continuous bordered surface using `--app-bg`, `--app-field-border`, and `--app-primary` for the selected cell. Use it to select a persistent value, and use buttons when reapplying a preset or running an action. Supports `ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown`/`Home`/`End` keyboard navigation and RTL mirroring.
+    - `variant="tabs"`: panel-edge scope switcher (such as Document vs Page scope). Uses an underline accent (`--app-primary`) so scope changes stay visually distinct from filled value segments inside the panel.
 - **`AppSlider` (`app/components/AppSlider.vue`):** continuous numeric adjustments (opacity, stroke width, threshold). Pair with an aligned `font-variant-numeric: tabular-nums` readout (and step buttons when single-unit nudging is helpful).
-- **Nuxt UI form controls (`USelect` / `USelectMenu`, `UInputNumber`, `UCheckbox`, `URadioGroup`):**
-    - Use `USelect` when options or labels do not fit comfortably inline, and use `USelectMenu` when search or custom item slots (such as locale flags) are needed.
-    - Use `UInputNumber` for bounded numeric entry (margins, deskew angle) with `tabular-nums` and explicit units.
-    - Use `UCheckbox` for independent boolean options in inspector panels, and reserve `USwitch` for workspace-level capability toggles in Settings.
-    - Use flat `URadioGroup` (`variant="table"`, `indicator="hidden"`, dynamic `:name` from `useId()`) for grouped radio choices without nested framing. `app/app.config.ts` adds `.app-choice--segment` automatically for hidden indicators.
+- **Control primitives (`app/components/ui/`):** local components on the [reka-ui](https://reka-ui.com) headless primitives, styled with standard scoped CSS and `--app-*` tokens. Their styles sit in the `app-primitives` cascade layer (declared in `app/assets/css/reset.css`), so any component stylesheet overrides them without specificity contests. Each part carries a stable `data-slot` (`base`, `label`, `item`, `content`, `header`, `footer`, …) for styling from a caller with `:deep([data-slot='…'])`; portaled panels take `content-class`, `body-class` or `footer-class` with `:global()` rules.
+    - `AppButton` (`color`, `variant`, `size`, `icon`, `trailing-icon`, `loading`, `square`, `block`), `AppIcon` (build-time bundle, see below), `AppBadge`, `AppKbd`, `AppAlert`.
+    - `AppModal` (focus trap and return, Escape, `dismissible`, `fullscreen` task pages), `AppPopover`, `AppDropdownMenu` (groups, labels, separators, checkbox items, submenus, per-item `slot` templates), `AppCollapsible`.
+    - `AppFormField` (label, hint, help, error wired to the control's `aria-describedby`), `AppInput`, `AppInputNumber`, `AppSelect`, `AppCheckbox`, `AppSwitch`, `AppRadioGroup`.
+    - Use `AppSelect` when options or labels do not fit comfortably inline. Use `AppInputNumber` for bounded numeric entry (margins, deskew angle) with `tabular-nums` and explicit units. Use `AppCheckbox` for independent boolean options in inspector panels, and reserve `AppSwitch` for workspace-level capability toggles in Settings.
+    - Use flat `AppRadioGroup` (`variant="table"`, `indicator="hidden"`, dynamic `:name` from `useId()`) for grouped radio choices without nested framing; hidden indicators take the `.app-choice--segment` selected surface.
+    - Toasts go through `useToast()` (`add`, `update`, `remove`); `AppToaster` in `app.vue` renders the stack.
+- **Icons:** `packages/icons` is a Nuxt module that validates every name listed under `icons.icons` in `nuxt.config.ts` against its `@iconify-json/*` collection when Nuxt loads and bundles only those icons, plus the `evb:` SVGs in `app/assets/icons`. `<AppIcon name="i-ph-x">` renders inline SVG painted with `currentColor`; an unlisted name fails the icon policy test.
 - **Progress and activity (`AppProgressBar`, `AppSpinner`):** use `AppProgressBar` with `variant="inline"` inside dialogs, panels, or activity rows (pass `value` for determinate progress or `null` for indeterminate) and `variant="edge"` for a loading hairline along a surface's top edge. Use `AppSpinner` for compact inline loading indicators.
 - **Toolbar and search chrome (`ToolbarButton`, `.app-toolbar-group`, `AppSearchInput`):** wrap joined toolbar controls in `.app-toolbar-group` with `ToolbarButton` (`variant="segmented"`). Use `AppSearchInput` when a filter input needs a reserved trailing action cluster without shifting text width.
 

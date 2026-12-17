@@ -94,8 +94,8 @@ useHead(() => ({
 .privacy-page {
     min-height: 100dvh;
     padding: var(--app-privacy-page-padding) var(--app-privacy-inline-padding) var(--app-privacy-responsive-padding);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
 }
 
 .privacy-document {
@@ -105,12 +105,12 @@ useHead(() => ({
 
 .privacy-document header {
     padding-bottom: var(--app-privacy-footer-padding);
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
 }
 
 .privacy-brand,
 .privacy-effective-date {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body);
 }
 
@@ -128,7 +128,7 @@ useHead(() => ({
 .privacy-summary {
     max-width: var(--app-privacy-measure);
     margin: var(--app-space-6xl) 0 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-title-md);
     line-height: 1.6;
 }
@@ -152,7 +152,7 @@ useHead(() => ({
 }
 
 .privacy-document a {
-    color: var(--ui-primary);
+    color: var(--app-primary);
     text-decoration: underline;
     text-underline-offset: var(--app-space-xs);
 }

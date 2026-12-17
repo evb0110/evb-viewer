@@ -22,7 +22,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     }),
 }));
 
-// The reorder/file-drop composable reaches for the Nuxt UI toast singleton,
+// The reorder/file-drop composable reaches for the app's toast store,
 // which no unit environment provides; the rail's keyboard contract does not
 // depend on it.
 vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop', async () => {
@@ -108,7 +108,7 @@ async function mountThumbnails(overrides: Partial<IThumbnailHarnessState> = {}) 
                 }),
         }),
     );
-    app.component('UIcon', PassThroughStub);
+    app.component('AppIcon', PassThroughStub);
     app.component('AppTooltip', PassThroughStub);
     app.mount(host);
     await settleDocumentThumbnailList();

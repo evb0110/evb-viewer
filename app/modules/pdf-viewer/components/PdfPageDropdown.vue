@@ -285,7 +285,7 @@ onClickOutside(
     max-width: 100%;
     height: var(--app-space-lg);
     border-radius: var(--app-radius-xs);
-    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
+    background: color-mix(in oklab, var(--app-text-muted) 14%, var(--app-bg-muted) 86%);
 }
 
 .page-controls-display:focus {
@@ -316,7 +316,7 @@ onClickOutside(
     font-size: var(--app-text-size-body);
     font-family: var(--app-font-mono);
     font-variant-numeric: tabular-nums;
-    color: var(--ui-text);
+    color: var(--app-text);
     white-space: nowrap;
 }
 
@@ -330,7 +330,7 @@ onClickOutside(
 }
 
 .page-controls-current-primary {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .page-controls-current-secondary {
@@ -339,7 +339,7 @@ onClickOutside(
 
 .page-controls-current-secondary,
 .page-controls-slash {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     text-align: center;
 }
 
@@ -349,7 +349,7 @@ onClickOutside(
 }
 
 .page-controls-total {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     text-align: left;
 }
 

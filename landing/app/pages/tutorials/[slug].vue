@@ -38,7 +38,7 @@
         class="share"
         @click="copyLink"
       >
-        <UIcon
+        <AppIcon
           name="i-ph-link"
           aria-hidden="true"
         />
@@ -90,13 +90,13 @@
         @current="current = $event"
       />
       <div class="section-actions">
-        <UButton
+        <LandingButton
           v-if="!isBrowserTutorialLayout(variant.view)"
           :label="t('home.hero.browseInstallers')"
           :to="localePath('/') + '#installers'"
           icon="i-ph-download"
         />
-        <UButton
+        <LandingButton
           v-else
           :label="t('home.hero.openInBrowser')"
           to="/app"

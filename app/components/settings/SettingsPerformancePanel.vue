@@ -7,13 +7,11 @@
             :label="t('settings.performanceMode')"
             :help="t('settings.performanceModeDescription')"
         >
-            <USelectMenu
+            <AppSelect
                 class="settings-select-trigger"
                 :model-value="settings.performanceMode"
                 :items="performanceModeItems"
-                value-key="value"
                 icon="i-ph-gauge"
-                :search-input="false"
                 @update:model-value="emit('update:performance-mode', $event)"
             />
         </SettingsFormField>
@@ -28,7 +26,7 @@
                 v-if="showRestartNotice"
                 class="settings-performance-restart-notice settings-field-control-col"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-arrows-clockwise"
                     class="settings-performance-restart-icon"
                 />
@@ -97,7 +95,7 @@ const performanceModeItems = computed(() =>
     margin: 0;
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-text);
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .settings-performance-restart-icon {

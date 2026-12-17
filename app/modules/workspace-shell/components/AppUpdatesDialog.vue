@@ -1,19 +1,19 @@
 <template>
-    <UModal
+    <AppModal
         :open="open"
         :title="title"
-        :ui="systemInstaller ? androidDialogUi : {}"
+        :header-class="{ 'app-updates-dialog-header': systemInstaller }"
         @update:open="handleOpenUpdate"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ description }}
             </span>
         </template>
 
         <template #body>
-            <div class="flex flex-col gap-3">
-                <p class="text-sm text-muted">
+            <div class="app-updates-body">
+                <p class="app-updates-text">
                     {{ description }}
                 </p>
                 <AppProgressBar
@@ -26,20 +26,20 @@
 
         <template #footer="{ close }">
             <template v-if="available || ready">
-                <UButton
+                <AppButton
                     :label="t('updates.deferAction')"
                     color="neutral"
                     variant="outline"
                     @click="handleDefer"
                 />
-                <UButton
+                <AppButton
                     v-if="!systemInstaller"
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
                     @click="handleSkip"
                 />
-                <UButton
+                <AppButton
                     :label="
                         available
                             ? t('updates.downloadAction')
@@ -50,7 +50,7 @@
                 />
             </template>
             <template v-else>
-                <UButton
+                <AppButton
                     :label="t('settings.close')"
                     color="neutral"
                     variant="outline"
@@ -58,7 +58,7 @@
                 />
             </template>
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -86,11 +86,6 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 const systemInstaller = usesSystemUpdateInstaller();
-// At large Android text sizes the title must not shrink behind the scrollable body.
-const androidDialogUi = {
-    header: 'shrink-0',
-    title: 'leading-tight',
-} as const;
 
 function handleOpenUpdate(open: boolean) {
     emit('update:open', open);
@@ -112,3 +107,26 @@ function handleInstall() {
     emit('install');
 }
 </script>
+
+<style scoped>
+/* At large Android text sizes the title must not shrink behind the scrollable body. */
+:global(.app-updates-dialog-header) {
+    flex-shrink: 0;
+}
+
+:global(.app-updates-dialog-header [data-slot='title']) {
+    line-height: var(--app-line-height-tight);
+}
+
+.app-updates-text {
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+.app-updates-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-9xl);
+}
+</style>

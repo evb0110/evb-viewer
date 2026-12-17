@@ -34,7 +34,7 @@
                 @click="emit('pick', option.id)"
             >
                 <span class="effort-label">{{ option.label }}</span>
-                <UIcon
+                <AppIcon
                     v-if="option.id === effort"
                     name="i-ph-check"
                     class="effort-check"
@@ -118,8 +118,8 @@ defineExpose({ focusLevel });
     min-height: 0;
     flex: 0 0 auto;
     flex-direction: column;
-    border-left: 1px solid var(--ui-border);
-    background: color-mix(in oklab, var(--ui-bg-muted) 40%, transparent);
+    border-left: 1px solid var(--app-border);
+    background: color-mix(in oklab, var(--app-bg-muted) 40%, transparent);
 }
 
 .effort-header {
@@ -128,8 +128,8 @@ defineExpose({ focusLevel });
     gap: var(--app-space-3xl);
     margin: var(--app-space-6xl) var(--app-space-9xl) 0;
     padding-bottom: var(--app-space-lg);
-    border-bottom: 1px solid var(--ui-border);
-    color: var(--ui-text-muted);
+    border-bottom: 1px solid var(--app-border);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body);
 }
 
@@ -161,7 +161,7 @@ defineExpose({ focusLevel });
     gap: var(--app-space-3xl);
     padding: 0 var(--app-space-3xl);
     border-radius: var(--app-radius-xs);
-    color: var(--ui-text);
+    color: var(--app-text);
     cursor: pointer;
     font-size: var(--app-text-size-body);
     text-align: left;
@@ -170,7 +170,7 @@ defineExpose({ focusLevel });
 .effort-row:hover,
 .effort-row:focus-visible {
     outline: none;
-    background: color-mix(in oklab, var(--ui-text) 9%, transparent);
+    background: color-mix(in oklab, var(--app-text) 9%, transparent);
 }
 
 .effort-label {
@@ -186,14 +186,14 @@ defineExpose({ focusLevel });
 }
 
 .effort-default {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-caption);
 }
 
 .effort-empty {
     margin: 0;
     padding: var(--app-space-3xl) var(--app-space-9xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body);
 }
 </style>

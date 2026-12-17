@@ -29,7 +29,7 @@
                             :aria-disabled="isCombineRunning || undefined"
                             @click="selectSection('recent')"
                         >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-clock"
                                 class="rail-item-icon"
                             />
@@ -59,7 +59,7 @@
                             :aria-current="activeSection === 'combine' ? 'page' : undefined"
                             @click="selectSection('combine')"
                         >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-stack-plus"
                                 class="rail-item-icon"
                             />
@@ -84,7 +84,7 @@
                             :aria-disabled="isCombineRunning || undefined"
                             @click="selectSection('settings')"
                         >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-gear"
                                 class="rail-item-icon"
                             />
@@ -96,7 +96,7 @@
 
             <main class="start-main">
                 <template v-if="activeSection === 'recent'">
-                    <h1 class="sr-only">{{ t('emptyState.start') }}</h1>
+                    <h1 class="app-visually-hidden">{{ t('emptyState.start') }}</h1>
                     <section
                         class="start-open-panel"
                         :aria-labelledby="openPanelButtonId"
@@ -113,7 +113,7 @@
                         <span class="open-panel-copy">
                             <span>{{ t('emptyState.openSubtitle') }}</span>
                         </span>
-                        <UButton
+                        <AppButton
                             :id="openPanelButtonId"
                             class="open-panel-cta"
                             color="primary"
@@ -122,7 +122,7 @@
                             :aria-label="t('toolbar.openPdf')"
                             @click="openFile"
                         />
-                        <UButton
+                        <AppButton
                             v-if="openLibrary"
                             class="open-panel-library"
                             data-library-open
@@ -132,7 +132,7 @@
                             :label="t('localPdf.library')"
                             @click="openLibrary"
                         />
-                        <UButton
+                        <AppButton
                             v-if="openCameraResult && !hasElectronAPI() && !isBrowserExtensionPage()"
                             class="open-panel-camera"
                             data-camera-open
@@ -196,20 +196,20 @@
                     class="start-settings-status"
                     data-testid="settings-load-error"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-warning-circle"
                         class="start-settings-status-icon"
                     />
                     <p>{{ t('errors.settings.load') }}</p>
                     <div class="start-settings-status-actions">
-                        <UButton
+                        <AppButton
                             color="neutral"
                             variant="outline"
                             size="sm"
                             :label="settingsNeedsReload ? t('errors.runtime.reload') : t('common.retry')"
                             @click="recoverSettingsLoad"
                         />
-                        <UButton
+                        <AppButton
                             color="neutral"
                             variant="ghost"
                             size="sm"
@@ -499,7 +499,7 @@ function openFile() {
     align-items: safe center;
     overflow: hidden auto;
     background: var(--app-start-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
     container: start-pane / size;
 }
 
@@ -653,7 +653,7 @@ function openFile() {
     border-radius: var(--app-radius-full);
     border: 1px solid transparent;
     background: var(--app-start-rail-item-hover-bg);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-start-rail-badge-font-size);
     font-weight: var(--app-font-weight-semibold);
     line-height: var(--app-line-height-tight);
@@ -690,14 +690,14 @@ function openFile() {
     border: 1px solid var(--app-start-card-border);
     border-radius: var(--app-start-panel-radius);
     background: var(--app-start-card-bg);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     text-align: center;
 }
 
 .start-settings-status-icon {
     width: var(--app-control-height-sm);
     height: var(--app-control-height-sm);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .start-settings-status-actions {
@@ -718,7 +718,7 @@ function openFile() {
     border: 1px solid var(--app-start-card-border);
     border-radius: var(--app-start-panel-radius);
     background: var(--app-start-card-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
     flex: 0 0 auto;
 }
 
@@ -746,7 +746,7 @@ function openFile() {
 }
 
 .open-panel-copy span {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-start-panel-copy-font-size);
 }
 
@@ -951,7 +951,7 @@ function openFile() {
         justify-content: center;
     }
 
-    html[data-shell-runtime='browser'] .start-open-panel :deep(button .truncate) {
+    html[data-shell-runtime='browser'] .start-open-panel :deep(button [data-slot='label']) {
         white-space: normal;
         overflow: visible;
         overflow-wrap: break-word;

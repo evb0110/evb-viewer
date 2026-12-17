@@ -3,7 +3,7 @@
         class="assistant-message"
         :class="{ 'is-user': item.kind === 'user' }"
     >
-        <span class="sr-only">{{ t(item.kind === 'user' ? 'assistant.roleUser' : 'assistant.roleAssistant') }}</span>
+        <span class="app-visually-hidden">{{ t(item.kind === 'user' ? 'assistant.roleUser' : 'assistant.roleAssistant') }}</span>
         <div
             v-if="item.attachments?.length"
             class="message-images"
@@ -36,7 +36,7 @@
         />
         <div class="message-meta">
             <span v-if="item.status === 'interrupted'">{{ t('assistant.interrupted') }}</span>
-            <UButton
+            <AppButton
                 v-if="item.status === 'completed'"
                 :aria-label="copyLabel"
                 :icon="copyIcon"
@@ -87,7 +87,7 @@ const { t } = useTypedI18n();
     padding: var(--app-space-9xl);
     border-radius: var(--app-assistant-card-radius);
     background: var(--app-assistant-user-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
     line-height: var(--app-line-height-body);
     white-space: pre-wrap;
@@ -105,7 +105,7 @@ const { t } = useTypedI18n();
 
 .message-images button {
     overflow: hidden;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-2xl);
     cursor: pointer;
 }
@@ -121,7 +121,7 @@ const { t } = useTypedI18n();
     align-items: center;
     gap: var(--app-space-lg);
     min-height: var(--app-space-16xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
 }
 </style>

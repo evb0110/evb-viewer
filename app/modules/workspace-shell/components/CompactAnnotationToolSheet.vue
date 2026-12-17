@@ -1,5 +1,5 @@
 <template>
-    <UModal
+    <AppModal
         v-model:open="open"
         :title="t('mobile.annotate')"
         :fullscreen="isCompactViewport"
@@ -15,12 +15,12 @@
                     :aria-pressed="activeTool === tool"
                     @click="emit('select', tool)"
                 >
-                    <UIcon :name="icon" />
+                    <AppIcon :name="icon" />
                     <span>{{ t(label) }}</span>
                 </button>
             </div>
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">

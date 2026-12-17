@@ -16,10 +16,10 @@
             class="compact-save-status"
             aria-hidden="true"
         >
-            <UIcon
+            <AppIcon
                 v-if="saveState === 'failed'"
                 name="i-ph-warning-circle"
-                class="text-error"
+                class="pdf-document-identity-error"
             />
             <AppSpinner
                 v-else-if="saveState === 'saving'"
@@ -32,7 +32,7 @@
         </span>
         <span
             v-if="hasSaveStatus"
-            class="sr-only"
+            class="app-visually-hidden"
             >{{ saveLabel }}</span
         >
     </div>
@@ -58,6 +58,10 @@ const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clea
 </script>
 
 <style scoped>
+.pdf-document-identity-error {
+    color: var(--app-error);
+}
+
 .compact-document-identity {
     display: none;
 }
@@ -101,6 +105,6 @@ const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clea
     inline-size: var(--app-compact-save-dot-size);
     block-size: var(--app-compact-save-dot-size);
     border-radius: 50%;
-    background: var(--ui-primary);
+    background: var(--app-primary);
 }
 </style>

@@ -65,7 +65,7 @@
                 :disabled="snapshot.scanCleanupDisabled"
                 @click="emit('open-scan-cleanup')"
             >
-                <ScanCleanupScissorsIcon class="size-full" />
+                <ScanCleanupScissorsIcon class="toolbar-scissors-icon" />
             </ToolbarButton>
         </template>
         <template #ocr>
@@ -287,3 +287,10 @@ const { currentPage, navigationPage, handleGoToPage } = useWorkspaceToolbarPageM
     goToPage: (page) => emit('go-to-page', page),
 });
 </script>
+
+<style scoped>
+.toolbar-scissors-icon {
+    width: 100%;
+    height: 100%;
+}
+</style>

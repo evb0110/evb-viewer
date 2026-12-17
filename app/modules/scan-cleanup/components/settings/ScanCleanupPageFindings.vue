@@ -20,7 +20,7 @@
                 data-page-findings-summary
                 @click="expanded = !expanded"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-warning"
                     class="scan-cleanup-page-findings-summary-icon"
                     aria-hidden="true"
@@ -36,7 +36,7 @@
                     class="scan-cleanup-page-findings-summary-count"
                     >+{{ attentionHints.length - 1 }}</span
                 >
-                <UIcon
+                <AppIcon
                     name="i-ph-caret-right"
                     class="scan-cleanup-page-findings-caret"
                     aria-hidden="true"
@@ -45,7 +45,7 @@
             <span
                 v-if="summaryDescription"
                 :id="summaryDescriptionId"
-                class="sr-only"
+                class="app-visually-hidden"
                 >{{ summaryDescription }}</span
             >
         </template>
@@ -61,14 +61,14 @@
                 class="scan-cleanup-page-findings-notice"
                 :data-page-finding="hint.finding"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-warning"
                     aria-hidden="true"
                 />
                 <div class="scan-cleanup-page-findings-body">
                     <span>{{ hint.text }}</span>
                     <div class="scan-cleanup-page-findings-actions">
-                        <UButton
+                        <AppButton
                             v-for="action in findingActions[hint.finding]"
                             :key="action.key"
                             type="button"
@@ -91,7 +91,7 @@
     >
         <summary>
             <span>{{ t('scanCleanup.pages.technicalDetails') }}</span>
-            <UIcon
+            <AppIcon
                 name="i-ph-caret-right"
                 class="scan-cleanup-page-findings-caret"
                 aria-hidden="true"
@@ -328,11 +328,11 @@ async function answer(run: () => void) {
     align-items: center;
     gap: var(--app-space-sm);
     border: 0;
-    border-inline-start: var(--app-drop-indicator-height) solid color-mix(in oklab, var(--ui-warning) 70%, transparent);
+    border-inline-start: var(--app-drop-indicator-height) solid color-mix(in oklab, var(--app-warning) 70%, transparent);
     border-radius: var(--app-radius-xs);
-    background: color-mix(in oklab, var(--ui-warning) 8%, transparent);
+    background: color-mix(in oklab, var(--app-warning) 8%, transparent);
     padding-inline: var(--app-space-3xl);
-    color: var(--ui-text);
+    color: var(--app-text);
     cursor: pointer;
     font: inherit;
     text-align: start;
@@ -340,7 +340,7 @@ async function answer(run: () => void) {
 }
 
 .scan-cleanup-page-findings-summary:hover:not(.is-empty) {
-    background: color-mix(in oklab, var(--ui-warning) 14%, transparent);
+    background: color-mix(in oklab, var(--app-warning) 14%, transparent);
 }
 
 .scan-cleanup-page-findings-summary.is-empty {
@@ -350,7 +350,7 @@ async function answer(run: () => void) {
 }
 
 .scan-cleanup-page-findings-summary:focus-visible {
-    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 
     @media (forced-colors: active) {
@@ -361,7 +361,7 @@ async function answer(run: () => void) {
 
 .scan-cleanup-page-findings-summary-icon {
     flex: none;
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .scan-cleanup-page-findings-summary-text {
@@ -374,7 +374,7 @@ async function answer(run: () => void) {
 
 .scan-cleanup-page-findings-summary-count {
     flex: none;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-variant-numeric: tabular-nums;
 }
 
@@ -385,7 +385,7 @@ async function answer(run: () => void) {
 /* The review jump focuses the findings themselves, so they show where it landed. */
 .scan-cleanup-page-findings:focus-visible {
     border-radius: var(--app-radius-md);
-    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 
     @media (forced-colors: active) {
@@ -399,11 +399,11 @@ async function answer(run: () => void) {
     display: flex;
     align-items: start;
     gap: var(--app-space-3xl);
-    border-inline-start: var(--app-drop-indicator-height) solid color-mix(in oklab, var(--ui-warning) 55%, transparent);
+    border-inline-start: var(--app-drop-indicator-height) solid color-mix(in oklab, var(--app-warning) 55%, transparent);
     padding-block: var(--app-space-sm);
     padding-inline: var(--app-space-5xl) 0;
     margin: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     line-height: var(--app-line-height-body);
 }
 
@@ -415,7 +415,7 @@ async function answer(run: () => void) {
 .scan-cleanup-page-findings-notice > :first-child {
     flex: none;
     margin-block-start: var(--app-space-2xs);
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .scan-cleanup-page-findings-body {
@@ -442,7 +442,7 @@ async function answer(run: () => void) {
     justify-content: space-between;
     gap: var(--app-space-3xl);
     border-radius: var(--app-radius-md);
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
@@ -454,11 +454,11 @@ async function answer(run: () => void) {
 }
 
 .scan-cleanup-page-findings-technical > summary:hover {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .scan-cleanup-page-findings-technical > summary:focus-visible {
-    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 
     @media (forced-colors: active) {
@@ -471,7 +471,7 @@ async function answer(run: () => void) {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex: none;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     transition: transform var(--app-transition-standard);
 }
 
@@ -493,7 +493,7 @@ async function answer(run: () => void) {
 
 .scan-cleanup-page-findings-group h4 {
     margin: 0;
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-caption);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -507,13 +507,13 @@ async function answer(run: () => void) {
 }
 
 .scan-cleanup-page-findings-row dt {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .scan-cleanup-page-findings-row dd {
     max-width: 68%;
     margin: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-variant-numeric: tabular-nums;
     text-align: end;
     overflow-wrap: anywhere;

@@ -33,8 +33,8 @@ function mountPreview(draft: IPdfOptimizeDraft) {
             setup: () => () => h(PdfOptimizePreviewCompare, { draft }),
         }),
     );
-    app.component('UIcon', defineComponent({ setup: () => () => null }));
-    app.component('USelectMenu', defineComponent({ setup: () => () => null }));
+    app.component('AppIcon', defineComponent({ setup: () => () => null }));
+    app.component('AppSelect', defineComponent({ setup: () => () => null }));
     app.mount(host);
     const unmount = () => {
         app.unmount();

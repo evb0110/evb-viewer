@@ -1,11 +1,11 @@
 <template>
   <div class="language-switcher">
-    <UPopover
+    <LandingPopover
       v-model:open="open"
       :content="{ align: 'end', sideOffset: 8 }"
     >
       <!-- The flag alone marks the current language; the menu lists the names. -->
-      <UButton
+      <LandingButton
         :icon="activeLanguage.icon"
         :aria-label="activeLanguage.name"
         :title="activeLanguage.name"
@@ -13,12 +13,12 @@
         variant="ghost"
         size="md"
         square
-        :ui="{ leadingIcon: 'size-4' }"
+        class="language-switcher-trigger"
       />
 
       <template #content>
         <div class="language-switcher-menu">
-          <UButton
+          <LandingButton
             v-for="option in languageOptions"
             :key="option.code"
             :label="option.name"
@@ -32,7 +32,7 @@
           />
         </div>
       </template>
-    </UPopover>
+    </LandingPopover>
   </div>
 </template>
 

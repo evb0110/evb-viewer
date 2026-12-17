@@ -985,7 +985,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         }
         expect((await page.locator('.settings-swatch').first().boundingBox())!.width).toBeGreaterThanOrEqual(48);
-        const selectedValue = page.locator('.settings-select-trigger').first().locator('[data-slot="value"], .truncate').first();
+        const selectedValue = page.locator('.settings-select-trigger').first().locator('[data-slot="value"]').first();
         expect(await selectedValue.count()).toBe(1);
         expect(
             await selectedValue.evaluate(

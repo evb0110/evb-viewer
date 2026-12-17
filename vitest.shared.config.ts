@@ -279,7 +279,9 @@ const unitAppTestFiles =
 function createUnitAutoImportPlugin() {
     return AutoImport({
         imports: ['vue', { 'vue-i18n': ['useI18n'] }],
-        dirs: ['app/composables/**'],
+        // The toast store keeps Nuxt app state; component tests stub it as a
+        // global, as they do the other Nuxt-provided composables.
+        dirs: ['app/composables/**', '!app/composables/useToast.ts'],
     });
 }
 

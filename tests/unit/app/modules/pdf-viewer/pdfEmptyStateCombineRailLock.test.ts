@@ -80,10 +80,10 @@ async function mountStart(initialSection: TStartSection) {
                 }),
         }),
     );
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
-    app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
-    app.component('UInput', defineComponent({ setup: () => () => h('input') }));
-    app.component('UModal', defineComponent({ setup: () => () => null }));
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
+    app.component('AppInput', defineComponent({ setup: () => () => h('input') }));
+    app.component('AppModal', defineComponent({ setup: () => () => null }));
     app.component(
         'AppTooltip',
         defineComponent({

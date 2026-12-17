@@ -1,6 +1,3 @@
-@import 'tailwindcss';
-@import '@nuxt/ui';
-
 @font-face {
   font-family: 'Space Grotesk';
   font-style: normal;
@@ -121,7 +118,9 @@
   line-gap-override: 0%;
 }
 
-@theme static {
+/* Type and palettes. Accent is the brand blue; the slate scale paints the
+   neutral control surfaces. */
+:root {
   --font-sans: 'Space Grotesk', 'Space Grotesk Fallback', 'Avenir Next', 'Helvetica Neue', sans-serif;
   --font-mono: 'IBM Plex Mono', 'IBM Plex Mono Fallback', 'SFMono-Regular', monospace;
 
@@ -148,6 +147,16 @@
   --color-accent-800: #11214d;
   --color-accent-900: #0d1838;
   --color-accent-950: #080f22;
+  --color-slate-50: oklch(98.4% 0.003 247.858);
+  --color-slate-100: oklch(96.8% 0.007 247.896);
+  --color-slate-200: oklch(92.9% 0.013 255.508);
+  --color-slate-300: oklch(86.9% 0.022 252.894);
+  --color-slate-400: oklch(70.4% 0.04 256.788);
+  --color-slate-500: oklch(55.4% 0.046 257.417);
+  --color-slate-600: oklch(44.6% 0.043 257.281);
+  --color-slate-700: oklch(37.2% 0.044 257.287);
+  --color-slate-800: oklch(27.9% 0.041 260.031);
+  --color-slate-900: oklch(20.8% 0.042 265.755);
 }
 
 :root {
@@ -168,6 +177,23 @@
   --landing-accent: #1b3a8f;
   --landing-accent-tint: #ecf0f9;
   --landing-on-accent: #fff;
+
+  /* Control primitives (components/ui): accent buttons and badges on slate
+     surfaces, the roles the site's buttons, cards and popovers paint with. */
+  --landing-container: 80rem;
+  --landing-control-primary: var(--color-accent-500);
+  --landing-control-text: var(--color-slate-700);
+  --landing-control-text-muted: var(--color-slate-500);
+  --landing-control-text-highlighted: var(--color-slate-900);
+  --landing-control-text-inverted: #fff;
+  --landing-control-bg: #fff;
+  --landing-control-bg-elevated: var(--color-slate-100);
+  --landing-control-bg-accented: var(--color-slate-200);
+  --landing-control-bg-inverted: var(--color-slate-900);
+  --landing-control-border: var(--color-slate-200);
+  --landing-control-border-accented: var(--color-slate-300);
+  --landing-control-border-inverted: var(--color-slate-900);
+  --landing-control-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
 }
 
 .dark {
@@ -182,6 +208,18 @@
   --landing-shadow: 0 24px 50px -28px rgba(0, 0, 0, 0.6);
   --landing-accent: #5b7fd6;
   --landing-accent-tint: color-mix(in srgb, var(--landing-accent) 16%, var(--landing-surface));
+  --landing-control-primary: var(--color-accent-400);
+  --landing-control-text: var(--color-slate-200);
+  --landing-control-text-muted: var(--color-slate-400);
+  --landing-control-text-highlighted: #fff;
+  --landing-control-text-inverted: var(--color-slate-900);
+  --landing-control-bg: var(--color-slate-900);
+  --landing-control-bg-elevated: var(--color-slate-800);
+  --landing-control-bg-accented: var(--color-slate-700);
+  --landing-control-bg-inverted: #fff;
+  --landing-control-border: var(--color-slate-800);
+  --landing-control-border-accented: var(--color-slate-700);
+  --landing-control-border-inverted: #fff;
 }
 
 @layer base {
@@ -223,7 +261,7 @@
 
   /* The home page film needs more width than the reading pages. */
   .landing-container-wide {
-    --ui-container: 90rem;
+    --landing-container: 90rem;
   }
 
   .site-header {

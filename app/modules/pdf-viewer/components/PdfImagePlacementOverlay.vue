@@ -315,10 +315,10 @@ function getRemPx() {
 
 function resolveCursorThemeColors() {
     const styles = getComputedStyle(document.documentElement);
-    // Fallbacks shadow the design tokens --ui-text and --ui-bg for SVG
+    // Fallbacks shadow the design tokens --app-text and --app-bg for SVG
     // attribute strings (canvas/inline-style requires concrete colors).
-    const fill = styles.getPropertyValue('--ui-text').trim() || '#0f172a';
-    const outline = styles.getPropertyValue('--ui-bg').trim() || '#ffffff';
+    const fill = styles.getPropertyValue('--app-text').trim() || '#0f172a';
+    const outline = styles.getPropertyValue('--app-bg').trim() || '#ffffff';
     return {
         fill,
         outline,
@@ -686,7 +686,7 @@ onBeforeUnmount(() => {
     border-radius: var(--app-radius-xl);
     transform: rotate(var(--pdf-image-placement-rotation, 0deg));
     transform-origin: center;
-    box-shadow: 0 0 0 2px color-mix(in oklab, var(--ui-primary) 70%, var(--ui-bg) 30%);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--app-primary) 70%, var(--app-bg) 30%);
 }
 
 .pdf-image-placement__preview {
@@ -704,7 +704,7 @@ onBeforeUnmount(() => {
     inset: 0;
     border: none;
     border-radius: inherit;
-    background: color-mix(in oklab, transparent 82%, var(--ui-primary) 18%);
+    background: color-mix(in oklab, transparent 82%, var(--app-primary) 18%);
     cursor: move;
 }
 
@@ -722,10 +722,10 @@ onBeforeUnmount(() => {
     position: absolute;
     width: var(--app-pdf-image-placement-resizer-size);
     height: var(--app-pdf-image-placement-resizer-size);
-    border: 1px solid var(--ui-bg);
+    border: 1px solid var(--app-bg);
     border-radius: var(--app-radius-full);
-    background: var(--ui-primary);
-    box-shadow: 0 1px 3px color-mix(in srgb, var(--ui-bg-inverted) 22%, transparent);
+    background: var(--app-primary);
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--app-bg-inverted) 22%, transparent);
     pointer-events: auto;
 }
 
@@ -785,10 +785,10 @@ onBeforeUnmount(() => {
     left: calc(50% + var(--pdf-image-placement-rotate-handle-offset));
     width: var(--app-pdf-image-placement-rotate-handle-size);
     height: var(--app-pdf-image-placement-rotate-handle-size);
-    border: 1px solid var(--ui-bg);
+    border: 1px solid var(--app-bg);
     border-radius: var(--app-radius-full);
-    background: color-mix(in oklab, var(--ui-bg) 18%, var(--ui-primary) 82%);
-    box-shadow: 0 1px 3px color-mix(in srgb, var(--ui-bg-inverted) 22%, transparent);
+    background: color-mix(in oklab, var(--app-bg) 18%, var(--app-primary) 82%);
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--app-bg-inverted) 22%, transparent);
     cursor: grab;
     pointer-events: auto;
 }
@@ -807,7 +807,7 @@ onBeforeUnmount(() => {
     width: var(--app-pdf-image-placement-rotate-stem-width);
     height: var(--app-pdf-image-placement-rotate-stem-height);
     border-radius: var(--app-radius-full);
-    background: color-mix(in oklab, var(--ui-primary) 76%, var(--ui-bg) 24%);
+    background: color-mix(in oklab, var(--app-primary) 76%, var(--app-bg) 24%);
 }
 
 .pdf-image-placement__rotate-handle:active {
@@ -828,7 +828,7 @@ onBeforeUnmount(() => {
     padding: var(--app-space-md);
     border: 1px solid var(--app-pdf-context-menu-panel-action-border);
     border-radius: var(--app-radius-full);
-    background: color-mix(in oklab, var(--ui-bg) 94%, var(--ui-bg-elevated) 6%);
+    background: color-mix(in oklab, var(--app-bg) 94%, var(--app-bg-elevated) 6%);
     box-shadow: var(--app-pdf-context-menu-panel-shadow);
     white-space: nowrap;
 }
@@ -848,15 +848,15 @@ onBeforeUnmount(() => {
 }
 
 .pdf-image-placement__action--secondary {
-    background: color-mix(in oklab, var(--ui-bg-muted) 62%, var(--ui-bg) 38%);
+    background: color-mix(in oklab, var(--app-bg-muted) 62%, var(--app-bg) 38%);
     border-color: var(--app-pdf-context-menu-panel-action-border);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .pdf-image-placement__action--primary {
-    background: color-mix(in oklab, var(--ui-primary) 18%, var(--ui-bg) 82%);
-    border-color: color-mix(in oklab, var(--ui-primary) 48%, var(--ui-border) 52%);
-    color: var(--ui-text-highlighted);
+    background: color-mix(in oklab, var(--app-primary) 18%, var(--app-bg) 82%);
+    border-color: color-mix(in oklab, var(--app-primary) 48%, var(--app-border) 52%);
+    color: var(--app-text-highlighted);
 }
 
 .pdf-image-placement__action:disabled {

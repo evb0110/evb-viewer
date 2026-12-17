@@ -1,5 +1,10 @@
 .app-shell-root {
     position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-width: 0;
+    background-color: var(--app-window-bg);
 }
 
 /*
@@ -82,11 +87,11 @@
     flex: 0 0 auto;
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
-    color: var(--ui-primary);
+    color: var(--app-primary);
 }
 
 .browser-install-link:hover {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .browser-install-link-icon,
@@ -97,7 +102,7 @@
 }
 
 .browser-install-dismiss:hover {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .install-hint-enter-active {
@@ -261,7 +266,7 @@
     }
 
     html[data-shell-runtime='browser'] .compact-shell-button:focus-visible {
-        outline: var(--app-hairline-height) solid var(--ui-primary);
+        outline: var(--app-hairline-height) solid var(--app-primary);
         outline-offset: calc(-1 * var(--app-hairline-height));
     }
 

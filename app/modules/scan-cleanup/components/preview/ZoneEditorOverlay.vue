@@ -62,7 +62,7 @@
                 @pointerdown.stop="startResizing($event, handle)"
                 @keydown="resizeByKey($event, handle)"
             />
-            <UButton
+            <AppButton
                 class="zone-editor-delete"
                 type="button"
                 color="error"
@@ -593,7 +593,7 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 }
 
 .zone-editor-overlay:focus-visible {
-    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 }
 
@@ -642,10 +642,10 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
     z-index: var(--app-z-local-overlay);
     width: var(--app-scan-zone-handle-size);
     height: var(--app-scan-zone-handle-size);
-    border: var(--app-hairline-height) solid var(--ui-primary);
+    border: var(--app-hairline-height) solid var(--app-primary);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg);
-    box-shadow: var(--shadow-sm);
+    background: var(--app-bg);
+    box-shadow: var(--app-shadow-sm);
     pointer-events: auto;
     touch-action: none;
     transform: translate(-50%, -50%);

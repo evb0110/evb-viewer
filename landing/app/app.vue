@@ -1,13 +1,13 @@
 <template>
   <div class="landing-root">
-    <UContainer
-      class="landing-container"
+    <div
+      class="landing-page-container landing-container"
       :class="{ 'landing-container-wide': isHomeRoute }"
     >
       <SiteHeader v-if="showSiteHeader" />
       <NuxtPage />
       <SiteFooter v-if="showSiteFooter" />
-    </UContainer>
+    </div>
   </div>
 </template>
 
@@ -57,6 +57,8 @@ const fontPreloadLinks = computed(() => {
     fetchpriority: 'high' as const,
   }));
 });
+
+useLandingColorMode();
 
 useHead(() => ({
   htmlAttrs: { ...localeHead.value.htmlAttrs },
@@ -109,6 +111,8 @@ useHead(() => ({
     ...localeHead.value.link,
   ],
   script: [
+    // Sets the theme class before first paint (see useLandingColorMode).
+    { key: 'landing-theme', innerHTML: LANDING_THEME_BOOT_SCRIPT, tagPriority: 'critical' },
     {
       key: 'website-schema',
       type: 'application/ld+json',

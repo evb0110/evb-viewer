@@ -21,7 +21,7 @@
                         :src="getAssistantImagePreviewUrl(image)"
                         :alt="image.name"
                 /></button>
-                <UButton
+                <AppButton
                     class="remove-image"
                     :aria-label="t('assistant.removeImageAttachment', { name: image.name })"
                     icon="i-ph-x"
@@ -58,7 +58,7 @@
                 @select="emit('select', $event)"
             />
             <AppTooltip :text="primaryAction.label">
-                <UButton
+                <AppButton
                     class="composer-send"
                     :aria-label="primaryAction.label"
                     :icon="primaryAction.icon"
@@ -177,9 +177,9 @@ defineExpose({
     flex: 0 0 auto;
     min-width: 0;
     margin: var(--app-space-3xl) var(--app-space-9xl) var(--app-space-9xl);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-assistant-card-radius);
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
 }
 
 .composer-input {
@@ -192,7 +192,7 @@ defineExpose({
     resize: none;
     outline: none;
     background: none;
-    color: var(--ui-text);
+    color: var(--app-text);
     font: inherit;
     font-size: var(--app-text-size-body);
     line-height: var(--app-line-height-body);
@@ -203,11 +203,11 @@ defineExpose({
 }
 
 .composer-input::placeholder {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .assistant-composer:focus-within {
-    border-color: var(--ui-primary);
+    border-color: var(--app-primary);
 }
 
 .composer-footer {
@@ -230,7 +230,7 @@ defineExpose({
 .composer-error {
     margin: 0;
     padding: var(--app-space-3xl) var(--app-space-12xl);
-    color: var(--ui-error);
+    color: var(--app-error);
     font-size: var(--app-text-size-kicker);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -253,7 +253,7 @@ defineExpose({
 .composer-image img {
     width: var(--app-assistant-thumbnail-size);
     height: var(--app-assistant-thumbnail-size);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-2xl);
     object-fit: cover;
 }

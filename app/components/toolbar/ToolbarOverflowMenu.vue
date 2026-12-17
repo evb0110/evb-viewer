@@ -6,13 +6,13 @@
             :delay-duration="1200"
         >
             <!-- Android's overflow affordance: vertical dots sized with the other top bar icons. -->
-            <UButton
+            <AppButton
                 v-if="isCompactViewport"
                 icon="i-ph-dots-three-vertical-bold"
                 variant="ghost"
                 color="neutral"
                 data-compact-overflow-trigger
-                :ui="{ leadingIcon: 'compact-topbar-icon' }"
+                icon-class="compact-topbar-icon"
                 class="toolbar-icon-button"
                 :aria-label="t('toolbar.moreTools')"
                 aria-haspopup="dialog"
@@ -20,16 +20,16 @@
                 :disabled="!hasOverflowMenuCommands"
                 @click="openCompactMenu"
             />
-            <UDropdownMenu
+            <AppDropdownMenu
                 v-else
                 v-model:open="isOpen"
                 :modal="!isCompactViewport"
                 :items="overflowMenuItems"
                 :content="contentOptions"
-                :ui="overflowMenuUi"
+                content-class="overflow-menu toolbar-menu-panel toolbar-menu-panel--sectioned"
                 portal="body"
             >
-                <UButton
+                <AppButton
                     :icon="triggerIcon"
                     variant="ghost"
                     color="neutral"
@@ -42,8 +42,8 @@
 
                 <template #compact-document-info>
                     <div class="compact-document-info">
-                        <span class="font-semibold">{{ documentInfo?.documentTitle }}</span>
-                        <span class="text-muted">{{ compactDocumentDetails }}</span>
+                        <span class="compact-document-info-title">{{ documentInfo?.documentTitle }}</span>
+                        <span class="compact-document-info-details">{{ compactDocumentDetails }}</span>
                     </div>
                 </template>
 
@@ -53,9 +53,9 @@
 
                 <template #facing-first-single-leading>
                     <span class="overflow-menu-icon toolbar-menu-icon--facing-first-single">
-                        <UIcon
+                        <AppIcon
                             name="i-ph-book-open"
-                            class="size-[var(--app-toolbar-icon-size)]"
+                            class="toolbar-menu-icon"
                         />
                         <span
                             class="toolbar-menu-icon-badge"
@@ -67,18 +67,18 @@
 
                 <template #scan-cleanup-leading>
                     <span class="overflow-menu-icon overflow-menu-scan-cleanup-icon">
-                        <ScanCleanupScissorsIcon class="size-[var(--app-toolbar-icon-size)]" />
+                        <ScanCleanupScissorsIcon class="toolbar-menu-icon" />
                     </span>
                 </template>
 
                 <template #item-trailing="{ item }">
-                    <UIcon
+                    <AppIcon
                         v-if="isOverflowMenuItemChecked(item)"
                         name="i-ph-check"
                         class="overflow-menu-check"
                     />
                 </template>
-            </UDropdownMenu>
+            </AppDropdownMenu>
         </AppTooltip>
         <CompactTaskMenu
             v-if="isCompactViewport"
@@ -374,18 +374,6 @@ const contentOptions = {
     hideWhenDetached: true,
     onCloseAutoFocus: keepMovedFocus,
 };
-const overflowMenuUi = {
-    content: 'overflow-menu toolbar-menu-panel',
-    viewport: 'divide-y-0 p-1',
-    group: 'overflow-menu-section toolbar-menu-section p-0',
-    label: 'overflow-menu-section-header toolbar-menu-section-header',
-    separator: 'overflow-menu-divider toolbar-menu-divider',
-    item: 'overflow-menu-item toolbar-menu-item',
-    itemLeadingIcon: 'overflow-menu-icon toolbar-menu-icon',
-    itemLabel: 'overflow-menu-label toolbar-menu-label',
-    itemTrailing: 'overflow-menu-trailing',
-};
-
 const hasRelocatedFileItems = computed(
     () => shouldShowRelocatedCommand('save') || shouldShowRelocatedCommand('save-as') || shouldShowRelocatedCommand('print'),
 );
@@ -1054,7 +1042,7 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 
 /* A rule, not a separator entry, divides a shown section from the one before
    it, so no entry's position depends on which sections are shown. */
-:global(.overflow-menu-section:not(:empty) ~ .overflow-menu-section:not(:empty)) {
+:global(.overflow-menu [data-slot='group']:not(:empty) ~ [data-slot='group']:not(:empty)) {
     margin-top: var(--app-space-sm);
     padding-top: var(--app-space-sm);
     border-top: var(--app-hairline-height) solid var(--app-toolbar-separator);
@@ -1067,7 +1055,7 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 :global(.overflow-menu-check) {
     width: var(--app-icon-size-md);
     height: var(--app-icon-size-md);
-    color: var(--ui-text);
+    color: var(--app-text);
     flex-shrink: 0;
 }
 
@@ -1137,7 +1125,7 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
         background: var(--app-toolbar-menu-popover-bg);
     }
 
-    :global(html[data-shell-runtime='browser'] .overflow-menu .overflow-menu-label) {
+    :global(html[data-shell-runtime='browser'] .overflow-menu [data-slot='itemLabel']) {
         overflow: visible;
         hyphens: auto;
         overflow-wrap: anywhere;
@@ -1147,7 +1135,7 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     }
 
     :global(html[data-shell-runtime='browser'] .compact-save-primary) {
-        color: var(--ui-primary);
+        color: var(--app-primary);
         font-weight: var(--app-font-weight-semibold);
     }
 
@@ -1165,5 +1153,13 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     padding: var(--app-space-md);
     text-transform: none;
     white-space: normal;
+}
+
+.compact-document-info-title {
+    font-weight: var(--app-font-weight-semibold);
+}
+
+.compact-document-info-details {
+    color: var(--app-text-muted);
 }
 </style>

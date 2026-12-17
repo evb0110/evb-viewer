@@ -103,7 +103,7 @@
         :aria-label="playing ? t('home.film.pause') : t('home.film.play')"
         @click="toggle"
       >
-        <UIcon
+        <AppIcon
           :name="playing ? 'i-ph-pause-fill' : 'i-ph-play-fill'"
           aria-hidden="true"
         />
@@ -136,7 +136,7 @@
         :aria-label="expanded ? t('tutorials.collapse') : t('tutorials.expand')"
         @click="expand"
       >
-        <UIcon
+        <AppIcon
           :name="expanded ? 'i-ph-arrows-in' : 'i-ph-arrows-out'"
           aria-hidden="true"
         />
@@ -153,7 +153,7 @@
         :title="t('tutorials.previous')"
         @click="emit('seek', index - 1)"
       >
-        <UIcon
+        <AppIcon
           name="i-ph-arrow-left"
           aria-hidden="true"
         />
@@ -162,7 +162,7 @@
         type="button"
         @click="replay"
       >
-        <UIcon
+        <AppIcon
           name="i-ph-arrow-counter-clockwise"
           aria-hidden="true"
         />
@@ -175,7 +175,7 @@
         :title="t('tutorials.next')"
         @click="emit('seek', index + 1)"
       >
-        <UIcon
+        <AppIcon
           name="i-ph-arrow-right"
           aria-hidden="true"
         />

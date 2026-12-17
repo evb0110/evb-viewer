@@ -11,7 +11,7 @@
                 :text="option.title"
                 :delay-duration="800"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="document-bookmarks-toolbar__button"
                     :class="{ 'is-active': displayMode === option.id }"
@@ -44,7 +44,7 @@
                     :text="t('bookmarks.removeSelectedBookmarks', { count: selectedDeleteCount })"
                     :delay-duration="800"
                 >
-                    <UButton
+                    <AppButton
                         type="button"
                         class="document-bookmarks-toolbar__button"
                         color="error"
@@ -62,7 +62,7 @@
                 :text="t('bookmarks.addTopLevel')"
                 :delay-duration="800"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="document-bookmarks-toolbar__button"
                     color="neutral"
@@ -78,7 +78,7 @@
                 :text="isEditMode ? t('bookmarks.exitEditMode') : t('bookmarks.enterEditMode')"
                 :delay-duration="800"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="document-bookmarks-toolbar__button"
                     :class="{ 'is-active': isEditMode }"
@@ -181,6 +181,6 @@ const displayModeOptions = computed<
 .document-bookmarks-toolbar__button.is-active {
     background: var(--app-control-active-bg);
     border-color: var(--app-control-active-border);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 </style>

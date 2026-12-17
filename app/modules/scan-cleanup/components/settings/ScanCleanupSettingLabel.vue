@@ -48,7 +48,7 @@
                 :text="t('scanCleanup.settings.resetToDocument')"
                 usefulness="always"
             >
-                <UButton
+                <AppButton
                     type="button"
                     color="neutral"
                     variant="ghost"
@@ -113,7 +113,7 @@ function hasSingleResetAffordance() {
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-3xs) var(--app-space-sm);
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-secondary);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-text);
@@ -176,11 +176,11 @@ function hasSingleResetAffordance() {
     height: var(--app-space-md);
     flex: none;
     border-radius: var(--app-radius-full);
-    background: var(--ui-primary);
+    background: var(--app-primary);
 }
 
 .scan-cleanup-setting-label-mixed {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-caption);
     font-weight: var(--app-font-weight-medium);
     overflow-wrap: break-word;

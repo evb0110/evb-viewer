@@ -37,9 +37,9 @@ async function mountEmptyState(initialSection: TStartSection) {
             },
         }),
     );
-    app.component('UIcon', vue.defineComponent({ setup: () => () => vue.h('span') }));
+    app.component('AppIcon', vue.defineComponent({ setup: () => () => vue.h('span') }));
     app.component(
-        'UButton',
+        'AppButton',
         vue.defineComponent({
             props: { label: String },
             emits: ['click'],
@@ -49,7 +49,7 @@ async function mountEmptyState(initialSection: TStartSection) {
                     vue.h('button', { onClick: () => emit('click') }, props.label),
         }),
     );
-    app.component('UInput', vue.defineComponent({ setup: () => () => vue.h('input') }));
+    app.component('AppInput', vue.defineComponent({ setup: () => () => vue.h('input') }));
     app.component(
         'AppTooltip',
         vue.defineComponent({
@@ -59,7 +59,7 @@ async function mountEmptyState(initialSection: TStartSection) {
                     vue.h('span', slots.default?.()),
         }),
     );
-    app.component('UModal', vue.defineComponent({ setup: () => () => null }));
+    app.component('AppModal', vue.defineComponent({ setup: () => () => null }));
     app.mount(host);
     await vue.nextTick();
     return {

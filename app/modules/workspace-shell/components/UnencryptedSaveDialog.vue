@@ -1,22 +1,22 @@
 <template>
-    <UModal
+    <AppModal
         :open="open"
         :title="t('errors.save.unencryptedTitle')"
-        :ui="{ content: 'unencrypted-save-dialog' }"
+        content-class="unencrypted-save-dialog"
         @update:open="handleOpenUpdate"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('errors.save.unencryptedDescription') }}
             </span>
         </template>
 
         <template #body>
-            <div class="flex flex-col gap-4">
-                <p class="text-sm text-muted">
+            <div class="unencrypted-save-body">
+                <p class="unencrypted-save-text">
                     {{ t('errors.save.unencryptedDescription') }}
                 </p>
-                <UCheckbox
+                <AppCheckbox
                     data-testid="unencrypted-save-dont-show-again"
                     :model-value="dontShowAgain"
                     :label="t('errors.save.unencryptedDontShowAgain')"
@@ -26,21 +26,21 @@
         </template>
 
         <template #footer>
-            <UButton
+            <AppButton
                 data-testid="unencrypted-save-cancel"
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
                 @click="emit('cancel')"
             />
-            <UButton
+            <AppButton
                 data-testid="unencrypted-save-continue"
                 :label="t('errors.save.unencryptedContinue')"
                 color="primary"
                 @click="emit('continue')"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -66,3 +66,17 @@ function handleDontShowAgainUpdate(value: boolean | 'indeterminate') {
     emit('update:dont-show-again', value === true);
 }
 </script>
+
+<style scoped>
+.unencrypted-save-text {
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+.unencrypted-save-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+}
+</style>

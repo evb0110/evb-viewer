@@ -42,9 +42,9 @@
                         @click.stop="deleteNote"
                         @dblclick.stop.prevent
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-trash"
-                            class="size-3.5"
+                            class="note-window__action-icon"
                         />
                     </button>
                     <button
@@ -53,9 +53,9 @@
                         :aria-label="t('noteWindow.minimizeNote')"
                         @click="minimizeNote"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-minus"
-                            class="size-3.5"
+                            class="note-window__action-icon"
                         />
                     </button>
                 </div>
@@ -585,12 +585,17 @@ watch(
 </script>
 
 <style scoped>
+.note-window__action-icon {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+}
+
 .note-window {
-    --note-accent-color: var(--annotation-note-color, var(--ui-warning));
+    --note-accent-color: var(--annotation-note-color, var(--app-warning));
     --note-bg: var(--app-pdf-note-bg);
-    --note-border: color-mix(in srgb, var(--note-accent-color) 62%, var(--ui-border));
-    --note-title-bg: color-mix(in srgb, var(--note-accent-color) 18%, var(--ui-bg));
-    --note-title-border: color-mix(in srgb, var(--note-accent-color) 42%, var(--ui-border));
+    --note-border: color-mix(in srgb, var(--note-accent-color) 62%, var(--app-border));
+    --note-title-bg: color-mix(in srgb, var(--note-accent-color) 18%, var(--app-bg));
+    --note-title-border: color-mix(in srgb, var(--note-accent-color) 42%, var(--app-border));
     --note-text: var(--app-pdf-note-text);
     --note-text-heading: var(--app-pdf-note-text-heading);
     --note-text-secondary: var(--app-pdf-note-text-secondary);

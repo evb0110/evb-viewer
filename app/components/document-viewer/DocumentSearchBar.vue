@@ -1,9 +1,9 @@
 <template>
-    <div class="document-search-bar flex flex-col gap-1.5 px-2 py-1.5">
+    <div class="document-search-bar">
         <AppSearchInput
             ref="inputRef"
             v-model="searchQuery"
-            class="w-full"
+            class="document-search-bar-input"
             :action-count="2"
             icon="i-ph-magnifying-glass"
             :aria-label="t('documentSourceSidebar.searchPlaceholder')"
@@ -18,7 +18,7 @@
                     :text="t('search.previousMatch')"
                     :delay-duration="1200"
                 >
-                    <UButton
+                    <AppButton
                         icon="i-ph-caret-up"
                         variant="ghost"
                         color="neutral"
@@ -32,7 +32,7 @@
                     :text="t('search.nextMatch')"
                     :delay-duration="1200"
                 >
-                    <UButton
+                    <AppButton
                         icon="i-ph-caret-down"
                         variant="ghost"
                         color="neutral"
@@ -45,9 +45,9 @@
             </template>
         </AppSearchInput>
 
-        <div class="flex items-center gap-1">
+        <div class="document-search-bar-options">
             <div class="search-toggle-group">
-                <UButton
+                <AppButton
                     label="Aa"
                     variant="ghost"
                     color="neutral"
@@ -57,7 +57,7 @@
                     :aria-label="t('search.caseSensitive')"
                     @click="toggleOption('matchCase')"
                 />
-                <UButton
+                <AppButton
                     label="W"
                     variant="ghost"
                     color="neutral"
@@ -67,7 +67,7 @@
                     :aria-label="t('search.wholeWord')"
                     @click="toggleOption('wholeWord')"
                 />
-                <UButton
+                <AppButton
                     label=".*"
                     variant="ghost"
                     color="neutral"
@@ -79,12 +79,12 @@
                 />
             </div>
 
-            <div class="ml-auto">
+            <div class="document-search-bar-run">
                 <AppTooltip
                     :text="t('search.runSearchHint')"
                     :delay-duration="1200"
                 >
-                    <UButton
+                    <AppButton
                         :label="t('search.runSearch')"
                         variant="outline"
                         color="primary"
@@ -159,13 +159,34 @@ defineExpose<IDocumentSearchBarExpose>({ focus });
 </script>
 
 <style scoped>
+.document-search-bar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-lg);
+    padding: var(--app-space-lg) var(--app-space-3xl);
+}
+
+.document-search-bar-input {
+    width: 100%;
+}
+
+.document-search-bar-options {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+}
+
+.document-search-bar-run {
+    margin-left: auto;
+}
+
 .search-toggle-group {
     --search-toggle-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
 
     display: inline-flex;
     align-items: stretch;
     height: var(--app-control-height-xs);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-md);
     overflow: hidden;
 }
@@ -209,19 +230,19 @@ defineExpose<IDocumentSearchBarExpose>({ focus });
 }
 
 .search-toggle + .search-toggle {
-    border-inline-start: var(--app-hairline-height) solid var(--ui-border);
+    border-inline-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .search-toggle:hover {
     background: var(--app-sidebar-control-hover-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 /* Grouped toggles press in like other grouped choices (`.app-choice`); the
    focus ring replaces the selected ring while it shows. */
 .search-toggle[aria-pressed='true'] {
     background: var(--app-choice-selected-bg);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .search-toggle[aria-pressed='true']:not(:focus-visible) {

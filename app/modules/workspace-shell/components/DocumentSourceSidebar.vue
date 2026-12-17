@@ -181,7 +181,7 @@ function activateBookmark(id: string) {
     display: grid;
     place-items: center;
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-sidebar-caption-font-size);
 }
 </style>

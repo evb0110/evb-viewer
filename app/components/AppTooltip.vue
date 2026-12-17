@@ -1,39 +1,65 @@
 <template>
-    <UTooltip
-        v-bind="tooltipProps"
+    <TooltipRoot
+        v-bind="open === undefined ? {} : { open }"
+        :default-open="defaultOpen"
+        :delay-duration="delayDuration"
+        :disable-hoverable-content="disableHoverableContent"
+        :disable-closing-trigger="disableClosingTrigger"
+        :disabled="disabled || !isUseful || !(text || slots.content)"
+        :ignore-non-keyboard-focus="ignoreNonKeyboardFocus"
         @update:open="updateOpen"
     >
-        <span
-            ref="triggerRef"
-            class="app-tooltip-trigger"
-            @pointerenter="refreshUsefulness"
-            @focusin="refreshUsefulness"
+        <TooltipTrigger
+            as-child
+            :reference="reference"
         >
-            <slot />
-        </span>
-
-        <template
-            v-if="slots.content"
-            #content="slotProps"
-        >
-            <slot
-                name="content"
-                v-bind="slotProps"
-            />
-        </template>
-    </UTooltip>
+            <span
+                ref="triggerRef"
+                class="app-tooltip-trigger"
+                :class="tooltipClass"
+                @pointerenter="refreshUsefulness"
+                @focusin="refreshUsefulness"
+            >
+                <slot />
+            </span>
+        </TooltipTrigger>
+        <TooltipPortal :disabled="portal === false">
+            <TooltipContent
+                class="app-tooltip-content"
+                data-slot="content"
+                v-bind="contentOptions"
+            >
+                <slot name="content">
+                    <span
+                        v-if="text"
+                        class="app-tooltip-text"
+                        data-slot="text"
+                        >{{ text }}</span
+                    >
+                </slot>
+                <TooltipArrow
+                    v-if="arrow"
+                    class="app-tooltip-arrow"
+                    rounded
+                    data-slot="arrow"
+                />
+            </TooltipContent>
+        </TooltipPortal>
+    </TooltipRoot>
 </template>
 
 <script setup lang="ts">
+import { TooltipArrow, TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger, type TooltipContentProps } from 'reka-ui';
+
 type TTooltipUsefulness = 'auto' | 'always' | 'overflow' | 'no-text';
 type TTooltipClass = string | string[] | Record<string, boolean> | undefined;
-type TTooltipObject = Record<string, unknown>;
-type TTooltipPortal = boolean | string | HTMLElement;
+type TTooltipObject = TooltipContentProps;
+type TTooltipPortal = boolean;
 
 interface IAppTooltipProps {
     text?: string;
     content?: TTooltipObject;
-    arrow?: boolean | TTooltipObject;
+    arrow?: boolean;
     portal?: TTooltipPortal;
     class?: TTooltipClass;
     defaultOpen?: boolean;
@@ -49,14 +75,14 @@ interface IAppTooltipProps {
 const {
     text = undefined,
     content = undefined,
-    arrow = undefined,
+    arrow = false,
     portal = true,
     class: tooltipClass = undefined,
-    defaultOpen = undefined,
+    defaultOpen = false,
     open = undefined,
-    delayDuration = undefined,
-    disableHoverableContent = undefined,
-    disableClosingTrigger = undefined,
+    delayDuration = 700,
+    disableHoverableContent = false,
+    disableClosingTrigger = false,
     disabled = false,
     ignoreNonKeyboardFocus = true,
     usefulness = 'auto',
@@ -74,46 +100,7 @@ let measuredElement: HTMLElement | undefined;
 const reference = shallowRef(createReference());
 const measuredUseful = ref<boolean | null>(null);
 const isUseful = computed(() => measuredUseful.value ?? usefulness !== 'overflow');
-const tooltipProps = computed(() => {
-    const props: Record<string, unknown> = { disabled: disabled || !isUseful.value };
-    if (text !== undefined) {
-        props.text = text;
-    }
-    if (content !== undefined) {
-        props.content = content;
-    }
-    if (arrow !== undefined) {
-        props.arrow = arrow;
-    }
-    props.portal = portal;
-    if (tooltipClass !== undefined) {
-        props.class = tooltipClass;
-    }
-    if (defaultOpen !== undefined) {
-        props.defaultOpen = defaultOpen;
-    }
-    if (open !== undefined) {
-        props.open = open;
-    }
-    if (delayDuration !== undefined) {
-        props.delayDuration = delayDuration;
-    }
-    if (disableHoverableContent !== undefined) {
-        props.disableHoverableContent = disableHoverableContent;
-    }
-    if (disableClosingTrigger !== undefined) {
-        props.disableClosingTrigger = disableClosingTrigger;
-    }
-    if (ignoreNonKeyboardFocus !== undefined) {
-        props.ignoreNonKeyboardFocus = ignoreNonKeyboardFocus;
-    }
-    props.reference = reference.value;
-    props.ui = {
-        content: 'app-tooltip-content',
-        text: 'app-tooltip-text',
-    };
-    return props;
-});
+const contentOptions = computed((): TooltipContentProps => ({ side: 'bottom', sideOffset: 8, collisionPadding: 8, ...content }));
 
 function updateOpen(value: boolean) {
     emit('update:open', value);
@@ -197,15 +184,44 @@ onUpdated(() => {
     display: contents;
 }
 
-:global(.app-tooltip-content) {
-    max-inline-size: var(--app-tooltip-max-inline-size);
-    block-size: auto;
-    align-items: start;
-}
+@layer app-primitives {
+    .app-tooltip-content {
+        display: flex;
+        align-items: start;
+        gap: var(--app-space-sm);
+        max-inline-size: var(--app-tooltip-max-inline-size);
+        min-block-size: var(--app-control-height-xs);
+        transform-origin: var(--reka-tooltip-content-transform-origin);
+        padding: var(--app-space-sm) var(--app-space-6xl);
+        border-radius: var(--app-radius-xs);
+        background-color: var(--app-bg);
+        box-shadow:
+            0 0 0 var(--app-hairline-height) var(--app-border),
+            var(--app-shadow-sm);
+        color: var(--app-text-highlighted);
+        font-size: var(--app-font-size-xs);
+        line-height: var(--app-line-height-xs);
+        user-select: none;
+        pointer-events: auto;
+    }
 
-:global(.app-tooltip-text) {
-    white-space: normal;
-    overflow: visible;
-    overflow-wrap: anywhere;
+    .app-tooltip-content[data-state='delayed-open'] {
+        animation: app-scale-in var(--app-duration-menu) var(--app-ease-out);
+    }
+
+    .app-tooltip-content[data-state='closed'] {
+        animation: app-scale-out var(--app-duration-menu) var(--app-ease-out);
+    }
+
+    .app-tooltip-text {
+        white-space: normal;
+        overflow: visible;
+        overflow-wrap: anywhere;
+    }
+
+    .app-tooltip-arrow {
+        fill: var(--app-bg);
+        stroke: var(--app-border);
+    }
 }
 </style>

@@ -66,7 +66,7 @@
         :aria-label="playing ? pauseLabel : playLabel"
         @click="toggle"
       >
-        <UIcon :name="playing ? 'i-ph-pause-fill' : 'i-ph-play-fill'" />
+        <AppIcon :name="playing ? 'i-ph-pause-fill' : 'i-ph-play-fill'" />
       </button>
       <div
         class="film-track"

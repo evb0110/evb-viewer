@@ -110,9 +110,9 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
     width: var(--app-annotation-action-size);
     height: var(--app-annotation-action-size);
     padding: var(--app-space-3xs);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg);
+    background: var(--app-bg);
     overflow: hidden;
     cursor: pointer;
 }
@@ -136,7 +136,7 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
     width: 100%;
     height: 100%;
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg-muted);
+    background: var(--app-bg-muted);
     forced-color-adjust: none;
 }
 
@@ -144,14 +144,14 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
     background-image: linear-gradient(
         to top right,
         transparent calc(50% - 1px),
-        var(--ui-text-muted) calc(50% - 1px),
-        var(--ui-text-muted) calc(50% + 1px),
+        var(--app-text-muted) calc(50% - 1px),
+        var(--app-text-muted) calc(50% + 1px),
         transparent calc(50% + 1px)
     );
 }
 
 .style-fill-swatch.is-mixed {
-    background-image: linear-gradient(135deg, var(--ui-bg-accented) 50%, var(--ui-text-muted) 50%);
+    background-image: linear-gradient(135deg, var(--app-bg-accented) 50%, var(--app-text-muted) 50%);
 }
 
 .style-fill-input {
@@ -164,7 +164,7 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
 }
 
 .style-fill-mixed {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-meta);
     line-height: 1;
     white-space: nowrap;
@@ -176,10 +176,10 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
     justify-content: center;
     height: var(--app-annotation-action-size);
     padding-inline: var(--app-space-3xl);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg);
-    color: var(--ui-text-muted);
+    background: var(--app-bg);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-meta);
     line-height: 1;
     white-space: nowrap;
@@ -189,13 +189,13 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
 .style-action-button:hover {
     background: var(--app-sidebar-control-hover-bg);
     border-color: var(--app-control-active-hover-border);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .style-action-button.is-active {
     border-color: var(--app-choice-selected-border);
     background: var(--app-choice-selected-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .style-action-button:focus-visible {

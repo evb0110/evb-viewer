@@ -108,7 +108,7 @@ defineExpose({ focus });
 
 .document-search-panel__header {
     flex: 0 0 auto;
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
     background: inherit;
 }
 </style>

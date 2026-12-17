@@ -98,7 +98,7 @@ async function mountOutline(readDocumentOutline: () => Promise<IPdfBookmarkEntry
                 }),
         }),
     );
-    app.component('UButton', defineComponent({ setup: () => () => h('button') }));
+    app.component('AppButton', defineComponent({ setup: () => () => h('button') }));
     app.mount(host);
     await nextTick();
 

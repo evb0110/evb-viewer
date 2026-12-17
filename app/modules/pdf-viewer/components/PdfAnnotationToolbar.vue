@@ -20,7 +20,7 @@
                     :aria-pressed="tool === toolItem.id"
                     @click="setTool(toolItem.id)"
                 >
-                    <UIcon
+                    <AppIcon
                         :name="toolItem.icon"
                         class="tool-button-icon"
                     />
@@ -138,7 +138,7 @@ function setTool(toolId: TAnnotationTool) {
     border: 1px solid transparent;
     border-radius: var(--app-radius-md);
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     min-width: 0;
     width: 100%;
     height: var(--app-control-height-md);
@@ -156,13 +156,13 @@ function setTool(toolId: TAnnotationTool) {
 
 .tool-button:hover {
     background: var(--app-sidebar-control-hover-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .tool-button.is-active {
     border-color: var(--app-control-active-border);
     background: var(--app-control-active-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .tool-button-icon {

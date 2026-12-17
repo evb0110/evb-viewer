@@ -655,7 +655,7 @@ export function createAnnotationOverlayRuntime(options: IAnnotationOverlayRuntim
             return { display: 'none' };
         }
         return {
-            '--annotation-note-color': note.color ?? 'var(--ui-warning)',
+            '--annotation-note-color': note.color ?? 'var(--app-warning)',
             left: `${clamp((markerRect.left + markerRect.width) * 100, 1, 99)}%`,
             top: `${clamp(markerRect.top * 100, 1, 99)}%`,
             zIndex: String(resolveNoteWindowAnchorZIndex(note.order)),

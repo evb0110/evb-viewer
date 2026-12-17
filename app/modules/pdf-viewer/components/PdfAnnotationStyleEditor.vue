@@ -5,7 +5,7 @@
     >
         <p
             v-if="readOnlySelection"
-            class="text-xs text-muted"
+            class="style-editor-hint"
             data-annotation-read-only-notice
         >
             {{ t('annotations.readOnlyBorderStyle') }}
@@ -103,7 +103,7 @@
                 <span class="style-label">{{ t('annotations.rotation') }}</span>
                 <div class="style-rotation-control">
                     <AppTooltip :text="t('annotations.rotateCounterclockwise', { degrees: 90 })">
-                        <UButton
+                        <AppButton
                             type="button"
                             class="style-step-button"
                             icon="i-ph-arrow-counter-clockwise"
@@ -126,7 +126,7 @@
                         {{ selectionRotationDisplay }}
                     </output>
                     <AppTooltip :text="t('annotations.rotateClockwise', { degrees: 90 })">
-                        <UButton
+                        <AppButton
                             type="button"
                             class="style-step-button"
                             icon="i-ph-arrow-clockwise"
@@ -200,7 +200,7 @@
                     </span>
                 </div>
                 <div class="style-slider-control">
-                    <UButton
+                    <AppButton
                         type="button"
                         class="style-step-button"
                         icon="i-ph-minus"
@@ -221,7 +221,7 @@
                         :model-value="slider.value"
                         @update:model-value="slider.onInput($event)"
                     />
-                    <UButton
+                    <AppButton
                         type="button"
                         class="style-step-button"
                         icon="i-ph-plus"
@@ -274,7 +274,7 @@
             role="status"
             aria-live="polite"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-sliders-horizontal"
                 class="annotation-style-editor-idle-icon"
             />
@@ -740,14 +740,20 @@ function applyDrawStyle(style: TDrawStyle) {
 </script>
 
 <style scoped>
+.style-editor-hint {
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-xs);
+    line-height: var(--app-line-height-xs);
+}
+
 .annotation-property-number {
     width: var(--app-annotation-property-input-width);
     height: var(--app-annotation-action-size);
     padding-inline: var(--app-space-lg);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
     font-size: var(--app-text-size-meta);
     font-variant-numeric: tabular-nums;
     text-align: end;
@@ -783,7 +789,7 @@ function applyDrawStyle(style: TDrawStyle) {
     display: flex;
     align-items: flex-start;
     gap: var(--app-space-xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .annotation-style-editor-idle-icon {
@@ -823,14 +829,14 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 
 .style-value {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-variant-numeric: tabular-nums;
     font-size: var(--app-text-size-meta);
 }
 
 .style-hint {
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-caption);
     line-height: 1.3;
 }
@@ -850,7 +856,7 @@ function applyDrawStyle(style: TDrawStyle) {
 
 .style-label {
     font-size: var(--app-text-size-secondary);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 /* Fixed cells: the presets, then one cell reserved for a custom color. */
@@ -881,7 +887,7 @@ function applyDrawStyle(style: TDrawStyle) {
     border-color: var(--app-sidebar-bg);
     box-shadow:
         0 0 0 1px var(--app-sidebar-bg),
-        0 0 0 3px var(--ui-text);
+        0 0 0 3px var(--app-text);
 }
 
 .swatch:focus-visible {
@@ -910,10 +916,10 @@ function applyDrawStyle(style: TDrawStyle) {
 
 .style-step-button {
     flex: 0 0 var(--app-annotation-action-size);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
     width: var(--app-annotation-action-size);
     height: var(--app-annotation-action-size);
     padding: 0;

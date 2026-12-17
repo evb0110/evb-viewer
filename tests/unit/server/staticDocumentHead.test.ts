@@ -15,15 +15,17 @@ describe('staticDocumentHead', () => {
         expect(normalizeStaticDocumentPathname('/electron/')).toBe('/electron');
     });
 
-    it('emits sessionStorage shim only for /electron and adds theme seeding for browser routes', () => {
+    it('shims sessionStorage everywhere and paints the saved theme on browser routes', () => {
         const electronScript = buildStaticBootScriptTag('/electron');
         const browserScript = buildStaticBootScriptTag('/');
 
         expect(electronScript).toContain('window.sessionStorage');
         expect(electronScript).not.toContain('evb-viewer:browser:settings');
+        expect(electronScript).toContain('classList.add("light")');
         expect(browserScript).toContain('window.sessionStorage');
         expect(browserScript).toContain('evb-viewer:browser:settings');
         expect(browserScript).toContain('nuxt-color-mode');
+        expect(browserScript).toContain('document.documentElement.classList.add(t||"light")');
     });
 
     it('emits full OpenGraph, Twitter, canonical, and JSON-LD tags on / for standalone web builds', () => {

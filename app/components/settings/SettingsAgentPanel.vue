@@ -8,7 +8,7 @@
                 }}</strong>
                 <p class="settings-field-hint app-inspector-note">{{ t('settings.assistantPanelDescription') }}</p>
             </div>
-            <USwitch
+            <AppSwitch
                 :model-value="assistantPanelEnabled"
                 :label="t('settings.assistantPanelToggle')"
                 size="sm"
@@ -20,7 +20,7 @@
             <div class="providers-header-left">
                 <h3 class="providers-title">{{ t('assistant.providers') }}</h3>
                 <AppTooltip :text="t('assistant.addProvider')">
-                    <UButton
+                    <AppButton
                         :aria-label="t('assistant.addProvider')"
                         icon="i-ph-plus"
                         color="neutral"
@@ -31,7 +31,7 @@
                     />
                 </AppTooltip>
             </div>
-            <UButton
+            <AppButton
                 :label="refreshHeaderLabel"
                 icon="i-ph-arrows-clockwise"
                 color="neutral"
@@ -111,7 +111,7 @@
                                 </div>
                             </div>
                         </div>
-                        <USwitch
+                        <AppSwitch
                             :model-value="card.instance.enabled"
                             :aria-label="t('assistant.enableProvider', { name: card.displayName })"
                             size="sm"
@@ -125,7 +125,7 @@
                         :disabled="!!activeAction"
                         @click="addModalOpen = true"
                     >
-                        <UIcon name="i-ph-plus" />
+                        <AppIcon name="i-ph-plus" />
                         <span>{{ t('assistant.addProvider') }}</span>
                     </button>
                 </div>
@@ -161,34 +161,33 @@
         @create="createInstance"
     />
 
-    <UModal
+    <AppModal
         :open="confirmAction !== null"
         :title="confirmAction?.kind === 'reset' ? t('assistant.resetProviderTitle') : t('assistant.deleteProviderTitle')"
-        :ui="{ footer: 'justify-end' }"
         @update:open="if (!$event) confirmAction = null;"
     >
         <template #description>
-            <span class="sr-only">{{ confirmDescription }}</span>
+            <span class="app-visually-hidden">{{ confirmDescription }}</span>
         </template>
         <template #body>
             <p class="confirm-copy">{{ confirmDescription }}</p>
         </template>
         <template #footer>
-            <UButton
+            <AppButton
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
                 :disabled="!!activeAction"
                 @click="confirmAction = null"
             />
-            <UButton
+            <AppButton
                 :label="confirmAction?.kind === 'reset' ? t('assistant.resetProvider') : t('assistant.deleteInstance')"
                 :color="confirmAction?.kind === 'reset' ? 'neutral' : 'error'"
                 :disabled="!!activeAction"
                 @click="executeConfirmedAction"
             />
         </template>
-    </UModal>
+    </AppModal>
 
     <div class="settings-agent-mcp-section">
         <fieldset class="settings-section settings-section--wide">
@@ -197,7 +196,7 @@
             <div class="settings-agent-card">
                 <div class="settings-agent-main">
                     <div class="settings-agent-status">
-                        <UIcon
+                        <AppIcon
                             :name="statusIcon"
                             class="settings-agent-status-icon"
                             :class="statusClass"
@@ -208,7 +207,7 @@
                 </div>
 
                 <div class="settings-agent-actions">
-                    <UButton
+                    <AppButton
                         :label="primaryActionLabel"
                         :icon="primaryActionIcon"
                         color="neutral"
@@ -217,7 +216,7 @@
                         :disabled="isBusy || !status"
                         @click="emit('setEnabled', primaryActionEnabled)"
                     />
-                    <UButton
+                    <AppButton
                         :label="t('settings.agentMcpSetupGuide')"
                         icon="i-ph-info"
                         color="neutral"
@@ -225,7 +224,7 @@
                         :disabled="!status"
                         @click="setupGuideOpen = true"
                     />
-                    <UButton
+                    <AppButton
                         :aria-label="t('settings.agentMcpRefresh')"
                         icon="i-ph-arrows-clockwise"
                         color="neutral"
@@ -260,7 +259,7 @@
                 class="settings-agent-install"
             >
                 <p class="settings-field-hint app-inspector-note">{{ t('settings.agentMcpInstallHint') }}</p>
-                <UButton
+                <AppButton
                     :label="t('settings.agentMcpInstallCodex')"
                     icon="i-ph-arrow-square-out"
                     color="neutral"
@@ -271,13 +270,12 @@
         </fieldset>
     </div>
 
-    <UModal
+    <AppModal
         v-model:open="setupGuideOpen"
         :title="t('settings.agentMcpSetupTitle')"
-        :ui="{ footer: 'justify-end' }"
     >
         <template #description>
-            <span class="sr-only">{{ t('settings.agentMcpSetupDescription') }}</span>
+            <span class="app-visually-hidden">{{ t('settings.agentMcpSetupDescription') }}</span>
         </template>
 
         <template #body>
@@ -304,7 +302,7 @@
                     </ol>
                     <div class="settings-agent-code-block">
                         <pre class="app-scrollbar"><code>{{ codexCommand }}</code></pre>
-                        <UButton
+                        <AppButton
                             :label="copyButtonLabel('codex')"
                             :icon="copyButtonIcon('codex')"
                             class="settings-agent-copy-button"
@@ -321,7 +319,7 @@
                     <p class="settings-field-hint">{{ t('settings.agentMcpSetupClaudeDescription') }}</p>
                     <div class="settings-agent-code-block">
                         <pre class="app-scrollbar"><code>{{ claudeCommand }}</code></pre>
-                        <UButton
+                        <AppButton
                             :label="copyButtonLabel('claude')"
                             :icon="copyButtonIcon('claude')"
                             class="settings-agent-copy-button"
@@ -338,7 +336,7 @@
                     <p class="settings-field-hint">{{ t('settings.agentMcpSetupCursorDescription') }}</p>
                     <div class="settings-agent-code-block">
                         <pre class="app-scrollbar"><code>{{ cursorConfig }}</code></pre>
-                        <UButton
+                        <AppButton
                             :label="copyButtonLabel('cursor')"
                             :icon="copyButtonIcon('cursor')"
                             class="settings-agent-copy-button"
@@ -355,14 +353,14 @@
         </template>
 
         <template #footer="{ close }">
-            <UButton
+            <AppButton
                 :label="t('settings.close')"
                 color="neutral"
                 variant="outline"
                 @click="close"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -1124,7 +1122,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     min-inline-size: 0;
     margin-block-start: var(--app-space-sm);
     padding-block-start: var(--app-space-12xl);
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .providers-header {
@@ -1144,7 +1142,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 
 .providers-title {
     margin: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -1158,14 +1156,14 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 .providers-split {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    border-block: var(--app-hairline-height) solid var(--ui-border);
+    border-block: var(--app-hairline-height) solid var(--app-border);
     background: transparent;
 }
 
 .providers-rail {
     display: flex;
     flex-direction: column;
-    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    border-block-end: var(--app-hairline-height) solid var(--app-border);
     background: transparent;
     min-inline-size: 0;
 }
@@ -1176,7 +1174,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     gap: var(--app-space-sm);
     min-block-size: var(--app-assistant-provider-rail-row-min-height);
     padding-inline-end: var(--app-space-9xl);
-    border-block-end: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
+    border-block-end: var(--app-hairline-height) solid color-mix(in oklab, var(--app-border) 55%, transparent);
     transition: background-color var(--app-transition-fast);
 }
 
@@ -1219,7 +1217,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 
 .provider-rail-select:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
 
@@ -1251,7 +1249,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 
 .provider-rail-name {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     overflow: hidden;
@@ -1261,7 +1259,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 
 .provider-rail-version {
     flex-shrink: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-caption);
 }
@@ -1270,7 +1268,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     display: flex;
     align-items: baseline;
     gap: var(--app-space-sm);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-text);
 }
@@ -1280,24 +1278,24 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     height: var(--app-space-lg);
     border-radius: var(--app-radius-full);
     flex-shrink: 0;
-    background: var(--ui-text-dimmed);
+    background: var(--app-text-dimmed);
 }
 
 .rail-status-dot.is-ready {
-    background: var(--ui-success);
+    background: var(--app-success);
 }
 
 .rail-status-dot.is-warning {
-    background: var(--ui-warning);
+    background: var(--app-warning);
 }
 
 .rail-status-dot.is-error {
-    background: var(--ui-error);
+    background: var(--app-error);
 }
 
 .rail-status-dot.is-disabled,
 .rail-status-dot.is-checking {
-    background: var(--ui-text-dimmed);
+    background: var(--app-text-dimmed);
 }
 
 .rail-status-text {
@@ -1316,7 +1314,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     padding: var(--app-space-9xl);
     border: 0;
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
     text-align: start;
@@ -1327,11 +1325,11 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 
 .providers-add-row:hover {
     background: var(--app-nav-bg-hover);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .providers-add-row:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
 
@@ -1353,14 +1351,14 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 
 .confirm-copy {
     margin: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     line-height: var(--app-line-height-body);
 }
 
 .instance-error {
     margin: 0;
-    color: var(--ui-error);
+    color: var(--app-error);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -1389,7 +1387,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 
 .settings-agent-heading {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
 }
@@ -1399,22 +1397,22 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     align-items: center;
     gap: var(--app-space-xl);
     min-inline-size: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .settings-agent-status-icon {
     width: var(--app-icon-size-md);
     height: var(--app-icon-size-md);
     flex-shrink: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .settings-agent-status-icon.is-ready {
-    color: var(--ui-success);
+    color: var(--app-success);
 }
 
 .settings-agent-status-icon.is-warning {
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .settings-agent-status-label {
@@ -1442,7 +1440,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     max-inline-size: var(--app-content-width-lg);
     margin: 0;
     padding-block-start: var(--app-space-6xl);
-    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-border) 55%, transparent);
 }
 
 .settings-agent-details div {
@@ -1453,14 +1451,14 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 
 .settings-agent-details dt {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
 }
 
 .settings-agent-details dd {
     margin: 0;
     min-inline-size: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-kicker);
     overflow-wrap: anywhere;
 }
@@ -1468,7 +1466,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 .settings-agent-details--guide {
     max-inline-size: none;
     padding-block: var(--app-space-6xl);
-    border-block: var(--app-hairline-height) solid var(--ui-border);
+    border-block: var(--app-hairline-height) solid var(--app-border);
 }
 
 .settings-agent-install {
@@ -1478,7 +1476,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     gap: var(--app-space-9xl);
     max-inline-size: var(--app-content-width-lg);
     padding-block-start: var(--app-space-6xl);
-    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-border) 55%, transparent);
 }
 
 .settings-agent-guide {
@@ -1497,7 +1495,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     margin: 0;
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .settings-agent-guide-section ol {
@@ -1506,7 +1504,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-xs);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -1520,10 +1518,10 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 .settings-agent-code-block pre {
     margin: 0;
     padding: var(--app-space-6xl);
-    border: var(--app-hairline-height) solid var(--ui-border);
+    border: var(--app-hairline-height) solid var(--app-border);
     border-radius: var(--app-radius-md);
-    background: var(--ui-bg-muted);
-    color: var(--ui-text);
+    background: var(--app-bg-muted);
+    color: var(--app-text);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-kicker);
     overflow-x: auto;
@@ -1549,7 +1547,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     }
 
     .providers-detail-pane {
-        border-inline-start: var(--app-hairline-height) solid var(--ui-border);
+        border-inline-start: var(--app-hairline-height) solid var(--app-border);
     }
 }
 

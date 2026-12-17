@@ -527,16 +527,7 @@ describe('mounted Combine PDF page state machine', () => {
             }),
         );
         app.component(
-            'UProgress',
-            defineComponent({
-                props: { modelValue: { type: Number, default: null } },
-                setup() {
-                    return () => h('div');
-                },
-            }),
-        );
-        app.component(
-            'UIcon',
+            'AppIcon',
             defineComponent({
                 props: { name: { type: String, default: '' } },
                 setup() {
@@ -545,7 +536,7 @@ describe('mounted Combine PDF page state machine', () => {
             }),
         );
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 props: {
                     label: { type: String, default: '' },
@@ -569,7 +560,7 @@ describe('mounted Combine PDF page state machine', () => {
             }),
         );
         app.component(
-            'USwitch',
+            'AppSwitch',
             defineComponent({
                 props: {
                     modelValue: { type: Boolean, default: false },

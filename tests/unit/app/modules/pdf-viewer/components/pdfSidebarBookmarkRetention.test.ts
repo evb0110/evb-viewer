@@ -201,7 +201,7 @@ async function mountSidebar(
                 ),
         }),
     );
-    app.component('UButton', { setup: () => () => h('button') });
+    app.component('AppButton', { setup: () => () => h('button') });
     app.mount(host);
     await nextTick();
     const unmount = () => {

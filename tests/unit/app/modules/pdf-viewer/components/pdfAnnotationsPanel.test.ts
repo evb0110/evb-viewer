@@ -114,10 +114,9 @@ function mountPanel() {
     );
     app.component('AppTooltip', TooltipStub);
     app.component('AppSlider', AppSlider);
-    app.component('UButton', ButtonStub);
-    app.component('UCheckbox', InputStub);
-    app.component('USlider', InputStub);
-    app.component('UIcon', IconStub);
+    app.component('AppButton', ButtonStub);
+    app.component('AppCheckbox', InputStub);
+    app.component('AppIcon', IconStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();

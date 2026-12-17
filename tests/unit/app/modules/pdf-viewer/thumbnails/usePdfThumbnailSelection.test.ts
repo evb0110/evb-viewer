@@ -42,7 +42,7 @@ async function mountNumberingPanel() {
             ]),
     });
     app.component(
-        'UCollapsible',
+        'AppCollapsible',
         defineComponent({
             setup:
                 (_props, { slots }) =>
@@ -50,8 +50,8 @@ async function mountNumberingPanel() {
                     h('div', slots.content?.()),
         }),
     );
-    app.component('UIcon', { render: () => h('span') });
-    for (const name of ['UFormField', 'URadioGroup', 'USelect', 'UInputNumber']) {
+    app.component('AppIcon', { render: () => h('span') });
+    for (const name of ['AppFormField', 'AppRadioGroup', 'AppSelect', 'AppInputNumber']) {
         app.component(
             name,
             defineComponent({
@@ -63,7 +63,7 @@ async function mountNumberingPanel() {
         );
     }
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             setup:
                 (_props, { attrs, slots }) =>
@@ -72,7 +72,7 @@ async function mountNumberingPanel() {
         }),
     );
     app.component(
-        'UInput',
+        'AppInput',
         defineComponent({
             props: { modelValue: { type: String, default: '' } },
             emits: ['update:modelValue'],

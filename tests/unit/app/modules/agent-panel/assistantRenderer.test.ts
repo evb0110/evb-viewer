@@ -131,11 +131,11 @@ function mount(
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(defineComponent({ setup: () => () => h(component, props) }));
-    app.component('UButton', Button);
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppButton', Button);
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
     app.component('AppTooltip', Slot);
-    app.component('UPopover', Slot);
-    app.component('UInput', Input);
+    app.component('AppPopover', Slot);
+    app.component('AppInput', Input);
     app.mount(host);
     unmounts.push(() => {
         app.unmount();

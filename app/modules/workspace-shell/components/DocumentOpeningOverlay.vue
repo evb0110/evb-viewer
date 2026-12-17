@@ -17,7 +17,7 @@
     >
         <div class="workspace-host__opening-status">
             <span
-                class="workspace-host__opening-spinner animate-spin motion-reduce:animate-none"
+                class="workspace-host__opening-spinner app-spin"
                 aria-hidden="true"
             />
             <span class="workspace-host__opening-label">{{ indicatorLabel }}</span>
@@ -80,8 +80,8 @@ const { t } = useTypedI18n();
     flex: 0 0 auto;
     width: var(--app-icon-size-sm);
     height: var(--app-icon-size-sm);
-    border: var(--app-space-3xs) solid color-mix(in oklab, var(--ui-text-muted) 24%, transparent);
-    border-top-color: var(--ui-text-muted);
+    border: var(--app-space-3xs) solid color-mix(in oklab, var(--app-text-muted) 24%, transparent);
+    border-top-color: var(--app-text-muted);
     border-radius: var(--app-radius-full);
 }
 
@@ -90,7 +90,7 @@ const { t } = useTypedI18n();
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 

@@ -50,7 +50,7 @@
                     {{ subDetail }}
                 </div>
             </div>
-            <UButton
+            <AppButton
                 v-if="cancelLabel"
                 class="app-progress-overlay-cancel"
                 :label="cancelLabel"
@@ -299,7 +299,7 @@ const formattedPercent = computed(() =>
     justify-content: center;
     container: progress-overlay / size;
     background: transparent;
-    background: color-mix(in oklab, var(--ui-bg-elevated) 42%, transparent);
+    background: color-mix(in oklab, var(--app-bg-elevated) 42%, transparent);
 }
 
 .app-progress-overlay-card {
@@ -309,9 +309,9 @@ const formattedPercent = computed(() =>
     gap: var(--app-progress-card-gap);
     padding: var(--app-progress-card-padding);
     border-radius: var(--app-progress-card-radius);
-    background: var(--ui-bg);
-    border: 1px solid var(--ui-border);
-    box-shadow: var(--shadow-popup);
+    background: var(--app-bg);
+    border: 1px solid var(--app-border);
+    box-shadow: var(--app-shadow-popup);
     inline-size: min(var(--app-content-width-xs), calc(100% - (2 * var(--app-space-9xl))));
     max-inline-size: calc(100% - (2 * var(--app-space-9xl)));
     max-block-size: 100%;
@@ -361,7 +361,7 @@ const formattedPercent = computed(() =>
 
 .app-progress-overlay-title {
     font-size: var(--app-text-size-body);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-weight: 500;
     text-align: center;
 }
@@ -369,7 +369,7 @@ const formattedPercent = computed(() =>
 .app-progress-overlay-detail,
 .app-progress-overlay-sub-detail {
     max-inline-size: var(--app-progress-bar-width);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     text-align: center;
 }
@@ -383,7 +383,7 @@ const formattedPercent = computed(() =>
 }
 
 .app-progress-overlay-sub-detail {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     min-block-size: 1lh;
 }
 
@@ -394,7 +394,7 @@ const formattedPercent = computed(() =>
 
 .app-progress-overlay-percent {
     font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-variant-numeric: tabular-nums;
 }
 </style>

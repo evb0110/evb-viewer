@@ -25,7 +25,7 @@
             @keydown.enter.stop.prevent="handleActivate"
             @keydown.space.stop.prevent="handleActivate"
         >
-            <UIcon name="i-ph-chat-circle-text" />
+            <AppIcon name="i-ph-chat-circle-text" />
         </button>
     </AppTooltip>
 </template>
@@ -59,7 +59,7 @@ let isPointerOver = false;
 const shouldSuppressTooltip = computed(() => isTooltipSuppressed.value);
 const controlledTooltipOpen = computed(() => (shouldSuppressTooltip.value ? false : isTooltipOpen.value));
 const noteStyle = computed(() => ({
-    '--annotation-note-color': entity.color ?? 'var(--ui-warning)',
+    '--annotation-note-color': entity.color ?? 'var(--app-warning)',
     left: `${(notePosition.value.left + notePosition.value.width / 2) * 100}%`,
     top: `${(notePosition.value.top + notePosition.value.height / 2) * 100}%`,
 }));

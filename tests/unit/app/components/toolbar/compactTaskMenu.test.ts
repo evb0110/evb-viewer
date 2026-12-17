@@ -37,7 +37,7 @@ describe('compact task menu', () => {
             }),
         );
         app.component(
-            'UModal',
+            'AppModal',
             defineComponent({
                 setup:
                     (_, { slots }) =>
@@ -45,8 +45,8 @@ describe('compact task menu', () => {
                         h('div', slots.body?.()),
             }),
         );
-        app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
-        app.component('UButton', defineComponent({ setup: () => () => h('button', { type: 'button' }) }));
+        app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
+        app.component('AppButton', defineComponent({ setup: () => () => h('button', { type: 'button' }) }));
         app.mount(host);
         unmount = () => app.unmount();
         await nextTick();
@@ -89,7 +89,7 @@ describe('compact task menu', () => {
             }),
         );
         app.component(
-            'UModal',
+            'AppModal',
             defineComponent({
                 emits: ['update:open'],
                 setup:
@@ -98,8 +98,8 @@ describe('compact task menu', () => {
                         h('div', [h('button', { onClick: () => emit('update:open', false) }, 'Close'), ...(slots.body?.() ?? [])]),
             }),
         );
-        app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
-        app.component('UButton', defineComponent({ setup: () => () => h('button', { type: 'button' }) }));
+        app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
+        app.component('AppButton', defineComponent({ setup: () => () => h('button', { type: 'button' }) }));
         app.mount(host);
         unmount = () => app.unmount();
         await nextTick();

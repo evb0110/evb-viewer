@@ -1332,6 +1332,8 @@ export default {
         hide: 'Скрыть',
         dismiss: 'Убрать',
         dismissAll: 'Убрать все',
+        increment: 'Увеличить',
+        decrement: 'Уменьшить',
         back: 'Назад',
         convert: 'Конвертировать',
         unitDpi: 'DPI',

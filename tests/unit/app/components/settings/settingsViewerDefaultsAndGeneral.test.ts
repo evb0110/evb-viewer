@@ -119,9 +119,9 @@ function mountViewerDefaults(initialColor: string, dir?: 'ltr' | 'rtl') {
                 }),
         }),
     );
-    app.component('UFormField', FormFieldStub);
-    app.component('USelectMenu', SelectMenuStub);
-    app.component('USwitch', SwitchStub);
+    app.component('AppFormField', FormFieldStub);
+    app.component('AppSelect', SelectMenuStub);
+    app.component('AppSwitch', SwitchStub);
     app.mount(host);
     unmounts.push(() => {
         app.unmount();
@@ -255,12 +255,12 @@ describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
                     }),
             }),
         );
-        app.component('UFormField', FormFieldStub);
-        app.component('UInput', InputStub);
-        app.component('URadioGroup', RadioGroupStub);
-        app.component('USelectMenu', SelectMenuStub);
-        app.component('USwitch', SwitchStub);
-        app.component('UCheckbox', CheckboxStub);
+        app.component('AppFormField', FormFieldStub);
+        app.component('AppInput', InputStub);
+        app.component('AppRadioGroup', RadioGroupStub);
+        app.component('AppSelect', SelectMenuStub);
+        app.component('AppSwitch', SwitchStub);
+        app.component('AppCheckbox', CheckboxStub);
         app.mount(host);
         unmounts.push(() => {
             app.unmount();
@@ -273,7 +273,9 @@ describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
         expect(switchButton?.dataset.size).toBe('sm');
         expect(switchButton?.getAttribute('aria-checked')).toBe('false');
         expect(switchButton?.parentElement?.textContent).toContain('settings.suppressUnencryptedSaveNotice');
-        expect(host.querySelector('.settings-field-hint')?.textContent).toBe('settings.suppressUnencryptedSaveNoticeDescription');
+        expect(switchButton?.closest('.settings-field-control-col')?.querySelector('.settings-field-hint')?.textContent).toBe(
+            'settings.suppressUnencryptedSaveNoticeDescription',
+        );
 
         switchButton!.click();
         await nextTick();

@@ -27,13 +27,13 @@
             @pointerup.stop
         >
             <span>{{ hintLabel }}</span>
-            <UButton
+            <AppButton
                 type="button"
                 variant="outline"
                 color="neutral"
                 size="xs"
                 @click.stop="cancelSelection"
-                >{{ t('common.cancel') }}</UButton
+                >{{ t('common.cancel') }}</AppButton
             >
         </div>
     </div>

@@ -1,6 +1,6 @@
 <template>
     <AppTooltip :delay-duration="1200">
-        <UButton
+        <AppButton
             type="button"
             class="toolbar-btn"
             :class="{
@@ -11,22 +11,21 @@
             :disabled="disabled"
             :icon="slots.default != null ? undefined : icon"
             :loading="loading"
-            loading-icon="ph:circle-notch"
+            loading-icon="i-ph-circle-notch"
             variant="ghost"
             color="neutral"
             square
             :aria-label="tooltip"
             :aria-pressed="active"
-            :ui="{ leadingIcon: resolvedIconClass }"
             @click="handleClick"
         >
             <span
                 v-if="slots.default != null && !loading"
-                :class="resolvedIconClass"
+                class="toolbar-btn__icon"
             >
                 <slot />
             </span>
-        </UButton>
+        </AppButton>
 
         <template #content>
             <span class="toolbar-tooltip-label">{{ tooltip }}</span>
@@ -50,7 +49,6 @@ const {
     disabled = false,
     loading = false,
     variant = 'default',
-    iconClass = undefined,
 } = defineProps<{
     /** Unused when the default slot draws the icon. */
     icon?: string;
@@ -60,14 +58,12 @@ const {
     disabled?: boolean;
     loading?: boolean;
     variant?: 'default' | 'segmented';
-    iconClass?: string;
 }>();
 
 const emit = defineEmits<{ click: [] }>();
 
 const slots = useSlots();
 const shortcutLabel = computed(() => shortcut.trim());
-const resolvedIconClass = computed(() => iconClass ?? 'size-[var(--app-toolbar-icon-size)]');
 
 function handleClick() {
     emit('click');
@@ -75,6 +71,12 @@ function handleClick() {
 </script>
 
 <style scoped>
+.toolbar-btn__icon,
+.toolbar-btn :deep([data-slot='leadingIcon']) {
+    width: var(--app-toolbar-icon-size);
+    height: var(--app-toolbar-icon-size);
+}
+
 .toolbar-btn {
     display: flex;
     align-items: center;
@@ -159,7 +161,7 @@ function handleClick() {
 
 .toolbar-btn:disabled.is-loading {
     opacity: 1;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: wait;
 }
 
@@ -170,7 +172,7 @@ function handleClick() {
 }
 
 .toolbar-tooltip-shortcut {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }

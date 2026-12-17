@@ -21,7 +21,7 @@ const {
 }>();
 const emit = defineEmits<{ copy: [id: string, text: string] }>();
 const { t } = useTypedI18n();
-const UButton = resolveComponent('UButton');
+const AppButtonComponent = resolveComponent('AppButton');
 // GFM tokens rendered as Vue nodes: no HTML string ever reaches the DOM, raw HTML stays
 // literal text, links keep only safe schemes and images show their alt text instead of
 // loading. Semantic tables and recursive lists follow T3 Code's ChatMarkdown and
@@ -123,7 +123,7 @@ function renderBlocks(list: Token[], code: { count: number }): VNodeChild[] {
                     h('div', { class: 'markdown-code-header' }, [
                         h('span', language ?? ''),
                         // One button whose icon and name swap, so the header never reflows.
-                        h(UButton, {
+                        h(AppButtonComponent, {
                             'aria-label': t(copied ? 'assistant.copyMessageCopied' : 'assistant.copyCode'),
                             icon: copied ? 'i-ph-check' : 'i-ph-copy',
                             color: 'neutral',
@@ -181,7 +181,7 @@ const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
 <style scoped>
 .assistant-markdown {
     min-width: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
     line-height: var(--app-line-height-body);
     overflow-wrap: anywhere;
@@ -223,7 +223,7 @@ const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
 }
 
 .assistant-markdown :deep(a) {
-    color: var(--ui-primary);
+    color: var(--app-primary);
     text-decoration: underline;
 }
 
@@ -251,7 +251,7 @@ const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
 
 .assistant-markdown :deep(hr) {
     margin: var(--app-space-12xl) 0;
-    border-color: var(--ui-border);
+    border-color: var(--app-border);
 }
 
 /* Inline code keeps its background on every wrapped line (T3 Code index.css@0b6f482dc5). */
@@ -260,21 +260,21 @@ const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
     font-size: var(--app-text-size-body-sm);
     padding: var(--app-assistant-inline-code-padding);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg-accented);
+    background: var(--app-bg-accented);
     box-decoration-break: clone;
 }
 
 .assistant-markdown :deep(blockquote) {
     padding-inline-start: var(--app-space-9xl);
-    border-inline-start: 2px solid var(--ui-border);
-    color: var(--ui-text-muted);
+    border-inline-start: 2px solid var(--app-border);
+    color: var(--app-text-muted);
 }
 
 .assistant-markdown :deep(.markdown-code) {
     overflow: hidden;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-2xl);
-    background: var(--ui-bg-muted);
+    background: var(--app-bg-muted);
 }
 
 .assistant-markdown :deep(.markdown-code-header) {
@@ -282,7 +282,7 @@ const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
     align-items: center;
     justify-content: space-between;
     padding-inline: var(--app-space-3xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-micro);
 }
 
@@ -311,7 +311,7 @@ const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
 .assistant-markdown :deep(td) {
     max-width: var(--app-assistant-table-cell-max-width);
     padding: var(--app-space-lg) var(--app-space-9xl);
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
     text-align: start;
     vertical-align: top;
     overflow-wrap: break-word;

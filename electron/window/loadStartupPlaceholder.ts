@@ -8,7 +8,7 @@ interface IStartupAppearance {
     uiScale?: number;
 }
 
-// The main.css window surface resolves to white or Nuxt UI's zinc-900.
+// The main.css window surface resolves to white or the zinc-900 dark background.
 export const STARTUP_WINDOW_BACKGROUNDS = { light: '#ffffff', dark: '#18181b' } as const;
 
 export function buildStartupPlaceholderHtml(title: string, { theme, uiScale = 1 }: IStartupAppearance = {}) {

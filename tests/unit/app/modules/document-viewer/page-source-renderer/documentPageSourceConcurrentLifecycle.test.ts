@@ -207,9 +207,8 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
         const root = document.createElement('div');
         document.body.append(root);
         const app = createApp(createFeaturePackHost(surface, documentRef, errors, settle, ref(false), ref(isActive)));
-        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 props: ['label'],
                 setup: (props) => () => h('button', props.label),
@@ -272,9 +271,8 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
         const root = document.createElement('div');
         document.body.append(root);
         const app = createApp(createFeaturePackHost(surface, documentRef, ref<unknown[]>([]), settle, ref(false)));
-        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 props: ['label'],
                 setup: (props) => () => h('button', props.label),
@@ -312,9 +310,8 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
         const root = document.createElement('div');
         document.body.append(root);
         const app = createApp(createFeaturePackHost(surface, documentRef, errors, settle, ref(false)));
-        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 props: ['label'],
                 setup: (props) => () => h('button', props.label),
@@ -438,9 +435,8 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
                 setup: () => () => (activeTab.value === 'predecessor' ? h(PredecessorHost) : showSuccessor.value ? h(SuccessorHost) : null),
             }),
         );
-        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 props: ['label'],
                 setup: (props) => () => h('button', props.label),

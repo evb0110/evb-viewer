@@ -8,13 +8,13 @@
     </div>
 
     <div class="footer-links">
-      <UButton
+      <LandingButton
         :label="t('footer.privacy')"
         :to="localePath('/privacy')"
         color="neutral"
         variant="ghost"
       />
-      <UButton
+      <LandingButton
         :label="t('footer.viewSource')"
         :to="GITHUB_REPOSITORY_URL"
         target="_blank"

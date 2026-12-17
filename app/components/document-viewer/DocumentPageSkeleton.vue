@@ -75,7 +75,7 @@ watch(
 .document-page-skeleton__shimmer {
     position: absolute;
     inset: 0;
-    background: linear-gradient(105deg, transparent 25%, color-mix(in oklab, var(--ui-text-muted) 6%, transparent) 50%, transparent 75%);
+    background: linear-gradient(105deg, transparent 25%, color-mix(in oklab, var(--app-text-muted) 6%, transparent) 50%, transparent 75%);
     transform: translateX(-100%);
     will-change: transform;
     animation: document-page-skeleton-shimmer 1.8s ease-in-out infinite;
@@ -105,7 +105,7 @@ watch(
 html.app-low-graphics .document-page-skeleton__shimmer {
     animation: none;
     transform: none;
-    background: color-mix(in oklab, var(--ui-text-muted) 6%, transparent);
+    background: color-mix(in oklab, var(--app-text-muted) 6%, transparent);
 }
 
 html.app-low-graphics .is-deferred {
@@ -116,7 +116,7 @@ html.app-low-graphics .is-deferred {
     .document-page-skeleton__shimmer {
         animation: none;
         transform: none;
-        background: color-mix(in oklab, var(--ui-text-muted) 6%, transparent);
+        background: color-mix(in oklab, var(--app-text-muted) 6%, transparent);
     }
 
     /* Keep the delay that spares a quick page the flash; drop the fade. */

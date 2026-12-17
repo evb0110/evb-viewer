@@ -1,23 +1,23 @@
 <template>
-    <UModal
+    <AppModal
         open
         :title="t('localPdf.library')"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :dismissible="!busy"
         :close="{ disabled: busy }"
-        :ui="{ close: 'min-h-(--app-compact-touch-target) min-w-(--app-compact-touch-target) justify-center' }"
+        close-class="library-touch-button"
         @update:open="dismiss"
     >
         <template #description>
-            <span class="sr-only">{{ t('localPdf.description') }}</span>
+            <span class="app-visually-hidden">{{ t('localPdf.description') }}</span>
         </template>
         <template #body>
             <div
-                class="flex flex-col gap-3"
+                class="library-body"
                 :aria-busy="busy"
             >
-                <p class="text-sm text-muted">{{ t('localPdf.description') }}</p>
+                <p class="library-text">{{ t('localPdf.description') }}</p>
                 <p
                     v-if="files === null && busy"
                     role="status"
@@ -30,40 +30,40 @@
                 >
                 <ul
                     v-else-if="files"
-                    class="divide-y divide-default"
+                    class="library-list"
                 >
                     <li
                         v-for="file in files"
                         :key="file.ref"
-                        class="flex items-center gap-2"
+                        class="library-row"
                     >
                         <button
                             type="button"
                             data-library-document
-                            class="min-h-(--app-compact-touch-target) min-w-0 flex-1 rounded-md py-2 text-start hover:text-primary focus-visible:outline-2 focus-visible:outline-primary"
+                            class="library-document"
                             :aria-label="t('localPdf.open', { name: file.name })"
                             :disabled="busy"
                             @click="openDocument(file)"
                         >
-                            <bdi class="block wrap-anywhere">{{ file.name }}</bdi>
-                            <span class="block text-sm text-muted">{{ formatBytes(file.size, { t, locale }) }}</span>
+                            <bdi class="library-document-name">{{ file.name }}</bdi>
+                            <span class="library-document-size">{{ formatBytes(file.size, { t, locale }) }}</span>
                         </button>
-                        <UDropdownMenu
+                        <AppDropdownMenu
                             :items="fileActions(file)"
                             :open="menuRef === file.ref"
-                            :ui="{ item: 'min-h-(--app-compact-touch-target)', itemLabel: 'whitespace-normal' }"
+                            content-class="library-menu"
                             @update:open="menuRef = $event ? file.ref : null"
                         >
-                            <UButton
+                            <AppButton
                                 data-library-more
                                 icon="i-ph-dots-three"
                                 color="neutral"
                                 variant="ghost"
                                 :aria-label="t('localPdf.more', { name: file.name })"
                                 :disabled="busy"
-                                class="min-h-(--app-compact-touch-target) min-w-(--app-compact-touch-target) justify-center"
+                                class="library-touch-button"
                             />
-                        </UDropdownMenu>
+                        </AppDropdownMenu>
                     </li>
                 </ul>
             </div>
@@ -73,28 +73,28 @@
             <p
                 v-if="errorKey"
                 role="alert"
-                class="w-full text-sm text-error"
+                class="library-error"
                 >{{ t(errorKey) }}</p
             >
-            <UButton
+            <AppButton
                 v-if="files === null"
-                class="min-h-(--app-compact-touch-target)"
+                class="library-touch-button"
                 :disabled="busy"
                 :label="t('common.retry')"
                 @click="load"
             />
-            <UButton
+            <AppButton
                 v-else
                 data-library-import
                 icon="i-ph-file-plus"
                 :label="t('localPdf.import')"
                 :disabled="busy"
-                class="min-h-(--app-compact-touch-target) justify-center whitespace-normal"
+                class="library-touch-button library-wrap-button"
                 @click="importPdf"
             />
         </template>
-    </UModal>
-    <UModal
+    </AppModal>
+    <AppModal
         :open="!!deleting"
         :title="t('localPdf.deleteTitle')"
         :dismissible="!busy"
@@ -102,35 +102,35 @@
         @update:open="cancelDelete"
     >
         <template #description
-            ><span class="sr-only">{{ deleting?.name }}. {{ t('localPdf.deleteDescription') }}</span></template
+            ><span class="app-visually-hidden">{{ deleting?.name }}. {{ t('localPdf.deleteDescription') }}</span></template
         >
         <template #body>
-            <bdi class="block wrap-anywhere font-medium">{{ deleting?.name }}</bdi>
-            <p class="mt-2 text-sm text-muted">{{ t('localPdf.deleteDescription') }}</p>
+            <bdi class="library-document-name library-delete-name">{{ deleting?.name }}</bdi>
+            <p class="library-text library-delete-text">{{ t('localPdf.deleteDescription') }}</p>
         </template>
         <template #footer>
-            <UButton
+            <AppButton
                 :label="t('common.cancel')"
-                class="min-h-(--app-compact-touch-target)"
+                class="library-touch-button"
                 color="neutral"
                 variant="outline"
                 :disabled="busy"
                 @click="cancelDelete"
             />
-            <UButton
+            <AppButton
                 data-library-confirm
                 :label="t('localPdf.delete')"
-                class="min-h-(--app-compact-touch-target)"
+                class="library-touch-button"
                 color="error"
                 :loading="busy"
                 @click="confirmDelete"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
-import type { DropdownMenuItem } from '@nuxt/ui';
+import type { IAppMenuItem } from '@app/types/controls';
 import type { TTranslationKey } from '@i18n-app';
 import type { IManagedDocuments, IManagedPdf } from '@app/utils/managedDocuments';
 import { formatBytes } from '@app/utils/formatters';
@@ -223,7 +223,7 @@ async function confirmDelete() {
     deleting.value = null;
 }
 
-function fileActions(file: IManagedPdf): DropdownMenuItem[][] {
+function fileActions(file: IManagedPdf): IAppMenuItem[][] {
     return [
         [
             {
@@ -250,3 +250,88 @@ function fileActions(file: IManagedPdf): DropdownMenuItem[][] {
     ];
 }
 </script>
+
+<style scoped>
+/* Library rows and actions keep touch-sized targets on every screen. */
+:global(.library-touch-button) {
+    justify-content: center;
+    min-width: var(--app-compact-touch-target);
+    min-height: var(--app-compact-touch-target);
+}
+
+.library-wrap-button {
+    white-space: normal;
+}
+
+.library-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-9xl);
+}
+
+.library-text,
+.library-document-size {
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+.library-delete-text {
+    margin-top: var(--app-space-3xl);
+}
+
+.library-list > li + li {
+    border-top: var(--app-hairline-height) solid var(--app-border);
+}
+
+.library-row {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-3xl);
+}
+
+.library-document {
+    flex: 1;
+    min-width: 0;
+    min-height: var(--app-compact-touch-target);
+    padding-block: var(--app-space-3xl);
+    border-radius: var(--app-radius-md);
+    text-align: start;
+}
+
+.library-document:hover {
+    color: var(--app-primary);
+}
+
+.library-document:focus-visible {
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
+}
+
+.library-document-name,
+.library-document-size {
+    display: block;
+}
+
+.library-document-name {
+    overflow-wrap: anywhere;
+}
+
+.library-delete-name {
+    font-weight: var(--app-font-weight-medium);
+}
+
+.library-error {
+    width: 100%;
+    color: var(--app-error);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+:global(.library-menu [data-slot='item']) {
+    min-height: var(--app-compact-touch-target);
+}
+
+:global(.library-menu [data-slot='itemLabel']) {
+    white-space: normal;
+}
+</style>

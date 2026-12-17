@@ -8,7 +8,7 @@ import { parse, type SFCDescriptor } from 'vue/compiler-sfc';
 import { READER_COMMAND_DESCRIPTORS } from '@contracts/readerCommands';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const ICON_TOKEN = /(?<![\w:$/-])(?:i-(?:ph|circle-flags)-|(?:ph|circle-flags|evb):)[a-z0-9-]+(?![\w:$/{.-])/gu;
+const ICON_TOKEN = /(?<![\w:$/-])(?:i-(?:ph|circle-flags|simple-icons)-|(?:ph|circle-flags|simple-icons|evb):)[a-z0-9-]+(?![\w:$/{.-])/gu;
 // Startup events and performance marks share the evb: namespace with icons.
 const STARTUP_LABEL =
     /\b(?:new Event|markStartupMetricOnce|traceRendererStartup)\(\s*['"]evb:[^'"\n]*['"]|\bconst \w+_EVENT_NAME\s*=\s*['"]evb:[^'"\n]*['"]|\btype TStartupMetric\s*=[^;]+/gu;
@@ -222,7 +222,7 @@ function collectTemplateHardRuleViolations(
             }
 
             const isRadioGroup =
-                child.tag === 'URadioGroup' || (child.tag === 'input' && readTemplateProp(child, 'type')?.text === 'radio');
+                child.tag === 'AppRadioGroup' || (child.tag === 'input' && readTemplateProp(child, 'type')?.text === 'radio');
             if (isRadioGroup) {
                 const nameProp = readTemplateProp(child, 'name');
                 if (nameProp && !nameProp.bound && nameProp.text.length > 0) {
@@ -266,48 +266,10 @@ function scriptHasDefaultExport(scriptContent: string | undefined): boolean {
     return source.statements.some((stmt) => ts.isExportAssignment(stmt));
 }
 
-function readRegisteredIcons() {
-    const source = ts.createSourceFile('nuxt.config.ts', readFileSync(join(repoRoot, 'nuxt.config.ts'), 'utf8'), ts.ScriptTarget.Latest);
-    let customIcons: ts.Expression | undefined;
-    let bundledIcons: ts.Expression | undefined;
-
-    function visit(node: ts.Node) {
-        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'EVB_CUSTOM_ICON_NAMES') {
-            const value = node.initializer;
-            customIcons = value && ts.isAsExpression(value) ? value.expression : value;
-        }
-        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'buildIconBundles') {
-            bundledIcons = node.arguments[0];
-        }
-        ts.forEachChild(node, visit);
-    }
-
-    function readIconArray(value: ts.Expression | undefined, label: string) {
-        if (!value || !ts.isArrayLiteralExpression(value) || value.elements.length === 0) {
-            throw new Error(`Expected a nonempty icon list in ${label} in nuxt.config.ts`);
-        }
-        return value.elements.map((entry) => {
-            if (!ts.isStringLiteral(entry)) {
-                throw new Error(`Expected a string literal in ${label}: ${entry.getText(source)}`);
-            }
-            return entry.text;
-        });
-    }
-
-    visit(source);
-    return {
-        bundled: readIconArray(bundledIcons, 'buildIconBundles'),
-        custom: readIconArray(customIcons, 'EVB_CUSTOM_ICON_NAMES'),
-    };
-}
-
-function readLandingRegisteredIcons() {
-    const source = ts.createSourceFile(
-        'landing/nuxt.config.ts',
-        readFileSync(join(repoRoot, 'landing/nuxt.config.ts'), 'utf8'),
-        ts.ScriptTarget.Latest,
-    );
+function readConfiguredIcons(configPath: string) {
+    const source = ts.createSourceFile(configPath, readFileSync(join(repoRoot, configPath), 'utf8'), ts.ScriptTarget.Latest);
     let iconsExpr: ts.Expression | undefined;
+    // The bundled list is the `icons` array inside the `icons:` module options.
     function visit(node: ts.Node) {
         if (
             ts.isPropertyAssignment(node) &&
@@ -321,14 +283,24 @@ function readLandingRegisteredIcons() {
     }
     visit(source);
     if (!iconsExpr || !ts.isArrayLiteralExpression(iconsExpr) || iconsExpr.elements.length === 0) {
-        throw new Error('Expected a nonempty icon.clientBundle.icons array in landing/nuxt.config.ts');
+        throw new Error(`Expected a nonempty icons.icons array in ${configPath}`);
     }
     return iconsExpr.elements.map((entry) => {
         if (!ts.isStringLiteral(entry)) {
-            throw new Error(`Expected a string literal in landing icons: ${entry.getText(source)}`);
+            throw new Error(`Expected a string literal in ${configPath} icons: ${entry.getText(source)}`);
         }
         return entry.text;
     });
+}
+
+function readRegisteredIcons() {
+    // Custom icons are the SVG files the icon module bundles under `evb:`.
+    const custom = globSync('app/assets/icons/*.svg', { cwd: repoRoot }).map((file) => `evb:${basename(file, '.svg')}`);
+    return { bundled: readConfiguredIcons('nuxt.config.ts'), custom };
+}
+
+function readLandingRegisteredIcons() {
+    return readConfiguredIcons('landing/nuxt.config.ts');
 }
 
 describe('App UI policy', () => {
@@ -363,20 +335,13 @@ describe('App UI policy', () => {
         allSfcs = [...appSfcs, ...landingSfcs];
     });
 
-    it('registers every custom icon SVG and provides an SVG for every custom icon', () => {
-        const { custom } = registeredIcons;
-        const svgIcons = globSync('app/assets/icons/*.svg', { cwd: repoRoot }).map((file) => `evb:${basename(file, '.svg')}`);
-
-        expect([...custom].sort()).toEqual(svgIcons.sort());
-    });
-
     it('registers static app icons and the icons used by reader commands', () => {
         const { bundled, custom } = registeredIcons;
         const registered = new Set([...bundled, ...custom]);
         const missing = new Set<string>();
         for (const [file, source] of appSources) {
             for (const [literal] of source.replace(STARTUP_LABEL, '').matchAll(ICON_TOKEN)) {
-                const icon = literal.replace(/^i-(ph|circle-flags)-/u, '$1:');
+                const icon = literal.replace(/^i-(ph|circle-flags|simple-icons)-/u, '$1:');
                 if (!registered.has(icon)) {
                     missing.add(`${file}: ${icon}`);
                 }
@@ -389,7 +354,7 @@ describe('App UI policy', () => {
             }
         }
 
-        expect([...missing], 'Register these icons in nuxt.config.ts').toEqual([]);
+        expect([...missing], 'Register these icons in nuxt.config.ts (icons.icons)').toEqual([]);
     });
 
     it('registers static landing icons in landing/nuxt.config.ts', () => {
@@ -397,7 +362,7 @@ describe('App UI policy', () => {
         const missing = new Set<string>();
         for (const [file, source] of landingSources) {
             for (const [literal] of source.matchAll(ICON_TOKEN)) {
-                const icon = literal.replace(/^i-(ph|circle-flags)-/u, '$1:');
+                const icon = literal.replace(/^i-(ph|circle-flags|simple-icons)-/u, '$1:');
                 if (!registered.has(icon)) {
                     missing.add(`${file}: ${icon}`);
                 }
@@ -499,9 +464,9 @@ describe('App UI policy', () => {
             '    <div v-for="item in items">{{ item }}</div>',
             '    <div v-for="item in items" :key="item" v-if="item">{{ item }}</div>',
             '    <div v-html="raw" />',
-            '    <UInput v-model="modelProp" />',
+            '    <AppInput v-model="modelProp" />',
             '    <div class="a" class="b" />',
-            '    <URadioGroup name="static-group" />',
+            '    <AppRadioGroup name="static-group" />',
             '    <div :data-id="sessions[id]!" @click="emit(\'pick\', $event as TKind)" />',
             '</template>',
             '<script setup lang="ts">',
@@ -532,27 +497,27 @@ describe('App UI policy', () => {
     it('reports accent colors on toggle-state elements only', () => {
         const fixture = [
             '<template>',
-            '    <UButton color="primary" aria-pressed="true" />',
-            '    <UButton :color="on ? \'primary\' : \'neutral\'" :aria-pressed="on" />',
-            '    <UButton role="switch" :aria-checked="on" :color=\'on ? "primary" : "neutral"\' />',
+            '    <AppButton color="primary" aria-pressed="true" />',
+            '    <AppButton :color="on ? \'primary\' : \'neutral\'" :aria-pressed="on" />',
+            '    <AppButton role="switch" :aria-checked="on" :color=\'on ? "primary" : "neutral"\' />',
             '    <template v-if="shown">',
             '        <div v-for="item in items" :key="item">',
-            '            <UButton :color="item.on ? \'primary\' : \'neutral\'" :aria-pressed="item.on" />',
+            '            <AppButton :color="item.on ? \'primary\' : \'neutral\'" :aria-pressed="item.on" />',
             '        </div>',
             '    </template>',
-            '    <UButton color="primary" />',
-            '    <UButton color="neutral" :aria-pressed="on" />',
-            "    <UButton :color=\"invalid ? 'error' : 'primary'\" />",
-            '    <UButton role="radio" :aria-checked="on" color="primary" />',
+            '    <AppButton color="primary" />',
+            '    <AppButton color="neutral" :aria-pressed="on" />',
+            "    <AppButton :color=\"invalid ? 'error' : 'primary'\" />",
+            '    <AppButton role="radio" :aria-checked="on" color="primary" />',
             '</template>',
         ].join('\n');
         const { descriptor } = parse(fixture, { filename: 'fixture.vue', sourceMap: false });
 
         expect(collectAccentedToggles('fixture.vue', descriptor.template?.ast)).toEqual([
-            'fixture.vue:2 <UButton> color=primary',
-            "fixture.vue:3 <UButton> color=on ? 'primary' : 'neutral'",
-            'fixture.vue:4 <UButton> color=on ? "primary" : "neutral"',
-            "fixture.vue:7 <UButton> color=item.on ? 'primary' : 'neutral'",
+            'fixture.vue:2 <AppButton> color=primary',
+            "fixture.vue:3 <AppButton> color=on ? 'primary' : 'neutral'",
+            'fixture.vue:4 <AppButton> color=on ? "primary" : "neutral"',
+            "fixture.vue:7 <AppButton> color=item.on ? 'primary' : 'neutral'",
         ]);
     });
 });

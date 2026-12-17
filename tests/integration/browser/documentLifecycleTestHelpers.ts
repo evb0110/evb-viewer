@@ -90,7 +90,7 @@ export async function expectTouchButtonRows(buttons: Locator, count: number) {
     const boxes = await buttons.evaluateAll((elements) =>
         elements.map((element) => {
             const rect = element.getBoundingClientRect();
-            const label = element.querySelector('.truncate');
+            const label = element.querySelector('[data-slot="label"]');
             return {
                 x: rect.x,
                 top: rect.top,

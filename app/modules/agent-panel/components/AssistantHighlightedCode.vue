@@ -26,18 +26,18 @@ code {
 }
 
 .is-keyword {
-    color: var(--ui-primary);
+    color: var(--app-primary);
 }
 
 .is-string {
-    color: var(--ui-success);
+    color: var(--app-success);
 }
 
 .is-number {
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .is-comment {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 </style>

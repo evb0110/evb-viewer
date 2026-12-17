@@ -65,7 +65,7 @@ async function mountUpdateSettings(version = '0.1.612') {
     );
     onTestFinished(() => app.unmount());
     app.component(
-        'UFormField',
+        'AppFormField',
         defineComponent({
             props: { help: String },
             setup:
@@ -75,14 +75,14 @@ async function mountUpdateSettings(version = '0.1.612') {
         }),
     );
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             props: { label: String },
             setup: (props) => () => h('button', props.label),
         }),
     );
     app.component(
-        'UBadge',
+        'AppBadge',
         defineComponent({
             setup:
                 (_, { slots }) =>

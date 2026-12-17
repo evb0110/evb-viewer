@@ -15,13 +15,13 @@
             @pointerdown.prevent="emit('resize-start', $event)"
         />
         <header class="agent-assistant-header">
-            <UIcon name="i-ph-chat-circle-dots" />
+            <AppIcon name="i-ph-chat-circle-dots" />
             <AppTooltip
                 :text="documentTitle || t('assistant.title')"
                 usefulness="overflow"
                 ><span class="agent-assistant-title">{{ documentTitle || t('assistant.title') }}</span></AppTooltip
             >
-            <UButton
+            <AppButton
                 :aria-label="t('assistant.newChat')"
                 icon="i-ph-plus"
                 color="neutral"
@@ -30,7 +30,7 @@
                 :disabled="!scope || !!busyAction"
                 @click="reset"
             />
-            <UButton
+            <AppButton
                 :aria-label="t('assistant.close')"
                 icon="i-ph-x"
                 color="neutral"
@@ -46,7 +46,7 @@
         />
         <DefinePresets>
             <div class="assistant-presets">
-                <UButton
+                <AppButton
                     v-for="preset in presets"
                     :key="preset.id"
                     class="assistant-preset"
@@ -112,14 +112,14 @@
                 tabindex="-1"
                 @click.self="closeExpandedImage"
             >
-                <UButton
+                <AppButton
                     class="image-close"
                     :aria-label="t('assistant.closeImagePreview')"
                     icon="i-ph-x"
                     color="neutral"
                     @click="closeExpandedImage"
                 />
-                <UButton
+                <AppButton
                     v-if="expandedImage.images.length > 1"
                     :aria-label="t('assistant.previousImage')"
                     icon="i-ph-caret-left"
@@ -132,7 +132,7 @@
                         :alt="expandedImageItem.name"
                     /><figcaption>{{ expandedImageCaption }}</figcaption></figure
                 >
-                <UButton
+                <AppButton
                     v-if="expandedImage.images.length > 1"
                     :aria-label="t('assistant.nextImage')"
                     icon="i-ph-caret-right"
@@ -217,8 +217,8 @@ const panelStyle = computed(() => ({
     width: var(--assistant-panel-width, var(--app-assistant-panel-default-width));
     min-width: 0;
     height: 100%;
-    border-inline-start: 1px solid var(--ui-border);
-    background: var(--app-sidebar-bg, var(--ui-bg));
+    border-inline-start: 1px solid var(--app-border);
+    background: var(--app-sidebar-bg, var(--app-bg));
 }
 
 .agent-assistant-resizer {
@@ -232,7 +232,7 @@ const panelStyle = computed(() => ({
 
 .agent-assistant-resizer:hover,
 .agent-assistant-resizer.is-active {
-    background: var(--ui-primary);
+    background: var(--app-primary);
 }
 
 .agent-assistant-header {
@@ -241,12 +241,12 @@ const panelStyle = computed(() => ({
     gap: var(--app-space-3xl);
     min-width: 0;
     padding: var(--app-space-3xl) var(--app-space-9xl);
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
 }
 
 .agent-assistant-title {
     flex: 1;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
     overflow: hidden;

@@ -1,20 +1,42 @@
 <template>
-    <USlider
+    <SliderRoot
         v-thumb-disabled="disabled"
         class="app-slider"
-        color="neutral"
-        size="sm"
         :min="min"
         :max="max"
         :step="step"
         :disabled="disabled"
-        :model-value="modelValue"
+        :model-value="[modelValue]"
+        data-slot="root"
+        v-bind="omit($attrs, THUMB_ATTRIBUTES)"
         @update:model-value="setValue"
-    />
+    >
+        <SliderTrack
+            class="app-slider__track"
+            data-slot="track"
+        >
+            <SliderRange
+                class="app-slider__range"
+                data-slot="range"
+            />
+        </SliderTrack>
+        <SliderThumb
+            class="app-slider__thumb"
+            data-slot="thumb"
+            v-bind="pick($attrs, THUMB_ATTRIBUTES)"
+        />
+    </SliderRoot>
 </template>
 
 <script setup lang="ts">
+import { omit, pick } from 'es-toolkit/object';
+import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
 import type { DirectiveBinding, ObjectDirective } from 'vue';
+
+// The thumb is the focusable slider, so its accessible name lands there;
+// classes and other attributes stay on the root.
+defineOptions({ inheritAttrs: false });
+const THUMB_ATTRIBUTES = ['aria-label', 'aria-labelledby', 'aria-describedby', 'aria-valuetext'] as const satisfies readonly string[];
 
 const {
     disabled = false,
@@ -60,35 +82,49 @@ function setValue(value: number | number[] | undefined) {
 
 <style scoped>
 .app-slider {
+    position: relative;
+    display: flex;
+    align-items: center;
+    user-select: none;
+    touch-action: none;
     min-inline-size: 0;
     min-block-size: var(--app-control-height-xs);
 }
 
-.app-slider :deep([data-slot='track']) {
+.app-slider .app-slider__track {
+    position: relative;
+    flex-grow: 1;
+    overflow: hidden;
+    border-radius: var(--app-radius-full);
     height: var(--app-range-track-height);
-    background: var(--ui-border);
+    background: var(--app-border);
 }
 
-.app-slider :deep([data-slot='range']) {
-    background: var(--ui-text);
+.app-slider .app-slider__range {
+    position: absolute;
+    height: 100%;
+    border-radius: var(--app-radius-full);
+    background: var(--app-text);
 }
 
-.app-slider :deep([data-slot='thumb']) {
+.app-slider .app-slider__thumb {
+    display: block;
+    border-radius: var(--app-radius-full);
     width: var(--app-icon-size-md);
     height: var(--app-icon-size-md);
-    border: var(--app-drop-indicator-height) solid var(--ui-bg);
-    background: var(--ui-text);
+    border: var(--app-drop-indicator-height) solid var(--app-bg);
+    background: var(--app-text);
     box-shadow: none;
     cursor: pointer;
     transition: background-color var(--app-transition-fast);
 }
 
-.app-slider :deep([data-slot='thumb']:hover:not([data-disabled], [aria-disabled='true'])) {
-    background: var(--ui-text-highlighted);
+.app-slider .app-slider__thumb:hover:not([data-disabled], [aria-disabled='true']) {
+    background: var(--app-text-highlighted);
 }
 
-.app-slider :deep([data-slot='thumb']:focus-visible) {
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+.app-slider .app-slider__thumb:focus-visible {
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: var(--app-hairline-height);
 
     @media (forced-colors: active) {
@@ -103,15 +139,15 @@ function setValue(value: number | number[] | undefined) {
     cursor: not-allowed;
 }
 
-.app-slider[data-disabled] :deep([data-slot='range']),
-.app-slider[data-disabled] :deep([data-slot='thumb']),
-.app-slider[aria-disabled='true'] :deep([data-slot='range']),
-.app-slider[aria-disabled='true'] :deep([data-slot='thumb']) {
-    background: var(--ui-text-muted);
+.app-slider[data-disabled] .app-slider__range,
+.app-slider[data-disabled] .app-slider__thumb,
+.app-slider[aria-disabled='true'] .app-slider__range,
+.app-slider[aria-disabled='true'] .app-slider__thumb {
+    background: var(--app-text-muted);
 }
 
-.app-slider[data-disabled] :deep([data-slot='thumb']),
-.app-slider[aria-disabled='true'] :deep([data-slot='thumb']) {
+.app-slider[data-disabled] .app-slider__thumb,
+.app-slider[aria-disabled='true'] .app-slider__thumb {
     cursor: not-allowed;
 }
 
@@ -120,25 +156,25 @@ function setValue(value: number | number[] | undefined) {
         min-block-size: var(--app-control-height-sm);
     }
 
-    .app-slider :deep([data-slot='thumb']) {
+    .app-slider .app-slider__thumb {
         width: var(--app-control-height-xs);
         height: var(--app-control-height-xs);
     }
 }
 
 @media (forced-colors: active) {
-    .app-slider :deep([data-slot='track']),
-    .app-slider :deep([data-slot='range']) {
+    .app-slider .app-slider__track,
+    .app-slider .app-slider__range {
         border: var(--app-hairline-height) solid currentcolor;
     }
 
-    .app-slider :deep([data-slot='thumb']) {
+    .app-slider .app-slider__thumb {
         border: var(--app-drop-indicator-height) solid currentcolor;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .app-slider :deep([data-slot='thumb']) {
+    .app-slider .app-slider__thumb {
         transition: none;
     }
 }

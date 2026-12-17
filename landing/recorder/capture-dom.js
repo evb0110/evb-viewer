@@ -135,7 +135,7 @@ window.__filmCapture = async function filmCapture({ width, height: viewportHeigh
         node.nodeValue = `${original.slice(0, lo).trimEnd()}…`;
     }
 
-    // 2d. Huge radii (Tailwind rounded-full = calc(infinity * 1px)) -> the radius the browser actually paints.
+    // 2d. Huge radii (pill shapes such as calc(infinity * 1px)) -> the radius the browser actually paints.
     for (const el of document.querySelectorAll('body *')) {
         const cs = getComputedStyle(el);
         const rad = parseFloat(cs.borderTopLeftRadius);
@@ -498,7 +498,7 @@ window.__filmCapture = async function filmCapture({ width, height: viewportHeigh
     }
     await Promise.all(ringLoads);
 
-    // 7. Tailwind rings (zero-blur box-shadows) -> bordered sibling at the same place.
+    // 7. Focus/outline rings drawn as zero-blur box-shadows -> bordered sibling at the same place.
     for (const el of document.querySelectorAll('body *')) {
         const cs = getComputedStyle(el);
         if (cs.boxShadow === 'none' || !isVisible(el) || el.parentElement?.tagName === 'TR') {

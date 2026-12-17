@@ -6,23 +6,25 @@ const SEO_IMAGE_PATH = '/evb-viewer-seo.png';
 const SEO_IMAGE_WIDTH = '1600';
 const SEO_IMAGE_HEIGHT = '1038';
 const BROWSER_SETTINGS_STORAGE_KEY = 'evb-viewer:browser:settings';
-const COLOR_MODE_STORAGE_KEY = 'nuxt-color-mode';
 const FALLBACK_LANDING_URL = 'https://evb-viewer.com/';
 
 const SESSION_STORAGE_SHIM_BODY =
     "try{void window.sessionStorage}catch{Object.defineProperty(window,'sessionStorage',{configurable:true,value:{getItem(){return null},setItem(){},removeItem(){}}})}";
 
-// Seed color-mode's sessionStorage key from canonical localStorage settings
-// (falling back to the legacy cookie during the one-release migration) so a
-// dark-theme user opening a new tab paints dark before Vue mounts.
-const THEME_SESSION_SEED_BODY =
-    `try{if(!window.sessionStorage.getItem(${JSON.stringify(COLOR_MODE_STORAGE_KEY)})){` +
-    'var t;' +
+// Paint the saved theme before Vue mounts: read the canonical localStorage
+// settings (falling back to the legacy theme cookie during the one-release
+// migration) and set the theme class `useDocumentTheme` then owns.
+const THEME_CLASS_BODY =
+    'var t;try{' +
     `var r=window.localStorage.getItem(${JSON.stringify(BROWSER_SETTINGS_STORAGE_KEY)});` +
     'if(r){var p=JSON.parse(r);' +
     `if(p&&typeof p==='object'&&(p.version===undefined||(typeof p.version==='number'&&p.version>=1&&p.version<=${String(DEFAULT_SETTINGS.version)}))&&(p.theme==='light'||p.theme==='dark'))t=p.theme}` +
     'if(!t){var m=document.cookie.match(/(?:^|;\\s*)nuxt-color-mode=(light|dark)(?:;|$)/);if(m)t=m[1]}' +
-    `if(t)window.sessionStorage.setItem(${JSON.stringify(COLOR_MODE_STORAGE_KEY)},t)}}catch{}`;
+    `}catch{}document.documentElement.classList.add(t||${JSON.stringify(DEFAULT_SETTINGS.theme)})`;
+
+// The desktop renderer starts in the default theme; main sends the saved one
+// with its settings, and the startup overlay covers the window until then.
+const DEFAULT_THEME_CLASS_BODY = `document.documentElement.classList.add(${JSON.stringify(DEFAULT_SETTINGS.theme)})`;
 
 export interface IStaticDocumentHeadOptions {
     pathname: string;
@@ -105,8 +107,8 @@ function normalizeLandingOrigin(landingUrl: string | undefined) {
 export function buildStaticBootScriptTag(pathname: string) {
     const normalized = normalizeStaticDocumentPathname(pathname);
     const body = isElectronPathname(normalized)
-        ? `(()=>{${SESSION_STORAGE_SHIM_BODY}})();`
-        : `(()=>{${SESSION_STORAGE_SHIM_BODY};${THEME_SESSION_SEED_BODY}})();`;
+        ? `(()=>{${SESSION_STORAGE_SHIM_BODY};${DEFAULT_THEME_CLASS_BODY}})();`
+        : `(()=>{${SESSION_STORAGE_SHIM_BODY};${THEME_CLASS_BODY}})();`;
     return `<script>${body}</script>`;
 }
 

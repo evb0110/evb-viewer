@@ -48,7 +48,7 @@ describe('Stylelint invariants', () => {
 
         const valid = await stylelint.lint({
             code: `.fixture {
-                color: var(--ui-text);
+                color: var(--app-text);
                 background-color: transparent;
                 border-color: currentcolor;
             }`,

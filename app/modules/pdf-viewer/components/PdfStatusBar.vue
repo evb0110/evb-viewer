@@ -13,7 +13,7 @@
                     :aria-label="showInFolderAriaLabel"
                     @click="onShowInFolder"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-folder-open"
                         class="status-folder-icon"
                     />
@@ -104,9 +104,9 @@ function onSave() {
     justify-content: space-between;
     gap: var(--app-statusbar-gap);
     padding: var(--app-statusbar-padding);
-    border-top: 1px solid var(--ui-border);
+    border-top: 1px solid var(--app-border);
     background: var(--app-status-bar-bg);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-statusbar-font-size);
     line-height: var(--app-line-height-snug);
     transition:
@@ -196,7 +196,7 @@ function onSave() {
     justify-content: center;
     border: 1px solid transparent;
     background: transparent;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     padding: 0;
     border-radius: var(--app-statusbar-folder-radius);
     cursor: default;
@@ -216,7 +216,7 @@ function onSave() {
 }
 
 .status-folder-button.is-actionable:hover {
-    color: var(--ui-text);
+    color: var(--app-text);
     background: var(--app-status-folder-hover-bg);
     border-color: var(--app-status-folder-hover-border);
 }

@@ -149,11 +149,11 @@ function mountWorkspaceChain(openInitially: boolean, rendererKind: 'pdf' | 'page
                 h('span', slots.default?.()),
     });
     app.component('AppTooltip', passthrough);
-    app.component('UBadge', passthrough);
-    app.component('UButton', passthrough);
-    app.component('UIcon', passthrough);
-    app.component('UPopover', passthrough);
-    app.component('USelect', passthrough);
+    app.component('AppBadge', passthrough);
+    app.component('AppButton', passthrough);
+    app.component('AppIcon', passthrough);
+    app.component('AppPopover', passthrough);
+    app.component('AppSelect', passthrough);
     app.mount(host);
     const unmount = () => {
         app.unmount();

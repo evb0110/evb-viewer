@@ -3,7 +3,7 @@
     :to="indexPath"
     class="tutorials-link"
   >
-    <UIcon
+    <AppIcon
       :name="onLesson ? 'i-ph-arrow-left' : 'i-ph-play-fill'"
       aria-hidden="true"
     />

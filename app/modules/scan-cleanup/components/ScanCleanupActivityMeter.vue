@@ -6,7 +6,7 @@
         :data-step="activity.step"
     >
         <span
-            class="sr-only"
+            class="app-visually-hidden"
             role="status"
             aria-live="polite"
             >{{ announcedSentence }}</span
@@ -79,7 +79,7 @@
                             :widest="timeWidestText"
                         />
                     </span>
-                    <UIcon
+                    <AppIcon
                         name="i-ph-caret-down"
                         class="scan-cleanup-activity-caret"
                         :class="{ 'is-open': detailsOpen }"
@@ -124,7 +124,7 @@
                                 :data-state="step.state"
                                 :aria-current="step.id === activity.step ? 'step' : undefined"
                             >
-                                <UIcon
+                                <AppIcon
                                     :name="STEP_ICONS[step.state]"
                                     class="scan-cleanup-activity-step-icon"
                                     :class="{ 'is-spinning': step.state === 'active' }"
@@ -197,8 +197,8 @@ const {
 }>();
 const { t } = useTypedI18n();
 const detailsOpen = ref(false);
-const modalComponent = resolveComponent('UModal');
-const popoverComponent = resolveComponent('UPopover');
+const modalComponent = resolveComponent('AppModal');
+const popoverComponent = resolveComponent('AppPopover');
 const detailsSlot = computed(() => (compact ? 'body' : 'content'));
 useBackDismissal(
     () => compact && detailsOpen.value,
@@ -308,7 +308,7 @@ const steps = computed(() =>
     border-radius: var(--app-toolbar-button-radius);
     margin: 0 calc(var(--app-space-xs) * -1);
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: pointer;
     font: inherit;
     font-size: var(--app-text-size-body-sm);
@@ -356,14 +356,14 @@ const steps = computed(() =>
     max-width: max-content;
     flex: 1 1 0;
     overflow: hidden;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-weight: var(--app-font-weight-medium);
     text-overflow: ellipsis;
 }
 
 .scan-cleanup-activity-dot {
     flex: none;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .scan-cleanup-activity-count,
@@ -380,7 +380,7 @@ const steps = computed(() =>
 }
 
 .scan-cleanup-activity-queued {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .scan-cleanup-activity-time {
@@ -401,7 +401,7 @@ const steps = computed(() =>
 
 .scan-cleanup-activity-caret {
     flex: none;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     transition: transform var(--app-transition-standard);
 }
 
@@ -505,18 +505,18 @@ const steps = computed(() =>
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     gap: var(--app-space-5xl);
 }
 
 .scan-cleanup-activity-details-header span {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-variant-numeric: tabular-nums;
 }
 
 .scan-cleanup-activity-queued-hint {
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .scan-cleanup-activity-steps {
@@ -536,15 +536,15 @@ const steps = computed(() =>
 }
 
 .scan-cleanup-activity-step-icon {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .scan-cleanup-activity-step[data-state='done'] .scan-cleanup-activity-step-icon {
-    color: var(--ui-success);
+    color: var(--app-success);
 }
 
 .scan-cleanup-activity-step[data-state='active'] .scan-cleanup-activity-step-icon {
-    color: var(--ui-primary);
+    color: var(--app-primary);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -560,28 +560,28 @@ const steps = computed(() =>
 }
 
 .scan-cleanup-activity-step-label {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .scan-cleanup-activity-step[data-state='waiting'] .scan-cleanup-activity-step-label {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .scan-cleanup-activity-step[aria-current='step'] .scan-cleanup-activity-step-label {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-cleanup-activity-step-count,
 .scan-cleanup-activity-step-time {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-variant-numeric: tabular-nums;
     text-align: end;
     white-space: nowrap;
 }
 
 .scan-cleanup-activity-step-hint {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-caption);
     grid-column: 2 / -1;
 }
@@ -644,6 +644,6 @@ const steps = computed(() =>
 
 .scan-cleanup-activity-eta {
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 </style>

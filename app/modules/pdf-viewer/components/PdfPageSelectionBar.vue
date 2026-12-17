@@ -17,7 +17,7 @@
                 :text="t('pageOps.rotateCcw')"
                 :delay-duration="400"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="page-selection-bar-button"
                     color="neutral"
@@ -35,7 +35,7 @@
                 :text="t('pageOps.rotateCw')"
                 :delay-duration="400"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="page-selection-bar-button"
                     color="neutral"
@@ -53,7 +53,7 @@
                 :text="t('pageOps.extractPages')"
                 :delay-duration="400"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="page-selection-bar-button"
                     color="neutral"
@@ -71,7 +71,7 @@
                 :text="t('pageOps.exportPages')"
                 :delay-duration="400"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="page-selection-bar-button"
                     color="neutral"
@@ -89,7 +89,7 @@
                 :text="t('pageOps.deletePages')"
                 :delay-duration="400"
             >
-                <UButton
+                <AppButton
                     type="button"
                     class="page-selection-bar-button"
                     color="error"
@@ -104,7 +104,7 @@
             </AppTooltip>
         </div>
 
-        <UButton
+        <AppButton
             type="button"
             class="page-selection-bar-deselect"
             color="neutral"
@@ -175,7 +175,7 @@ function onDeselect() {
     flex: 1 1 7rem;
     font-size: var(--app-sidebar-caption-font-size);
     font-weight: var(--app-font-weight-semibold);
-    color: var(--ui-text);
+    color: var(--app-text);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

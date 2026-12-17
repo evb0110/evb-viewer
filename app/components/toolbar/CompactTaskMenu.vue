@@ -1,16 +1,17 @@
 <template>
-    <UModal
+    <AppModal
         :open="open"
         :title="title"
         :fullscreen="true"
         :transition="false"
         :content="{ onOpenAutoFocus: handleOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus }"
-        :ui="{ content: 'compact-task-menu-dialog', body: 'app-task-page-panel p-0' }"
+        content-class="compact-task-menu-dialog"
+        body-class="app-task-page-panel compact-task-menu-body"
         @update:open="handleOpenChange"
         @after:enter="focusInitial"
     >
         <template #close>
-            <UButton
+            <AppButton
                 data-slot="close"
                 color="neutral"
                 variant="ghost"
@@ -37,7 +38,7 @@
                 />
                 <span
                     role="status"
-                    :class="resultCount ? 'sr-only' : 'compact-task-empty'"
+                    :class="resultCount ? 'app-visually-hidden' : 'compact-task-empty'"
                     >{{
                         filtering ? (resultCount ? t('mobile.toolResults', { count: resultCount }) : t('searchResults.noResults')) : ''
                     }}</span
@@ -57,7 +58,7 @@
                     class="compact-task-document"
                 >
                     <strong class="compact-task-document-title">{{ documentTitle }}</strong>
-                    <span class="text-muted">{{ documentDetails }}</span>
+                    <span class="compact-task-document-details">{{ documentDetails }}</span>
                 </div>
                 <div
                     v-for="(group, groupIndex) in visibleGroups"
@@ -109,20 +110,20 @@
                                 <span
                                     v-else-if="item.slot === 'facing-first-single'"
                                     class="compact-task-icon compact-task-icon--first-single"
-                                    ><UIcon name="i-ph-book-open" /><span aria-hidden="true">1</span></span
+                                    ><AppIcon name="i-ph-book-open" /><span aria-hidden="true">1</span></span
                                 >
-                                <UIcon
+                                <AppIcon
                                     v-else-if="item.icon || item.compactTab"
                                     :name="item.icon ?? 'i-ph-file'"
                                     class="compact-task-icon"
                                 />
                                 <span class="overflow-menu-label compact-task-action-label">{{ item.label }}</span>
-                                <UIcon
+                                <AppIcon
                                     v-if="item.checked"
                                     name="i-ph-check"
                                     class="compact-task-icon overflow-menu-check"
                                 />
-                                <UIcon
+                                <AppIcon
                                     v-else-if="item.submenuId"
                                     name="i-ph-caret-right"
                                     class="compact-task-icon"
@@ -136,7 +137,7 @@
                                 class="compact-task-tab-close"
                                 :aria-label="`${closeTabLabel}: ${item.label}`"
                                 @click.stop="closeTab(item.compactTab)"
-                                ><UIcon
+                                ><AppIcon
                                     name="i-ph-x"
                                     class="compact-task-icon"
                             /></button>
@@ -145,7 +146,7 @@
                 </div>
             </div>
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -419,13 +420,13 @@ function handleKeydown(event: KeyboardEvent) {
 
 .compact-task-empty:not(:empty) {
     padding-block: var(--app-space-9xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .compact-task-group + .compact-task-group:not(:empty) {
     margin-block-start: var(--app-space-3xl);
     padding-block-start: var(--app-space-3xl);
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 /* A heading's own group stays with the rows that follow it. */
@@ -433,6 +434,15 @@ function handleKeydown(event: KeyboardEvent) {
     margin-block-start: 0;
     padding-block-start: 0;
     border-block-start: 0;
+}
+
+/* The menu body runs edge to edge; its rows own their insets. */
+:global(.compact-task-menu-body) {
+    padding: 0;
+}
+
+.compact-task-document-details {
+    color: var(--app-text-muted);
 }
 
 .compact-task-document {
@@ -450,7 +460,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 .compact-task-label {
     padding: var(--app-space-9xl) var(--app-compact-page-inset) var(--app-space-sm);
-    color: var(--ui-primary);
+    color: var(--app-primary);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -487,7 +497,7 @@ function handleKeydown(event: KeyboardEvent) {
     width: var(--app-compact-topbar-icon-size);
     height: var(--app-compact-topbar-icon-size);
     flex: none;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .compact-task-icon--first-single {
@@ -524,7 +534,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 .compact-task-action:focus-visible,
 .compact-task-tab-close:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: -2px;
 }
 </style>

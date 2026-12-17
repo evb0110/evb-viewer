@@ -7,7 +7,7 @@
     >
     <p class="page-subtitle">{{ t('tutorials.overview') }}</p>
     <label class="search">
-      <UIcon
+      <AppIcon
         name="i-ph-magnifying-glass"
         aria-hidden="true"
       />
@@ -72,7 +72,7 @@
             <span
               class="play"
               aria-hidden="true"
-              ><UIcon name="i-ph-play-fill"
+              ><AppIcon name="i-ph-play-fill"
             /></span>
           </div>
           <div>

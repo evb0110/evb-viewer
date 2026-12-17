@@ -1,17 +1,27 @@
 <template>
-    <UProgress
+    <div
         class="app-progress-bar"
         :class="`app-progress-bar--${variant}`"
-        color="primary"
-        :size="variant === 'edge' ? 'xs' : 'sm'"
-        :max="100"
-        :model-value="normalizedValue"
-        :ui="progressUi"
-    />
+        data-slot="root"
+    >
+        <ProgressRoot
+            :model-value="normalizedValue"
+            :max="100"
+            class="app-progress-bar__track"
+            data-slot="base"
+        >
+            <ProgressIndicator
+                class="app-progress-bar__indicator"
+                :style="indicatorStyle"
+                data-slot="indicator"
+            />
+        </ProgressRoot>
+    </div>
 </template>
 
 <script setup lang="ts">
 import { clamp } from 'es-toolkit/math';
+import { ProgressIndicator, ProgressRoot } from 'reka-ui';
 
 /**
  * `inline` sits inside a card, dialog or panel. `edge` runs along the top
@@ -24,47 +34,100 @@ const { value = null, variant = 'inline' } = defineProps<{
     variant?: TAppProgressBarVariant;
 }>();
 
-const progressUi = {
-    base: 'app-progress-bar__track',
-    indicator: 'app-progress-bar__indicator duration-200',
-} as const;
-
 const normalizedValue = computed(() => {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
         return null;
     }
     return clamp(Math.round(value), 0, 100);
 });
+
+// A determinate bar slides its full-width indicator in from the start edge.
+const indicatorStyle = computed(() =>
+    normalizedValue.value === null ? undefined : { transform: `translateX(-${100 - normalizedValue.value}%)` },
+);
 </script>
 
 <style scoped>
-.app-progress-bar :deep(.app-progress-bar__track) {
+.app-progress-bar__track {
+    position: relative;
+    overflow: hidden;
+    height: var(--app-range-track-height);
+    border-radius: var(--app-radius-full);
+    transform: translateZ(0);
+}
+
+.app-progress-bar--edge .app-progress-bar__track {
+    height: var(--app-drop-indicator-height);
+}
+
+.app-progress-bar__indicator {
+    width: 100%;
+    height: 100%;
+    border-radius: var(--app-radius-full);
+    transition: transform var(--app-duration-overlay) var(--app-ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .app-progress-bar__indicator[data-state='indeterminate'] {
+        animation: app-progress-carousel 2s linear infinite;
+    }
+
+    .app-progress-bar__indicator[data-state='indeterminate']:dir(rtl) {
+        animation-name: app-progress-carousel-rtl;
+    }
+}
+
+@keyframes app-progress-carousel {
+    from {
+        width: 50%;
+        transform: translateX(-100%);
+    }
+
+    to {
+        width: 50%;
+        transform: translateX(200%);
+    }
+}
+
+@keyframes app-progress-carousel-rtl {
+    from {
+        width: 50%;
+        transform: translateX(100%);
+    }
+
+    to {
+        width: 50%;
+        transform: translateX(-200%);
+    }
+}
+
+.app-progress-bar .app-progress-bar__track {
     background: var(--app-progress-track);
 }
 
-.app-progress-bar :deep(.app-progress-bar__indicator) {
+.app-progress-bar .app-progress-bar__indicator {
     background: var(--app-progress-indicator);
 }
 
-.app-progress-bar--edge :deep(.app-progress-bar__track) {
+.app-progress-bar--edge .app-progress-bar__track {
     border-radius: 0;
     background: var(--app-progress-edge-track);
 }
 
-.app-progress-bar--edge :deep(.app-progress-bar__indicator) {
+.app-progress-bar--edge .app-progress-bar__indicator {
     border-radius: 0;
 }
 
-.app-progress-bar--edge :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
+.app-progress-bar--edge .app-progress-bar__indicator[data-state='indeterminate'] {
     background: var(--app-progress-edge-sweep);
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .app-progress-bar :deep(.app-progress-bar__indicator) {
+    .app-progress-bar .app-progress-bar__indicator {
         transition: none;
     }
 
-    .app-progress-bar :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
+    .app-progress-bar .app-progress-bar__indicator[data-state='indeterminate'] {
         background: var(--app-progress-indicator);
         animation: none;
         opacity: var(--app-opacity-muted);
@@ -72,26 +135,26 @@ const normalizedValue = computed(() => {
 }
 
 @media (forced-colors: active) {
-    .app-progress-bar :deep(.app-progress-bar__track) {
+    .app-progress-bar .app-progress-bar__track {
         border: var(--app-hairline-height) solid CanvasText;
         background: Canvas;
         forced-color-adjust: none;
     }
 
-    .app-progress-bar--edge :deep(.app-progress-bar__track) {
+    .app-progress-bar--edge .app-progress-bar__track {
         border: 0;
         background: linear-gradient(to bottom, Canvas 50%, CanvasText 50%);
     }
 
-    .app-progress-bar :deep(.app-progress-bar__indicator),
-    .app-progress-bar--edge :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
+    .app-progress-bar .app-progress-bar__indicator,
+    .app-progress-bar--edge .app-progress-bar__indicator[data-state='indeterminate'] {
         background: Highlight;
         forced-color-adjust: none;
     }
 }
 
 @media (forced-colors: active) and (prefers-reduced-motion: reduce) {
-    .app-progress-bar :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
+    .app-progress-bar .app-progress-bar__indicator[data-state='indeterminate'] {
         background: repeating-linear-gradient(
             90deg,
             Highlight 0 var(--app-space-3xl),

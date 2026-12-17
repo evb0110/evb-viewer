@@ -3,7 +3,7 @@
         class="assistant-provider-mark"
         :class="`is-${provider}`"
     >
-        <UIcon
+        <AppIcon
             :name="provider === 'claude' ? 'evb:provider-claude' : provider === 'pi' ? 'evb:provider-pi' : 'evb:provider-openai'"
             mode="svg"
             class="assistant-provider-icon"
@@ -71,10 +71,10 @@ const badgeStyle = computed(() => {
     align-items: center;
     justify-content: center;
     padding: var(--provider-badge-padding);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-full);
-    background: var(--ui-bg);
-    color: var(--ui-text-muted);
+    background: var(--app-bg);
+    color: var(--app-text-muted);
     font-size: var(--app-assistant-provider-badge-font-size);
     font-weight: 600;
     line-height: 1;

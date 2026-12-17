@@ -9,12 +9,12 @@
                 <h1 id="about-title">{{ t('about.title') }}</h1>
                 <p class="about-version">
                     <span>{{ t('about.version', { version: appVersion }) }}</span>
-                    <UBadge
-                        class="ms-1"
+                    <AppBadge
+                        class="about-version-badge"
                         v-if="isNightlyVersion(appVersion)"
                         size="xs"
                         variant="subtle"
-                        >{{ t('updates.nightly') }}</UBadge
+                        >{{ t('updates.nightly') }}</AppBadge
                     >
                 </p>
             </header>
@@ -84,7 +84,7 @@
                     class="about-back-link"
                     to="/"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-arrow-left"
                         aria-hidden="true"
                     />
@@ -137,11 +137,15 @@ useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
 </script>
 
 <style scoped>
+.about-version-badge {
+    margin-inline-start: var(--app-space-sm);
+}
+
 .about-page {
     min-height: 100dvh;
     padding: var(--app-privacy-page-padding) var(--app-privacy-inline-padding) var(--app-privacy-responsive-padding);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
 }
 
 .about-document {
@@ -151,12 +155,12 @@ useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
 
 .about-header {
     padding-block-end: var(--app-privacy-footer-padding);
-    border-block-end: 1px solid var(--ui-border);
+    border-block-end: 1px solid var(--app-border);
 }
 
 .about-eyebrow,
 .about-version {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body);
 }
 
@@ -185,7 +189,7 @@ useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
 }
 
 .about-section + .about-section {
-    border-block-start: 1px solid var(--ui-border);
+    border-block-start: 1px solid var(--app-border);
 }
 
 .about-section h2 {
@@ -199,9 +203,9 @@ useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
     gap: var(--app-space-12xl);
     align-items: center;
     padding: var(--app-space-15xl);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-surface);
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
 }
 
 .about-sentry-wordmark {
@@ -230,17 +234,17 @@ useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
 }
 
 .about-page a {
-    color: var(--ui-primary);
+    color: var(--app-primary);
     text-decoration: underline;
     text-underline-offset: var(--app-space-xs);
 }
 
 .about-page a:hover {
-    color: var(--ui-primary-hover);
+    color: var(--app-primary-hover);
 }
 
 .about-page a:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 3px;
     border-radius: var(--app-radius-xs);
 }

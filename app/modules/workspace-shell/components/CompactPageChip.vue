@@ -11,7 +11,7 @@
             :disabled="snapshot.currentPage <= 1"
             @click="step(-1)"
         >
-            <UIcon name="i-ph-caret-left" />
+            <AppIcon name="i-ph-caret-left" />
         </button>
         <button
             type="button"
@@ -28,7 +28,7 @@
             :disabled="snapshot.currentPage >= snapshot.totalPages"
             @click="step(1)"
         >
-            <UIcon name="i-ph-caret-right" />
+            <AppIcon name="i-ph-caret-right" />
         </button>
         <button
             v-if="!snapshot.isFitWidthActive"
@@ -36,9 +36,9 @@
             :aria-label="`${zoomPercent}, ${t('zoom.fitWidth')}`"
             @click="emit('fit-width')"
         >
-            {{ zoomPercent }} <UIcon name="i-ph-corners-in" />
+            {{ zoomPercent }} <AppIcon name="i-ph-corners-in" />
         </button>
-        <UModal
+        <AppModal
             v-model:open="jumpOpen"
             :title="t('mobile.jumpToPage')"
         >
@@ -47,7 +47,7 @@
                     class="compact-page-form"
                     @submit.prevent="submit"
                 >
-                    <UInput
+                    <AppInput
                         ref="pageInput"
                         v-model="query"
                         autofocus
@@ -57,7 +57,6 @@
                         :aria-label="t('mobile.jumpToPage')"
                         :aria-invalid="invalid"
                         :aria-describedby="invalid ? errorId : undefined"
-                        :ui="{ base: 'text-base' }"
                         @update:model-value="invalid = false"
                     />
                     <p
@@ -68,18 +67,18 @@
                     >
                         {{ t('mobile.invalidPage', { total: snapshot.totalPages }) }}
                     </p>
-                    <UButton
+                    <AppButton
                         type="submit"
                         :label="t('mobile.jumpToPage')"
                     />
-                    <UButton
+                    <AppButton
                         type="button"
                         color="neutral"
                         variant="outline"
                         :label="t('pageDropdown.firstPage')"
                         @click="jump(1)"
                     />
-                    <UButton
+                    <AppButton
                         type="button"
                         color="neutral"
                         variant="outline"
@@ -88,7 +87,7 @@
                     />
                 </form>
             </template>
-        </UModal>
+        </AppModal>
     </div>
 </template>
 
@@ -159,9 +158,9 @@ function step(direction: -1 | 1) {
     display: flex;
     align-items: center;
     border-radius: var(--app-radius-full);
-    background: var(--ui-bg-elevated);
-    box-shadow: var(--shadow-popup);
-    color: var(--ui-text);
+    background: var(--app-bg-elevated);
+    box-shadow: var(--app-shadow-popup);
+    color: var(--app-text);
     font-variant-numeric: tabular-nums;
     transition:
         transform 160ms ease,
@@ -196,7 +195,7 @@ function step(direction: -1 | 1) {
 }
 
 .compact-page-chip button:disabled {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .compact-page-form {
@@ -221,7 +220,7 @@ function step(direction: -1 | 1) {
     justify-content: center;
 }
 
-.compact-page-form :deep(button .truncate) {
+.compact-page-form :deep(button [data-slot='label']) {
     white-space: normal;
     overflow: visible;
     overflow-wrap: break-word;

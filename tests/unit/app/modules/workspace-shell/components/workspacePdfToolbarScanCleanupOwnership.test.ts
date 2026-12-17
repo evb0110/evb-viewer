@@ -73,7 +73,7 @@ function mountToolbar(documentRef: typeof sourceA) {
         }),
     );
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             setup:
                 (_props, { slots }) =>
@@ -81,7 +81,7 @@ function mountToolbar(documentRef: typeof sourceA) {
                     h('button', slots.default?.()),
         }),
     );
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
     apps.push(app);
     app.mount(host);
     return host;

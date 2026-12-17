@@ -18,7 +18,7 @@
             :disabled="isOperationInProgress || isDjvuMode"
             @click="onDeletePages"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-trash"
                 class="pdf-context-menu__icon"
             />
@@ -32,7 +32,7 @@
             :disabled="isOperationInProgress || isDjvuMode"
             @click="onExtractPages"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-export"
                 class="pdf-context-menu__icon"
                 style="transform: scaleX(-1)"
@@ -47,7 +47,7 @@
             :disabled="isOperationInProgress || isDjvuMode"
             @click="onExportPages"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-export"
                 class="pdf-context-menu__icon"
             />
@@ -63,7 +63,7 @@
             :disabled="isOperationInProgress || isDjvuMode"
             @click="onRotateCw"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-arrow-clockwise"
                 class="pdf-context-menu__icon"
             />
@@ -77,7 +77,7 @@
             :disabled="isOperationInProgress || isDjvuMode"
             @click="onRotateCcw"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-arrow-counter-clockwise"
                 class="pdf-context-menu__icon"
             />
@@ -93,7 +93,7 @@
             :disabled="isOperationInProgress || isDjvuMode"
             @click="onInsertBefore"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-file-plus"
                 class="pdf-context-menu__icon"
             />
@@ -107,7 +107,7 @@
             :disabled="isOperationInProgress || isDjvuMode"
             @click="onInsertAfter"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-file-plus"
                 class="pdf-context-menu__icon"
             />
@@ -125,7 +125,7 @@
                 :disabled="isOperationInProgress"
                 @click="onClearOpeningPage"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-arrow-u-up-left"
                     class="pdf-context-menu__icon"
                 />
@@ -140,7 +140,7 @@
                 :disabled="isOperationInProgress || isAlreadyDefaultOpeningPage"
                 @click="onSetOpeningPage"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-book-open"
                     class="pdf-context-menu__icon"
                 />

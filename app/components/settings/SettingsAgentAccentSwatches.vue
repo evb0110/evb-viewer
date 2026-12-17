@@ -46,11 +46,11 @@ const { t } = useTypedI18n();
 }
 
 .accent-swatch[aria-pressed='true'] {
-    border-color: var(--accent-swatch-ring, var(--ui-text));
+    border-color: var(--accent-swatch-ring, var(--app-text));
 }
 
 .accent-swatch:focus-visible {
-    outline: 2px solid var(--ui-text);
+    outline: 2px solid var(--app-text);
     outline-offset: 2px;
 }
 

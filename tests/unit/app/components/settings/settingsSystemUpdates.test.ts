@@ -63,19 +63,12 @@ it('checks beyond a staged web update and leaves the system install retry under 
         setBrowserPlatformApi(null);
         vi.unstubAllGlobals();
     });
-    app.component('UBadge', { render: () => null });
+    app.component('AppBadge', { render: () => null });
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             props: { label: String },
             setup: (props) => () => h('button', props.label),
-        }),
-    );
-    app.component(
-        'UProgress',
-        defineComponent({
-            props: { modelValue: Number },
-            setup: (props) => () => h('progress', { value: props.modelValue }),
         }),
     );
     app.mount(host);
@@ -106,14 +99,14 @@ it('checks beyond a staged web update and leaves the system install retry under 
     await push({ phase: 'checking' });
     expect(button('updates.checkingAction').disabled).toBe(true);
     await push({ phase: 'downloading', origin: 'auto', androidPayload: 'web', percent: 12 });
-    expect(host.querySelector('progress')?.value).toBe(12);
+    expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('12');
     button('settings.checkForUpdates').click();
     await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
     await push({ phase: 'available' });
     button('updates.downloadAction').click();
     expect(download).toHaveBeenCalledOnce();
     await push({ phase: 'downloading', percent: 37 });
-    expect(host.querySelector('progress')?.value).toBe(37);
+    expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('37');
     expect(host.querySelector('button')).toBeNull();
     await push({ phase: 'downloading', androidPayload: 'apk', androidCanCancel: true, percent: 37 });
     button('androidShell.cancel').click();
@@ -179,7 +172,7 @@ it('only shows the channel picker on supported desktop builds and explains why S
     });
     onTestFinished(() => app.unmount());
     app.component(
-        'UBadge',
+        'AppBadge',
         defineComponent({
             setup:
                 (_, { slots }) =>
@@ -188,7 +181,7 @@ it('only shows the channel picker on supported desktop builds and explains why S
         }),
     );
     app.component(
-        'UFormField',
+        'AppFormField',
         defineComponent({
             setup:
                 (_, { slots }) =>
@@ -196,8 +189,7 @@ it('only shows the channel picker on supported desktop builds and explains why S
                     h('div', slots.default?.()),
         }),
     );
-    app.component('UButton', { render: () => h('button') });
-    app.component('UProgress', { render: () => h('progress') });
+    app.component('AppButton', { render: () => h('button') });
     app.mount(host);
     expect(host.querySelector('[role="radiogroup"]')).toBeNull();
     state.value.supported = true;

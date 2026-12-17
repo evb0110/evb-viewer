@@ -1,18 +1,16 @@
 <template>
     <div
-        class="app-scrollbar min-h-dvh bg-[var(--ui-bg)] text-[var(--ui-text)]"
+        class="gallery app-scrollbar"
         data-dev-control-gallery
     >
-        <header
-            class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-border)] bg-[var(--app-chrome)] px-6 py-3"
-        >
-            <div class="flex items-baseline gap-3">
-                <h1 class="gallery-heading m-0">{{ t('app.title') }}</h1>
+        <header class="gallery-header">
+            <div class="gallery-title">
+                <h1 class="gallery-heading">{{ t('app.title') }}</h1>
                 <code class="gallery-route">/_dev/controls</code>
             </div>
 
             <AppSegmentedControl
-                class="min-w-[var(--app-progress-bar-width)]"
+                class="gallery-theme-switch"
                 :model-value="activeTheme"
                 :items="options.theme"
                 :group-label="t('settings.theme')"
@@ -20,11 +18,11 @@
             />
         </header>
 
-        <main class="flex max-w-[var(--app-content-width-lg)] flex-col px-6 pb-6">
+        <main class="gallery-main">
             <section class="app-inspector-section">
                 <h2 class="app-inspector-title">{{ t('scanCleanup.settings.title') }}</h2>
 
-                <div class="border-b border-[var(--ui-border)]">
+                <div class="gallery-tabs">
                     <AppSegmentedControl
                         v-model="scopeTab"
                         variant="tabs"
@@ -33,25 +31,24 @@
                     />
                 </div>
 
-                <div class="gallery-inspector-pair grid items-start gap-4">
+                <div class="gallery-inspector-pair">
                     <div
-                        class="gallery-inspector-col flex min-w-0 flex-col gap-3"
+                        class="gallery-inspector-col"
                         data-gallery-inspector
                     >
                         <div class="app-inspector-row">
-                            <span class="gallery-label min-w-0">{{ t('scanCleanup.output.label') }}</span>
-                            <USelect
+                            <span class="gallery-label">{{ t('scanCleanup.output.label') }}</span>
+                            <AppSelect
                                 v-model="outputMode"
                                 :items="options.output"
-                                value-key="value"
                                 size="sm"
-                                class="w-full"
+                                class="gallery-fill"
                                 :aria-label="t('scanCleanup.output.label')"
                             />
                         </div>
 
                         <div class="app-inspector-row">
-                            <span class="gallery-label min-w-0">{{ t('scanCleanup.settings.rotation') }}</span>
+                            <span class="gallery-label">{{ t('scanCleanup.settings.rotation') }}</span>
                             <AppSegmentedControl
                                 v-model="rotation"
                                 :items="options.rotation"
@@ -60,8 +57,8 @@
                         </div>
 
                         <div class="app-inspector-row">
-                            <span class="gallery-label min-w-0">{{ t('annotationProperties.opacity') }}</span>
-                            <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                            <span class="gallery-label">{{ t('annotationProperties.opacity') }}</span>
+                            <div class="gallery-value-row">
                                 <AppSlider
                                     v-model="opacityPercent"
                                     :min="0"
@@ -69,33 +66,31 @@
                                     :step="5"
                                     :aria-label="t('annotations.opacity')"
                                 />
-                                <output class="gallery-value text-end whitespace-nowrap tabular-nums">{{
-                                    t('activity.percent', { percent: opacityPercent })
-                                }}</output>
+                                <output class="gallery-value">{{ t('activity.percent', { percent: opacityPercent }) }}</output>
                             </div>
                         </div>
 
                         <div class="app-inspector-row">
-                            <span class="gallery-label min-w-0">{{ t('scanCleanup.margins.title') }}</span>
-                            <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                                <UInputNumber
+                            <span class="gallery-label">{{ t('scanCleanup.margins.title') }}</span>
+                            <div class="gallery-value-row">
+                                <AppInputNumber
                                     v-model="marginMm"
                                     :min="0"
                                     :max="50"
                                     size="sm"
-                                    class="gallery-number min-w-0"
+                                    class="gallery-number"
                                     :aria-label="t('scanCleanup.margins.all')"
                                 />
-                                <span class="gallery-value text-end whitespace-nowrap">{{ t('scanCleanup.margins.unit') }}</span>
+                                <span class="gallery-value">{{ t('scanCleanup.margins.unit') }}</span>
                             </div>
                         </div>
 
-                        <UCheckbox
+                        <AppCheckbox
                             v-model="cropToContent"
                             :label="t('scanCleanup.crop.label')"
                         />
 
-                        <UCollapsible
+                        <AppCollapsible
                             v-model:open="advancedOpen"
                             :unmount-on-hide="false"
                         >
@@ -106,34 +101,33 @@
                                     :aria-expanded="open ? 'true' : 'false'"
                                 >
                                     <span>{{ t('scanCleanup.advanced.title') }}</span>
-                                    <UIcon
+                                    <AppIcon
                                         name="i-ph-caret-right"
-                                        class="size-[var(--app-icon-size-xs)] text-[var(--ui-text-dimmed)] transition-transform motion-reduce:transition-none"
-                                        :class="{ 'rotate-90': open }"
+                                        class="gallery-disclosure-icon"
+                                        :class="{ 'is-open': open }"
                                         aria-hidden="true"
                                     />
                                 </button>
                             </template>
                             <template #content>
-                                <p class="app-inspector-note pt-3">{{ t('scanCleanup.output.description.auto') }}</p>
+                                <p class="app-inspector-note gallery-disclosure-content">{{ t('scanCleanup.output.description.auto') }}</p>
                             </template>
-                        </UCollapsible>
+                        </AppCollapsible>
                     </div>
 
                     <div
-                        class="gallery-inspector-col gallery-inspector-narrow flex min-w-0 flex-col gap-3 ps-4"
+                        class="gallery-inspector-col gallery-inspector-narrow"
                         data-gallery-narrow-inspector
                     >
                         <p class="app-inspector-note">{{ t('scanCleanup.layout.label') }}</p>
 
                         <div class="app-inspector-row">
-                            <span class="gallery-label min-w-0">{{ t('scanCleanup.output.label') }}</span>
-                            <USelect
+                            <span class="gallery-label">{{ t('scanCleanup.output.label') }}</span>
+                            <AppSelect
                                 v-model="outputMode"
                                 :items="options.output"
-                                value-key="value"
                                 size="sm"
-                                class="w-full"
+                                class="gallery-fill"
                                 :aria-label="t('scanCleanup.output.label')"
                             />
                         </div>
@@ -144,7 +138,7 @@
             <section class="app-inspector-section">
                 <h2 class="app-inspector-title">{{ t('toolbar.readerToolbar') }}</h2>
 
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-3">
+                <div class="gallery-row">
                     <div
                         class="app-toolbar-group"
                         role="toolbar"
@@ -168,11 +162,11 @@
                     </div>
 
                     <div
-                        class="inline-flex flex-wrap items-center gap-1"
+                        class="gallery-cluster"
                         role="group"
                         :aria-label="t('zoom.sectionLayout')"
                     >
-                        <UButton
+                        <AppButton
                             v-for="option in options.layout"
                             :key="option.value"
                             class="app-choice-toggle"
@@ -183,16 +177,16 @@
                             @click="layoutChoice = option.value"
                         >
                             {{ option.label }}
-                        </UButton>
+                        </AppButton>
                     </div>
 
-                    <div class="inline-flex flex-wrap items-center gap-1">
-                        <UButton
+                    <div class="gallery-cluster">
+                        <AppButton
                             color="primary"
                             size="sm"
                             :label="t('toolbar.save')"
                         />
-                        <UButton
+                        <AppButton
                             color="neutral"
                             variant="outline"
                             size="sm"
@@ -202,13 +196,12 @@
                     </div>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-3">
-                    <URadioGroup
+                <div class="gallery-row">
+                    <AppRadioGroup
                         v-model="scaleChoice"
                         :name="scaleRadioGroupName"
                         :legend="t('settings.uiScale')"
                         :items="options.scale"
-                        value-key="value"
                         variant="table"
                         orientation="horizontal"
                         indicator="hidden"
@@ -216,7 +209,7 @@
 
                     <AppSearchInput
                         v-model="searchQuery"
-                        class="min-w-[var(--app-start-search-width)] max-w-[var(--app-content-width-xs)]"
+                        class="gallery-search"
                         size="sm"
                         icon="i-ph-magnifying-glass"
                         :placeholder="t('documentSourceSidebar.searchPlaceholder')"
@@ -233,7 +226,7 @@
                     variant="inline"
                 />
 
-                <div class="grid grid-cols-[auto_auto_minmax(0,1fr)] items-center gap-2">
+                <div class="gallery-progress-row">
                     <AppSpinner size="sm" />
                     <span class="gallery-label">{{ t('common.loading') }}</span>
                     <AppProgressBar
@@ -242,16 +235,14 @@
                     />
                 </div>
 
-                <div class="bg-[var(--app-sidebar-bg)]">
+                <div class="gallery-edge-surface">
                     <AppProgressBar
                         :value="opacityPercent"
                         variant="edge"
                     />
-                    <div class="flex items-center justify-between gap-3 px-3 py-2">
+                    <div class="gallery-edge-caption">
                         <span class="gallery-label">{{ t('activity.regionLabel') }}</span>
-                        <output class="gallery-value text-end whitespace-nowrap tabular-nums">{{
-                            t('activity.percent', { percent: opacityPercent })
-                        }}</output>
+                        <output class="gallery-value">{{ t('activity.percent', { percent: opacityPercent }) }}</output>
                     </div>
                     <AppProgressBar
                         :value="null"
@@ -263,7 +254,7 @@
             <section class="app-inspector-section">
                 <h2 class="app-inspector-title">{{ t('assistant.stateDisabled') }}</h2>
 
-                <div class="grid grid-cols-[repeat(auto-fit,minmax(var(--app-progress-bar-width),1fr))] items-center gap-3">
+                <div class="gallery-disabled-grid">
                     <AppSegmentedControl
                         model-value="90"
                         :items="options.rotation"
@@ -277,35 +268,150 @@
                         :aria-label="t('annotations.opacity')"
                         disabled
                     />
-                    <USelect
+                    <AppSelect
                         model-value="bw"
                         :items="options.output"
-                        value-key="value"
                         size="sm"
-                        class="w-full"
+                        class="gallery-fill"
                         :aria-label="t('scanCleanup.output.label')"
                         disabled
                     />
-                    <UCheckbox
+                    <AppCheckbox
                         :model-value="true"
                         :label="t('scanCleanup.crop.label')"
                         disabled
                     />
                 </div>
 
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div class="gallery-row gallery-row--tight">
                     <span class="app-inspector-note">{{ t('settings.shortcuts') }}</span>
-                    <div class="inline-flex flex-wrap items-center gap-1">
-                        <UKbd
+                    <div class="gallery-cluster">
+                        <AppKbd
                             v-for="keyLabel in KEYBOARD_HINTS"
                             :key="keyLabel"
                             size="sm"
-                            variant="outline"
                         >
                             {{ keyLabel }}
-                        </UKbd>
+                        </AppKbd>
                     </div>
                 </div>
+            </section>
+
+            <section
+                class="app-inspector-section"
+                data-gallery-overlays
+            >
+                <h2 class="app-inspector-title">{{ t('toolbar.moreTools') }}</h2>
+
+                <div class="gallery-row">
+                    <AppButton
+                        color="neutral"
+                        variant="outline"
+                        size="sm"
+                        :label="t('settings.title')"
+                        data-gallery-open-modal
+                        @click="modalOpen = true"
+                    />
+                    <AppDropdownMenu :items="options.menu">
+                        <AppButton
+                            color="neutral"
+                            variant="outline"
+                            size="sm"
+                            trailing-icon="i-ph-caret-down"
+                            :label="t('toolbar.moreTools')"
+                            data-gallery-open-menu
+                        />
+                    </AppDropdownMenu>
+                    <AppPopover :content="{ side: 'bottom', align: 'start' }">
+                        <AppButton
+                            color="neutral"
+                            variant="ghost"
+                            size="sm"
+                            icon="i-ph-info"
+                            :aria-label="t('scanCleanup.output.label')"
+                            data-gallery-open-popover
+                        />
+                        <template #content>
+                            <p class="app-inspector-note gallery-popover-body">{{ t('scanCleanup.output.description.auto') }}</p>
+                        </template>
+                    </AppPopover>
+                    <AppButton
+                        color="primary"
+                        variant="soft"
+                        size="sm"
+                        icon="i-ph-info"
+                        :label="t('common.retry')"
+                        data-gallery-toast
+                        @click="showToast"
+                    />
+                </div>
+
+                <div class="gallery-row">
+                    <AppSwitch
+                        v-model="switchOn"
+                        size="sm"
+                        :label="t('settings.rememberDocumentView')"
+                    />
+                    <AppFormField :label="t('settings.author')">
+                        <AppInput
+                            v-model="authorName"
+                            size="sm"
+                            icon="i-ph-user"
+                            :placeholder="t('settings.authorPlaceholder')"
+                        />
+                    </AppFormField>
+                    <div class="gallery-cluster">
+                        <AppBadge
+                            size="xs"
+                            variant="subtle"
+                            :label="t('updates.nightly')"
+                        />
+                        <AppBadge
+                            size="xs"
+                            color="neutral"
+                            variant="subtle"
+                            :label="t('updates.nightly')"
+                        />
+                        <AppBadge
+                            color="success"
+                            variant="subtle"
+                            :label="t('updates.nightly')"
+                        />
+                    </div>
+                </div>
+
+                <AppAlert
+                    color="warning"
+                    icon="i-ph-warning-circle"
+                    :title="t('errors.runtime.title')"
+                    :description="t('errors.runtime.description')"
+                />
+
+                <AppModal
+                    v-model:open="modalOpen"
+                    :title="t('settings.title')"
+                    :description="t('scanCleanup.output.description.auto')"
+                >
+                    <template #body>
+                        <AppRadioGroup
+                            v-model="scaleChoice"
+                            :legend="t('settings.uiScale')"
+                            :items="options.scale"
+                        />
+                    </template>
+                    <template #footer>
+                        <AppButton
+                            color="neutral"
+                            variant="outline"
+                            :label="t('common.cancel')"
+                            @click="modalOpen = false"
+                        />
+                        <AppButton
+                            :label="t('toolbar.save')"
+                            @click="modalOpen = false"
+                        />
+                    </template>
+                </AppModal>
             </section>
         </main>
     </div>
@@ -326,7 +432,7 @@ const parseTheme = (value: unknown): TAppTheme | null => (value === 'light' || v
 
 // Single local theme owner: reconciles only the document root classes while
 // mounted and restores the saved app theme on leave without writing to user
-// settings, colorMode.preference, or browser storage.
+// settings or browser storage.
 const selectedTheme = ref<TAppTheme | null>(parseTheme(route.query.theme));
 const activeTheme = computed<TAppTheme>(() => selectedTheme.value ?? settings.value.theme);
 
@@ -383,6 +489,14 @@ const activeTool = ref<string>('text');
 const layoutChoice = ref<string>('single');
 const scaleChoice = ref<string>('default');
 const searchQuery = ref<string>('');
+const modalOpen = ref(false);
+const switchOn = ref(true);
+const authorName = ref('');
+const toast = useToast();
+
+function showToast() {
+    toast.add({ color: 'info', icon: 'i-ph-info', title: t('settings.title'), description: t('scanCleanup.output.description.auto') });
+}
 
 const options = computed(() => ({
     theme: [
@@ -410,6 +524,13 @@ const options = computed(() => ({
         { value: 'facing', label: t('zoom.facingShort') },
         { value: 'facingFirst', label: t('zoom.facingFirstShort') },
     ],
+    menu: [
+        [
+            { label: t('toolbar.save'), icon: 'i-ph-floppy-disk' },
+            { label: t('menu.closeTab'), icon: 'i-ph-x', disabled: true },
+        ],
+        [{ label: t('common.dismiss'), icon: 'i-ph-trash', color: 'error' as const }],
+    ],
     scale: [
         { value: 'compact', label: t('settings.uiScaleCompact') },
         { value: 'default', label: t('settings.uiScaleDefault') },
@@ -419,39 +540,175 @@ const options = computed(() => ({
 </script>
 
 <style scoped>
+.gallery {
+    min-height: 100dvh;
+    background: var(--app-bg);
+    color: var(--app-text);
+}
+
+.gallery-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-9xl);
+    padding: var(--app-space-9xl) var(--app-space-16xl);
+    border-bottom: var(--app-hairline-height) solid var(--app-border);
+    background: var(--app-chrome);
+}
+
+.gallery-title {
+    display: flex;
+    align-items: baseline;
+    gap: var(--app-space-9xl);
+}
+
+.gallery-theme-switch {
+    min-width: var(--app-progress-bar-width);
+}
+
+.gallery-main {
+    display: flex;
+    flex-direction: column;
+    max-width: var(--app-content-width-lg);
+    padding: 0 var(--app-space-16xl) var(--app-space-16xl);
+}
+
+.gallery-tabs {
+    border-bottom: var(--app-hairline-height) solid var(--app-border);
+}
+
+.gallery-fill {
+    width: 100%;
+}
+
+.gallery-value-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+}
+
+.gallery-disclosure-icon {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+    color: var(--app-text-dimmed);
+    transition: transform var(--app-transition-standard);
+}
+
+.gallery-disclosure-icon.is-open {
+    transform: rotate(90deg);
+}
+
+.gallery-disclosure-content {
+    padding-top: var(--app-space-9xl);
+}
+
+.gallery-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-9xl) var(--app-space-12xl);
+}
+
+.gallery-row--tight {
+    row-gap: var(--app-space-3xl);
+}
+
+.gallery-cluster {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-sm);
+}
+
+.gallery-search {
+    min-width: var(--app-start-search-width);
+    max-width: var(--app-content-width-xs);
+}
+
+.gallery-progress-row {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--app-space-3xl);
+}
+
+.gallery-edge-surface {
+    background: var(--app-sidebar-bg);
+}
+
+.gallery-edge-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-9xl);
+    padding: var(--app-space-3xl) var(--app-space-9xl);
+}
+
+.gallery-disabled-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(var(--app-progress-bar-width), 1fr));
+    align-items: center;
+    gap: var(--app-space-9xl);
+}
+
+.gallery-popover-body {
+    max-width: var(--app-content-width-xs);
+    padding: var(--app-space-9xl);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .gallery-disclosure-icon {
+        transition: none;
+    }
+}
+
 .gallery-heading {
-    color: var(--ui-text-highlighted);
+    margin: 0;
+    color: var(--app-text-highlighted);
     font-size: var(--app-text-size-panel-title);
     font-weight: var(--app-font-weight-semibold);
 }
 
 .gallery-route {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-caption);
 }
 
 .gallery-inspector-pair {
+    display: grid;
+    align-items: start;
+    gap: var(--app-space-12xl);
     grid-template-columns: minmax(0, 1fr) var(--app-content-width-xs);
 }
 
 .gallery-inspector-col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-9xl);
+    min-width: 0;
     container-type: inline-size;
 }
 
 .gallery-inspector-narrow {
+    padding-inline-start: var(--app-space-12xl);
     max-inline-size: var(--app-content-width-xs);
-    border-inline-start: var(--app-hairline-height) solid var(--ui-border);
+    border-inline-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .gallery-label {
-    color: var(--ui-text-toned);
+    min-width: 0;
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-secondary);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-text);
 }
 
 .gallery-number {
+    min-width: 0;
     max-inline-size: var(--app-crop-dialog-input-width);
 }
 
@@ -460,8 +717,11 @@ const options = computed(() => ({
 }
 
 .gallery-value {
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    white-space: nowrap;
     min-inline-size: var(--app-pdf-annotation-properties-value-min-width);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-meta);
 }
 
@@ -474,7 +734,7 @@ const options = computed(() => ({
         padding-inline-start: 0;
         padding-block-start: var(--app-space-12xl);
         border-inline-start: 0;
-        border-block-start: var(--app-hairline-height) solid var(--ui-border);
+        border-block-start: var(--app-hairline-height) solid var(--app-border);
     }
 }
 </style>

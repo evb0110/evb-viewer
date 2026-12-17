@@ -124,7 +124,7 @@ function mountNotes(viewer: Record<string, unknown> = {}) {
             },
         }),
     );
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
     app.component(
         'AppTooltip',
         defineComponent({

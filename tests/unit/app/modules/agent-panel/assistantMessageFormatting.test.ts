@@ -21,7 +21,7 @@ function render(text: string, onCopy?: (id: string, code: string) => void) {
     document.body.append(host);
     const app = createApp(defineComponent({ setup: () => () => h(AssistantMarkdown, props) }));
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             inheritAttrs: false,
             setup:

@@ -16,16 +16,16 @@
                 :aria-busy="isSaving"
                 @click="handleSave"
             >
-                <Icon
+                <AppIcon
                     v-if="!isSaving"
                     :name="getReaderCommandToolbarIcon('save')"
                     class="save-split-icon"
                     aria-hidden="true"
                 />
-                <Icon
+                <AppIcon
                     v-else
                     name="ph:circle-notch"
-                    class="save-split-icon animate-spin motion-reduce:animate-none"
+                    class="save-split-icon app-spin"
                     aria-hidden="true"
                 />
             </button>
@@ -42,11 +42,11 @@
             </template>
         </AppTooltip>
 
-        <UDropdownMenu
+        <AppDropdownMenu
             v-model:open="menuOpen"
             :items="saveMenuItems"
             :content="menuContentOptions"
-            :ui="saveMenuUi"
+            content-class="save-split-menu toolbar-menu-panel"
         >
             <button
                 type="button"
@@ -56,7 +56,7 @@
                 :aria-expanded="menuOpen"
                 :aria-label="t('toolbar.saveOptions')"
             >
-                <Icon
+                <AppIcon
                     name="ph:caret-down"
                     class="save-split-chevron"
                     aria-hidden="true"
@@ -71,7 +71,7 @@
                     {{ getMenuShortcut(item) }}
                 </span>
             </template>
-        </UDropdownMenu>
+        </AppDropdownMenu>
     </div>
 </template>
 
@@ -113,14 +113,6 @@ const menuContentOptions = {
     align: 'start' as const,
     sideOffset: 8,
     collisionPadding: 8,
-};
-
-const saveMenuUi = {
-    content: 'save-split-menu toolbar-menu-panel',
-    item: 'save-split-item toolbar-menu-item',
-    itemLeadingIcon: 'save-split-menu-icon toolbar-menu-icon',
-    itemLabel: 'toolbar-menu-label',
-    itemTrailing: 'save-split-menu-trailing',
 };
 
 const saveMenuItems = computed(() => [
@@ -267,7 +259,7 @@ function getMenuShortcut(item: unknown) {
 
 .save-split-primary:disabled.is-loading {
     opacity: 1;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: wait;
 }
 
@@ -293,7 +285,7 @@ function getMenuShortcut(item: unknown) {
 }
 
 .toolbar-tooltip-shortcut {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }

@@ -47,9 +47,9 @@
                         @focus="traceAnchorInteraction('anchor focused', anchor.note)"
                         @click="handleAnchorClick(anchor.note)"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-chat"
-                            class="size-2.5"
+                            class="note-anchor-icon"
                         />
                     </button>
                 </AppTooltip>
@@ -72,9 +72,9 @@
                     :aria-label="t('annotations.openNote')"
                     @mousedown.prevent
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-chat"
-                        class="size-2.5"
+                        class="note-anchor-icon"
                     />
                 </button>
             </Teleport>
@@ -267,7 +267,7 @@ const connectorLineItems = computed(() =>
     connectorLines.value.map((line) => ({
         annotationId: line.annotationId,
         path: line.path,
-        style: { '--annotation-note-color': line.color ?? 'var(--ui-warning)' },
+        style: { '--annotation-note-color': line.color ?? 'var(--app-warning)' },
     })),
 );
 
@@ -291,6 +291,11 @@ function handleAnchorClick(note: IAnnotationNoteWindowEntry) {
 </script>
 
 <style scoped>
+.note-anchor-icon {
+    width: var(--app-control-icon-2xs);
+    height: var(--app-control-icon-2xs);
+}
+
 .workspace-annotation-overlays-root {
     display: contents;
 }
@@ -303,9 +308,9 @@ function handleAnchorClick(note: IAnnotationNoteWindowEntry) {
     align-items: center;
     justify-content: center;
     border-radius: var(--app-radius-full);
-    border: 1px solid color-mix(in srgb, var(--annotation-note-color) 62%, var(--ui-border) 38%);
-    background: color-mix(in srgb, var(--annotation-note-color) 20%, var(--ui-bg) 80%);
-    color: color-mix(in srgb, var(--annotation-note-color) 58%, var(--ui-text) 42%);
+    border: 1px solid color-mix(in srgb, var(--annotation-note-color) 62%, var(--app-border) 38%);
+    background: color-mix(in srgb, var(--annotation-note-color) 20%, var(--app-bg) 80%);
+    color: color-mix(in srgb, var(--annotation-note-color) 58%, var(--app-text) 42%);
     cursor: pointer;
     transform: translate(-50%, -50%);
     opacity: 0.82;
@@ -317,14 +322,14 @@ function handleAnchorClick(note: IAnnotationNoteWindowEntry) {
 }
 
 .pdf-note-minimized-indicator:hover {
-    background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--ui-bg) 70%);
-    border-color: color-mix(in srgb, var(--annotation-note-color) 75%, var(--ui-border) 25%);
+    background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--app-bg) 70%);
+    border-color: color-mix(in srgb, var(--annotation-note-color) 75%, var(--app-border) 25%);
     transform: translate(-50%, calc(-50% - 1px));
     opacity: 0.95;
 }
 
 .pdf-note-minimized-indicator:focus-visible {
-    outline: 1px solid var(--ui-primary);
+    outline: 1px solid var(--app-primary);
     outline-offset: 1px;
 }
 
@@ -336,9 +341,9 @@ function handleAnchorClick(note: IAnnotationNoteWindowEntry) {
     align-items: center;
     justify-content: center;
     border-radius: var(--app-radius-full);
-    border: 1.5px solid color-mix(in srgb, var(--annotation-note-color) 75%, var(--ui-border) 25%);
-    background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--ui-bg) 70%);
-    color: color-mix(in srgb, var(--annotation-note-color) 65%, var(--ui-text) 35%);
+    border: 1.5px solid color-mix(in srgb, var(--annotation-note-color) 75%, var(--app-border) 25%);
+    background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--app-bg) 70%);
+    color: color-mix(in srgb, var(--annotation-note-color) 65%, var(--app-text) 35%);
     cursor: default;
     transform: translate(-50%, -50%);
     opacity: 0.92;
@@ -358,7 +363,7 @@ function handleAnchorClick(note: IAnnotationNoteWindowEntry) {
 
 .pdf-note-connector-halo {
     fill: none;
-    stroke: color-mix(in srgb, var(--ui-bg) 88%, var(--annotation-note-color) 12%);
+    stroke: color-mix(in srgb, var(--app-bg) 88%, var(--annotation-note-color) 12%);
     stroke-width: 3.5;
     stroke-linecap: round;
     stroke-dasharray: 6 4;
@@ -367,7 +372,7 @@ function handleAnchorClick(note: IAnnotationNoteWindowEntry) {
 
 .pdf-note-connector-path {
     fill: none;
-    stroke: color-mix(in srgb, var(--annotation-note-color) 72%, var(--ui-text) 28%);
+    stroke: color-mix(in srgb, var(--annotation-note-color) 72%, var(--app-text) 28%);
     stroke-width: 1.75;
     stroke-linecap: round;
     stroke-dasharray: 6 4;

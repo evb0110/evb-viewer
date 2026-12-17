@@ -1326,6 +1326,8 @@ export default {
         hide: 'Ausblenden',
         dismiss: 'Verwerfen',
         dismissAll: 'Alle schließen',
+        increment: 'Erhöhen',
+        decrement: 'Verringern',
         back: 'Zurück',
         convert: 'Konvertieren',
         unitDpi: 'DPI',

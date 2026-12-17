@@ -63,7 +63,7 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
             }),
         );
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 inheritAttrs: false,
                 setup:

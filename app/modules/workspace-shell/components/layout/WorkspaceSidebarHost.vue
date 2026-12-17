@@ -38,14 +38,14 @@
                     v-if="isOverlay"
                     class="sidebar-overlay-header"
                 >
-                    <UButton
+                    <AppButton
                         class="sidebar-close"
                         type="button"
                         icon="i-ph-x"
                         variant="ghost"
                         color="neutral"
                         square
-                        :ui="{ leadingIcon: 'compact-topbar-icon' }"
+                        icon-class="compact-topbar-icon"
                         :aria-label="t('common.close')"
                         :title="t('common.close')"
                         @click="emit('dismiss')"
@@ -358,7 +358,7 @@ watch(
     inset-block: 0;
     inset-inline-start: 0;
     z-index: var(--app-z-workspace-overlay);
-    box-shadow: var(--shadow-popup);
+    box-shadow: var(--app-shadow-popup);
 }
 
 .workspace-main.is-overlay .sidebar-wrapper.is-closed {

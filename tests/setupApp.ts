@@ -56,10 +56,6 @@ function installDefaultNuxtGlobals() {
         },
     }));
     vi.stubGlobal('useRoute', () => ({ path: '/' }));
-    vi.stubGlobal('useColorMode', () => ({
-        preference: 'system',
-        value: 'light',
-    }));
 }
 
 installDefaultNuxtGlobals();

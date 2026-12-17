@@ -32,7 +32,7 @@
                     :tabindex="tab === 'favorites' ? 0 : -1"
                     @click="selectTab('favorites')"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-star-fill"
                         class="rail-star"
                     />
@@ -72,7 +72,7 @@
             :class="{ 'has-rail': showRail }"
         >
             <div class="picker-search">
-                <UIcon
+                <AppIcon
                     name="i-ph-magnifying-glass"
                     class="search-icon"
                 />
@@ -129,8 +129,8 @@
                             >
                                 <span class="row-name">{{ row.item.model.label }}</span>
                             </AppTooltip>
-                            <span class="sr-only">, {{ row.item.instance.label }}</span>
-                            <UIcon
+                            <span class="app-visually-hidden">, {{ row.item.instance.label }}</span>
+                            <AppIcon
                                 v-if="row.isActive"
                                 name="i-ph-check"
                                 class="row-check"
@@ -146,7 +146,7 @@
                                 @keydown.stop
                                 @click.stop="toggleFavorite(row.item.instance.id, row.item.model.id)"
                             >
-                                <UIcon :name="row.favoriteIcon" />
+                                <AppIcon :name="row.favoriteIcon" />
                             </button>
                             <kbd
                                 v-if="row.jumpLabel"
@@ -533,7 +533,7 @@ defineExpose({ focusSearch });
     gap: var(--app-space-sm);
     padding: var(--app-space-sm);
     overflow: hidden auto;
-    background: color-mix(in oklab, var(--ui-bg-muted) 30%, transparent);
+    background: color-mix(in oklab, var(--app-bg-muted) 30%, transparent);
     scrollbar-width: none;
 }
 
@@ -544,7 +544,7 @@ defineExpose({ focusSearch });
     width: var(--app-space-3xs);
     height: var(--app-space-15xl);
     border-radius: var(--app-radius-full);
-    background: var(--ui-primary);
+    background: var(--app-primary);
     pointer-events: none;
     transition: top 200ms ease-out;
 }
@@ -556,7 +556,7 @@ defineExpose({ focusSearch });
     align-items: center;
     justify-content: center;
     border-radius: var(--app-radius-md);
-    color: var(--ui-text);
+    color: var(--app-text);
     cursor: pointer;
     font-size: var(--app-space-15xl);
     transition: background-color var(--app-transition-quick);
@@ -573,7 +573,7 @@ defineExpose({ focusSearch });
 }
 
 .rail-separator {
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
 }
 
 .picker-list-column {
@@ -582,11 +582,11 @@ defineExpose({ focusSearch });
     min-height: 0;
     flex: 1 1 auto;
     flex-direction: column;
-    background: color-mix(in oklab, var(--ui-bg-muted) 40%, transparent);
+    background: color-mix(in oklab, var(--app-bg-muted) 40%, transparent);
 }
 
 .picker-list-column.has-rail {
-    border-inline-start: 1px solid var(--ui-border);
+    border-inline-start: 1px solid var(--app-border);
 }
 
 .picker-search {
@@ -595,16 +595,16 @@ defineExpose({ focusSearch });
     gap: var(--app-space-3xl);
     margin: var(--app-space-6xl) var(--app-space-9xl) 0;
     padding-bottom: var(--app-space-lg);
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
 }
 
 .picker-search:focus-within {
-    border-bottom-color: var(--ui-primary);
+    border-bottom-color: var(--app-primary);
 }
 
 .search-icon {
     flex: 0 0 auto;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .search-input {
@@ -613,12 +613,12 @@ defineExpose({ focusSearch });
     border: 0;
     outline: none;
     background: transparent;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
 }
 
 .search-input::placeholder {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .picker-list {
@@ -641,21 +641,21 @@ defineExpose({ focusSearch });
     gap: var(--app-space-3xl);
     padding: 0 var(--app-space-3xl);
     border-radius: var(--app-radius-xs);
-    color: var(--ui-text);
+    color: var(--app-text);
     cursor: pointer;
     font-size: var(--app-text-size-body);
 }
 
 .picker-row[data-highlighted] {
-    background: color-mix(in oklab, var(--ui-text) 9%, transparent);
+    background: color-mix(in oklab, var(--app-text) 9%, transparent);
 }
 
 .picker-row.is-more {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .picker-row.is-more[data-highlighted] {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .row-option {
@@ -693,19 +693,19 @@ defineExpose({ focusSearch });
     display: flex;
     padding: var(--app-space-3xs);
     border-radius: var(--app-radius-xs);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: pointer;
 }
 
 .row-star.is-favorite {
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .row-kbd {
     padding: var(--app-space-3xs) var(--app-space-sm);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg-accented);
-    color: var(--ui-text-muted);
+    background: var(--app-bg-accented);
+    color: var(--app-text-muted);
     font-family: inherit;
     font-size: var(--app-text-size-caption);
 }
@@ -713,7 +713,7 @@ defineExpose({ focusSearch });
 .picker-empty {
     margin: 0;
     padding: var(--app-space-3xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -725,7 +725,7 @@ defineExpose({ focusSearch });
 
 @media (hover: hover) {
     .rail-button:hover:not(:disabled) {
-        background: color-mix(in oklab, var(--ui-text) 10%, transparent);
+        background: color-mix(in oklab, var(--app-text) 10%, transparent);
     }
 
     .picker-row:not(:hover, [data-highlighted]) .row-star:not(.is-favorite, :focus-visible),

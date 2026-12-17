@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from 'node:fs';
 import { createApp, defineComponent, h, nextTick, type Component } from 'vue';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { materializePageSelection } from '@pdf-core/pdfPageSelection';
@@ -39,9 +40,9 @@ const input = defineComponent({
 function mountDialog(dialog: Component, props: Record<string, unknown> = {}) {
     const host = document.createElement('div');
     const app = createApp(dialog, props);
-    app.component('UModal', modal);
+    app.component('AppModal', modal);
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             props: { label: String },
             setup(button, { slots }) {
@@ -50,7 +51,7 @@ function mountDialog(dialog: Component, props: Record<string, unknown> = {}) {
         }),
     );
     app.component(
-        'UFormField',
+        'AppFormField',
         defineComponent({
             props: { label: String },
             setup(field, { slots }) {
@@ -58,10 +59,10 @@ function mountDialog(dialog: Component, props: Record<string, unknown> = {}) {
             },
         }),
     );
-    app.component('UInput', input);
-    app.component('UInputNumber', input);
-    app.component('URadioGroup', defineComponent({ setup: () => () => null }));
-    app.component('UIcon', defineComponent({ setup: () => () => null }));
+    app.component('AppInput', input);
+    app.component('AppInputNumber', input);
+    app.component('AppRadioGroup', defineComponent({ setup: () => () => null }));
+    app.component('AppIcon', defineComponent({ setup: () => () => null }));
     app.mount(host);
     onTestFinished(() => app.unmount());
     return host;
@@ -77,12 +78,16 @@ it('uses a single column below the Crop layout threshold and lets the action gro
     });
     const preview = host.querySelector('.crop-preview-container');
     const margins = preview?.nextElementSibling;
-    expect(preview?.closest('[class~="@container"]')).toBeTruthy();
-    expect(preview?.parentElement?.classList).toContain('flex-col');
-    expect(preview?.parentElement?.classList).toContain('@min-[20rem]:flex-row');
-    expect(margins?.classList).toContain('min-w-0');
-    expect(margins?.querySelectorAll('input.w-full')).toHaveLength(4);
-    expect(Array.from(host.querySelectorAll('footer > .flex-wrap > button'), (button) => button.textContent)).toEqual([
+    expect(preview?.closest('.crop-layout')).toBeTruthy();
+    expect(preview?.parentElement?.classList).toContain('crop-main');
+    expect(margins?.classList).toContain('crop-margins');
+    expect(margins?.querySelectorAll('input.crop-margin-input')).toHaveLength(4);
+    const cropSource = readFileSync('app/modules/pdf-viewer/components/PdfCropDialog.vue', 'utf8');
+    expect(cropSource).toMatch(/\.crop-layout \{[^}]*container-type: inline-size;/u);
+    expect(cropSource).toMatch(/@container \(width >= 20rem\) \{\s*\.crop-main \{\s*flex-direction: row;/u);
+    expect(cropSource).toMatch(/\.crop-margins \{[^}]*min-width: 0;/u);
+    expect(cropSource).toMatch(/\.crop-footer-actions \{[^}]*flex-wrap: wrap;/u);
+    expect(Array.from(host.querySelectorAll('footer > .crop-footer-actions > button'), (button) => button.textContent)).toEqual([
         'Cancel',
         'Apply Crop',
     ]);
@@ -96,8 +101,16 @@ it.each([
     const rangeField = host.querySelector<HTMLInputElement>('input[aria-describedby]')!;
     const summaryId = rangeField.getAttribute('aria-describedby');
     const summary = host.querySelector(`[id="${summaryId}"]`);
-    expect(summary?.closest('[class~="@container"]')).toBeTruthy();
-    expect(summary?.classList).toContain('@max-[27rem]:[min-block-size:2lh]');
+    const summaryClass = kind === 'print' ? 'print-summary' : 'export-scope-summary';
+    const source = readFileSync(
+        kind === 'print'
+            ? 'app/modules/pdf-viewer/components/PdfPrintDialog.vue'
+            : 'app/modules/pdf-viewer/components/PdfExportScopeDialog.vue',
+        'utf8',
+    );
+    expect(summary?.classList).toContain(summaryClass);
+    expect(summary?.parentElement?.classList).toContain(kind === 'print' ? 'print-layout' : 'export-scope-layout');
+    expect(source).toMatch(new RegExp(`@container \\(width < 27rem\\) \\{\\s*\\.${summaryClass} \\{\\s*min-block-size: 2lh;`, 'u'));
     expect(summary?.textContent).toMatch(kind === 'print' ? /^Printing/u : /will be exported/u);
 
     rangeField.dispatchEvent(new Event('focus'));
@@ -129,17 +142,15 @@ it('allows an unbroken filename to wrap in the password prompt', () => {
     const request = prompt.requestPassword(fileName);
     onTestFinished(() => prompt.closePasswordPrompt(request));
     const host = mountDialog(DocumentPasswordDialog);
-    expect(host.querySelector('form p.wrap-anywhere')?.textContent).toContain(fileName);
+    expect(host.querySelector('form p.password-text')?.textContent).toContain(fileName);
+    expect(readFileSync('app/modules/workspace-shell/components/DocumentPasswordDialog.vue', 'utf8')).toMatch(
+        /\.password-text \{[^}]*overflow-wrap: anywhere;/u,
+    );
 });
 
-it('wraps shared footer actions while preserving the fixed modal scroll gutter', async () => {
-    vi.stubGlobal('defineAppConfig', <T>(config: T) => config);
-    onTestFinished(() => {
-        vi.unstubAllGlobals();
-    });
-    const { default: config } = await import('@app/app.config');
-    expect(config.ui.modal.slots.footer.split(' ')).toEqual(expect.arrayContaining(['shrink-0', 'flex-wrap']));
-    expect(config.ui.modal.variants.scrollable.false.footer.split(' ')).toEqual(
-        expect.arrayContaining(['overflow-hidden', 'app-scroll-region--balanced']),
-    );
+it('wraps shared footer actions while preserving the fixed modal scroll gutter', () => {
+    const modalSource = readFileSync('app/components/ui/AppModal.vue', 'utf8');
+    expect(modalSource).toMatch(/class="app-modal__footer app-scroll-region--balanced"/u);
+    expect(modalSource).toMatch(/\.app-modal__footer \{[^}]*flex-shrink: 0;[^}]*flex-wrap: wrap;/u);
+    expect(modalSource).toMatch(/\.app-modal__header,\s*\.app-modal__footer \{[^}]*overflow: hidden;/u);
 });

@@ -7,6 +7,11 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import type * as scanCleanupWorkspaceSessionModule from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+
+// AppSlider has its own tests; here it is a native range input.
+vi.mock('@app/components/AppSlider.vue', async () => ({
+    default: (await import('@tests/helpers/nativeRangeSliderStub')).NativeRangeSliderStub,
+}));
 import { createApp, computed, defineComponent, h, nextTick, reactive, provide, ref, shallowRef, unref, type Ref, type PropType } from 'vue';
 import type { IFailureToastAction } from '@app/composables/useFailureToast';
 import EN_MESSAGES from '@i18n-app/messages/en';
@@ -33,7 +38,6 @@ import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview
 import ZoneEditorOverlay from '@app/modules/scan-cleanup/components/preview/ZoneEditorOverlay.vue';
 import ScanCleanupWorkspace from '@app/modules/scan-cleanup/components/ScanCleanupWorkspace.vue';
 import { resolveScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
-import AppSlider from '@app/components/AppSlider.vue';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
 import { useScanCleanupDocumentSettings } from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
 import {
@@ -552,42 +556,6 @@ const InputNumberStub = defineComponent({
                 },
             }),
 });
-const SliderStub = defineComponent({
-    inheritAttrs: false,
-    props: {
-        disabled: Boolean,
-        max: {
-            type: Number,
-            default: 100,
-        },
-        min: {
-            type: Number,
-            default: 0,
-        },
-        modelValue: {
-            type: Number,
-            default: 0,
-        },
-        step: {
-            type: Number,
-            default: 1,
-        },
-    },
-    emits: ['update:modelValue'],
-    setup:
-        (props, { attrs, emit }) =>
-        () =>
-            h('input', {
-                ...attrs,
-                disabled: props.disabled,
-                max: props.max,
-                min: props.min,
-                step: props.step,
-                type: 'range',
-                value: String(props.modelValue),
-                onInput: (event: Event) => emit('update:modelValue', Number((event.target as HTMLInputElement).value)),
-            }),
-});
 const SlotStub = defineComponent({
     setup:
         (_props, { slots }) =>
@@ -623,7 +591,6 @@ const BadgeStub = defineComponent({
             h('span', { 'data-ui-badge': '' }, slots.default?.()),
 });
 const IconStub = defineComponent({ setup: () => () => h('span', { 'data-ui-icon': '' }) });
-const SkeletonStub = defineComponent({ setup: () => () => h('span', { 'data-ui-skeleton': '' }) });
 const retainPopoverContentOnClose = ref(false);
 const PopoverStub = defineComponent({
     props: {
@@ -733,7 +700,7 @@ const DropdownMenuStub = defineComponent({
                 ),
             ]),
 });
-// Like `UCollapsible` with `unmount-on-hide` off: its trigger toggles `open`,
+// Like `AppCollapsible` with `unmount-on-hide` off: its trigger toggles `open`,
 // and closed content stays mounted but hidden.
 const CollapsibleStub = defineComponent({
     props: { open: Boolean },
@@ -746,48 +713,6 @@ const CollapsibleStub = defineComponent({
                 h('div', { hidden: !props.open }, slots.content?.()),
             ]),
 });
-const TabsStub = defineComponent({
-    props: {
-        items: {
-            type: Array,
-            default: () => [],
-        },
-        modelValue: {
-            type: String,
-            default: '',
-        },
-    },
-    emits: ['update:modelValue'],
-    setup:
-        (props, { emit }) =>
-        () =>
-            h(
-                'div',
-                { role: 'tablist' },
-                (
-                    props.items as Array<{
-                        disabled?: boolean;
-                        label: string;
-                        title?: string;
-                        value: string;
-                    }>
-                ).map((item) =>
-                    h(
-                        'button',
-                        {
-                            'aria-selected': item.value === props.modelValue,
-                            disabled: item.disabled,
-                            role: 'tab',
-                            title: item.title,
-                            type: 'button',
-                            onClick: () => emit('update:modelValue', item.value),
-                        },
-                        item.label,
-                    ),
-                ),
-            ),
-});
-
 const activeUnmounts = new Set<() => void>();
 
 function spreadPreviewResult(pageNumber = 1): IScanCleanupPreviewResult {
@@ -877,7 +802,7 @@ function mount(component: Parameters<typeof createApp>[0]) {
     const app = createApp(component);
     app.component('AppTooltip', TooltipStub);
     app.component(
-        'UAlert',
+        'AppAlert',
         defineComponent({
             props: {
                 title: String,
@@ -895,23 +820,18 @@ function mount(component: Parameters<typeof createApp>[0]) {
                 ]),
         }),
     );
-    app.component('UBadge', BadgeStub);
-    app.component('UButton', ButtonStub);
-    app.component('UCheckbox', CheckboxStub);
-    app.component('UCollapsible', CollapsibleStub);
-    app.component('UDropdownMenu', DropdownMenuStub);
-    app.component('UFormField', SlotStub);
-    app.component('UIcon', IconStub);
-    app.component('UInput', InputStub);
-    app.component('UInputNumber', InputNumberStub);
-    app.component('UModal', SlotStub);
-    app.component('UPopover', PopoverStub);
-    app.component('UProgress', SlotStub);
-    app.component('USelect', SelectStub);
-    app.component('AppSlider', AppSlider);
-    app.component('USkeleton', SkeletonStub);
-    app.component('USlider', SliderStub);
-    app.component('UTabs', TabsStub);
+    app.component('AppBadge', BadgeStub);
+    app.component('AppButton', ButtonStub);
+    app.component('AppCheckbox', CheckboxStub);
+    app.component('AppCollapsible', CollapsibleStub);
+    app.component('AppDropdownMenu', DropdownMenuStub);
+    app.component('AppFormField', SlotStub);
+    app.component('AppIcon', IconStub);
+    app.component('AppInput', InputStub);
+    app.component('AppInputNumber', InputNumberStub);
+    app.component('AppModal', SlotStub);
+    app.component('AppPopover', PopoverStub);
+    app.component('AppSelect', SelectStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();

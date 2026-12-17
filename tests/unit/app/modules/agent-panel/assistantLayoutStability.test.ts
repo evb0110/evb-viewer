@@ -46,10 +46,10 @@ function mount(component: Component, props: () => Record<string, unknown>) {
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(defineComponent({ setup: () => () => h(component, props()) }));
-    app.component('UButton', Button);
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppButton', Button);
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
     app.component('AppTooltip', Slot);
-    app.component('UPopover', Slot);
+    app.component('AppPopover', Slot);
     app.mount(host);
     unmounts.push(() => {
         app.unmount();

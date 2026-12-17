@@ -18,23 +18,23 @@ body {
 
 :root {
     --app-font-ui: 'EVB Noto Sans', 'EVB Annotation Scripts', Arial, 'Helvetica Neue', Helvetica, system-ui, sans-serif;
-    --ui-primary: var(--color-brand-700);
-    --ui-bg: #ffffff;
-    --ui-bg-elevated: var(--ui-color-neutral-50);
-    --ui-bg-muted: var(--ui-color-neutral-100);
-    --ui-text: var(--ui-color-neutral-900);
-    --ui-text-muted: var(--ui-color-neutral-600);
-    --ui-text-dimmed: var(--ui-color-neutral-500);
-    --ui-border: var(--ui-color-neutral-200);
-    --ui-bg-inverted: var(--ui-color-neutral-950);
-    --app-window-bg: var(--ui-bg, #ffffff);
-    --app-chrome: color-mix(in oklab, var(--ui-bg) 74%, var(--ui-bg-muted) 26%);
-    --app-chrome-hover: color-mix(in oklab, var(--ui-bg) 72%, var(--ui-border) 28%);
-    --app-toolbar-bg-top: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-bg-muted) 12%);
-    --app-toolbar-bg-bottom: color-mix(in oklab, var(--ui-bg) 76%, var(--ui-bg-muted) 24%);
+    --app-primary: var(--app-color-brand-700);
+    --app-bg: #ffffff;
+    --app-bg-elevated: var(--app-color-neutral-50);
+    --app-bg-muted: var(--app-color-neutral-100);
+    --app-text: var(--app-color-neutral-900);
+    --app-text-muted: var(--app-color-neutral-600);
+    --app-text-dimmed: var(--app-color-neutral-500);
+    --app-border: var(--app-color-neutral-200);
+    --app-bg-inverted: var(--app-color-neutral-950);
+    --app-window-bg: var(--app-bg, #ffffff);
+    --app-chrome: color-mix(in oklab, var(--app-bg) 74%, var(--app-bg-muted) 26%);
+    --app-chrome-hover: color-mix(in oklab, var(--app-bg) 72%, var(--app-border) 28%);
+    --app-toolbar-bg-top: color-mix(in oklab, var(--app-bg) 88%, var(--app-bg-muted) 12%);
+    --app-toolbar-bg-bottom: color-mix(in oklab, var(--app-bg) 76%, var(--app-bg-muted) 24%);
     --app-toolbar-bg: linear-gradient(180deg, var(--app-toolbar-bg-top) 0%, var(--app-toolbar-bg-bottom) 100%);
-    --app-toolbar-border: color-mix(in oklab, var(--ui-border) 84%, transparent);
-    --app-tabbar-bg: color-mix(in oklab, var(--ui-bg) 65%, var(--ui-border) 35%);
+    --app-toolbar-border: color-mix(in oklab, var(--app-border) 84%, transparent);
+    --app-tabbar-bg: color-mix(in oklab, var(--app-bg) 65%, var(--app-border) 35%);
     --app-tabbar-height: 2.375rem;
     --app-hairline-height: 1px;
     --app-space-3xs: 0.125rem;
@@ -48,14 +48,14 @@ body {
     /* Matches main.css: a bordered control group, the row's padding and borders. */
     --app-toolbar-row-height: calc(var(--app-toolbar-control-size) + 4 * var(--app-hairline-height) + 2 * var(--app-space-3xl));
     --app-toolbar-section-gap: 0.5rem;
-    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--ui-bg) 80%, var(--ui-border) 20%);
+    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--app-bg) 80%, var(--app-border) 20%);
     --app-toolbar-control-active-bg: #ffffff;
     --app-toolbar-control-active-hover-bg: #ffffff;
-    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--ui-text-muted) 88%, var(--ui-border) 12%);
+    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--app-text-muted) 88%, var(--app-border) 12%);
     --app-toolbar-control-disabled-opacity: 0.4;
     --app-editor-pane-grid-bg: var(--app-window-bg);
     --app-editor-sash-size: 6px;
-    --app-editor-sash-bg: color-mix(in oklab, var(--ui-border) 68%, transparent);
+    --app-editor-sash-bg: color-mix(in oklab, var(--app-border) 68%, transparent);
     --app-overlay-viewport-gutter: 2rem;
     --app-overlay-viewport-width: calc(100vw - var(--app-overlay-viewport-gutter));
     --app-install-hint-gap: var(--app-space-sm);
@@ -81,34 +81,34 @@ body {
 }
 
 .dark {
-    --ui-primary: var(--color-brand-200);
-    --ui-bg: var(--ui-color-neutral-900);
-    --ui-bg-elevated: var(--ui-color-neutral-800);
-    --ui-bg-muted: var(--ui-color-neutral-800);
-    --ui-text: var(--ui-color-neutral-50);
-    --ui-text-muted: var(--ui-color-neutral-300);
-    --ui-text-dimmed: var(--ui-color-neutral-400);
-    --ui-border: var(--ui-color-neutral-700);
-    --ui-bg-inverted: var(--ui-color-neutral-50);
-    --app-window-bg: var(--ui-bg, #18181b);
-    --app-chrome: color-mix(in oklab, var(--ui-bg) 82%, var(--ui-bg-elevated) 18%);
-    --app-chrome-hover: color-mix(in oklab, var(--ui-bg) 66%, var(--ui-border) 34%);
-    --app-toolbar-bg-top: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-bg-elevated) 12%);
-    --app-toolbar-bg-bottom: color-mix(in oklab, var(--ui-bg) 78%, var(--ui-bg-elevated) 22%);
-    --app-toolbar-border: color-mix(in oklab, var(--ui-border) 78%, transparent);
-    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--ui-bg) 72%, var(--ui-border) 28%);
-    --app-toolbar-control-active-bg: color-mix(in oklab, var(--ui-bg) 60%, var(--ui-text) 8%);
-    --app-toolbar-control-active-hover-bg: color-mix(in oklab, var(--ui-bg) 50%, var(--ui-text) 11%);
-    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--ui-text-muted) 86%, var(--ui-border) 14%);
+    --app-primary: var(--app-color-brand-200);
+    --app-bg: var(--app-color-neutral-900);
+    --app-bg-elevated: var(--app-color-neutral-800);
+    --app-bg-muted: var(--app-color-neutral-800);
+    --app-text: var(--app-color-neutral-50);
+    --app-text-muted: var(--app-color-neutral-300);
+    --app-text-dimmed: var(--app-color-neutral-400);
+    --app-border: var(--app-color-neutral-700);
+    --app-bg-inverted: var(--app-color-neutral-50);
+    --app-window-bg: var(--app-bg, #18181b);
+    --app-chrome: color-mix(in oklab, var(--app-bg) 82%, var(--app-bg-elevated) 18%);
+    --app-chrome-hover: color-mix(in oklab, var(--app-bg) 66%, var(--app-border) 34%);
+    --app-toolbar-bg-top: color-mix(in oklab, var(--app-bg) 88%, var(--app-bg-elevated) 12%);
+    --app-toolbar-bg-bottom: color-mix(in oklab, var(--app-bg) 78%, var(--app-bg-elevated) 22%);
+    --app-toolbar-border: color-mix(in oklab, var(--app-border) 78%, transparent);
+    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--app-bg) 72%, var(--app-border) 28%);
+    --app-toolbar-control-active-bg: color-mix(in oklab, var(--app-bg) 60%, var(--app-text) 8%);
+    --app-toolbar-control-active-hover-bg: color-mix(in oklab, var(--app-bg) 50%, var(--app-text) 11%);
+    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--app-text-muted) 86%, var(--app-border) 14%);
     --app-toolbar-control-disabled-opacity: 0.38;
     --app-editor-pane-grid-bg: var(--app-window-bg);
-    --app-editor-sash-bg: color-mix(in oklab, var(--ui-border) 80%, transparent);
+    --app-editor-sash-bg: color-mix(in oklab, var(--app-border) 80%, transparent);
     --shadow-popup: 0 10px 24px rgb(0 0 0 / 0.3), 0 3px 8px rgb(0 0 0 / 0.2);
 }
 
 html {
     background: var(--app-window-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-family: var(--app-font-ui);
     font-size: calc(16px * var(--app-ui-scale, 1));
 }
@@ -116,7 +116,7 @@ html {
 body {
     margin: 0;
     background: var(--app-window-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-family: inherit;
 }
 
@@ -170,15 +170,15 @@ body {
     width: fit-content;
     max-width: var(--app-install-hint-max-inline-size);
     padding: var(--app-install-hint-padding);
-    border: var(--app-hairline-height) solid var(--ui-border);
+    border: var(--app-hairline-height) solid var(--app-border);
     border-radius: var(--app-radius-full);
-    background: var(--ui-bg);
+    background: var(--app-bg);
     backdrop-filter: blur(12px);
     opacity: var(--app-opacity-subtle);
 }
 
 html.app-low-graphics .browser-install-hint {
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
     backdrop-filter: none;
 }
 
@@ -191,7 +191,7 @@ html.app-low-graphics .browser-install-hint {
     padding: var(--app-install-hint-link-padding);
     border: 0;
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font: inherit;
     text-decoration: none;
 }
@@ -199,7 +199,7 @@ html.app-low-graphics .browser-install-hint {
 .browser-install-divider {
     width: var(--app-install-hint-divider-width);
     height: var(--app-install-hint-divider-height);
-    background: var(--ui-border);
+    background: var(--app-border);
     flex: 0 0 auto;
 }
 
@@ -211,7 +211,7 @@ html.app-low-graphics .browser-install-hint {
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 /* The toolbar inside owns its height; an empty host still keeps one row. */
@@ -269,7 +269,7 @@ html.app-low-graphics .browser-install-hint {
     width: var(--app-divider-width);
     height: var(--app-control-height-xs);
     flex: 0 0 auto;
-    background: var(--ui-border);
+    background: var(--app-border);
 }
 
 .toolbar-btn,
@@ -284,7 +284,7 @@ html.app-low-graphics .browser-install-hint {
     border: var(--app-hairline-height) solid transparent;
     border-radius: var(--app-radius-xs);
     background: transparent;
-    color: var(--ui-text);
+    color: var(--app-text);
     font: inherit;
 }
 
@@ -292,7 +292,7 @@ html.app-low-graphics .browser-install-hint {
     display: flex;
     align-items: stretch;
     min-height: var(--app-tabbar-height);
-    border-bottom: var(--app-hairline-height) solid var(--ui-border);
+    border-bottom: var(--app-hairline-height) solid var(--app-border);
     background: var(--app-tabbar-bg);
     overflow: hidden;
 }
@@ -315,7 +315,7 @@ html.app-low-graphics .browser-install-hint {
     min-width: 0;
     max-width: var(--app-content-width-xs);
     padding: 0 var(--app-space-3xl) 0 var(--app-space-9xl);
-    border-right: var(--app-hairline-height) solid var(--ui-border);
+    border-right: var(--app-hairline-height) solid var(--app-border);
 }
 
 .tab-label {

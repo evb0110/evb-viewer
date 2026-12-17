@@ -48,7 +48,7 @@ interface IToastOptions {
     actions?: IFailureToastAction[];
     duration?: number;
     progress?: boolean;
-    ui?: { root?: string };
+    class?: string;
     'onUpdate:open'?: (open: boolean) => void;
 }
 
@@ -60,9 +60,9 @@ export interface IFailureToastTarget {
 
 export interface IToastStackEntry {
     id: string | number;
-    open?: boolean;
-    close?: boolean | object;
-    'onUpdate:open'?: (open: boolean) => void;
+    open?: boolean | undefined;
+    close?: boolean | undefined;
+    'onUpdate:open'?: ((open: boolean) => void) | undefined;
 }
 
 export function getDismissibleToasts<T extends IToastStackEntry>(toasts: readonly T[]): T[] {
@@ -225,7 +225,7 @@ export function createFailureToastPresenter(
             id: toastId,
             color: 'error',
             icon: TOAST_ICONS.error,
-            ui: { root: 'app-toast-failure' },
+            class: 'app-toast-failure',
             title: presentation.title,
             // The reason reads first; the Error ID is a quiet second line for support.
             description: () =>

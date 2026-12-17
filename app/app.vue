@@ -1,41 +1,37 @@
 <template>
-    <UApp
-        :toaster="toasterOptions"
-        :locale="uiLocales[locale]"
-    >
-        <AppFatalRuntimeDialog
-            :open="Boolean(fatalRuntimeError)"
-            :title="fatalRuntimeTitle"
-            :description="fatalRuntimeDescription"
-            :detail="fatalRuntimeError?.detail ?? null"
-            :failure="fatalRuntimeError?.failure ?? null"
-            :detail-label="t('errors.runtime.details')"
-            :error-id-label="t('errors.runtime.errorId')"
-            :reload-label="t('errors.runtime.reload')"
-            :copy-label="t('errors.runtime.copy')"
-            :copied="recentlyCopiedFatalDetail"
-            @reload="reloadAfterFatalRuntimeError"
-            @copy="handleCopyFatalRuntimeDetail"
-        >
-            <NuxtPage />
-            <DevOnly>
-                <component
-                    :is="AgentationWidget"
-                    v-if="AgentationWidget"
-                />
-            </DevOnly>
-        </AppFatalRuntimeDialog>
-        <AppToastDismissAll />
-    </UApp>
+    <ConfigProvider dir="ltr">
+        <TooltipProvider>
+            <AppToaster>
+                <AppFatalRuntimeDialog
+                    :open="Boolean(fatalRuntimeError)"
+                    :title="fatalRuntimeTitle"
+                    :description="fatalRuntimeDescription"
+                    :detail="fatalRuntimeError?.detail ?? null"
+                    :failure="fatalRuntimeError?.failure ?? null"
+                    :detail-label="t('errors.runtime.details')"
+                    :error-id-label="t('errors.runtime.errorId')"
+                    :reload-label="t('errors.runtime.reload')"
+                    :copy-label="t('errors.runtime.copy')"
+                    :copied="recentlyCopiedFatalDetail"
+                    @reload="reloadAfterFatalRuntimeError"
+                    @copy="handleCopyFatalRuntimeDetail"
+                >
+                    <NuxtPage />
+                    <DevOnly>
+                        <component
+                            :is="AgentationWidget"
+                            v-if="AgentationWidget"
+                        />
+                    </DevOnly>
+                </AppFatalRuntimeDialog>
+                <AppToastDismissAll />
+            </AppToaster>
+        </TooltipProvider>
+    </ConfigProvider>
 </template>
 
 <script lang="ts">
-import { de, en, es, fr, it, nl, pt, pt_br as ptBr, ru } from '@nuxt/ui/locale';
 import { defineAsyncComponent } from 'vue';
-import type { TLocale } from '@i18n-core';
-
-// Nuxt UI supplies labels for controls such as the modal close button.
-const uiLocales = { en, ru, fr, de, es, it, pt, 'pt-BR': ptBr, nl } as const satisfies Readonly<Record<TLocale, typeof en>>;
 
 // The <DevOnly> template block is stripped from production builds, but a static
 // import would still pull agentation-vue3 into the production entry chunk.
@@ -44,6 +40,7 @@ const AgentationWidget = import.meta.dev ? defineAsyncComponent(() => import('@a
 
 <script setup lang="ts">
 import { useClipboard, useEventListener } from '@vueuse/core';
+import { ConfigProvider, TooltipProvider } from 'reka-ui';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
 import AppToastDismissAll from '@app/components/AppToastDismissAll.vue';
 import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
@@ -61,16 +58,6 @@ import { getSettingsCapability } from '@app/utils/getSettingsCapability';
 import { hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
 import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
 
-// Every failure and notice is a toast, stacked upward from the bottom-right
-// corner, at most three at a time.
-const toasterOptions = {
-    position: 'bottom-right' as const,
-    max: 3,
-    ui: {
-        viewport: 'app-toast-viewport',
-        base: 'app-toast',
-    },
-};
 const DIAGNOSTICS_CONSENT_TOAST_PREFIX = 'diagnostics-consent:';
 
 const {
@@ -148,7 +135,7 @@ watch(
 const route = useRoute();
 const standaloneWebAppEnabled = useRuntimeConfig().public.standaloneWebAppEnabled;
 const showStandaloneWebAppMetadata = computed(() => standaloneWebAppEnabled && !isElectronRoutePath(route.path));
-const colorMode = useColorMode();
+useDocumentTheme(() => settings.value.theme);
 const localeHead = useLocaleHead({
     dir: true,
     lang: true,
@@ -302,8 +289,8 @@ function denyDiagnosticsConsent(report: IRuntimeErrorReport) {
 }
 
 watch(
-    () => colorMode.value,
-    async (_colorMode, _previous, onCleanup) => {
+    () => settings.value.theme,
+    async (_theme, _previous, onCleanup) => {
         if (!import.meta.client) {
             return;
         }
@@ -350,8 +337,6 @@ watch(
     { flush: 'sync' },
 );
 
-colorMode.preference = settings.value.theme;
-
 setPreferenceFromSettings(settings.value);
 
 watch(
@@ -368,7 +353,6 @@ useHead(() => ({
         'data-shell-runtime': isElectronRoutePath(route.path) ? 'desktop' : 'browser',
         'data-platform': uiHostSnapshot.value.platform,
         style: `--app-ui-scale: ${uiEffectiveScale.value};`,
-        class: settings.value.theme,
     },
     meta: [
         ...(localeHead.value.meta ?? []),
@@ -532,7 +516,6 @@ onMounted(async () => {
                 return;
             }
         }
-        colorMode.preference = settings.value.theme;
         traceRendererStartup('app bootstrap settings and locale ready');
         await nextTick();
         await waitForVisualFrames();

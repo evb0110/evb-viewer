@@ -28,7 +28,7 @@
                     v-if="card.isDefault && card.isDirty"
                     :text="t('assistant.resetProviderTooltip')"
                 >
-                    <UButton
+                    <AppButton
                         :aria-label="t('assistant.resetProvider')"
                         icon="i-ph-arrow-counter-clockwise"
                         color="neutral"
@@ -42,7 +42,7 @@
                     v-else-if="!card.isDefault"
                     :text="t('assistant.deleteInstance')"
                 >
-                    <UButton
+                    <AppButton
                         :aria-label="t('assistant.deleteInstance')"
                         icon="i-ph-trash"
                         color="error"
@@ -77,7 +77,7 @@
                     >{{ card.resolvedSummary }}</p
                 >
                 <div class="status-actions">
-                    <UButton
+                    <AppButton
                         :label="t('assistant.refresh')"
                         icon="i-ph-arrows-clockwise"
                         color="neutral"
@@ -94,7 +94,7 @@
                     <span class="detail-row-title">{{ t('assistant.displayName') }}</span>
                 </div>
                 <div class="detail-row-control detail-row-control--identity">
-                    <UPopover
+                    <AppPopover
                         v-model:open="accentPopoverOpen"
                         :content="{ side: 'bottom', align: 'end', sideOffset: 6 }"
                     >
@@ -105,7 +105,7 @@
                             :aria-label="t('assistant.accentColor')"
                             :disabled="disabled"
                         >
-                            <UIcon
+                            <AppIcon
                                 v-if="!card.instance.accentColor"
                                 name="i-ph-plus"
                             />
@@ -117,7 +117,7 @@
                                     :selected-color="card.instance.accentColor"
                                     @select="selectAccentColor"
                                 />
-                                <UInput
+                                <AppInput
                                     v-model="accentHexDraft"
                                     placeholder="#2563eb"
                                     size="xs"
@@ -127,7 +127,7 @@
                                     @blur="commitAccentHex"
                                     @keydown.enter.prevent="commitAccentHex"
                                 />
-                                <UButton
+                                <AppButton
                                     v-if="card.instance.accentColor"
                                     :label="t('assistant.clearAccentColor')"
                                     icon="i-ph-x"
@@ -138,8 +138,8 @@
                                 />
                             </div>
                         </template>
-                    </UPopover>
-                    <UInput
+                    </AppPopover>
+                    <AppInput
                         v-model="displayNameDraft"
                         size="sm"
                         class="detail-input"
@@ -163,7 +163,7 @@
                     <p class="settings-field-hint">{{ t(driverCopy.binaryPathHint) }}</p>
                 </div>
                 <div class="detail-row-control">
-                    <UInput
+                    <AppInput
                         v-model="binaryPathDraft"
                         size="sm"
                         class="detail-input font-mono"
@@ -183,7 +183,7 @@
                     <p class="settings-field-hint">{{ t(driverCopy.homePathHint) }}</p>
                 </div>
                 <div class="detail-row-control">
-                    <UInput
+                    <AppInput
                         v-model="homePathDraft"
                         size="sm"
                         class="detail-input font-mono"
@@ -206,7 +206,7 @@
                     <p class="settings-field-hint">{{ t('assistant.shadowHomePathHint') }}</p>
                 </div>
                 <div class="detail-row-control">
-                    <UInput
+                    <AppInput
                         v-model="shadowHomePathDraft"
                         size="sm"
                         class="detail-input font-mono"
@@ -229,7 +229,7 @@
                     class="detail-row-control detail-row-control--secret"
                     @focusout="handleLaunchArgsFocusOut"
                 >
-                    <UInput
+                    <AppInput
                         v-model="launchArgsDraft"
                         size="sm"
                         class="detail-input font-mono"
@@ -241,7 +241,7 @@
                         @keydown.enter.prevent="commitLaunchArgs"
                     />
                     <AppTooltip :text="t(card.instance.launchArgsSecret ? 'assistant.sensitiveStored' : 'assistant.plainText')">
-                        <UButton
+                        <AppButton
                             :aria-label="t('assistant.secret')"
                             :aria-pressed="Boolean(card.instance.launchArgsSecret)"
                             :icon="card.instance.launchArgsSecret ? 'i-ph-lock' : 'i-ph-lock-open'"
@@ -257,7 +257,7 @@
                         v-if="card.instance.launchArgsSecret && card.instance.launchArgsConfigured === true"
                         :text="t('assistant.clearLaunchArgs')"
                     >
-                        <UButton
+                        <AppButton
                             :aria-label="t('assistant.clearLaunchArgs')"
                             icon="i-ph-x"
                             color="error"
@@ -280,7 +280,7 @@
                         <span class="detail-row-title">{{ t('assistant.environmentVariables') }}</span>
                         <p class="settings-field-hint">{{ t('assistant.environmentDescription') }}</p>
                     </div>
-                    <UButton
+                    <AppButton
                         :label="t('assistant.addEnvironment')"
                         icon="i-ph-plus"
                         color="neutral"
@@ -308,7 +308,7 @@
                         class="environment-row"
                         @focusout="handleEnvironmentRowFocusOut"
                     >
-                        <UInput
+                        <AppInput
                             :model-value="entry.name"
                             size="sm"
                             class="env-name font-mono"
@@ -319,7 +319,7 @@
                             @update:model-value="emit('update-environment', entry.uiId, { name: String($event) }, false)"
                             @keydown.enter.prevent="emit('commit-environment')"
                         />
-                        <UInput
+                        <AppInput
                             :model-value="entry.value"
                             size="sm"
                             class="env-value font-mono"
@@ -334,7 +334,7 @@
                             @keydown.enter.prevent="emit('commit-environment')"
                         />
                         <AppTooltip :text="t(entry.secret ? 'assistant.sensitiveStored' : 'assistant.plainText')">
-                            <UButton
+                            <AppButton
                                 :aria-label="t('assistant.secret')"
                                 :aria-pressed="entry.secret"
                                 :icon="entry.secret ? 'i-ph-lock' : 'i-ph-lock-open'"
@@ -346,7 +346,7 @@
                                 @click="emit('update-environment', entry.uiId, { secret: !entry.secret }, true)"
                             />
                         </AppTooltip>
-                        <UButton
+                        <AppButton
                             :aria-label="t('assistant.removeEnvironment')"
                             icon="i-ph-x"
                             color="error"
@@ -365,7 +365,7 @@
             <h4 class="detail-section-heading">{{ t('assistant.modelsSection') }}</h4>
             <div class="detail-row detail-row--stack">
                 <div class="models-toolbar">
-                    <UInput
+                    <AppInput
                         v-if="card.models.length > 8 || modelFilter.length > 0"
                         v-model="modelFilter"
                         size="xs"
@@ -375,7 +375,7 @@
                         autocomplete="off"
                     />
                     <div class="models-meta">
-                        <UButton
+                        <AppButton
                             v-if="reportedModels.length > 0"
                             :label="t(allReportedHidden ? 'assistant.enableAllModels' : 'assistant.disableAllModels')"
                             color="neutral"
@@ -386,7 +386,7 @@
                         />
                         <span class="settings-field-hint">{{ modelsSummary }}</span>
                     </div>
-                    <UButton
+                    <AppButton
                         v-if="!addingCustomModel"
                         :label="t('assistant.addCustomModel')"
                         icon="i-ph-plus"
@@ -403,7 +403,7 @@
                     v-if="addingCustomModel"
                     class="custom-model-form"
                 >
-                    <UInput
+                    <AppInput
                         v-model="customModelSlug"
                         size="sm"
                         class="font-mono"
@@ -414,7 +414,7 @@
                         @keydown.enter.prevent="addCustomModel"
                         @keydown.esc.prevent="cancelCustomModel"
                     />
-                    <UInput
+                    <AppInput
                         v-model="customModelName"
                         size="sm"
                         :placeholder="t('assistant.customModelName')"
@@ -425,13 +425,13 @@
                         @keydown.esc.prevent="cancelCustomModel"
                     />
                     <div class="custom-model-actions">
-                        <UButton
+                        <AppButton
                             :label="t('assistant.addModelAction')"
                             size="xs"
                             :disabled="disabled"
                             @click="addCustomModel"
                         />
-                        <UButton
+                        <AppButton
                             :label="t('common.cancel')"
                             color="neutral"
                             variant="ghost"
@@ -480,7 +480,7 @@
                                 >
                             </div>
                             <div class="model-row-actions">
-                                <UButton
+                                <AppButton
                                     :aria-label="`${t(isFavorite(model.id) ? 'assistant.removeFavorite' : 'assistant.addFavorite')}: ${model.label}`"
                                     :aria-pressed="isFavorite(model.id)"
                                     :icon="isFavorite(model.id) ? 'i-ph-star-fill' : 'i-ph-star'"
@@ -490,7 +490,7 @@
                                     :class="{ 'is-favorite-btn': isFavorite(model.id) }"
                                     @click="toggleFavorite(card.instance.id, model.id)"
                                 />
-                                <UButton
+                                <AppButton
                                     v-if="model.isCustom"
                                     :aria-label="`${t('assistant.removeCustomModel')}: ${model.label}`"
                                     icon="i-ph-x"
@@ -500,7 +500,7 @@
                                     :disabled="disabled"
                                     @click="removeCustomModel(model.id)"
                                 />
-                                <UButton
+                                <AppButton
                                     v-else
                                     :aria-label="`${t(isModelHidden(model) ? 'assistant.showModel' : 'assistant.hideModel')}: ${model.label}`"
                                     :aria-pressed="isModelHidden(model)"
@@ -929,7 +929,7 @@ function removeCustomModel(slug: string) {
     justify-content: space-between;
     gap: var(--app-space-6xl);
     padding: var(--app-space-10xl) 0 var(--app-space-6xl);
-    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    border-block-end: var(--app-hairline-height) solid var(--app-border);
     background: var(--app-start-bg);
 }
 
@@ -952,7 +952,7 @@ function removeCustomModel(slug: string) {
 }
 
 .provider-version {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-kicker);
 }
@@ -972,12 +972,12 @@ function removeCustomModel(slug: string) {
 
 .detail-section + .detail-section {
     padding-block-start: var(--app-space-12xl);
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .detail-section-heading {
     margin: 0 0 var(--app-space-3xl);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -988,7 +988,7 @@ function removeCustomModel(slug: string) {
     justify-content: space-between;
     gap: var(--app-space-9xl);
     padding: var(--app-space-6xl) 0;
-    border-top: 1px solid color-mix(in oklab, var(--ui-border) 60%, transparent);
+    border-top: 1px solid color-mix(in oklab, var(--app-border) 60%, transparent);
     min-width: 0;
 }
 
@@ -1019,7 +1019,7 @@ function removeCustomModel(slug: string) {
 }
 
 .detail-row-title {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
 }
@@ -1054,28 +1054,28 @@ function removeCustomModel(slug: string) {
     height: var(--app-space-3xl);
     border-radius: var(--app-radius-full);
     flex-shrink: 0;
-    background: var(--ui-text-dimmed);
+    background: var(--app-text-dimmed);
 }
 
 .status-dot.is-ready {
-    background: var(--ui-success);
+    background: var(--app-success);
 }
 
 .status-dot.is-warning {
-    background: var(--ui-warning);
+    background: var(--app-warning);
 }
 
 .status-dot.is-error {
-    background: var(--ui-error);
+    background: var(--app-error);
 }
 
 .status-dot.is-disabled,
 .status-dot.is-checking {
-    background: var(--ui-text-dimmed);
+    background: var(--app-text-dimmed);
 }
 
 .status-headline {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -1085,7 +1085,7 @@ function removeCustomModel(slug: string) {
     overflow-wrap: anywhere;
     user-select: text;
     font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .provider-meta {
@@ -1107,20 +1107,20 @@ function removeCustomModel(slug: string) {
     width: var(--app-control-height-sm);
     height: var(--app-control-height-sm);
     flex-shrink: 0;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-md);
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: pointer;
 }
 
 .accent-trigger:hover {
     background: var(--app-toolbar-control-hover-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .accent-trigger:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 2px;
 
     @media (forced-colors: active) {
@@ -1147,7 +1147,7 @@ function removeCustomModel(slug: string) {
 .environment-error {
     min-block-size: calc(var(--app-line-height-text) * 1em);
     margin: 0;
-    color: var(--ui-error);
+    color: var(--app-error);
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-text);
     overflow-wrap: anywhere;
@@ -1169,7 +1169,7 @@ function removeCustomModel(slug: string) {
 
 .environment-row + .environment-row {
     padding-block-start: var(--app-space-6xl);
-    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-border) 55%, transparent);
 }
 
 .env-name {
@@ -1218,19 +1218,19 @@ function removeCustomModel(slug: string) {
 
 .custom-model-error {
     margin: 0;
-    color: var(--ui-error);
+    color: var(--app-error);
     font-size: var(--app-text-size-kicker);
 }
 
 .models-list {
     display: flex;
     flex-direction: column;
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .models-group-label {
     padding: var(--app-space-6xl) 0 var(--app-space-xs);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-semibold);
     text-transform: none;
@@ -1243,7 +1243,7 @@ function removeCustomModel(slug: string) {
     justify-content: space-between;
     gap: var(--app-space-3xl);
     padding: var(--app-space-sm) 0;
-    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 45%, transparent);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-border) 45%, transparent);
 }
 
 .model-row:first-child {
@@ -1267,14 +1267,14 @@ function removeCustomModel(slug: string) {
 
 .model-row-label {
     min-width: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     overflow-wrap: anywhere;
 }
 
 .model-row-slug {
     min-width: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-caption);
     overflow-wrap: anywhere;
@@ -1282,9 +1282,9 @@ function removeCustomModel(slug: string) {
 
 .model-custom-tag {
     padding: 0 var(--app-space-sm);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-full);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-micro);
 }
 
@@ -1296,7 +1296,7 @@ function removeCustomModel(slug: string) {
 }
 
 .is-favorite-btn {
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .font-mono {

@@ -16,7 +16,6 @@ import {
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
 import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
-import AppSlider from '@app/components/AppSlider.vue';
 import PdfAnnotationStyleEditor from '@app/modules/pdf-viewer/components/PdfAnnotationStyleEditor.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
@@ -130,10 +129,10 @@ function mountEditor({
         }),
     );
     app.component('AppTooltip', TooltipStub);
-    app.component('AppSlider', AppSlider);
-    app.component('USlider', SliderStub);
-    app.component('UButton', ButtonStub);
-    app.component('UIcon', IconStub);
+    // AppSlider has its own tests; here it is a native range input.
+    app.component('AppSlider', SliderStub);
+    app.component('AppButton', ButtonStub);
+    app.component('AppIcon', IconStub);
     app.mount(host);
 
     const unmount = () => {

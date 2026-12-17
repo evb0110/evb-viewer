@@ -1,6 +1,6 @@
 <template>
     <div
-        class="snip-live-region sr-only"
+        class="snip-live-region app-visually-hidden"
         role="status"
         aria-live="polite"
         aria-atomic="true"
@@ -53,17 +53,17 @@
             <span role="status">{{ stageLabel }} {{ elapsed }}</span>
             <template v-if="keyboardController?.state.value === 'confirming'">
                 <span v-if="!hasElectronAPI()">{{ t('toolbar.captureConsent') }}</span>
-                <UButton
+                <AppButton
                     data-capture-confirm
                     @click="keyboardController.confirmCapture()"
-                    >{{ t('toolbar.captureConfirm') }}</UButton
+                    >{{ t('toolbar.captureConfirm') }}</AppButton
                 >
             </template>
-            <UButton
+            <AppButton
                 :disabled="keyboardController?.state.value === 'copying'"
                 variant="outline"
                 @click="cancelSelection"
-                >{{ t('common.cancel') }}</UButton
+                >{{ t('common.cancel') }}</AppButton
             >
         </div>
         <div
@@ -73,13 +73,13 @@
             @pointerup.stop
         >
             <span>{{ hintLabel }}</span>
-            <UButton
+            <AppButton
                 type="button"
                 variant="outline"
                 color="neutral"
                 size="xs"
                 @click.stop="cancelSelection"
-                >{{ t('common.cancel') }}</UButton
+                >{{ t('common.cancel') }}</AppButton
             >
         </div>
     </div>

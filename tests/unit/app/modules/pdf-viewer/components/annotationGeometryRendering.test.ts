@@ -13,7 +13,7 @@ import type { TAnnotationTool } from '@app/types/annotations';
 
 function createApp(...args: Parameters<typeof createVueApp>) {
     const app = createVueApp(...args);
-    app.component('UIcon', { render: () => h('span') });
+    app.component('AppIcon', { render: () => h('span') });
     app.component(
         'AppTooltip',
         defineComponent({

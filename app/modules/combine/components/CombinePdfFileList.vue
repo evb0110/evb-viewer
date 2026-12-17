@@ -28,9 +28,9 @@
                         aria-hidden="true"
                         @pointerdown="startReorder($event, row.visibleIndex)"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-dots-six-vertical"
-                            class="size-4"
+                            class="combine-file-grip-icon"
                         />
                     </span>
                 </AppTooltip>
@@ -53,7 +53,7 @@
                         :text="t('combinePdf.moveUp')"
                         :delay-duration="600"
                     >
-                        <UButton
+                        <AppButton
                             color="neutral"
                             variant="ghost"
                             size="xs"
@@ -67,7 +67,7 @@
                         :text="t('combinePdf.moveDown')"
                         :delay-duration="600"
                     >
-                        <UButton
+                        <AppButton
                             color="neutral"
                             variant="ghost"
                             size="xs"
@@ -81,7 +81,7 @@
                         :text="t('combinePdf.removeFile')"
                         :delay-duration="600"
                     >
-                        <UButton
+                        <AppButton
                             color="neutral"
                             variant="ghost"
                             size="xs"
@@ -207,6 +207,11 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 </script>
 
 <style scoped>
+.combine-file-grip-icon {
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+}
+
 .combine-file-list {
     flex: 1;
     min-height: 0;
@@ -263,14 +268,14 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     cursor: grab;
     touch-action: none;
     user-select: none;
 }
 
 .combine-drag-handle:hover {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .combine-drag-handle:active {
@@ -286,10 +291,10 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     position: relative;
     z-index: var(--app-z-local-raised);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
     box-shadow:
-        inset 0 0 0 var(--app-hairline-height) var(--ui-primary),
-        var(--shadow-popup);
+        inset 0 0 0 var(--app-hairline-height) var(--app-primary),
+        var(--app-shadow-popup);
 
     @media (forced-colors: active) {
         outline: 2px solid Highlight;
@@ -298,7 +303,7 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 }
 
 .combine-file-index {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-meta);
     font-variant-numeric: tabular-nums;
     text-align: center;
@@ -317,7 +322,7 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 }
 
 .combine-file-copy strong {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
     overflow: hidden;
@@ -326,7 +331,7 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 }
 
 .combine-file-copy span {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-meta);
     font-variant-numeric: tabular-nums;
     line-height: var(--app-line-height-text);

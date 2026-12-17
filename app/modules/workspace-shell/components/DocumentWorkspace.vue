@@ -31,7 +31,7 @@
                 </template>
                 <h1
                     v-if="context.isCompactViewport.value && workspaceToolbarSnapshot.documentTitle.trim()"
-                    class="sr-only"
+                    class="app-visually-hidden"
                 >
                     {{ workspaceToolbarSnapshot.documentTitle }}
                 </h1>
@@ -156,7 +156,7 @@
                     :active-tool="context.annotationTool.value"
                     @select="compactMode.pickTool"
                 />
-                <UModal
+                <AppModal
                     v-model:open="compactStyleOpen"
                     :title="t('mobile.annotationStyle')"
                     :fullscreen="context.isCompactViewport.value"
@@ -175,7 +175,7 @@
                             />
                         </div>
                     </template>
-                </UModal>
+                </AppModal>
             </template>
             <WorkspaceAnnotationOverlays :visible="surfaceMode === 'reader' && !documentContext.isMoving.value" />
             <DjvuConversionOverlay

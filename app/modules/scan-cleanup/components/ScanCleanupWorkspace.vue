@@ -39,21 +39,21 @@
     >
         <h1
             v-if="isCompactViewport"
-            class="sr-only"
+            class="app-visually-hidden"
             >{{ t('scanCleanup.workspaceTitle') }}</h1
         >
         <!-- Mount this portal before settings portals so their menus and popovers paint above the phone sheet backdrop. -->
-        <UModal
+        <AppModal
             v-model:open="controlsOpen"
             :title="t('scanCleanup.workspaceTitle')"
             :fullscreen="isCompactViewport"
             :transition="!isCompactViewport"
             @after:enter="focusCompactSizeFindings"
             @after:leave="focusCompactCropPreview"
-            :ui="{ body: 'app-task-page-panel' }"
+            body-class="app-task-page-panel"
         >
             <template #close>
-                <UButton
+                <AppButton
                     data-slot="close"
                     class="app-task-back"
                     icon="i-ph-arrow-left"
@@ -68,7 +68,7 @@
                     role="group"
                     :aria-label="t('menu.view')"
                 >
-                    <UButton
+                    <AppButton
                         color="neutral"
                         variant="ghost"
                         class="app-choice-toggle"
@@ -76,7 +76,7 @@
                         :label="t('toolbar.settings')"
                         @click="controlsView = 'settings'"
                     />
-                    <UButton
+                    <AppButton
                         color="neutral"
                         variant="ghost"
                         class="app-choice-toggle"
@@ -90,7 +90,7 @@
                     class="compact-scan-controls-target"
                 />
             </template>
-        </UModal>
+        </AppModal>
         <div
             class="scan-cleanup-workspace app-scrollbar"
             :inert="controlsOpen"
@@ -301,7 +301,7 @@
                 role="group"
                 :aria-label="t('scanCleanup.workspaceTitle')"
             >
-                <UButton
+                <AppButton
                     ref="controlsTrigger"
                     variant="outline"
                     color="neutral"
@@ -310,7 +310,7 @@
                     aria-haspopup="dialog"
                     @click="controlsOpen = true"
                 />
-                <UButton
+                <AppButton
                     v-if="isRunning"
                     variant="outline"
                     color="neutral"
@@ -318,7 +318,7 @@
                     :disabled="cancelRequested || finishing"
                     @click="cancel"
                 />
-                <UButton
+                <AppButton
                     v-else
                     color="primary"
                     :label="runLabel"
@@ -1327,7 +1327,7 @@ whenever(isRunning, () => {
     min-height: 0;
     flex: 1;
     flex-direction: column;
-    background: var(--ui-bg);
+    background: var(--app-bg);
     container-type: inline-size;
 }
 
@@ -1364,12 +1364,12 @@ whenever(isRunning, () => {
     }
 
     .scan-cleanup-options-rail {
-        border-block-start: var(--app-hairline-height) solid var(--ui-border);
+        border-block-start: var(--app-hairline-height) solid var(--app-border);
     }
 
     /* The page list's edge, once its sash is gone. */
     .scan-cleanup-page-list-host {
-        border-inline-end: var(--app-hairline-height) solid var(--ui-border);
+        border-inline-end: var(--app-hairline-height) solid var(--app-border);
     }
 }
 
@@ -1414,8 +1414,8 @@ whenever(isRunning, () => {
 .scan-cleanup-options-rail:disabled :deep(input[data-slot='base']:disabled),
 .scan-cleanup-options-rail:disabled :deep(.scan-cleanup-placement-trigger:disabled) {
     opacity: 1;
-    background: var(--ui-bg-muted);
-    color: var(--ui-text-toned);
+    background: var(--app-bg-muted);
+    color: var(--app-text-toned);
     cursor: not-allowed;
 }
 

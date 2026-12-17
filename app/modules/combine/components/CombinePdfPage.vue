@@ -26,7 +26,7 @@
             >
                 <input
                     ref="fileInputRef"
-                    class="sr-only"
+                    class="app-visually-hidden"
                     type="file"
                     multiple
                     :accept="COMBINE_FILE_ACCEPT"
@@ -36,7 +36,7 @@
                     class="combine-dropzone-art"
                     aria-hidden="true"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-files"
                         class="combine-dropzone-icon"
                     />
@@ -45,7 +45,7 @@
                     <h2>{{ t('combinePdf.dropTitle') }}</h2>
                     <p>{{ t('combinePdf.dropDescription') }}</p>
                 </div>
-                <UButton
+                <AppButton
                     :color="files.length > 0 ? 'neutral' : 'primary'"
                     :variant="files.length > 0 ? 'outline' : 'solid'"
                     icon="i-ph-folder-open"
@@ -73,7 +73,7 @@
                         </p>
                     </div>
                     <div class="combine-list-actions">
-                        <UButton
+                        <AppButton
                             v-if="isCompactViewport"
                             color="neutral"
                             variant="outline"
@@ -82,7 +82,7 @@
                             :disabled="queueMutationLocked"
                             @click="openFileInput"
                         />
-                        <UButton
+                        <AppButton
                             v-if="pendingCombinedResult && !isCombining"
                             color="neutral"
                             variant="outline"
@@ -91,7 +91,7 @@
                             :label="t('toolbar.saveAs')"
                             @click="savePendingAs"
                         />
-                        <UButton
+                        <AppButton
                             v-if="pendingCombinedResult && !isCombining"
                             color="neutral"
                             variant="ghost"
@@ -100,7 +100,7 @@
                             :label="t('combinePdf.discardPending')"
                             @click="discardPendingResult"
                         />
-                        <UButton
+                        <AppButton
                             v-if="files.length > 0"
                             color="neutral"
                             variant="ghost"
@@ -114,7 +114,7 @@
                 </header>
 
                 <p
-                    class="sr-only"
+                    class="app-visually-hidden"
                     role="status"
                     aria-live="polite"
                     >{{ reorderAnnouncement }}</p
@@ -173,7 +173,7 @@
                         >{{ t('combinePdf.outputHint') }}</p
                     >
                     <div class="combine-actions-buttons">
-                        <UButton
+                        <AppButton
                             v-if="phase === 'combining' && canCancel"
                             color="neutral"
                             variant="outline"
@@ -181,7 +181,7 @@
                             :label="t('common.cancel')"
                             @click="cancelCombine"
                         />
-                        <UButton
+                        <AppButton
                             color="primary"
                             icon="i-ph-stack-plus"
                             :loading="isCombining"
@@ -535,20 +535,20 @@ onBeforeUnmount(() => {
 }
 
 .combine-page.is-dragging .combine-dropzone {
-    border-color: var(--ui-primary);
-    background: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-primary) 12%);
+    border-color: var(--app-primary);
+    background: color-mix(in oklab, var(--app-bg) 88%, var(--app-primary) 12%);
 }
 
 .combine-dropzone-art {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     transition: color var(--app-transition-fast);
 }
 
 .combine-page.is-dragging .combine-dropzone-art {
-    color: var(--ui-primary);
+    color: var(--app-primary);
 }
 
 .combine-dropzone-icon {
@@ -565,7 +565,7 @@ onBeforeUnmount(() => {
 
 .combine-dropzone-copy h2 {
     margin: 0;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
     letter-spacing: 0;
@@ -574,7 +574,7 @@ onBeforeUnmount(() => {
 
 .combine-dropzone-copy p {
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-body);
 }
@@ -604,7 +604,7 @@ onBeforeUnmount(() => {
 
 .combine-list-title {
     margin: 0;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
     letter-spacing: 0;
@@ -613,7 +613,7 @@ onBeforeUnmount(() => {
 
 .combine-list-meta {
     margin: var(--app-space-3xs) 0 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
 }
 
@@ -638,13 +638,13 @@ onBeforeUnmount(() => {
     display: flex;
     justify-content: space-between;
     gap: var(--app-start-panel-gap);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-variant-numeric: tabular-nums;
 }
 
 .combine-progress-copy span:first-child {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-weight: var(--app-font-weight-semibold);
 }
 
@@ -664,7 +664,7 @@ onBeforeUnmount(() => {
     bottom: 0;
     margin-top: auto;
     border-top: 1px solid var(--app-start-row-divider);
-    background: color-mix(in oklab, var(--ui-bg) 96%, var(--ui-bg-muted) 4%);
+    background: color-mix(in oklab, var(--app-bg) 96%, var(--app-bg-muted) 4%);
     padding: var(--app-start-footer-padding);
 }
 
@@ -672,7 +672,7 @@ onBeforeUnmount(() => {
     flex: 1 1 auto;
     min-width: 0;
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-body);
 }

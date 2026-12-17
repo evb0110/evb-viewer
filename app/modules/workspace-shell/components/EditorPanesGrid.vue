@@ -353,7 +353,7 @@ onUnmounted(clearResizeListeners);
 
 .editor-sash:focus-visible {
     outline: none;
-    box-shadow: inset 0 0 0 var(--app-space-3xs) var(--ui-primary);
+    box-shadow: inset 0 0 0 var(--app-space-3xs) var(--app-primary);
 }
 
 .editor-sash.is-vertical-line {

@@ -49,8 +49,8 @@ describe('the tab bar', () => {
             }),
         );
         app.component('AppTooltip', SlotStub);
-        app.component('UDropdownMenu', SlotStub);
-        app.component('Icon', SlotStub);
+        app.component('AppDropdownMenu', SlotStub);
+        app.component('AppIcon', SlotStub);
         host = document.createElement('div');
         document.body.append(host);
         app.mount(host);

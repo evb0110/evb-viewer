@@ -1,5 +1,5 @@
 <template>
-    <UCollapsible
+    <AppCollapsible
         v-model:open="shortcutsOpen"
         :unmount-on-hide="false"
         class="settings-details settings-section"
@@ -10,7 +10,7 @@
                 class="settings-section-title is-toggle app-disclosure app-inspector-title"
                 :aria-expanded="open ? 'true' : 'false'"
             >
-                <UIcon
+                <AppIcon
                     :name="open ? 'i-ph-caret-down' : 'i-ph-caret-right'"
                     class="settings-toggle-icon"
                 />
@@ -31,20 +31,19 @@
                     >
                         <span class="settings-shortcut-label">{{ item.label }}</span>
                         <span class="settings-shortcut-keys">
-                            <UKbd
+                            <AppKbd
                                 v-for="(part, i) in item.keys"
                                 :key="i"
                                 class="settings-kbd"
                                 size="sm"
-                                variant="outline"
-                                >{{ part }}</UKbd
+                                >{{ part }}</AppKbd
                             >
                         </span>
                     </div>
                 </div>
             </div>
         </template>
-    </UCollapsible>
+    </AppCollapsible>
 </template>
 
 <script setup lang="ts">
@@ -75,12 +74,12 @@ const shortcutsOpen = defineModel<boolean>('open', { required: true });
     border: 0;
     border-radius: var(--app-radius-xs);
     background: transparent;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     text-align: start;
 }
 
 .settings-section-title.is-toggle:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 2px;
 
     @media (forced-colors: active) {
@@ -93,7 +92,7 @@ const shortcutsOpen = defineModel<boolean>('open', { required: true });
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .settings-shortcuts-content {
@@ -117,13 +116,13 @@ const shortcutsOpen = defineModel<boolean>('open', { required: true });
 }
 
 .settings-shortcut-row + .settings-shortcut-row {
-    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-border) 55%, transparent);
 }
 
 .settings-shortcut-label {
     min-inline-size: 0;
     font-size: var(--app-text-size-body-sm);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .settings-shortcut-keys {
