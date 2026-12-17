@@ -32,6 +32,9 @@ use crate::params::{self, Params};
 use crate::unichar::UnicharsetExt;
 use std::path::Path;
 
+pub type UnitItem<'a> = (ImageRef<'a>, (usize, usize, usize, usize), UnitWerd);
+type BatchLangResult = Option<Result<(Vec<LangWord>, Option<LinePart>)>>;
+
 /// A loaded language (Tesseract instance).
 pub struct Lang {
     /// language code (e.g. "eng", "script/Latin")
@@ -616,22 +619,148 @@ impl<'e> MultiSession<'e> {
         })
     }
 
-    /// Recognizes several units; each in turn is identical to [`Self::recognize_unit`]. With a single language
-    /// (units independent) the units are forwarded together ([`Session::recognize_batch`]); with several languages
-    /// they go in order because `most_recently_used_` is carried from unit to unit.
-    pub fn recognize_units(
-        &mut self,
-        items: &[(ImageRef<'_>, (usize, usize, usize, usize), UnitWerd)],
-    ) -> Vec<Result<UnitOutput>> {
-        if self.langs.len() != 1 {
-            return items
-                .iter()
-                .map(|&(img, c, werd)| self.recognize_unit(img, c, werd))
-                .collect();
+    /// Recognizes several units; each in turn is identical to [`Self::recognize_unit`].
+    /// Both single-language and multi-language pages forward units together via
+    /// [`Session::recognize_batch_raw`], then apply the exact sequential `most_recently_used_` and
+    /// `SelectBestWords` state machine over the precomputed results.
+    pub fn recognize_units(&mut self, items: &[UnitItem<'_>]) -> Vec<Result<UnitOutput>> {
+        if items.is_empty() {
+            return Vec::new();
         }
-        let opt = self.lang_opt(0);
-        let psm = self.lang_psm(0);
-        // the same unit image selection as lang_words
+        if items.len() == 1 {
+            let &(img, c, werd) = &items[0];
+            return vec![self.recognize_unit(img, c, werd)];
+        }
+        if self.langs.len() == 1 {
+            let rs = self.recognize_lang_batch(0, items);
+            let mut out = Vec::with_capacity(items.len());
+            for (r, &(_, item_crop, _)) in rs.into_iter().zip(items) {
+                out.push(r.map(|(nw, part)| {
+                    let mut best = vec![];
+                    self.retry_with_language(0, nw, &mut best);
+                    UnitOutput {
+                        crop: item_crop,
+                        words: best,
+                        parts: vec![part],
+                        next_lang: 0,
+                        blanks: 1,
+                        bol: false,
+                    }
+                }));
+            }
+            self.most_recent = 0;
+            return out;
+        }
+        let n_langs = self.langs.len();
+        let n_items = items.len();
+        // 1) Batch all units with the primary language (0).
+        let mut primary: Vec<BatchLangResult> = self
+            .recognize_lang_batch(0, items)
+            .into_iter()
+            .map(Some)
+            .collect();
+        // 2) Identify units that may need sub-languages (any unit when `most_recent != 0`, or any
+        //    unit not accepted by primary).
+        let mut sub_indices = Vec::new();
+        let mut sub_slot = vec![None; n_items];
+        for (i, res) in primary.iter().enumerate() {
+            let accepted = match res {
+                Some(Ok((nw, _))) => words_acceptable(nw),
+                _ => false,
+            };
+            if self.most_recent != 0 || !accepted {
+                sub_slot[i] = Some(sub_indices.len());
+                sub_indices.push(i);
+            }
+        }
+        let mut subs: Vec<Vec<BatchLangResult>> = (0..n_langs).map(|_| Vec::new()).collect();
+        if !sub_indices.is_empty() {
+            let sub_items: Vec<_> = sub_indices.iter().map(|&i| items[i]).collect();
+            for (lang, sub) in subs.iter_mut().enumerate().skip(1) {
+                *sub = self
+                    .recognize_lang_batch(lang, &sub_items)
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+            }
+        }
+        // 3) Replay the exact sequential `most_recent` + `SelectBestWords` selection.
+        let mut out = Vec::with_capacity(n_items);
+        for (idx, &(img, crop, werd)) in items.iter().enumerate() {
+            let mut imgs = UnitImages {
+                img,
+                crop,
+                werd,
+                tight: None,
+            };
+            let mut parts: Vec<Option<LinePart>> = vec![None; n_langs];
+            let mut fetch = |sess: &mut Self,
+                             lang: usize,
+                             imgs: &mut UnitImages<'_>,
+                             parts: &mut [Option<LinePart>]|
+             -> Result<Vec<LangWord>> {
+                let pre = if lang == 0 {
+                    primary[idx].take()
+                } else if let Some(slot) = sub_slot[idx] {
+                    subs[lang][slot].take()
+                } else {
+                    None
+                };
+                if let Some(r) = pre {
+                    let (nw, part) = r?;
+                    parts[lang] = part;
+                    Ok(nw)
+                } else {
+                    sess.lang_words(lang, imgs, parts)
+                }
+            };
+            let mru = self.most_recent;
+            let mut best: Vec<LangWord> = vec![];
+            let res: Result<UnitOutput> = (|| {
+                let nw = fetch(self, mru, &mut imgs, &mut parts)?;
+                self.retry_with_language(mru, nw, &mut best);
+                let mut best_lang = mru;
+                if !words_acceptable(&best) {
+                    if mru != 0 {
+                        let nw = fetch(self, 0, &mut imgs, &mut parts)?;
+                        if self.retry_with_language(0, nw, &mut best) > 0 {
+                            best_lang = 0;
+                        }
+                    }
+                    for i in 1..n_langs {
+                        if words_acceptable(&best) {
+                            break;
+                        }
+                        if mru != i {
+                            let nw = fetch(self, i, &mut imgs, &mut parts)?;
+                            if self.retry_with_language(i, nw, &mut best) > 0 {
+                                best_lang = i;
+                            }
+                        }
+                    }
+                }
+                self.most_recent = best_lang;
+                Ok(UnitOutput {
+                    crop,
+                    words: best,
+                    parts,
+                    next_lang: best_lang,
+                    blanks: 1,
+                    bol: false,
+                })
+            })();
+            out.push(res);
+        }
+        out
+    }
+
+    fn recognize_lang_batch(
+        &mut self,
+        lang: usize,
+        items: &[UnitItem<'_>],
+    ) -> Vec<Result<(Vec<LangWord>, Option<LinePart>)>> {
+        let opt = self.lang_opt(lang);
+        let psm = self.lang_psm(lang);
         let whole = |img: &ImageRef<'_>, c: (usize, usize, usize, usize)| {
             psm == 8 || psm == 13 || c == (0, 0, img.width(), img.height())
         };
@@ -653,29 +782,16 @@ impl<'e> MultiSession<'e> {
                 }
             }
         }
-        let rs = self.sessions[0].recognize_batch_raw(&refs, &opt);
-        let mut out = Vec::with_capacity(items.len());
-        for ((r, crop), &(_, item_crop, werd)) in rs.into_iter().zip(crops).zip(items) {
-            let mut parts: Vec<Option<LinePart>> = vec![None; 1];
-            out.push(
-                self.lang_words_from(0, crop, werd, r, &mut parts)
-                    .map(|nw| {
-                        // single language: the selection in recognize_unit is with the main language only (mru = 0)
-                        let mut best = vec![];
-                        self.retry_with_language(0, nw, &mut best);
-                        UnitOutput {
-                            crop: item_crop,
-                            words: best,
-                            parts,
-                            next_lang: 0,
-                            blanks: 1,
-                            bol: false,
-                        }
-                    }),
-            );
-        }
-        self.most_recent = 0;
-        out
+        let rs = self.sessions[lang].recognize_batch_raw(&refs, &opt);
+        rs.into_iter()
+            .zip(crops)
+            .zip(items)
+            .map(|((r, crop), &(_, _, werd))| {
+                let mut parts: Vec<Option<LinePart>> = vec![None; self.langs.len()];
+                let nw = self.lang_words_from(lang, crop, werd, r, &mut parts)?;
+                Ok((nw, parts[lang].take()))
+            })
+            .collect()
     }
 
     /// RetryWithLanguage: SelectBestWords with language `lang`'s parameters

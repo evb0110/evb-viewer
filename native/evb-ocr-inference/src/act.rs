@@ -418,7 +418,11 @@ pub fn apply_with(imp: ActImpl, v: &mut [f32], logistic: bool) {
 // (i0, i1 - i0) pair tables (aarch64 NEON, x86 AVX2)
 
 /// (i0, i1 - i0) pairs: the interpolation difference is precomputed at compile time (same f32 subtraction -> same bits).
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 const fn pairs(t: &[f32; TABLE_SIZE]) -> [[f32; 2]; TABLE_SIZE] {
     let mut o = [[0.0f32; 2]; TABLE_SIZE];
     let mut i = 0;
@@ -433,9 +437,17 @@ const fn pairs(t: &[f32; TABLE_SIZE]) -> [[f32; 2]; TABLE_SIZE] {
     }
     o
 }
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) static TANH_P: [[f32; 2]; TABLE_SIZE] = pairs(&TANH);
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(crate) static LOGISTIC_P: [[f32; 2]; TABLE_SIZE] = pairs(&LOGISTIC);
 
 // ---------------------------------------------------------------------------------------------
@@ -1033,42 +1045,319 @@ impl TRand {
     }
 }
 
-/// Evaluate four activations at a time. Saturate only at the existing table
-/// boundary. Gather the neighbours with scalar loads because SIMD128 has no gather.
+/// Fused 1D LSTM gate activation + cell state + hidden output update (bit-identical to `step`):
+/// `ci = tanh(g_ci)`, `gi = logistic(g_gi)`, `gf = logistic(g_gf)`, `go = logistic(g_go)`,
+/// `st = clamp(st * gf + ci * gi, -100.0, 100.0)`, `ov = tanh(st) * go`.
+pub fn fused_lstm_step(
+    g_ci: &[f32],
+    g_gi: &[f32],
+    g_gf: &[f32],
+    g_go: &[f32],
+    st: &mut [f32],
+    ov: &mut [f32],
+) {
+    let n = st.len();
+    debug_assert_eq!(g_ci.len(), n);
+    debug_assert_eq!(g_gi.len(), n);
+    debug_assert_eq!(g_gf.len(), n);
+    debug_assert_eq!(g_go.len(), n);
+    debug_assert_eq!(ov.len(), n);
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        fused_lstm_step_wasm(g_ci, g_gi, g_gf, g_go, st, ov);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is always available on aarch64.
+        unsafe { fused_lstm_step_neon(g_ci, g_gi, g_gf, g_go, st, ov) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        let fma = fused(Site::ActInterp) && is_x86_feature_detected!("fma");
+        // SAFETY: avx2 (and fma when `fma` is true) checked above.
+        unsafe {
+            if fma {
+                fused_lstm_step_avx2_fma(g_ci, g_gi, g_gf, g_go, st, ov);
+            } else {
+                fused_lstm_step_avx2(g_ci, g_gi, g_gf, g_go, st, ov);
+            }
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    fused_lstm_step_scalar(g_ci, g_gi, g_gf, g_go, st, ov);
+}
+
+#[inline]
+fn fused_lstm_step_scalar(
+    g_ci: &[f32],
+    g_gi: &[f32],
+    g_gf: &[f32],
+    g_go: &[f32],
+    st: &mut [f32],
+    ov: &mut [f32],
+) {
+    for i in 0..st.len() {
+        let ci = tanh(g_ci[i]);
+        let gi = logistic(g_gi[i]);
+        let gf = logistic(g_gf[i]);
+        let go = logistic(g_go[i]);
+        let c = mul_acc(st[i] * gf, ci, gi).clamp(-100.0, 100.0);
+        st[i] = c;
+        ov[i] = tanh(c) * go;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn fused_lstm_step_wasm(
+    g_ci: &[f32],
+    g_gi: &[f32],
+    g_gf: &[f32],
+    g_go: &[f32],
+    st: &mut [f32],
+    ov: &mut [f32],
+) {
+    use core::arch::wasm32::*;
+    let n = st.len();
+    let tanh_tp = TANH_P.as_ptr().cast::<u64>();
+    let log_tp = LOGISTIC_P.as_ptr().cast::<u64>();
+    let v_lo = f32x4_splat(-100.0);
+    let v_hi = f32x4_splat(100.0);
+    let mut j = 0;
+    while j + 4 <= n {
+        unsafe {
+            let ci = eval4_wasm::<false>(v128_load(g_ci.as_ptr().add(j).cast()), tanh_tp);
+            let gi = eval4_wasm::<true>(v128_load(g_gi.as_ptr().add(j).cast()), log_tp);
+            let gf = eval4_wasm::<true>(v128_load(g_gf.as_ptr().add(j).cast()), log_tp);
+            let go = eval4_wasm::<true>(v128_load(g_go.as_ptr().add(j).cast()), log_tp);
+            let s = v128_load(st.as_ptr().add(j).cast());
+            let c = f32x4_add(f32x4_mul(s, gf), f32x4_mul(ci, gi));
+            let c = f32x4_pmin(f32x4_pmax(c, v_lo), v_hi);
+            v128_store(st.as_mut_ptr().add(j).cast(), c);
+            let o = f32x4_mul(eval4_wasm::<false>(c, tanh_tp), go);
+            v128_store(ov.as_mut_ptr().add(j).cast(), o);
+        }
+        j += 4;
+    }
+    fused_lstm_step_scalar(
+        &g_ci[j..],
+        &g_gi[j..],
+        &g_gf[j..],
+        &g_go[j..],
+        &mut st[j..],
+        &mut ov[j..],
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn fused_lstm_step_neon(
+    g_ci: &[f32],
+    g_gi: &[f32],
+    g_gf: &[f32],
+    g_go: &[f32],
+    st: &mut [f32],
+    ov: &mut [f32],
+) {
+    use std::arch::aarch64::*;
+    let n = st.len();
+    let mut i = 0;
+    let lo = vdupq_n_f32(-100.0);
+    let hi = vdupq_n_f32(100.0);
+    unsafe {
+        while i + 4 <= n {
+            let ci = lookup4p(&TANH_P, vld1q_f32(g_ci.as_ptr().add(i)), false);
+            let gi = lookup4p(&LOGISTIC_P, vld1q_f32(g_gi.as_ptr().add(i)), true);
+            let gf = lookup4p(&LOGISTIC_P, vld1q_f32(g_gf.as_ptr().add(i)), true);
+            let go = lookup4p(&LOGISTIC_P, vld1q_f32(g_go.as_ptr().add(i)), true);
+            let s = vmulq_f32(vld1q_f32(st.as_ptr().add(i)), gf);
+            let c = if FMA_CONTRACT {
+                vfmaq_f32(s, ci, gi)
+            } else {
+                vaddq_f32(s, vmulq_f32(ci, gi))
+            };
+            let c = vminq_f32(vmaxq_f32(c, lo), hi);
+            vst1q_f32(st.as_mut_ptr().add(i), c);
+            let tc = lookup4p(&TANH_P, c, false);
+            vst1q_f32(ov.as_mut_ptr().add(i), vmulq_f32(tc, go));
+            i += 4;
+        }
+    }
+    fused_lstm_step_scalar(
+        &g_ci[i..],
+        &g_gi[i..],
+        &g_gf[i..],
+        &g_go[i..],
+        &mut st[i..],
+        &mut ov[i..],
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn lookup8p_avx2<const F: bool>(
+    tab: &[[f32; 2]; TABLE_SIZE],
+    x: std::arch::x86_64::__m256,
+    logistic: bool,
+) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+    let tp = tab.as_ptr() as *const f64;
+    let (xs, vi, big, neg) = prep8(x);
+    let lo = _mm256_castsi256_si128(vi);
+    let hi = _mm256_extracti128_si256::<1>(vi);
+    let (l0, l1) = (
+        _mm_cvtsi128_si64(lo) as u64,
+        _mm_extract_epi64::<1>(lo) as u64,
+    );
+    let (h0, h1) = (
+        _mm_cvtsi128_si64(hi) as u64,
+        _mm_extract_epi64::<1>(hi) as u64,
+    );
+    let ld = |a: u64, b: u64| -> __m128 {
+        let q = _mm_load_sd(tp.add((a & 0xffff_ffff) as usize));
+        _mm_castpd_ps(_mm_loadh_pd(q, tp.add(b as usize)))
+    };
+    let q0 = ld(l0, l0 >> 32);
+    let q1 = ld(l1, l1 >> 32);
+    let q2 = ld(h0, h0 >> 32);
+    let q3 = ld(h1, h1 >> 32);
+    let a = _mm256_set_m128(q2, q0);
+    let b = _mm256_set_m128(q3, q1);
+    let i0 = _mm256_shuffle_ps::<0x88>(a, b);
+    let d = _mm256_shuffle_ps::<0xdd>(a, b);
+    finish8::<F>(i0, d, xs, vi, big, neg, logistic)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn fused_lstm_step_avx2_body<const F: bool>(
+    g_ci: &[f32],
+    g_gi: &[f32],
+    g_gf: &[f32],
+    g_go: &[f32],
+    st: &mut [f32],
+    ov: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let n = st.len();
+    let mut i = 0;
+    let lo = _mm256_set1_ps(-100.0);
+    let hi = _mm256_set1_ps(100.0);
+    while i + 8 <= n {
+        let ci = lookup8p_avx2::<F>(&TANH_P, _mm256_loadu_ps(g_ci.as_ptr().add(i)), false);
+        let gi = lookup8p_avx2::<F>(&LOGISTIC_P, _mm256_loadu_ps(g_gi.as_ptr().add(i)), true);
+        let gf = lookup8p_avx2::<F>(&LOGISTIC_P, _mm256_loadu_ps(g_gf.as_ptr().add(i)), true);
+        let go = lookup8p_avx2::<F>(&LOGISTIC_P, _mm256_loadu_ps(g_go.as_ptr().add(i)), true);
+        let s = _mm256_mul_ps(_mm256_loadu_ps(st.as_ptr().add(i)), gf);
+        let c = if F {
+            _mm256_fmadd_ps(ci, gi, s)
+        } else {
+            _mm256_add_ps(s, _mm256_mul_ps(ci, gi))
+        };
+        let c = _mm256_min_ps(_mm256_max_ps(c, lo), hi);
+        _mm256_storeu_ps(st.as_mut_ptr().add(i), c);
+        let tc = lookup8p_avx2::<F>(&TANH_P, c, false);
+        _mm256_storeu_ps(ov.as_mut_ptr().add(i), _mm256_mul_ps(tc, go));
+        i += 8;
+    }
+    fused_lstm_step_scalar(
+        &g_ci[i..],
+        &g_gi[i..],
+        &g_gf[i..],
+        &g_go[i..],
+        &mut st[i..],
+        &mut ov[i..],
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fused_lstm_step_avx2(
+    g_ci: &[f32],
+    g_gi: &[f32],
+    g_gf: &[f32],
+    g_go: &[f32],
+    st: &mut [f32],
+    ov: &mut [f32],
+) {
+    unsafe { fused_lstm_step_avx2_body::<false>(g_ci, g_gi, g_gf, g_go, st, ov) };
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn fused_lstm_step_avx2_fma(
+    g_ci: &[f32],
+    g_gi: &[f32],
+    g_gf: &[f32],
+    g_go: &[f32],
+    st: &mut [f32],
+    ov: &mut [f32],
+) {
+    unsafe { fused_lstm_step_avx2_body::<true>(g_ci, g_gi, g_gf, g_go, st, ov) };
+}
+
+/// Evaluate four activations at a time using precomputed `(i0, i1 - i0)` pairs
+/// (one 64-bit load per lane, bit-identical to scalar `tanh_n::<false>` / `logistic_n::<false>`).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+pub(crate) unsafe fn eval4_wasm<const LOGISTIC: bool>(
+    x: core::arch::wasm32::v128,
+    tp: *const u64,
+) -> core::arch::wasm32::v128 {
+    use core::arch::wasm32::*;
+    let zero = f32x4_splat(0.0);
+    let one = f32x4_splat(1.0);
+    let limit = f32x4_splat((TABLE_SIZE - 1) as f32);
+    let scaled = f32x4_mul(f32x4_abs(x), f32x4_splat(SCALE));
+    let ge = f32x4_ge(scaled, limit);
+    let safe = v128_bitselect(zero, scaled, ge);
+    let indices = u32x4_trunc_sat_f32x4(safe);
+    let frac = f32x4_sub(safe, f32x4_convert_u32x4(indices));
+    let a = u32x4_extract_lane::<0>(indices) as usize;
+    let b = u32x4_extract_lane::<1>(indices) as usize;
+    let c = u32x4_extract_lane::<2>(indices) as usize;
+    let d = u32x4_extract_lane::<3>(indices) as usize;
+    // SAFETY: `safe < 4095.0` or `NaN` -> `indices` are in `0..=4094 < TABLE_SIZE`.
+    let p01 = unsafe { v128_load64_lane::<1>(v128_load64_splat(tp.add(a)), tp.add(b)) };
+    let p23 = unsafe { v128_load64_lane::<1>(v128_load64_splat(tp.add(c)), tp.add(d)) };
+    let lo = i32x4_shuffle::<0, 2, 4, 6>(p01, p23);
+    let diff = i32x4_shuffle::<1, 3, 5, 7>(p01, p23);
+    let value = f32x4_add(lo, f32x4_mul(diff, frac));
+    let value = v128_bitselect(one, value, ge);
+    let negative = if LOGISTIC {
+        f32x4_sub(one, value)
+    } else {
+        f32x4_neg(value)
+    };
+    v128_bitselect(negative, value, f32x4_lt(x, zero))
+}
+
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 fn apply(v: &mut [f32], logistic: bool) {
     use core::arch::wasm32::*;
-    let table = if logistic { &LOGISTIC } else { &TANH };
     let mut groups = v.chunks_exact_mut(4);
-    for group in &mut groups {
-        // SAFETY: each chunk has four f32 samples.
-        let x = unsafe { v128_load(group.as_ptr().cast()) };
-        let scaled = f32x4_mul(f32x4_abs(x), f32x4_splat(SCALE));
-        let limit = f32x4_splat((TABLE_SIZE - 1) as f32);
-        let clamped = f32x4_pmin(scaled, limit);
-        let indices = u32x4_trunc_sat_f32x4(clamped);
-        let frac = f32x4_sub(clamped, f32x4_convert_u32x4(indices));
-        let a = u32x4_extract_lane::<0>(indices) as usize;
-        let b = u32x4_extract_lane::<1>(indices) as usize;
-        let c = u32x4_extract_lane::<2>(indices) as usize;
-        let d = u32x4_extract_lane::<3>(indices) as usize;
-        let lo = f32x4(table[a], table[b], table[c], table[d]);
-        let hi = f32x4(
-            table[(a + 1).min(TABLE_SIZE - 1)],
-            table[(b + 1).min(TABLE_SIZE - 1)],
-            table[(c + 1).min(TABLE_SIZE - 1)],
-            table[(d + 1).min(TABLE_SIZE - 1)],
-        );
-        let value = f32x4_add(lo, f32x4_mul(f32x4_sub(hi, lo), frac));
-        let value = v128_bitselect(f32x4_splat(1.), value, f32x4_ge(scaled, limit));
-        let negative = if logistic {
-            f32x4_sub(f32x4_splat(1.), value)
-        } else {
-            f32x4_neg(value)
-        };
-        let result = v128_bitselect(negative, value, f32x4_lt(x, f32x4_splat(0.)));
-        // SAFETY: this writes the same four samples we read above.
-        unsafe { v128_store(group.as_mut_ptr().cast(), result) };
+    if logistic {
+        let tp = LOGISTIC_P.as_ptr().cast::<u64>();
+        for group in &mut groups {
+            // SAFETY: each chunk has four f32 samples; `tp` points to `LOGISTIC_P`.
+            unsafe {
+                let x = v128_load(group.as_ptr().cast());
+                v128_store(group.as_mut_ptr().cast(), eval4_wasm::<true>(x, tp));
+            }
+        }
+    } else {
+        let tp = TANH_P.as_ptr().cast::<u64>();
+        for group in &mut groups {
+            // SAFETY: each chunk has four f32 samples; `tp` points to `TANH_P`.
+            unsafe {
+                let x = v128_load(group.as_ptr().cast());
+                v128_store(group.as_mut_ptr().cast(), eval4_wasm::<false>(x, tp));
+            }
+        }
     }
     apply_scalar_n::<false>(groups.into_remainder(), logistic);
 }

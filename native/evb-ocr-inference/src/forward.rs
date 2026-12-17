@@ -81,6 +81,14 @@ pub enum Prep {
         no: usize,
         lin: Lin,
     },
+    /// Bit-exact fusion of `Convolve(ni=1, 3x3) -> FC(Tanh, 9->no, float) -> Maxpool(sx, sy)`.
+    /// Uses `max(tanh(z)) == tanh(max(z))` and preserves exact border RNG order.
+    Conv3x3TanhMaxpool {
+        no: usize,
+        sx: usize,
+        sy: usize,
+        lin: Lin,
+    },
     /// 1D LSTM fast path (rows independent, batched)
     Lstm {
         summary: bool,
@@ -170,10 +178,9 @@ impl Lin {
                         m += rows;
                     }
                 }
-                Lin::F {
-                    a: PackedF32::new(&all, m, cols, c0, k),
-                    bias,
-                }
+                let a = PackedF32::new(&all, m, cols, c0, k);
+                bias.resize(a.mp, 0.0);
+                Lin::F { a, bias }
             }
         }
     }
@@ -197,7 +204,48 @@ impl Lin {
 pub fn try_prepare(l: &Layer) -> Result<Prep, String> {
     Ok(match l {
         Layer::Input { .. } => Prep::Input,
-        Layer::Series(v) => Prep::Series(v.iter().map(try_prepare).collect::<Result<_, _>>()?),
+        Layer::Series(v) => {
+            let mut flat = Vec::new();
+            for item in v {
+                match try_prepare(item)? {
+                    Prep::Series(inner) => flat.extend(inner),
+                    other => flat.push(other),
+                }
+            }
+            let mut fused = Vec::with_capacity(flat.len());
+            let mut q = std::collections::VecDeque::from(flat);
+            while let Some(first) = q.pop_front() {
+                let can_fuse = matches!(
+                    (&first, q.front(), q.get(1)),
+                    (
+                        Prep::Convolve {
+                            ni: 1,
+                            hx: 1,
+                            hy: 1
+                        },
+                        Some(Prep::FC {
+                            kind: NT::Tanh,
+                            ni: 9,
+                            lin: Lin::F { .. },
+                            ..
+                        }),
+                        Some(Prep::Maxpool { .. }),
+                    )
+                );
+                if can_fuse {
+                    let Some(Prep::FC { no, lin, .. }) = q.pop_front() else {
+                        unreachable!()
+                    };
+                    let Some(Prep::Maxpool { sx, sy }) = q.pop_front() else {
+                        unreachable!()
+                    };
+                    fused.push(Prep::Conv3x3TanhMaxpool { no, sx, sy, lin });
+                } else {
+                    fused.push(first);
+                }
+            }
+            Prep::Series(fused)
+        }
         Layer::Parallel { subs, .. } => {
             Prep::Parallel(subs.iter().map(try_prepare).collect::<Result<_, _>>()?)
         }
@@ -239,13 +287,7 @@ pub fn try_prepare(l: &Layer) -> Result<Prep, String> {
                     summary: *kind == NT::LstmSummary,
                     ni: *ni,
                     ns: *ns,
-                    // float: Tesseract computes the gate over the combined [x_t ; h_{t-1}] input with a SINGLE dot
-                    // product (DotProduct order) -> the full matrix [0, na) is packed.
-                    wx: if float_w(&g) {
-                        Lin::from(&g, 0, na, true)
-                    } else {
-                        Lin::from(&g, 0, *ni, true)
-                    },
+                    wx: Lin::from(&g, 0, *ni, true),
                     wh: Lin::from(&g, *ni, *ns, false),
                 });
             }
@@ -384,15 +426,29 @@ fn apply_lin(lin: &Lin, input: &Tensor, n: usize, ctx: &mut Ctx, out: &mut Vec<f
         }
         Lin::F { a, bias } => {
             let src = input.f();
-            ctx.xf.clear();
-            ctx.xf.resize(n * a.kp, 0.0);
-            for j in 0..n {
-                ctx.xf[j * a.kp..j * a.kp + c].copy_from_slice(&src[j * c..(j + 1) * c]);
-            }
-            gemm::gemm_f32(a, &ctx.xf, n, out);
-            for j in 0..n {
-                for r in 0..m {
-                    out[j * m + r] += bias[r];
+            if m == a.mp {
+                gemm::gemm_f32_strided(a, Some(bias), src, c, n, out, a.mp, false);
+            } else {
+                const CHUNK: usize = 64;
+                let mut j0 = 0;
+                while j0 < n {
+                    let nb = CHUNK.min(n - j0);
+                    ctx.xf.resize(nb * a.mp, 0.0);
+                    gemm::gemm_f32_strided(
+                        a,
+                        Some(bias),
+                        &src[j0 * c..],
+                        c,
+                        nb,
+                        &mut ctx.xf,
+                        a.mp,
+                        false,
+                    );
+                    for j in 0..nb {
+                        out[(j0 + j) * m..(j0 + j + 1) * m]
+                            .copy_from_slice(&ctx.xf[j * a.mp..j * a.mp + m]);
+                    }
+                    j0 += nb;
                 }
             }
         }
@@ -416,6 +472,9 @@ pub fn forward(p: &Prep, x: Tensor, ctx: &mut Ctx) -> Tensor {
         }
         Prep::Convolve { ni, hx, hy } => convolve(&x, *ni, *hx, *hy, ctx),
         Prep::Maxpool { sx, sy } => maxpool(&x, *sx, *sy),
+        Prep::Conv3x3TanhMaxpool { no, sx, sy, lin } => {
+            conv3x3_tanh_maxpool(&x, *no, *sx, *sy, lin, ctx)
+        }
         Prep::FC {
             kind,
             no,
@@ -1021,11 +1080,11 @@ fn lstm_multi(xs: &[&Tensor], summary: bool, ns: usize, wx: &Lin, wh: &Lin) -> V
         .iter()
         .map(|x| Tensor::new_like(x.is_int(), x.h, if summary { 1 } else { x.w }, ns))
         .collect();
-    let mut state = vec![0f32; rows * ns];
-    let mut outv = vec![0f32; rows * ns];
-    let mut gates = vec![0f32; rows * g4];
     match (wx, wh) {
         (Lin::I { a: ax, bias, .. }, Lin::I { a, scale, .. }) => {
+            let mut state = vec![0f32; rows * ns];
+            let mut outv = vec![0f32; rows * ns];
+            let mut gates = vec![0f32; rows * g4];
             // 1) Input projection (bias included): a single GEMM for all (y, t) per input; row stride ax.mp
             let xproj: Vec<Vec<i32>> = xs
                 .iter()
@@ -1089,49 +1148,9 @@ fn lstm_multi(xs: &[&Tensor], summary: bool, ns: usize, wx: &Lin, wh: &Lin) -> V
                 }
             }
         }
-        (Lin::F { a, bias }, Lin::F { .. }) => {
-            // Tesseract: gate = DotProduct([x_t ; h_{t-1}], w) + bias — a single dot product, same order.
-            let mut xin = vec![0f32; rows * a.kp];
-            for t in 0..wmax {
-                let na = active_at(t);
-                let nr = row0[na];
-                for (k, &i) in order[..na].iter().enumerate() {
-                    let x = xs[i];
-                    let (ni, xf) = (x.c, x.f());
-                    for y in 0..x.h {
-                        let r = row0[k] + y;
-                        let d = &mut xin[r * a.kp..(r + 1) * a.kp];
-                        d[..ni].copy_from_slice(&xf[(y * x.w + t) * ni..(y * x.w + t + 1) * ni]);
-                        d[ni..ni + ns].copy_from_slice(&outv[r * ns..(r + 1) * ns]);
-                    }
-                }
-                gemm::gemm_f32(a, &xin[..nr * a.kp], nr, &mut gates[..nr * g4]);
-                for g in gates[..nr * g4].chunks_exact_mut(g4) {
-                    for (v, &b) in g.iter_mut().zip(&bias[..g4]) {
-                        *v += b;
-                    }
-                }
-                step(
-                    &mut gates[..nr * g4],
-                    &mut state[..nr * ns],
-                    &mut outv[..nr * ns],
-                    nr,
-                    ns,
-                );
-                for (k, &i) in order[..na].iter().enumerate() {
-                    let x = xs[i];
-                    let r0 = row0[k];
-                    write_out(
-                        &mut outs[i],
-                        &outv[r0 * ns..(r0 + x.h) * ns],
-                        summary,
-                        t,
-                        x.w,
-                        x.h,
-                        ns,
-                    );
-                }
-            }
+        (Lin::F { a, bias }, Lin::F { a: ah, .. }) => {
+            let _ = (&row0, rows, wmax, active_at);
+            lstm_multi_f32(xs, &order, summary, ns, a, ah, bias, &mut outs);
         }
         _ => unreachable!("wx/wh are packed with the same type"),
     }
@@ -1222,17 +1241,425 @@ fn cell_step(st: &mut [f32], ov: &mut [f32], ci: &[f32], gi: &[f32], gf: &[f32])
     cell_step_n::<true>(st, ov, ci, gi, gf)
 }
 
-fn write_out(o: &mut Tensor, outv: &[f32], summary: bool, t: usize, w: usize, h: usize, ns: usize) {
-    if summary && t + 1 != w {
+/// Unified 1D float LSTM across all targets: time-tiled `Wx * X` GEMM + accumulate-in-place
+/// `Wh * H` GEMM (post-dot bias) + fused SIMD gate/state/output update.
+#[allow(clippy::too_many_arguments)]
+fn lstm_multi_f32(
+    xs: &[&Tensor],
+    order: &[usize],
+    summary: bool,
+    ns: usize,
+    ax: &PackedF32,
+    ah: &PackedF32,
+    bias: &[f32],
+    outs: &mut [Tensor],
+) {
+    struct Seq {
+        idx: usize,
+        y: usize,
+        w: usize,
+        ni: usize,
+    }
+    let g4 = 4 * ns;
+    let g4p = ax.mp;
+    let total_rows: usize = order.iter().map(|&i| xs[i].h).sum();
+    let mut seqs = Vec::with_capacity(total_rows);
+    for &i in order {
+        let x = xs[i];
+        if x.w == 0 || x.h == 0 {
+            continue;
+        }
+        for y in 0..x.h {
+            seqs.push(Seq {
+                idx: i,
+                y,
+                w: x.w,
+                ni: x.c,
+            });
+        }
+    }
+    if seqs.is_empty() {
         return;
     }
-    let ow = if summary { 1 } else { w };
-    let col = if summary { 0 } else { t };
-    for y in 0..h {
-        let d = (y * ow + col) * ns;
-        match &mut o.d {
-            Data::I(v) => act::quantize_slice(&outv[y * ns..(y + 1) * ns], &mut v[d..d + ns]),
-            Data::F(v) => v[d..d + ns].copy_from_slice(&outv[y * ns..(y + 1) * ns]),
+    const K_GROUP: usize = 64;
+    const K_MAX_TIME_TILE: usize = 16;
+    let mut state = Vec::<f32>::new();
+    let mut outv = Vec::<f32>::new();
+    let mut pre = Vec::<f32>::new();
+    let mut x_ptrs = Vec::<*const f32>::with_capacity(K_GROUP * K_MAX_TIME_TILE);
+    let mut col_off = [0usize; K_MAX_TIME_TILE];
+    let mut act_at = [0usize; K_MAX_TIME_TILE];
+    let mut g0 = 0;
+    while g0 < seqs.len() {
+        let ng = (seqs.len() - g0).min(K_GROUP);
+        let group = &seqs[g0..g0 + ng];
+        let time_tile = if ng >= 32 { 8 } else { K_MAX_TIME_TILE };
+        let max_len = group[0].w;
+        state.clear();
+        state.resize(ng * ns, 0.0);
+        outv.clear();
+        outv.resize(ng * ns, 0.0);
+        let mut t0 = 0;
+        while t0 < max_len {
+            let tile_len = time_tile.min(max_len - t0);
+            x_ptrs.clear();
+            for dt in 0..tile_len {
+                let t = t0 + dt;
+                col_off[dt] = x_ptrs.len();
+                let mut a = 0;
+                while a < ng && group[a].w > t {
+                    let s = &group[a];
+                    let xf = xs[s.idx].f();
+                    x_ptrs.push(unsafe { xf.as_ptr().add((s.y * s.w + t) * s.ni) });
+                    a += 1;
+                }
+                act_at[dt] = a;
+            }
+            let total_cols = x_ptrs.len();
+            pre.resize(total_cols * g4p, 0.0);
+            // SAFETY: every pointer in `x_ptrs` points to at least `ni == ax.k` floats inside `xs`.
+            unsafe { gemm::gemm_f32_rows(ax, None, &x_ptrs, &mut pre, g4p, false) };
+            for dt in 0..tile_len {
+                let t = t0 + dt;
+                let a = act_at[dt];
+                let gates_t = &mut pre[col_off[dt] * g4p..(col_off[dt] + a) * g4p];
+                if t == 0 {
+                    for row in gates_t.chunks_exact_mut(g4p) {
+                        for (v, &b) in row[..g4].iter_mut().zip(&bias[..g4]) {
+                            *v += b;
+                        }
+                    }
+                } else {
+                    gemm::gemm_f32_strided(
+                        ah,
+                        Some(bias),
+                        &outv[..a * ns],
+                        ns,
+                        a,
+                        gates_t,
+                        g4p,
+                        true,
+                    );
+                }
+                for (s_idx, seq) in group[..a].iter().enumerate() {
+                    let gm = &gates_t[s_idx * g4p..s_idx * g4p + g4];
+                    act::fused_lstm_step(
+                        &gm[..ns],
+                        &gm[ns..2 * ns],
+                        &gm[2 * ns..3 * ns],
+                        &gm[3 * ns..4 * ns],
+                        &mut state[s_idx * ns..(s_idx + 1) * ns],
+                        &mut outv[s_idx * ns..(s_idx + 1) * ns],
+                    );
+                    if summary && t + 1 != seq.w {
+                        continue;
+                    }
+                    let ow = if summary { 1 } else { seq.w };
+                    let col = if summary { 0 } else { t };
+                    let d = (seq.y * ow + col) * ns;
+                    let Data::F(ov) = &mut outs[seq.idx].d else {
+                        unreachable!("float LSTM output")
+                    };
+                    ov[d..d + ns].copy_from_slice(&outv[s_idx * ns..(s_idx + 1) * ns]);
+                }
+            }
+            t0 += tile_len;
         }
+        g0 += ng;
+    }
+}
+
+#[inline]
+fn fill_conv3x3_border(
+    src: &[f32],
+    h: usize,
+    w: usize,
+    y: usize,
+    x: usize,
+    rng: &mut TRand,
+) -> [f32; 9] {
+    let mut v = [0.0f32; 9];
+    let mut out_ix = 0;
+    for dx in -1isize..=1 {
+        let sx = x as isize + dx;
+        if sx < 0 || sx >= w as isize {
+            v[out_ix] = rng.signed_rand(1.0) as f32;
+            v[out_ix + 1] = rng.signed_rand(1.0) as f32;
+            v[out_ix + 2] = rng.signed_rand(1.0) as f32;
+        } else {
+            let sxu = sx as usize;
+            for dy in -1isize..=1 {
+                let sy = y as isize + dy;
+                v[out_ix + (dy + 1) as usize] = if sy < 0 || sy >= h as isize {
+                    rng.signed_rand(1.0) as f32
+                } else {
+                    src[sy as usize * w + sxu]
+                };
+            }
+        }
+        out_ix += 3;
+    }
+    v
+}
+
+#[inline]
+fn consume_conv3x3_border_rng(h: usize, w: usize, y: usize, x: usize, rng: &mut TRand) {
+    if x > 0 && x + 1 < w && y > 0 && y + 1 < h {
+        return;
+    }
+    for dx in -1isize..=1 {
+        let sx = x as isize + dx;
+        if sx < 0 || sx >= w as isize {
+            let _ = rng.signed_rand(1.0);
+            let _ = rng.signed_rand(1.0);
+            let _ = rng.signed_rand(1.0);
+        } else {
+            for dy in -1isize..=1 {
+                let sy = y as isize + dy;
+                if sy < 0 || sy >= h as isize {
+                    let _ = rng.signed_rand(1.0);
+                }
+            }
+        }
+    }
+}
+
+/// Bit-exact fusion of `Convolve(ni=1, 3x3) -> FC(Tanh, 9->no, float) -> Maxpool(sx, sy)`.
+/// Uses `max(tanh(z)) == tanh(max(z))`, eliminating intermediate buffers and `(sx*sy - 1)/(sx*sy)`
+/// of `tanh` calls while preserving exact border RNG order and per-architecture dot rounding.
+fn conv3x3_tanh_maxpool(
+    x: &Tensor,
+    no: usize,
+    sx: usize,
+    sy: usize,
+    lin: &Lin,
+    ctx: &mut Ctx,
+) -> Tensor {
+    let (h, w) = (x.h, x.w);
+    let (oh, ow) = (h / sy, w / sx);
+    let src = x.f();
+    let Lin::F { a, bias } = lin else {
+        unreachable!("Conv3x3TanhMaxpool only fuses float FC")
+    };
+    let mut out = vec![0.0f32; oh * ow * no];
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if no == 16 {
+        use core::arch::wasm32::*;
+        let wp0 = a.w.as_ptr();
+        let wp1 = unsafe { wp0.add(4 * 9) };
+        let wp2 = unsafe { wp0.add(8 * 9) };
+        let wp3 = unsafe { wp0.add(12 * 9) };
+        let b0 = unsafe { v128_load(bias.as_ptr().cast()) };
+        let b1 = unsafe { v128_load(bias.as_ptr().add(4).cast()) };
+        let b2 = unsafe { v128_load(bias.as_ptr().add(8).cast()) };
+        let b3 = unsafe { v128_load(bias.as_ptr().add(12).cast()) };
+        let zero = f32x4_splat(0.0);
+        let tanh_tp = act::TANH_P.as_ptr().cast::<u64>();
+        let mut row_max = std::mem::take(&mut ctx.accf);
+        row_max.resize(ow * 16, 0.0);
+        let eval16 = |v: &[f32; 9]| -> (v128, v128, v128, v128) {
+            let (mut a0, mut a1, mut a2, mut a3) = (zero, zero, zero, zero);
+            for (k, &vk) in v.iter().enumerate() {
+                let vx = f32x4_splat(vk);
+                unsafe {
+                    a0 = f32x4_add(a0, f32x4_mul(v128_load(wp0.add(k * 4).cast()), vx));
+                    a1 = f32x4_add(a1, f32x4_mul(v128_load(wp1.add(k * 4).cast()), vx));
+                    a2 = f32x4_add(a2, f32x4_mul(v128_load(wp2.add(k * 4).cast()), vx));
+                    a3 = f32x4_add(a3, f32x4_mul(v128_load(wp3.add(k * 4).cast()), vx));
+                }
+            }
+            (
+                f32x4_add(a0, b0),
+                f32x4_add(a1, b1),
+                f32x4_add(a2, b2),
+                f32x4_add(a3, b3),
+            )
+        };
+        for oy in 0..oh {
+            let y0 = oy * sy;
+            for y in y0..y0 + sy {
+                let y_interior = y > 0 && y + 1 < h;
+                let first_row = y == y0;
+                let (rm1, r0, rp1) = if y_interior {
+                    (
+                        &src[(y - 1) * w..y * w],
+                        &src[y * w..(y + 1) * w],
+                        &src[(y + 1) * w..(y + 2) * w],
+                    )
+                } else {
+                    (&src[..0], &src[..0], &src[..0])
+                };
+                for ox in 0..ow {
+                    let x0 = ox * sx;
+                    let rm = unsafe { row_max.as_mut_ptr().add(ox * 16) };
+                    let (mut m0, mut m1, mut m2, mut m3) = (zero, zero, zero, zero);
+                    for px in x0..x0 + sx {
+                        let v = if y_interior && px > 0 && px + 1 < w {
+                            [
+                                rm1[px - 1],
+                                r0[px - 1],
+                                rp1[px - 1],
+                                rm1[px],
+                                r0[px],
+                                rp1[px],
+                                rm1[px + 1],
+                                r0[px + 1],
+                                rp1[px + 1],
+                            ]
+                        } else {
+                            fill_conv3x3_border(src, h, w, y, px, &mut ctx.rng)
+                        };
+                        let (a0, a1, a2, a3) = eval16(&v);
+                        if px == x0 {
+                            if first_row {
+                                (m0, m1, m2, m3) = (a0, a1, a2, a3);
+                            } else {
+                                unsafe {
+                                    m0 = f32x4_pmax(v128_load(rm.cast()), a0);
+                                    m1 = f32x4_pmax(v128_load(rm.add(4).cast()), a1);
+                                    m2 = f32x4_pmax(v128_load(rm.add(8).cast()), a2);
+                                    m3 = f32x4_pmax(v128_load(rm.add(12).cast()), a3);
+                                }
+                            }
+                        } else {
+                            m0 = f32x4_pmax(m0, a0);
+                            m1 = f32x4_pmax(m1, a1);
+                            m2 = f32x4_pmax(m2, a2);
+                            m3 = f32x4_pmax(m3, a3);
+                        }
+                    }
+                    unsafe {
+                        v128_store(rm.cast(), m0);
+                        v128_store(rm.add(4).cast(), m1);
+                        v128_store(rm.add(8).cast(), m2);
+                        v128_store(rm.add(12).cast(), m3);
+                    }
+                }
+                for px in ow * sx..w {
+                    consume_conv3x3_border_rng(h, w, y, px, &mut ctx.rng);
+                }
+            }
+            let out_row = unsafe { out.as_mut_ptr().add(oy * ow * 16) };
+            for ox in 0..ow {
+                unsafe {
+                    let rm = row_max.as_ptr().add(ox * 16);
+                    let dst = out_row.add(ox * 16);
+                    v128_store(
+                        dst.cast(),
+                        act::eval4_wasm::<false>(v128_load(rm.cast()), tanh_tp),
+                    );
+                    v128_store(
+                        dst.add(4).cast(),
+                        act::eval4_wasm::<false>(v128_load(rm.add(4).cast()), tanh_tp),
+                    );
+                    v128_store(
+                        dst.add(8).cast(),
+                        act::eval4_wasm::<false>(v128_load(rm.add(8).cast()), tanh_tp),
+                    );
+                    v128_store(
+                        dst.add(12).cast(),
+                        act::eval4_wasm::<false>(v128_load(rm.add(12).cast()), tanh_tp),
+                    );
+                }
+            }
+        }
+        for y in oh * sy..h {
+            for px in 0..w {
+                consume_conv3x3_border_rng(h, w, y, px, &mut ctx.rng);
+            }
+        }
+        ctx.accf = row_max;
+        return Tensor {
+            h: oh,
+            w: ow,
+            c: no,
+            d: Data::F(out),
+        };
+    }
+
+    // Generic / native fused path: eliminates intermediate Convolve + FC tensors and (sx*sy-1)/(sx*sy) tanh calls.
+    let mut row_max = std::mem::take(&mut ctx.accf);
+    row_max.resize(ow * no, 0.0);
+    let mut tmp = vec![0.0f32; a.mp];
+    for oy in 0..oh {
+        let y0 = oy * sy;
+        for y in y0..y0 + sy {
+            let y_interior = y > 0 && y + 1 < h;
+            let first_row = y == y0;
+            let (rm1, r0, rp1) = if y_interior {
+                (
+                    &src[(y - 1) * w..y * w],
+                    &src[y * w..(y + 1) * w],
+                    &src[(y + 1) * w..(y + 2) * w],
+                )
+            } else {
+                (&src[..0], &src[..0], &src[..0])
+            };
+            for ox in 0..ow {
+                let x0 = ox * sx;
+                let rm = &mut row_max[ox * no..(ox + 1) * no];
+                for px in x0..x0 + sx {
+                    let v = if y_interior && px > 0 && px + 1 < w {
+                        [
+                            rm1[px - 1],
+                            r0[px - 1],
+                            rp1[px - 1],
+                            rm1[px],
+                            r0[px],
+                            rp1[px],
+                            rm1[px + 1],
+                            r0[px + 1],
+                            rp1[px + 1],
+                        ]
+                    } else {
+                        fill_conv3x3_border(src, h, w, y, px, &mut ctx.rng)
+                    };
+                    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                    if no == 16 {
+                        let mut tmp16 = [0.0f32; 16];
+                        gemm::eval_conv3x3_16_f32(a, bias, &v, &mut tmp16);
+                        if first_row && px == x0 {
+                            rm.copy_from_slice(&tmp16);
+                        } else {
+                            for (m, &val) in rm.iter_mut().zip(&tmp16) {
+                                if *m < val {
+                                    *m = val;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    gemm::gemm_f32_strided(a, Some(bias), &v, 9, 1, &mut tmp, a.mp, false);
+                    if first_row && px == x0 {
+                        rm.copy_from_slice(&tmp[..no]);
+                    } else {
+                        for (m, &val) in rm.iter_mut().zip(&tmp[..no]) {
+                            if *m < val {
+                                *m = val;
+                            }
+                        }
+                    }
+                }
+            }
+            for px in ow * sx..w {
+                consume_conv3x3_border_rng(h, w, y, px, &mut ctx.rng);
+            }
+        }
+        let dst_row = &mut out[oy * ow * no..(oy + 1) * ow * no];
+        dst_row.copy_from_slice(&row_max[..ow * no]);
+        act::tanh_slice(dst_row);
+    }
+    for y in oh * sy..h {
+        for px in 0..w {
+            consume_conv3x3_border_rng(h, w, y, px, &mut ctx.rng);
+        }
+    }
+    ctx.accf = row_max;
+    Tensor {
+        h: oh,
+        w: ow,
+        c: no,
+        d: Data::F(out),
     }
 }

@@ -760,14 +760,15 @@ fn recognize_all<R: UnitRecognizer + Send>(
     }
     let n = crops.len();
     if !recs[0].independent_units() {
-        // state carried from unit to unit (multi-language `most_recently_used_`): one by one, sequentially
+        // State is carried across units (multi-language `most_recently_used_`), so keep a single
+        // thread while batching LSTM forward passes within each chunk.
+        let chunk = crate::engine::batch_chunk(n, 1, recs[0].max_batch());
         let r = &mut recs[0];
         let mut out = Vec::with_capacity(n);
-        for c in crops {
-            out.push(match c {
-                Some(c) => recognize_crop(r, img, c, whole)?,
-                None => vec![],
-            });
+        for g in crops.chunks(chunk) {
+            for res in recognize_group(r, img, g, whole) {
+                out.push(res?);
+            }
         }
         return Ok(out);
     }

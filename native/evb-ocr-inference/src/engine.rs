@@ -200,11 +200,11 @@ impl Engine {
     }
 
     /// Maximum number of units forwarded together. In f32 (best) models the recurrent weights are
-    /// large (e.g. eng Lfx512: 5 MB) and GEMV is memory-bandwidth bound: 8 units on a single thread is
-    /// ~1.5x faster. In int8 (fast) models the weights are in L1/L2 and large groups spoil the locality
-    /// of the intermediate tensors: 2 (measurement: M2 Pro, corpus; 1: 335, 2: 350, 8: 330 lines/s).
+    /// large (e.g. eng Lfx512: 4.2 MB) and GEMV is memory-bandwidth bound: batching up to 64 lines
+    /// lets each recurrent weight strip stream once across the entire page instead of once per 8 lines.
+    /// In int8 (fast) models the weights fit in L1/L2, so small groups (2) keep intermediate locality.
     pub fn max_batch(&self) -> usize {
-        if self.model.int_mode { 2 } else { 8 }
+        if self.model.int_mode { 2 } else { 64 }
     }
 
     pub fn session(&self) -> Session<'_> {
