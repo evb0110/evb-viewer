@@ -1,4 +1,8 @@
-import { PDF_ANNOTATION_ELEMENT_ID_PREFIX } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import {
+    ensurePdfPageIdentityScope,
+    pdfViewerDomSelectors,
+    registerPdfAnnotationLayerClearedListener,
+} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import { readPdfPageDocumentTeardownSignal } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
 import type { IPdfDocumentPageLease, IPdfPage, IPdfTextContent, IPdfViewport } from '@app/types/pdfDocument';
 import { isAbortError } from '@contracts/isAbortError';
@@ -60,6 +64,8 @@ interface IRenderedTextLayer {
     structTreeDom: HTMLElement | null;
     structTreeLayer: IPdfStructTreeLayer | null;
     structTreeAbortController: AbortController | null;
+    annotationClearedUnsubscribe: (() => void) | null;
+    identityScope: string;
     pdfPage: IPdfPage;
     viewport: IPdfViewport;
     workingCopyPath: TDocumentRef | null;
@@ -759,8 +765,7 @@ export const usePdfTextLayerRenderer = (deps: {
             !next?.textLayer ||
             current.workingCopyPath !== next.workingCopyPath ||
             current.pdfPage.pageNumber !== next.pdfPage.pageNumber ||
-            current.structTreeLayer ||
-            next.structTreeLayer ||
+            Boolean(current.structTreeDom) !== Boolean(next.structTreeDom) ||
             current.structTreeAbortController ||
             next.structTreeAbortController ||
             mounted.lang !== staged.lang
@@ -779,6 +784,20 @@ export const usePdfTextLayerRenderer = (deps: {
         current.documentRevisionToken = next.documentRevisionToken;
         current.viewport = next.viewport;
         current.textLayer.update({ viewport: next.viewport });
+        if (next.structTreeLayer && next.structTreeDom) {
+            current.annotationClearedUnsubscribe?.();
+            current.annotationClearedUnsubscribe = null;
+            current.structTreeLayer?.clearAnnotationOwnership?.();
+            current.structTreeDom?.remove();
+            next.annotationClearedUnsubscribe?.();
+            next.annotationClearedUnsubscribe = null;
+            next.structTreeDom.remove();
+            const adoptedLayer = next.structTreeLayer;
+            const adoptedDom = next.structTreeDom;
+            next.structTreeLayer = null;
+            next.structTreeDom = null;
+            attachStructTreeDom(current, mounted, adoptedLayer, adoptedDom);
+        }
         cleanupTextLayerDom(staged);
         return true;
     }
@@ -879,24 +898,50 @@ export const usePdfTextLayerRenderer = (deps: {
         }
         const record = renderedTextLayers.get(textLayerDiv);
         const structTreeLayer = record?.structTreeLayer;
-        if (!record || !structTreeLayer || typeof structTreeLayer.getAriaAttributes !== 'function') {
+        if (!record || !structTreeLayer) {
             return;
         }
-        const pageContainer = textLayerDiv.closest<HTMLElement>('.page_container');
-        const annotationLayerDiv = annotationLayerOverride ?? pageContainer?.querySelector<HTMLElement>('.annotation-layer') ?? null;
-        if (!annotationLayerDiv) {
+        const pageContainer = textLayerDiv.closest<HTMLElement>(pdfViewerDomSelectors.pageContainer);
+        const annotationLayerDiv =
+            annotationLayerOverride ?? pageContainer?.querySelector<HTMLElement>(pdfViewerDomSelectors.annotationLayer) ?? null;
+        if (pageContainer) {
+            record.annotationClearedUnsubscribe?.();
+            record.annotationClearedUnsubscribe = registerPdfAnnotationLayerClearedListener(pageContainer, () => {
+                if (renderedTextLayers.get(textLayerDiv) === record && record.structTreeLayer === structTreeLayer) {
+                    structTreeLayer.clearAnnotationOwnership?.();
+                }
+            });
+        }
+        const requireConnected = isElementConnected(textLayerDiv);
+        if (typeof structTreeLayer.reconcileAnnotations === 'function') {
+            void Promise.resolve(
+                structTreeLayer.reconcileAnnotations(annotationLayerDiv, {
+                    isLinkEligible: isEligibleForStructTreeLinkOwnership,
+                }),
+            )
+                .then(() => {
+                    if (!isTextLayerRecordCurrent(record, textLayerDiv, requireConnected) || record.structTreeLayer !== structTreeLayer) {
+                        structTreeLayer.clearAnnotationOwnership?.();
+                    }
+                })
+                .catch((error) => {
+                    if (!isCancellationError(error)) {
+                        BrowserLogger.warn('pdf-text-layer', 'Failed to reconcile PDF structure tree annotation ARIA attributes', error);
+                    }
+                });
+            return;
+        }
+        if (typeof structTreeLayer.getAriaAttributes !== 'function' || !annotationLayerDiv) {
             return;
         }
         const anchors = Array.from(
-            annotationLayerDiv.querySelectorAll<HTMLAnchorElement>('.linkAnnotation a[id], .linkAnnotation a[data-element-id]'),
+            annotationLayerDiv.querySelectorAll<HTMLAnchorElement>('.linkAnnotation a[data-element-id], .linkAnnotation a[id]'),
         );
         if (anchors.length === 0) {
             return;
         }
-        const requireConnected = isElementConnected(textLayerDiv);
         for (const anchor of anchors) {
-            const annotationId =
-                anchor.id || (anchor.dataset.elementId ? `${PDF_ANNOTATION_ELEMENT_ID_PREFIX}${anchor.dataset.elementId}` : '');
+            const annotationId = anchor.dataset.elementId || anchor.id;
             if (!annotationId) {
                 continue;
             }
@@ -932,7 +977,7 @@ export const usePdfTextLayerRenderer = (deps: {
         structTreeLayer: IPdfStructTreeLayer,
         structTreeDom: HTMLElement,
     ) {
-        const pageContainer = textLayerDiv.closest<HTMLElement>('.page_container');
+        const pageContainer = textLayerDiv.closest<HTMLElement>(pdfViewerDomSelectors.pageContainer);
         pageContainer?.querySelector<HTMLElement>('.structTree')?.remove();
         structTreeLayer.updateTextLayer(textLayerDiv);
         exposeMarkedContentNames(structTreeDom, textLayerDiv);
@@ -960,6 +1005,7 @@ export const usePdfTextLayerRenderer = (deps: {
             const structTreeLayer = createPdfStructTreeLayer({
                 page: pdfPage,
                 rawDims: viewport.rawDims,
+                identityScope: record.identityScope,
             });
             throwIfAborted(signal);
             const renderedStructure = await structTreeLayer.render();
@@ -1050,6 +1096,7 @@ export const usePdfTextLayerRenderer = (deps: {
 
         const rendered = renderedTextLayers.get(textLayerDiv);
         if (rendered?.textLayer && canReuseTextLayer(pdfPage, textLayerDiv)) {
+            rendered.structTreeLayer?.clearAnnotationOwnership?.();
             rendered.textLayer.update({ viewport });
             rendered.viewport = viewport;
             syncTextLayerSelectionHost(textLayerDiv);
@@ -1057,11 +1104,14 @@ export const usePdfTextLayerRenderer = (deps: {
         }
 
         cleanupTextLayerDom(textLayerDiv);
+        const identityScope = ensurePdfPageIdentityScope(textLayerDiv);
         const record: IRenderedTextLayer = {
             textLayer: null,
             structTreeDom: null,
             structTreeLayer: null,
             structTreeAbortController: null,
+            annotationClearedUnsubscribe: null,
+            identityScope,
             pdfPage,
             viewport,
             workingCopyPath: toValue(deps.workingCopyPath),
@@ -1200,6 +1250,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 textContentSource,
                 container: textLayerDiv,
                 viewport,
+                identityScope: record.identityScope,
             });
             textLayer = createdTextLayer;
             const abortTextLayer = () => {
@@ -1348,8 +1399,11 @@ export const usePdfTextLayerRenderer = (deps: {
             activeDeferredStructTreeControllers.delete(rendered.structTreeAbortController);
             rendered.structTreeAbortController = null;
         }
+        rendered?.annotationClearedUnsubscribe?.();
+        rendered?.structTreeLayer?.clearAnnotationOwnership?.();
         rendered?.structTreeDom?.remove();
         if (rendered) {
+            rendered.annotationClearedUnsubscribe = null;
             rendered.textLayer?.cancel();
             rendered.textLayer = null;
             rendered.structTreeLayer = null;
