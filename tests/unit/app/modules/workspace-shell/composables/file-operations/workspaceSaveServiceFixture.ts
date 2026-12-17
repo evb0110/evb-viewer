@@ -309,7 +309,7 @@ export function createDeps(overrides: Partial<Parameters<typeof useWorkspaceSave
         getSourcePdfData: vi.fn(async () => new Uint8Array([1])),
         validatePdfPath: vi.fn(async () => ({
             isValid: true,
-            tool: 'qpdf' as const,
+            tool: 'native' as const,
             errors: [],
             warnings: [],
         })),

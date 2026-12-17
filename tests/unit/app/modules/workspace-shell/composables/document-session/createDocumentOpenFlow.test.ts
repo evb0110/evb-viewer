@@ -137,7 +137,7 @@ describe('createDocumentOpenFlow', () => {
         mocks.documentFiles.writeFile.mockResolvedValue(true);
         mocks.documentPdf.validatePdfPath.mockResolvedValue({
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         });
@@ -185,7 +185,7 @@ describe('createDocumentOpenFlow', () => {
         // Same path, identical size and mtime, but a new admitted working copy instance whose bytes are invalid.
         mocks.documentPdf.validatePdfPath.mockResolvedValueOnce({
             isValid: false,
-            tool: 'qpdf',
+            tool: 'native',
             errors: ['corrupt replacement'],
             warnings: [],
         });
@@ -306,7 +306,7 @@ describe('createDocumentOpenFlow', () => {
         };
         mocks.documentPdf.validatePdfPath.mockResolvedValueOnce({
             isValid: false,
-            tool: 'qpdf',
+            tool: 'native',
             errors: ['damaged xref table'],
             warnings: [],
         });
@@ -551,7 +551,7 @@ describe('createDocumentOpenFlow', () => {
     it('overlaps path-backed (>512 MiB) opening validation with publishPdfSource on an empty tab and rolls back on refusal', async () => {
         const { deps, openFlow, state } = createOpenFlowHarness();
         const largeSize = 600 * 1024 * 1024;
-        const validationGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
+        const validationGate = Promise.withResolvers<{ isValid: boolean; tool: 'native'; errors: string[]; warnings: string[] }>();
         mocks.documentFiles.statFile.mockResolvedValue({ size: largeSize });
         mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => validationGate.promise);
 
@@ -572,7 +572,7 @@ describe('createDocumentOpenFlow', () => {
             });
         });
 
-        validationGate.resolve({ isValid: true, tool: 'qpdf', errors: [], warnings: [] });
+        validationGate.resolve({ isValid: true, tool: 'native', errors: [], warnings: [] });
         await expect(openPromise).resolves.toMatchObject({ status: 'opened', result: largeCandidate });
 
         // Reset to empty tab and verify a failing concurrent validation rolls back state and cleans up.
@@ -582,7 +582,7 @@ describe('createDocumentOpenFlow', () => {
         state.pdfReloadSrc.value = null;
         state.pdfData.value = null;
 
-        const invalidGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
+        const invalidGate = Promise.withResolvers<{ isValid: boolean; tool: 'native'; errors: string[]; warnings: string[] }>();
         mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => invalidGate.promise);
         const invalidCandidate: TOpenFileResult = {
             kind: 'pdf',
@@ -593,7 +593,7 @@ describe('createDocumentOpenFlow', () => {
         await vi.waitFor(() => {
             expect(state.workingCopyPath.value).toBe('/tmp/corrupt-large-working.pdf');
         });
-        invalidGate.resolve({ isValid: false, tool: 'qpdf', errors: ['broken'], warnings: [] });
+        invalidGate.resolve({ isValid: false, tool: 'native', errors: ['broken'], warnings: [] });
         await expect(invalidOpen).resolves.toMatchObject({ status: 'failed', error: 'errors.file.invalid' });
         expect(state.workingCopyPath.value).toBeNull();
         expect(state.documentRevisionInfo.value).toBeNull();
@@ -601,8 +601,8 @@ describe('createDocumentOpenFlow', () => {
         expect(deps.cleanupAbandonedWorkingCopy).toHaveBeenCalledWith('/tmp/corrupt-large-working.pdf');
 
         // Superseded unvalidated large open followed by a second refused open must leave the tab empty and clean up both copies.
-        const firstGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
-        const secondGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
+        const firstGate = Promise.withResolvers<{ isValid: boolean; tool: 'native'; errors: string[]; warnings: string[] }>();
+        const secondGate = Promise.withResolvers<{ isValid: boolean; tool: 'native'; errors: string[]; warnings: string[] }>();
         mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => firstGate.promise).mockImplementationOnce(() => secondGate.promise);
         const firstBad: TOpenFileResult = {
             kind: 'pdf',
@@ -624,9 +624,9 @@ describe('createDocumentOpenFlow', () => {
             expect(state.workingCopyPath.value).toBe('/tmp/bad-2-working.pdf');
         });
 
-        secondGate.resolve({ isValid: false, tool: 'qpdf', errors: ['bad 2'], warnings: [] });
+        secondGate.resolve({ isValid: false, tool: 'native', errors: ['bad 2'], warnings: [] });
         await expect(openTwo).resolves.toMatchObject({ status: 'failed', error: 'errors.file.invalid' });
-        firstGate.resolve({ isValid: false, tool: 'qpdf', errors: ['bad 1'], warnings: [] });
+        firstGate.resolve({ isValid: false, tool: 'native', errors: ['bad 1'], warnings: [] });
         await expect(openOne).resolves.toMatchObject({ status: 'stale', result: firstBad });
 
         expect(state.workingCopyPath.value).toBeNull();
@@ -644,7 +644,7 @@ describe('createDocumentOpenFlow', () => {
             contentRevision: number;
             mintedAt: ReturnType<typeof requireEpochMs>;
         }>();
-        const newerValidationGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
+        const newerValidationGate = Promise.withResolvers<{ isValid: boolean; tool: 'native'; errors: string[]; warnings: string[] }>();
         let slowGetRevCalls = 0;
         mocks.documentFiles.getDocumentRevision.mockImplementation((path: string) => {
             if (path === '/tmp/slow-stale-working.pdf') {
@@ -692,7 +692,7 @@ describe('createDocumentOpenFlow', () => {
         });
         await expect(slowOpen).resolves.toMatchObject({ status: 'stale', result: slowStale });
 
-        newerValidationGate.resolve({ isValid: false, tool: 'qpdf', errors: ['bad newer'], warnings: [] });
+        newerValidationGate.resolve({ isValid: false, tool: 'native', errors: ['bad newer'], warnings: [] });
         await expect(newerOpen).resolves.toMatchObject({ status: 'failed', error: 'errors.file.invalid' });
         expect(state.workingCopyPath.value).toBeNull();
         expect(state.pdfSrc.value).toBeNull();

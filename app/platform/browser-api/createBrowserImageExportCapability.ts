@@ -286,7 +286,7 @@ async function exportImages(
     let components: Array<{ id: string; file: File }> = [];
     if (source === 'djvu' && isIndirectDjvuHeader(new Uint8Array(await input.slice(0, 25).arrayBuffer()))) {
         const viewer = await createDjvuWorkerFromPath(ref, {
-            signal,
+            ...(signal ? { signal } : {}),
             priority: 'batch',
             onIndirectComponents: (files) => {
                 components = files;

@@ -28,13 +28,13 @@ const stagedArtifactFixture = {
         inode: '918273645',
     },
     validations: {
-        qpdfCheck: true,
+        structureCheck: true,
         tailCheck: true,
         semanticCheck: true,
         fsynced: false,
-        qpdfResult: {
+        structureResult: {
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         },

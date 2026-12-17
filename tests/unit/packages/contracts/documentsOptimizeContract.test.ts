@@ -26,7 +26,7 @@ const accepts = (run: () => unknown) => {
 
 const validation = {
     isValid: true,
-    tool: 'qpdf',
+    tool: 'native',
     errors: [],
     warnings: [],
 };

@@ -36,7 +36,7 @@ vi.mock('@electron/menu', () => ({
 }));
 
 vi.mock('@electron/features/documents/main/pdfConformance', () => ({
-    validatePdfFile: vi.fn(async () => ({ isValid: true, tool: 'qpdf', errors: [], warnings: [] })),
+    validatePdfFile: vi.fn(async () => ({ isValid: true, tool: 'native', errors: [], warnings: [] })),
 }));
 
 vi.mock('@electron/features/documents/public/pdfSaveAsOptimization', () => ({

@@ -119,7 +119,7 @@ describe('workspace save failure surfacing', () => {
         const { deps } = createDeps({
             validatePdfPath: vi.fn(async () => ({
                 isValid: false,
-                tool: 'qpdf' as const,
+                tool: 'native' as const,
                 errors: ['xref table is damaged'],
                 warnings: [],
             })),
@@ -426,7 +426,7 @@ describe('workspace save failure surfacing', () => {
         const { deps } = createDeps({
             validatePdfPath: vi.fn(async () => ({
                 isValid: false,
-                tool: 'qpdf' as const,
+                tool: 'native' as const,
                 errors: ['xref table is damaged'],
                 warnings: [],
             })),

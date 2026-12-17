@@ -252,7 +252,7 @@ async function publishImages(source: string, targetPath: string, multi: boolean,
     validateImageExportPath(targetPath, format === 'multipage-tiff' ? 'tiff' : format);
     const { signal, pageNumbers } = options;
     return usingExportScratch(options, 'pdfExport-', async (scratch) => {
-        const components = options.sourceKind === 'djvu' ? await getDjvuIndirectComponents(source, { signal }) : [];
+        const components = options.sourceKind === 'djvu' ? await getDjvuIndirectComponents(source, signal ? { signal } : {}) : [];
         const { output, report } = await runDesktopEngine<'image-export'>(
             {
                 kind: 'image-export',

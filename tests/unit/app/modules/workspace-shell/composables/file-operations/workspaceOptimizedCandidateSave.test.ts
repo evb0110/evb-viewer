@@ -25,7 +25,7 @@ const READY: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> = {
     candidateId: 'candidate-1',
     validation: {
         isValid: true,
-        tool: 'qpdf',
+        tool: 'native',
         errors: [],
         warnings: [],
     },

@@ -27,13 +27,13 @@ function createArtifact() {
             inode: '918273645',
         },
         validations: {
-            qpdfCheck: true,
+            structureCheck: true,
             tailCheck: true,
             semanticCheck: true,
             fsynced: false,
-            qpdfResult: {
+            structureResult: {
                 isValid: true,
-                tool: 'qpdf' as const,
+                tool: 'native' as const,
                 errors: [],
                 warnings: ['object stream warning'],
             },
@@ -97,7 +97,7 @@ describe('typed staged artifact contracts', () => {
         { sha256: 'not-a-digest' },
         {
             validations: {
-                qpdfCheck: true,
+                structureCheck: true,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,

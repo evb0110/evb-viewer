@@ -107,7 +107,7 @@ describe('createDocumentOpenFlow restore ownership', () => {
         mocks.documentFiles.writeFile.mockResolvedValue(true);
         mocks.documentPdf.validatePdfPath.mockResolvedValue({
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         });

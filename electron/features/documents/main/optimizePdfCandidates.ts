@@ -23,7 +23,6 @@ import {
     PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
     PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
 } from '@contracts/electronApiDocuments';
-import type { FileOperation } from '@contracts/engine.generated';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
@@ -85,8 +84,6 @@ const PREVIEW_PNG_DEFLATE_LEVEL = 6;
 const PREVIEW_RENDER_TIMEOUT_MS = 2 * 60 * 1000;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_ENCODE_BLOCK_BYTES = 1024 * 1024;
-/** Pending generated FileOperation union member added alongside this cutover. */
-const RENDER_PAGE_TILE_OPERATION = String('renderPageTile') as FileOperation;
 /** Engine refusals after which the preview has nothing to show, rather than failing. */
 const PREVIEW_SKIPPABLE_ENGINE_CODES = new Set<string>(['invalid-request', 'too-large', 'no-pages']);
 
@@ -708,7 +705,7 @@ async function renderPreviewRaster(
                 {
                     kind: 'pdf-operation',
                     options: {
-                        operation: RENDER_PAGE_TILE_OPERATION,
+                        operation: 'renderPageTile',
                         pages: [pageNumber],
                         payload: {
                             width: widthPx,

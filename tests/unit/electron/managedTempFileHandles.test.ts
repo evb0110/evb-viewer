@@ -211,7 +211,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -253,7 +253,7 @@ describe('managed temporary file handles', () => {
                 { senderId: 42 },
                 mocks.path,
                 {
-                    qpdfCheck: false,
+                    structureCheck: false,
                     tailCheck: true,
                     semanticCheck: false,
                     fsynced: true,
@@ -271,7 +271,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -292,7 +292,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -313,7 +313,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -335,7 +335,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -354,38 +354,38 @@ describe('managed temporary file handles', () => {
         const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const validations = {
-            qpdfCheck: true,
+            structureCheck: true,
             tailCheck: true,
             semanticCheck: false,
             fsynced: true,
-            qpdfResult: {
+            structureResult: {
                 isValid: true,
-                tool: 'qpdf' as const,
+                tool: 'native' as const,
                 errors: [] as string[],
                 warnings: ['original warning'],
             },
         };
         const artifact = await createTypedStagedArtifact({ senderId: 42 }, mocks.path, validations, writtenFingerprint(mocks.path));
-        const rendererQpdfResult = artifact.validations.qpdfResult
+        const rendererQpdfResult = artifact.validations.structureResult
             ? {
-                  ...artifact.validations.qpdfResult,
-                  errors: [...artifact.validations.qpdfResult.errors],
-                  warnings: [...artifact.validations.qpdfResult.warnings],
+                  ...artifact.validations.structureResult,
+                  errors: [...artifact.validations.structureResult.errors],
+                  warnings: [...artifact.validations.structureResult.warnings],
               }
             : undefined;
         const rendererArtifact = {
             ...artifact,
             validations: {
                 ...artifact.validations,
-                ...(rendererQpdfResult === undefined ? {} : { qpdfResult: rendererQpdfResult }),
+                ...(rendererQpdfResult === undefined ? {} : { structureResult: rendererQpdfResult }),
             },
         };
         expect(Object.isFrozen(artifact)).toBe(true);
         expect(Object.isFrozen(artifact.validations)).toBe(true);
-        expect(Object.isFrozen(artifact.validations.qpdfResult)).toBe(true);
+        expect(Object.isFrozen(artifact.validations.structureResult)).toBe(true);
 
         validations.tailCheck = false;
-        validations.qpdfResult.warnings.push('input mutation');
+        validations.structureResult.warnings.push('input mutation');
         rendererArtifact.validations.fsynced = false;
         rendererQpdfResult?.warnings.push('receipt mutation');
 
@@ -394,7 +394,7 @@ describe('managed temporary file handles', () => {
             validations: {
                 tailCheck: true,
                 fsynced: true,
-                qpdfResult: { warnings: ['original warning'] },
+                structureResult: { warnings: ['original warning'] },
             },
         });
     });
@@ -406,7 +406,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -427,7 +427,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -446,7 +446,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -473,7 +473,7 @@ describe('managed temporary file handles', () => {
             { senderId: 42 },
             mocks.path,
             {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
@@ -542,7 +542,7 @@ describe('managed temporary file handles', () => {
                 { senderId: 42 },
                 mocks.path,
                 {
-                    qpdfCheck: false,
+                    structureCheck: false,
                     tailCheck: true,
                     semanticCheck: false,
                     fsynced: true,

@@ -58,7 +58,7 @@ describe('pdfSaveAsOptimization', () => {
         });
         mocks.validatePdfFile.mockResolvedValue({
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         });
@@ -106,7 +106,7 @@ describe('pdfSaveAsOptimization', () => {
         });
         mocks.validatePdfFile.mockResolvedValueOnce({
             isValid: false,
-            tool: 'qpdf',
+            tool: 'native',
             errors: ['damaged'],
             warnings: [],
         });

@@ -27,7 +27,7 @@ function createHarness() {
         })),
         savePdfData: vi.fn<IDocumentsFileIoCapability['savePdfData']>(async () => ({
             isValid: true,
-            tool: 'qpdf' as const,
+            tool: 'native' as const,
             errors: [],
             warnings: [],
         })),
@@ -92,7 +92,7 @@ describe('createWorkingCopySnapshotFromData', () => {
         const harness = createHarness();
         harness.files.savePdfData.mockResolvedValueOnce({
             isValid: false,
-            tool: 'qpdf',
+            tool: 'native',
             errors: ['invalid snapshot'],
             warnings: [],
         });

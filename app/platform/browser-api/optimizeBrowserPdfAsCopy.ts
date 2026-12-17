@@ -17,7 +17,6 @@ import {
     PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
     PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
 } from '@contracts/electronApiDocuments';
-import type { FileOperation } from '@contracts/engine.generated';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
@@ -83,8 +82,6 @@ interface IStagedCandidate {
 /** A preview pair over the byte cap is rendered again this much smaller, a few times at most. */
 const PREVIEW_SHRINK_FACTOR = 0.75;
 const PREVIEW_MAX_ATTEMPTS = 4;
-/** Pending generated FileOperation union member added alongside this cutover. */
-const RENDER_PAGE_TILE_OPERATION = String('renderPageTile') as FileOperation;
 const PREVIEW_SKIPPABLE_ENGINE_CODES = new Set<string>(['invalid-request', 'too-large', 'no-pages']);
 const PDF_CONFORMANCE_FACTS_SCHEMA = v.object({
     isSigned: v.boolean(),
@@ -618,7 +615,7 @@ async function renderPreviewPage(
         {
             kind: 'pdf-operation',
             options: {
-                operation: RENDER_PAGE_TILE_OPERATION,
+                operation: 'renderPageTile',
                 pages: [pageNumber],
                 payload: {
                     width,

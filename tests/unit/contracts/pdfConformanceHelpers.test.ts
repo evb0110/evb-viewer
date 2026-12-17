@@ -13,7 +13,7 @@ describe('PDF conformance contract helpers', () => {
     it('keeps only a nonempty, valid and strictly smaller optimization candidate', () => {
         const valid = {
             isValid: true,
-            tool: 'qpdf' as const,
+            tool: 'native' as const,
             errors: [],
             warnings: [],
         };

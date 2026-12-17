@@ -155,7 +155,7 @@ function stagedMutation(size: number) {
                 inode: '2',
             },
             validations: {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: true,
                 semanticCheck: false,
                 fsynced: true,

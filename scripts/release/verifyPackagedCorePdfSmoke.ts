@@ -481,7 +481,7 @@ async function run() {
             },
             { pdfPath: workingCopyPath },
         );
-        if (!validation.isValid || validation.tool !== 'qpdf') {
+        if (!validation.isValid || validation.tool !== 'native') {
             throw new Error(`Packaged smoke PDF structure validation failed: ${JSON.stringify(validation)}`);
         }
 

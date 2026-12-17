@@ -275,7 +275,7 @@ export async function appendBrowserPdfMutationsToStoreFile(
             }
         }
 
-        let result: IPdfOperationResult;
+        let result: Awaited<ReturnType<typeof runBrowserPdfOperation>>;
         try {
             result = await runBrowserPdfOperation(
                 {

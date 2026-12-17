@@ -167,7 +167,7 @@ describe('createDocumentsPreloadStreams', () => {
                         path: '/tmp/saved.pdf',
                         validation: {
                             isValid: true,
-                            tool: 'qpdf',
+                            tool: 'native',
                             errors: [],
                             warnings: [],
                         },

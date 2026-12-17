@@ -16,7 +16,7 @@ function createRevision(overrides: Partial<IPdfValidationSourceRevision> = {}): 
 
 const validResult = {
     isValid: true,
-    tool: 'qpdf' as const,
+    tool: 'native' as const,
     errors: [],
     warnings: [],
 };
@@ -69,7 +69,7 @@ describe('PDF validation revision cache', () => {
     it('does not cache a failed validation', async () => {
         const invalidResult = {
             isValid: false,
-            tool: 'qpdf' as const,
+            tool: 'native' as const,
             errors: ['damaged xref table'],
             warnings: [],
         };

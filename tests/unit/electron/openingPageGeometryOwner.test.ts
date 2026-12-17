@@ -120,7 +120,7 @@ describe('single revision-bound opening geometry owner', () => {
         mocks.readPdfNativePageGeometry.mockResolvedValue(SAMPLE_PAGES);
         mocks.validatePdfFileForOpening.mockResolvedValue({
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         });
@@ -304,7 +304,7 @@ describe('single revision-bound opening geometry owner', () => {
         mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new PdfPageOpsNativeError('corrupt-xref', 'Damaged xref'));
         mocks.validatePdfFileForOpening.mockResolvedValueOnce({
             isValid: false,
-            tool: 'qpdf',
+            tool: 'native',
             errors: ['damaged xref'],
             warnings: [],
         });

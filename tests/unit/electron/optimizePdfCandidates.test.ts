@@ -310,7 +310,7 @@ vi.mock('@electron/engine', () => ({
     },
 }));
 
-const VALID = { isValid: true, tool: 'qpdf', errors: [], warnings: [] } as const;
+const VALID = { isValid: true, tool: 'native', errors: [], warnings: [] } as const;
 const DIAGNOSTICS = {
     replacedPages: 1,
     recompressedImages: 1,
