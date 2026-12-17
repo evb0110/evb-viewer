@@ -3065,7 +3065,7 @@ exit 1
                 needs_android_e2e: false,
                 needs_windows_gate: false,
                 needs_windows_packaging: false,
-                selected_ci_jobs: ['publication_policy'],
+                selected_ci_jobs: ['publication_policy', 'lint'],
             });
         });
     });
