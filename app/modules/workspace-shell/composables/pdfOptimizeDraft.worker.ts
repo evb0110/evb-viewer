@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import '@app/platform/legacyBrowserBuiltins';
 import type { IPdfOptimizeDraftEncodeRequest } from './pdfOptimizeDraftEncoder';
 import { PDF_OPTIMIZE_PREVIEW_MAX_BYTES } from '@contracts/electronApiDocuments';
 

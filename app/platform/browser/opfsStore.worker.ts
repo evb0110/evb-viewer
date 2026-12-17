@@ -4,6 +4,7 @@
 // enforces across windows too. Handle modes are not used; Firefox and WebKit ignore them. A PDF edit that
 // appends a revision runs here too, on the handle the document already holds, and so does content hashing:
 // a witness reads its bytes here, so the window neither receives nor hashes them.
+import '@app/platform/legacyBrowserBuiltins';
 import { contentWitness, createContentHasher } from '@document-store/contentWitness';
 import type { IStoreFile, IStorePort } from '@document-store/storePort';
 import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';

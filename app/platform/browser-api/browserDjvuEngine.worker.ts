@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {

@@ -770,6 +770,31 @@ tester.run('single-renderer-app-version-owner', rules['single-renderer-app-versi
     ],
 });
 
+tester.run('worker-legacy-browser-builtins', rules['worker-legacy-browser-builtins']!, {
+    valid: [
+        {
+            code: "import '@app/platform/legacyBrowserBuiltins';\nimport { run } from '@app/run';",
+            filename: 'app/platform/browser-api/search.worker.ts',
+        },
+        {
+            code: '/// <reference lib="webworker" />\nimport \'@app/platform/legacyBrowserBuiltins\';\nexport type T = 1;',
+            filename: 'app/modules/pdf-viewer/bitmap.worker.ts',
+        },
+        { code: "import { run } from '@app/run';", filename: 'app/platform/browser-api/searchClient.ts' },
+    ],
+    invalid: [
+        {
+            code: "import { run } from '@app/run';\nimport '@app/platform/legacyBrowserBuiltins';",
+            filename: 'app/platform/search.worker.ts',
+        },
+        { code: 'self.onmessage = () => {};', filename: 'app/platform/empty.worker.ts' },
+        { code: "import * as builtins from '@app/platform/legacyBrowserBuiltins';", filename: 'app/platform/named.worker.ts' },
+    ].map((fixture) => ({
+        ...fixture,
+        errors: [{ message: "A worker entry must import '@app/platform/legacyBrowserBuiltins' before its other imports." }],
+    })),
+});
+
 tester.run('no-shell-identity-branching', rules['no-shell-identity-branching']!, {
     valid: [
         { code: 'if (__EVB_ANDROID_SHELL__) {}', filename: 'app/utils/platform.ts' },

@@ -1,3 +1,4 @@
+import '@app/platform/legacyBrowserBuiltins';
 import { loadPdfTileWasm } from '@app/platform/browser-api/loadPdfTileWasm';
 import { createAsyncRangeBlockReader, type IAsyncRangeBlockReader } from '@app/platform/browser-api/rangePdfBlockCache';
 import {

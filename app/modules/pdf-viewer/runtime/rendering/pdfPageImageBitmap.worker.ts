@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
+
 export type TPdfStencilTintMode = 'none' | 'black';
 
 export interface IPdfPageImageBitmapWorkerRequest {

@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import { BrowserWasmIdentityError, createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
 import { encodeRgbPngFallback } from '@app/platform/browser-api/encodeRgbPngFallback';
 import {

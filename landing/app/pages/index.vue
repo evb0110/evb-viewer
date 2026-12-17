@@ -103,14 +103,14 @@
           class="home-hero-get installer-card installer-card-compact"
         >
           <p
-            v-if="browserOnlyPlatform === 'ios'"
-            class="installer-ios"
+            v-if="browserOnlyWebAppHint"
+            class="installer-web-app-hint"
           >
             <a
               href="/app"
               target="_blank"
               rel="noreferrer"
-              >{{ t('home.hero.iosWebApp') }}</a
+              >{{ browserOnlyWebAppHint }}</a
             >
           </p>
           <div
@@ -576,6 +576,16 @@ const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () =
 const browserOnlyPlatform = useState('landing-browser-only', () =>
   detectBrowserOnlyPlatform(import.meta.server ? (requestHeaders['user-agent'] ?? '') : navigator.userAgent),
 );
+
+const browserOnlyWebAppHint = computed(() => {
+  if (browserOnlyPlatform.value === 'ios') {
+    return t('home.hero.iosWebApp');
+  }
+  if (browserOnlyPlatform.value === 'legacy-windows') {
+    return t('home.hero.legacyWindowsWebApp');
+  }
+  return null;
+});
 
 const { data: releaseData, error, refresh, status } = await useLandingRelease();
 
