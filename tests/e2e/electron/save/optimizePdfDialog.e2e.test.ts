@@ -194,7 +194,6 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
             clean: true,
             extraEnv: {
                 EVB_E2E_SAVE_DIALOG_PATH: outputPath,
-                EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
             },
         });
         await openPdfInApp(session.page, inputPath, TIMEOUT_MS);

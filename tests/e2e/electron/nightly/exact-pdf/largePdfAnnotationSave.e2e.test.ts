@@ -26,7 +26,8 @@ import {
     waitForSaveFrontierReady,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
 import { enablePdfDiagnosticSession } from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
+import { getPdfPageCountWithEngine, showExternalQpdfPages } from '@tests/e2e/electron/helpers/externalQpdf';
 import {
     LARGE_PDF_TIMEOUT_MS,
     NOTE_TEXT_ENTRY_TIMEOUT_MS,
@@ -645,16 +646,11 @@ function expectPdfRectClose(actual: readonly number[], expected: readonly number
 }
 
 async function qpdfPageCount(filePath: string) {
-    const { stdout } = await runDesktopQpdfWasm(
-        { command: 'page-count', inputPath: filePath },
-        {
-            timeoutMs: 120_000,
-            commandLabel: 'qpdf(e2e-large-page-count)',
-        },
-    );
-    const pageCount = Number.parseInt(stdout.trim(), 10);
+    const pageCount = await getPdfPageCountWithEngine(filePath, {
+        timeoutMs: 120_000,
+    });
     if (!Number.isSafeInteger(pageCount) || pageCount < 1) {
-        throw new Error(`qpdf returned an invalid page count: ${JSON.stringify(stdout)}`);
+        throw new Error(`evb-engine returned an invalid page count: ${String(pageCount)}`);
     }
     return pageCount;
 }
@@ -755,19 +751,23 @@ async function createImportedTextPopupFixture(
 }
 
 async function combineImportedTextPopupWithExactFixture(onePageFixturePath: string, exactFixturePath: string, outputPath: string) {
-    await runDesktopQpdfWasm(
+    await runDesktopEngine(
         {
-            command: 'assemble-pages',
-            primaryInputPath: onePageFixturePath,
-            pages: [
-                { source: 'primary', range: '1' },
-                { source: 'file', inputPath: exactFixturePath, range: '2-z' },
-            ],
-            outputPath,
+            kind: 'pdf-structure',
+            options: {
+                kind: 'assemble-pages',
+                primary: 0,
+                selections: [
+                    { input: 0, range: '1' },
+                    { input: 1, range: '2-z' },
+                ],
+                coalesce: false,
+            },
         },
+        [onePageFixturePath, exactFixturePath],
         {
-            timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-            commandLabel: 'qpdf(e2e-large-combine-popup)',
+            outputPath,
+            signal: AbortSignal.timeout(IMPORTED_TEXT_POPUP_TIMEOUT_MS),
         },
     );
 }
@@ -782,13 +782,9 @@ async function inspectImportedTextPopupStructure(
         popupInPageAnnots?: boolean;
     } = {},
 ) {
-    const { stdout: pagesOutput } = await runDesktopQpdfWasm(
-        { command: 'inspect', inspect: { kind: 'pages', inputPath: filePath } },
-        {
-            timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
-            commandLabel: 'qpdf(e2e-large-show-pages)',
-        },
-    );
+    const pagesOutput = await showExternalQpdfPages(filePath, {
+        timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
+    });
     const pageRefMatch = pagesOutput.match(/^page 1: (\d+) (\d+) R$/mu);
     if (!pageRefMatch) {
         throw new Error(`qpdf did not report the first page object for ${filePath}`);

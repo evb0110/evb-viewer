@@ -8,7 +8,7 @@ import { getActiveWorkspaceWorkingCopyPath } from '@tests/e2e/electron/helpers/e
 import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { checkPdfWithEngineAndExternalQpdf, getPdfPageCountWithEngine } from '@tests/e2e/electron/helpers/externalQpdf';
 import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
 import { createVisibleWindowElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
@@ -176,21 +176,8 @@ printLayoutSmokeDescribe('Electron E2E - macOS PDF print composition smoke', () 
             expect(printResult).toEqual(expect.objectContaining({ success: true }));
             expect(existsSync(printLayoutSmokeOutputPath)).toBe(true);
 
-            await runDesktopQpdfWasm(
-                { command: 'check', inputPath: printLayoutSmokeOutputPath },
-                {
-                    timeoutMs: 60_000,
-                    commandLabel: 'qpdf(e2e-visible-print-check)',
-                },
-            );
-            const { stdout: pageCountOutput } = await runDesktopQpdfWasm(
-                { command: 'page-count', inputPath: printLayoutSmokeOutputPath },
-                {
-                    timeoutMs: 60_000,
-                    commandLabel: 'qpdf(e2e-visible-print-page-count)',
-                },
-            );
-            expect(Number.parseInt(pageCountOutput.trim(), 10)).toBe(3);
+            await checkPdfWithEngineAndExternalQpdf(printLayoutSmokeOutputPath, { timeoutMs: 60_000 });
+            expect(await getPdfPageCountWithEngine(printLayoutSmokeOutputPath, { timeoutMs: 60_000 })).toBe(3);
 
             const sheetPaths: string[] = [];
             for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1) {

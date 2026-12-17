@@ -63,7 +63,6 @@ describe('DjVu conversion scratch', () => {
         TEMP: tempRoot,
         EVB_APP_STATE_DIR: tempRoot,
         EVB_E2E_SAVE_DIALOG_PATH: join(tempRoot, 'converted.pdf'),
-        EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
     });
     beforeAll(() => {
         mkdirSync(cancelRoot, { recursive: true });

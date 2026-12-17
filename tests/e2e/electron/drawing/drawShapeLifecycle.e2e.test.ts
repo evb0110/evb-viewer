@@ -13,7 +13,7 @@ import {
 import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { checkPdfWithEngineAndExternalQpdf } from '@tests/e2e/electron/helpers/externalQpdf';
 import { clickAnnotationTool, setAnnotationColor, selectAllFocusedAnnotationText } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {
     clickToolbarButtonWhenEnabled,
@@ -1487,7 +1487,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
                     ?.textContent?.includes('Edited skewed comment with real input') === true,
         );
         await page.screenshot({ path: join(directory, 'reopened.png') });
-        await runDesktopQpdfWasm({ command: 'check', inputPath: sourcePath }, { commandLabel: 'qpdf(e2e-draw-check)' });
+        await checkPdfWithEngineAndExternalQpdf(sourcePath);
         console.log(`A37 saved-byte evidence: ${directory}`);
     });
 

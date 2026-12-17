@@ -45,8 +45,6 @@ it('opens a 1-bit CCITT Group 4 TIFF as a page with the source polarity', async 
         clean: true,
         extraEnv: {
             EVB_E2E_OPEN_DIALOG_PATH: tiffPath,
-            EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
-            EVB_PDF_NATIVE_ASSEMBLER_ENABLE: '1',
         },
     });
     const { page } = session;

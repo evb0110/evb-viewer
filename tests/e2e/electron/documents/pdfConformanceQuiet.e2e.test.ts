@@ -2,18 +2,21 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import type { TDocumentRef } from '@contracts/documentRef';
 import { electronFileLogDir } from '@scripts/electron-run/electronRunSessionPaths';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { getActiveWorkspaceWorkingCopyPath } from '@tests/e2e/electron/helpers/electronApiHelpers';
 import { observeRendererErrors } from '@tests/e2e/electron/helpers/rendererErrorObservation';
-import { openPdfInApp } from '@tests/e2e/electron/helpers/viewerCore';
+import { openPdfInApp, waitForPdfLoaded } from '@tests/e2e/electron/helpers/viewerCore';
 
-const CONFORMANCE_WORKER_START_TIMEOUT_MS = 90_000;
+const CONFORMANCE_OPEN_TIMEOUT_MS = 90_000;
 
 function readAppLog(sessionName: string) {
     return readFileSync(resolve(electronFileLogDir(sessionName), 'app.ndjson'), 'utf8');
 }
 
-function readConformanceEvents(log: string) {
+function readConformanceErrorEvents(log: string) {
     return log
         .split(/\r?\n/u)
         .filter(Boolean)
@@ -23,13 +26,16 @@ function readConformanceEvents(log: string) {
                     level?: string;
                     scope?: string;
                     msg?: string;
+                    data?: { channel?: string };
                 },
         )
-        .filter((entry) => entry.scope === 'documents-pdfConformance' || entry.scope === 'worker-task');
-}
-
-function hasConformanceMessage(log: string, message: string) {
-    return readConformanceEvents(log).some((entry) => entry.scope === 'documents-pdfConformance' && entry.msg === message);
+        .filter(
+            (entry) =>
+                (entry.level === 'error' || entry.level === 'warn') &&
+                (entry.scope === 'documents-pdfConformance' ||
+                    entry.scope === 'worker-task' ||
+                    (entry.msg === 'IPC handler rejected' && entry.data?.channel === 'pdf:analyzeConformance')),
+        );
 }
 
 // Readers ignore bytes after the last %%EOF, so such a file opens normally.
@@ -62,20 +68,26 @@ describe('Electron E2E - PDF Conformance', () => {
         const initialLog = readAppLog(session.name);
         const observer = await observeRendererErrors(session.page);
         try {
-            await openPdfInApp(session.page, pdf);
+            await openPdfInApp(session.page, pdf, CONFORMANCE_OPEN_TIMEOUT_MS);
+            await waitForPdfLoaded(session.page, CONFORMANCE_OPEN_TIMEOUT_MS);
+            const workingCopyPath = await getActiveWorkspaceWorkingCopyPath(session.page);
+            const profile = await session.page.evaluate(async (path: TDocumentRef) => {
+                const analyze = (window as IE2EWindow).electronAPI?.documentPdf?.analyzePdfConformance;
+                if (!analyze) {
+                    throw new Error('electronAPI.documentPdf.analyzePdfConformance is unavailable');
+                }
+                return analyze(path);
+            }, workingCopyPath);
+            expect(profile).toMatchObject({
+                isSigned: false,
+                isEncrypted: false,
+                hasXfa: false,
+                canIncrementalSave: true,
+                saveRestrictions: [],
+            });
             const readAnalysisLog = () => readAppLog(session.name).slice(initialLog.length);
-            await expect
-                .poll(
-                    () =>
-                        hasConformanceMessage(readAnalysisLog(), 'PDF conformance analysis completed') ||
-                        readConformanceEvents(readAnalysisLog()).some(
-                            (entry) => entry.scope === 'documents-pdfConformance' && entry.level === 'warn',
-                        ),
-                    { timeout: CONFORMANCE_WORKER_START_TIMEOUT_MS },
-                )
-                .toBe(true);
             const visibleErrors = (await observer.collect()).visibleErrorSurfaces;
-            const conformanceErrors = readConformanceEvents(readAnalysisLog()).filter((entry) => entry.level === 'error');
+            const conformanceErrors = readConformanceErrorEvents(readAnalysisLog());
             expect({
                 visibleErrors,
                 conformanceErrors,
@@ -83,7 +95,6 @@ describe('Electron E2E - PDF Conformance', () => {
                 visibleErrors: [],
                 conformanceErrors: [],
             });
-            expect(hasConformanceMessage(readAnalysisLog(), 'PDF conformance analysis completed')).toBe(true);
         } finally {
             observer.dispose();
         }

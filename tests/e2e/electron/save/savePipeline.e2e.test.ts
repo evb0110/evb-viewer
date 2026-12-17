@@ -37,7 +37,7 @@ import {
 } from '@tests/e2e/electron/helpers/workspaceExpose';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { checkPdfWithEngineAndExternalQpdf } from '@tests/e2e/electron/helpers/externalQpdf';
 
 const E2E_TIMEOUT_MS = 180_000;
 const SAVE_TIMEOUT_MS = 60_000;
@@ -207,7 +207,7 @@ const DAMAGED_XREF_CASES = [
 // The saved file must be structurally clean, not merely recoverable, and carry
 // every page's original text.
 async function expectSavedPdfKeepsGeneratedText(path: string) {
-    await runDesktopQpdfWasm({ command: 'check', inputPath: path }, { commandLabel: 'qpdf(e2e-save-pipeline-check)' });
+    await checkPdfWithEngineAndExternalQpdf(path);
     expect(await extractPdfDocumentText(path)).toEqual(await extractPdfDocumentText(GENERATED_TEXT_FIXTURE));
 }
 

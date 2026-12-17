@@ -32,7 +32,8 @@ import { FIXTURE_SANS_FONT_FAMILY, FIXTURE_SERIF_FONT_FAMILY } from '@tests/e2e/
 import { getE2ERunId } from '@scripts/electron-run/electronRunRunId';
 import { getCurrentSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
+import { checkPdfWithEngineAndExternalQpdf, runExternalQpdfJson } from '@tests/e2e/electron/helpers/externalQpdf';
 import { MAX_EAGER_PDF_CONFORMANCE_BYTES } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
@@ -843,23 +844,19 @@ export function fixtureBookmark(title: string, pageIndex: number, items: IPdfBoo
 
 /** Writes catalog metadata into a fixture through the app's own writer. */
 async function writeFixtureCatalog(filePath: string, catalog: Pick<IPdfNativeMutationSet, 'bookmarks' | 'pageLabels'>) {
-    const { resolveNativePageOpsPath } = await import('@electron/features/page-ops/public/nativePageOpsPath');
-    const { runDesktopPageOpsWasm } = await import('@electron/native-tools/pdfPageOpsWorkerClient');
-    const pageOps = resolveNativePageOpsPath();
-    if (!pageOps) {
-        throw new Error(`pdf-page-ops is required to write fixture catalog metadata: ${filePath}`);
-    }
-    await runDesktopPageOpsWasm(
-        pageOps,
+    await runDesktopEngine(
         {
-            kind: 'saveMutations',
-            inputPath: filePath,
-            outputPath: filePath,
-            mutations: catalog,
-            modifiedAt: 'D:20260101000000Z',
-            mode: 'staged',
+            kind: 'pdf-operation',
+            options: {
+                operation: 'saveMutations',
+                payload: {
+                    modifiedAt: 'D:20260101000000Z',
+                    mutations: catalog,
+                },
+            },
         },
-        { commandLabel: 'pdf-page-ops E2E fixture catalog' },
+        [filePath],
+        { outputPath: filePath },
     );
 }
 
@@ -1404,34 +1401,20 @@ export async function readPdfPageSnapshots(filePath: string | Uint8Array): Promi
 }
 
 export async function readPdfMetadataWithQpdf(filePath: string) {
-    await runDesktopQpdfWasm(
-        { command: 'check', inputPath: filePath },
-        {
-            commandLabel: 'qpdf metadata matrix check',
-            maxStderrBytes: 32 * 1024,
-            maxStdoutBytes: 32 * 1024,
-            timeoutMs: 30_000,
-        },
-    );
-    const result = await runDesktopQpdfWasm(
-        { command: 'inspect', inspect: { kind: 'json', inputPath: filePath } },
-        {
-            commandLabel: 'qpdf metadata matrix JSON',
-            maxStderrBytes: 64 * 1024,
-            maxStdoutBytes: 512 * 1024,
-            timeoutMs: 30_000,
-        },
-    );
+    await checkPdfWithEngineAndExternalQpdf(filePath, { timeoutMs: 30_000 });
     interface IQpdfMetadataOutline {
         title?: string;
         dest?: Array<number | string | null>;
         destpageposfrom1?: number;
         kids?: IQpdfMetadataOutline[];
     }
-    return JSON.parse(result.stdout) as {
+    return runExternalQpdfJson<{
         outlines: IQpdfMetadataOutline[];
         pagelabels: Array<{ label?: Record<string, unknown> }>;
-    };
+    }>(filePath, {
+        maxBuffer: 1024 * 1024,
+        timeoutMs: 30_000,
+    });
 }
 
 function getGeneratedDjvuFixturePath() {

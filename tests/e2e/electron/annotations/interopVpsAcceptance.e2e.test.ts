@@ -26,7 +26,7 @@ import {
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
 import { readDocumentBytes } from '@tests/e2e/electron/helpers/electronApiHelpers';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { encryptFixturePdfWithExternalQpdf } from '@tests/e2e/electron/helpers/externalQpdf';
 
 const CORPUS_DIRECTORY = resolve(process.cwd(), 'tests/fixtures/electron/interop');
 const SYNTHETIC_FIXTURE = join(CORPUS_DIRECTORY, 'synthetic-annotation-interoperability.pdf');
@@ -39,7 +39,6 @@ const interopE2eFixtureDirectories: string[] = [];
 
 const sessionFixture = createElectronE2ESessionFixture({
     restartBeforeEach: true,
-    extraEnv: { EVB_PDF_NATIVE_ASSEMBLER_ENABLE: '1' },
     sessionName: () => `e2e-interop-vps-${Date.now()}`,
 });
 
@@ -58,19 +57,7 @@ async function createGeneratedEncryptedFixture(sourcePath: string) {
     interopE2eFixtureDirectories.push(directory);
     const destination = join(directory, 'encrypted-input.pdf');
     const password = `evb-interop-${process.pid}-${Date.now()}-${randomUUID()}`;
-    await runDesktopQpdfWasm(
-        {
-            command: 'fixture-encrypt',
-            userPassword: password,
-            ownerPassword: password,
-            revision: 6,
-            inputPath: sourcePath,
-            outputPath: destination,
-        },
-        {
-            commandLabel: 'qpdf(e2e-interop-encrypt)',
-        },
-    );
+    await encryptFixturePdfWithExternalQpdf(sourcePath, destination, password, password);
     return {
         password,
         path: destination,

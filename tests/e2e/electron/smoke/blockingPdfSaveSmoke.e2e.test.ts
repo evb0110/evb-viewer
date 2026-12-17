@@ -192,7 +192,6 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
                 clean: true,
                 extraEnv: {
                     EVB_E2E_SAVE_DIALOG_PATH: savedPath,
-                    EVB_PDF_NATIVE_ASSEMBLER_ENABLE: '1',
                 },
             });
             const { page } = session;

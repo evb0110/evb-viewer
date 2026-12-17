@@ -23,7 +23,6 @@ describe('Electron E2E - print native fallback', () => {
     const sessions = createElectronE2ESessionFixture({
         sessionName: 'e2e-print-native-fallback',
         extraEnv: {
-            EVB_PDF_PAGE_OPS_PATH: join(printDirectory, 'missing-evb-pdf-page-ops.wasm'),
             EVB_PRINT_DIALOG_TEST_MODE: 'print-to-pdf',
             EVB_PRINT_DIALOG_TEST_OUTPUT_PATH: printedPath,
         },

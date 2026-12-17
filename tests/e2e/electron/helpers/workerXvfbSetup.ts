@@ -4,15 +4,18 @@
 // a clipboard, keyboard focus, xdotool window search or screen.
 import { spawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
+import { afterAll } from 'vitest';
 
-// Electron E2E specs run in Node Vitest and invoke QPDF/PageOps helpers directly
-// for fixture setup and verification while the Electron app runs in a child process.
-// Native integration specs install the test lane inside their own `beforeAll`
-// after `vi.mock('node:fs', ...)` declarations, so skip eager static loading there.
-if (process.env.EVB_E2E_SKIP_PAGE_OPS_TEST_LANE !== '1') {
-    const { installPageOpsQpdfTestLane } = await import('@tests/helpers/pageOpsQpdfTestLane');
-    installPageOpsQpdfTestLane();
-}
+// Electron E2E specs run in Node Vitest and invoke `runDesktopEngine` directly
+// for fixture setup and verification while the Electron app runs in a child
+// process. Short jobs reuse a warm `evb-engine serve` child until shutdown, so
+// tear it down at the end of every test file.
+afterAll(async () => {
+    const engine = await import('@electron/engine');
+    if (typeof engine.shutdownDesktopEngine === 'function') {
+        await engine.shutdownDesktopEngine();
+    }
+});
 
 const XVFB_START_TIMEOUT_MS = 15_000;
 const STDERR_TAIL_BYTES = 4_096;
