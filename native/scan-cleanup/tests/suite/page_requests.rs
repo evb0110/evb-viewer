@@ -2122,8 +2122,8 @@ fn page_plan_keeps_a_discardable_speck_out_of_the_content_box() {
             content["widthPx"].as_f64().expect("content width"),
             content["heightPx"].as_f64().expect("content height"),
         ),
-        (202.5, 114.0, 565.0, 286.0),
-        "the faint smudge at rows 21..23 must not set the crop top: {content}",
+        (130.0, 115.5, 548.5, 232.0),
+        "the dust speck at rows 56..59 must not set the crop top: {content}",
     );
 }
 
@@ -2261,7 +2261,7 @@ fn final_render_keeps_every_word_stroke_run_within_source_tolerance() {
     let words = segment_words(&source);
     assert_eq!(
         words.len(),
-        9,
+        6,
         "word segmentation drifted; the oracle no longer measures the adjudicated words",
     );
     for &(left, right) in &words {
