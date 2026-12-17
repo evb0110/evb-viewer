@@ -1,3 +1,4 @@
+import { computed } from 'vue';
 import type { TLocale } from '@i18n-app';
 import { appLocaleRuntime, appTranslate } from '@app/utils/appLocaleRuntime';
 
