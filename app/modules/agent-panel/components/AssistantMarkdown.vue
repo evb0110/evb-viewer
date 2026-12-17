@@ -180,6 +180,12 @@ const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
 
 <style scoped>
 .assistant-markdown {
+    --app-assistant-inline-code-padding: 0.1em 0.35em;
+    --app-assistant-table-cell-max-width: 24rem;
+    --app-assistant-table-header-rule: color-mix(in srgb, var(--app-text-dimmed) 55%, transparent);
+}
+
+.assistant-markdown {
     min-width: 0;
     color: var(--app-text);
     font-size: var(--app-text-size-body);

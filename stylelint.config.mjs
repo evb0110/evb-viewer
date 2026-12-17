@@ -17,13 +17,8 @@ function collectDeclaredCustomProperties(source) {
     return new Set(Array.from(source.matchAll(CUSTOM_PROPERTY_DECLARATION_PATTERN), (match) => match[1]).filter(Boolean));
 }
 
-// main.css declares the app tokens; app-shell-critical.css owns the core
-// surface, text and border roles the first paint needs.
-const CANONICAL_APP_TOKENS = collectDeclaredCustomProperties(
-    ['./app/assets/css/main.css', './app/assets/css/app-shell-critical.css']
-        .map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'))
-        .join('\n'),
-);
+// main.css declares the canonical app tokens.
+const CANONICAL_APP_TOKENS = collectDeclaredCustomProperties(readFileSync(new URL('./app/assets/css/main.css', import.meta.url), 'utf8'));
 
 function collectVarReferences(value) {
     const references = [];

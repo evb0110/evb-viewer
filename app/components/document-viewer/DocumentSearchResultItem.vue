@@ -136,6 +136,6 @@ function activate() {
 }
 
 .document-search-result.is-active .document-search-result-highlight {
-    background: var(--app-document-search-result-highlight-current-bg);
+    background: var(--app-search-highlight-current-bg);
 }
 </style>

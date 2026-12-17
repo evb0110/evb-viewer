@@ -1,4 +1,9 @@
 .preview-pane {
+    --app-scan-preview-message-width: 22rem;
+    --app-scan-preview-elapsed-width: 4em;
+}
+
+.preview-pane {
     display: flex;
     height: 100%;
     min-width: 0;

@@ -269,12 +269,12 @@ function handleDrop(event: DragEvent) {
     box-sizing: border-box;
     scroll-margin-block: var(--app-space-xs);
     height: var(--bookmark-row-height);
-    margin-inline-start: calc(var(--bookmark-depth, 0) * var(--app-sidebar-outline-depth-indent));
+    margin-inline-start: calc(var(--bookmark-depth, 0) * var(--app-space-12xl));
     display: flex;
     align-items: center;
     gap: var(--app-sidebar-row-gap);
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
-    border-radius: var(--app-outline-row-radius);
+    border-radius: var(--app-radius-md);
     cursor: pointer;
     border: 1px solid transparent;
     transition:
@@ -337,10 +337,10 @@ function handleDrop(event: DragEvent) {
 .document-bookmark-item__row.is-drop-after::after {
     content: '';
     position: absolute;
-    left: var(--app-outline-row-inset);
-    right: var(--app-outline-row-inset);
+    left: var(--app-space-sm);
+    right: var(--app-space-sm);
     height: var(--app-drop-indicator-height);
-    border-radius: var(--app-outline-drop-indicator-radius);
+    border-radius: var(--app-radius-full);
     background: color-mix(in srgb, var(--app-primary) 72%, transparent 28%);
 }
 
@@ -357,7 +357,7 @@ function handleDrop(event: DragEvent) {
 }
 
 .pdf-bookmark-item-drag-handle {
-    width: var(--app-outline-expand-icon-width);
+    width: var(--app-space-9xl);
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
@@ -377,7 +377,7 @@ function handleDrop(event: DragEvent) {
     background: none;
     color: var(--app-text-muted);
     cursor: pointer;
-    border-radius: var(--app-outline-action-radius);
+    border-radius: var(--app-radius-xs);
 }
 
 .document-bookmark-item__toggle:hover {
@@ -420,7 +420,7 @@ function handleDrop(event: DragEvent) {
     min-width: 0;
     margin-inline-start: calc(-1 * (var(--bookmark-input-border-width) + var(--bookmark-input-padding-inline)));
     border: var(--bookmark-input-border-width) solid color-mix(in srgb, var(--app-primary) 45%, var(--app-border) 55%);
-    border-radius: var(--app-outline-action-radius);
+    border-radius: var(--app-radius-xs);
     background: var(--app-bg);
     color: var(--app-text-highlighted);
     font-size: var(--app-sidebar-row-font-size);

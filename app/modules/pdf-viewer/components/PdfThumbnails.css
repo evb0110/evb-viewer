@@ -1,3 +1,8 @@
+.pdf-thumbnails {
+    --app-thumbnail-selection-offset: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
+    --app-thumbnail-drop-radius: 1px;
+}
+
 .pdf-thumbnail-selection-cell {
     position: absolute;
     z-index: var(--app-z-local-overlay);
@@ -130,8 +135,8 @@ html[data-shell-layout='compact'] {
 .pdf-thumbnail-drop {
     position: absolute;
     z-index: var(--app-z-local-overlay);
-    left: var(--app-thumbnail-drop-inset);
-    right: var(--app-thumbnail-drop-inset);
+    left: var(--app-space-3xl);
+    right: var(--app-space-3xl);
     height: var(--app-drop-indicator-height);
     background: var(--app-primary);
     border-radius: var(--app-thumbnail-drop-radius);

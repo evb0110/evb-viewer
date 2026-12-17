@@ -146,6 +146,10 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 
 <style scoped>
 .notes-panel {
+    --app-annotation-inspector-height: 15.25rem;
+}
+
+.notes-panel {
     /* The inspector's floor in a short pane: its rule, padding, title and one
        control row. Below it the annotations panel scrolls instead. */
     --app-annotation-inspector-head-height: calc(

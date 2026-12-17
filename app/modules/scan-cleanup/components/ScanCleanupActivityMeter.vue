@@ -290,6 +290,12 @@ const steps = computed(() =>
 
 <style scoped>
 .scan-cleanup-activity {
+    --app-scan-toolbar-indeterminate-opacity: 0.55;
+    --app-scan-activity-details-width: 26rem;
+    --app-scan-activity-time-width: 3rem;
+}
+
+.scan-cleanup-activity {
     display: flex;
     width: 100%;
     min-width: 0;

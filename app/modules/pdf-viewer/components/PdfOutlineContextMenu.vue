@@ -5,7 +5,7 @@
         :style="menuStyle"
         variant="panel"
         min-width="var(--app-context-menu-preferred-width)"
-        z-index="var(--app-pdf-annotation-style-popover-z-index)"
+        z-index="var(--app-z-menu)"
         :accessible-label="t('contextMenu.outlineMenu')"
     >
         <template v-if="bookmark">

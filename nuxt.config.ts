@@ -249,7 +249,6 @@ export default defineNuxtConfig({
     css: [
         // Declares the cascade layers; must load first.
         '~/assets/css/reset.css',
-        '~/assets/css/app-shell-critical.css',
         '~/assets/css/main.css',
         '~/assets/css/toolbar-menu.css',
         '~/assets/css/annotation-fonts.css',

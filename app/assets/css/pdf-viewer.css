@@ -1,3 +1,12 @@
+.pdfViewer {
+    --app-z-pdf-link-layer: 2;
+    --app-pdf-virtual-spacer-width: 1px;
+    --app-pdf-annotation-editor-margin: 1px auto -3px;
+    --app-pdf-annotation-handle-size: 6px;
+    --app-pdf-annotation-handle-radius: 2px;
+    --app-pdf-link-bg: rgb(255 255 0 / 0);
+}
+
 .page_container {
     position: relative;
     margin: 0 auto;

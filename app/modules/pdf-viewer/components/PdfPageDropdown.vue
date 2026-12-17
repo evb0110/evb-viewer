@@ -244,6 +244,10 @@ onClickOutside(
 </script>
 
 <style scoped>
+.page-controls {
+    --app-control-height-lg: 2.5rem;
+}
+
 .page-controls-display {
     display: grid;
     grid-template-columns:

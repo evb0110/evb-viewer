@@ -113,6 +113,10 @@ defineExpose({ focusLevel });
 
 <style scoped>
 .effort-column {
+    --app-assistant-picker-effort-width: 12rem;
+}
+
+.effort-column {
     display: flex;
     width: var(--app-assistant-picker-effort-width);
     min-height: 0;

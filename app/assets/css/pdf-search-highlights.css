@@ -5,7 +5,7 @@
 .pdfViewer .pdf-search-highlight {
     background-color: var(--app-pdf-search-highlight-bg);
     color: transparent;
-    border-radius: var(--app-pdf-search-highlight-radius);
+    border-radius: var(--app-search-highlight-radius);
     padding: 0;
     margin: 0;
 }
@@ -15,11 +15,11 @@
 }
 
 .pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.begin {
-    border-radius: var(--app-pdf-search-highlight-radius) 0 0 var(--app-pdf-search-highlight-radius);
+    border-radius: var(--app-search-highlight-radius) 0 0 var(--app-search-highlight-radius);
 }
 
 .pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.end {
-    border-radius: 0 var(--app-pdf-search-highlight-radius) var(--app-pdf-search-highlight-radius) 0;
+    border-radius: 0 var(--app-search-highlight-radius) var(--app-search-highlight-radius) 0;
 }
 
 .pdfViewer :is(.textLayer, .text-layer) .pdf-search-highlight.middle {
@@ -32,7 +32,7 @@
 }
 
 .pdf-word-box {
-    border-radius: var(--app-pdf-search-highlight-fragment-radius);
+    border-radius: var(--app-search-highlight-fragment-radius);
 }
 
 .pdf-word-box--current {

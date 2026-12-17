@@ -402,6 +402,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .timeline-shell {
+    --app-assistant-error-bg: color-mix(in srgb, var(--app-error) 8%, transparent);
+    --app-assistant-error-border: color-mix(in srgb, var(--app-error) 28%, transparent);
+}
+
+.timeline-shell {
     position: relative;
     flex: 1 1 auto;
     min-height: 0;

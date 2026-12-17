@@ -195,18 +195,12 @@
     --app-color-neutral-800: oklch(27.4% 0.006 286.033);
     --app-color-neutral-900: oklch(21% 0.006 285.885);
     --app-color-neutral-950: oklch(14.1% 0.005 285.823);
-    --app-color-brand-50: oklch(97% 0.014 235);
     --app-color-brand-100: oklch(93% 0.035 235);
     --app-color-brand-200: oklch(87% 0.07 235);
     --app-color-brand-300: oklch(78% 0.11 235);
-    --app-color-brand-400: oklch(66% 0.14 235);
     --app-color-brand-500: oklch(54% 0.15 235);
-    --app-color-brand-600: oklch(46% 0.14 235);
     --app-color-brand-700: oklch(39% 0.13 235);
     --app-color-brand-800: oklch(33% 0.1 235);
-    --app-color-brand-900: oklch(27% 0.07 235);
-    --app-color-brand-950: oklch(21% 0.05 235);
-    --app-color-error-50: oklch(97.1% 0.013 17.38);
     --app-color-error-400: oklch(70.4% 0.191 22.216);
     --app-color-error-500: oklch(63.7% 0.237 25.331);
     --app-color-error-600: oklch(57.7% 0.245 27.325);
@@ -218,7 +212,6 @@
     --app-shadow-popup: 0 6px 18px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.06);
     --app-shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
     --app-shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
-    --app-color-white: #ffffff;
     --app-radius: 0.25rem;
 
     /* Control primitives (app/components/ui). Sizes follow one 0.25rem grid:
@@ -264,14 +257,19 @@
     --app-kbd-min-width-sm: 16px;
     --app-kbd-min-width-md: 20px;
 
-    /* Semantic roles beyond the core set app-shell-critical.css owns
-       (text, text-muted, text-dimmed, bg, bg-muted, bg-elevated,
-       bg-inverted, border). */
+    /* Core semantic surface, text, and border roles. */
+    --app-bg: #ffffff;
+    --app-bg-elevated: var(--app-color-neutral-50);
+    --app-bg-muted: var(--app-color-neutral-100);
+    --app-bg-accented: var(--app-color-neutral-200);
+    --app-bg-inverted: var(--app-color-neutral-950);
+    --app-text: var(--app-color-neutral-900);
     --app-text-toned: var(--app-color-neutral-600);
+    --app-text-muted: var(--app-color-neutral-600);
+    --app-text-dimmed: var(--app-color-neutral-500);
     --app-text-highlighted: var(--app-color-neutral-900);
     --app-text-inverted: #ffffff;
-    --app-bg-accented: var(--app-color-neutral-200);
-    --app-border-muted: var(--app-color-neutral-200);
+    --app-border: var(--app-color-neutral-200);
     --app-border-accented: var(--app-color-neutral-300);
     --app-border-inverted: var(--app-color-neutral-900);
     --app-warning: var(--app-color-warning-500);
@@ -280,11 +278,18 @@
 }
 
 .dark {
+    --app-bg: var(--app-color-neutral-900);
+    --app-bg-elevated: var(--app-color-neutral-800);
+    --app-bg-muted: var(--app-color-neutral-800);
+    --app-bg-accented: var(--app-color-neutral-700);
+    --app-bg-inverted: var(--app-color-neutral-50);
+    --app-text: var(--app-color-neutral-50);
     --app-text-toned: var(--app-color-neutral-300);
+    --app-text-muted: var(--app-color-neutral-300);
+    --app-text-dimmed: var(--app-color-neutral-400);
     --app-text-highlighted: #ffffff;
     --app-text-inverted: var(--app-color-neutral-900);
-    --app-bg-accented: var(--app-color-neutral-700);
-    --app-border-muted: var(--app-color-neutral-700);
+    --app-border: var(--app-color-neutral-700);
     --app-border-accented: var(--app-color-neutral-700);
     --app-border-inverted: #ffffff;
     --app-warning: var(--app-color-warning-400);
@@ -311,15 +316,10 @@
     --app-compact-title-size: calc(1.25rem * var(--app-chrome-zoom) / var(--app-text-zoom, 1));
     --app-compact-topbar-icon-size: calc(1.25rem * var(--app-chrome-zoom));
     --app-compact-badge-size: 1rem;
-    --app-compact-save-dot-size: 0.5rem;
-    --app-compact-drawer-max-width: 22rem;
-    --app-compact-page-chip-height: 2.25rem;
     --app-compact-page-chip-padding-inline: 0.75rem;
     --app-compact-modebar-height: max(52px, 3.25rem);
     --app-compact-modebar-gap: 0.25rem;
     --app-compact-sheet-tool-size: max(48px, 3rem);
-    --app-compact-bottom-lane-gap: 0.5rem;
-    --app-compact-bottom-lane-gutter: 0.75rem;
     --app-bottom-lane-inset: env(safe-area-inset-bottom, 0px);
     --app-compact-topbar-inset: 0px;
 
@@ -352,35 +352,18 @@
     --app-toolbar-app-menu-trigger-max-width: 11rem;
     --app-toolbar-app-menu-trigger-max-viewport-width: 28vw;
     --app-toolbar-overflow-menu-min-width: 14rem;
-    --app-toolbar-overflow-badge-offset-top: -0.125rem;
-    --app-toolbar-overflow-badge-offset-inline-end: -0.3125rem;
-    --app-toolbar-overflow-badge-font-size: 0.5625rem;
     --app-toolbar-group-gap: 0.125rem;
     --app-toolbar-section-gap: 0.5rem;
     --app-tabbar-height: 2.375rem;
     --app-tab-close-size: 1.25rem;
-    --app-tab-action-icon-size: 14px;
-    --app-tab-dirty-dot-size: 0.4375rem;
     --app-tab-new-width: 3rem;
     --app-tab-new-block-inset: 0.125rem;
-    --app-tab-new-radius: 0.75rem;
-    --app-tab-max-width: 12.5rem;
-    --app-tab-active-overlap: -1px;
     --app-statusbar-height: 1.9rem;
     --app-statusbar-gap: 0.75rem;
-    --app-statusbar-padding: 0.3rem 0.75rem;
     --app-statusbar-font-size: 0.74rem;
     --app-statusbar-file-gap: 0.45rem;
-    --app-statusbar-path-max-width: 32rem;
-    --app-statusbar-metrics-gap: 0.875rem;
-    --app-statusbar-divider-offset: -0.5rem;
-    --app-statusbar-divider-height: 0.76rem;
     --app-statusbar-action-size: 1.1rem;
     --app-statusbar-divider-width: var(--app-divider-width);
-    --app-statusbar-folder-radius: var(--app-radius-xs);
-    --app-statusbar-folder-icon-size: 0.82rem;
-    --app-statusbar-save-dot-size: 0.56rem;
-    --app-statusbar-pulse-opacity: 0.72;
 
     /* Global layer scale. Component-internal stacking stays local and is never
        compared with these application-chrome layers. */
@@ -388,7 +371,6 @@
     --app-z-floating-chrome: 40;
     --app-z-progress: 50;
     --app-z-modal: 60;
-    --app-z-document-status: 65;
     --app-z-preview: 70;
     --app-z-popover: 80;
     --app-z-menu: 90;
@@ -405,42 +387,18 @@
     /* PDF page-local layer order. Keep page content below interaction tools. */
     --app-z-pdf-canvas-layer: var(--app-z-local-base);
     --app-z-pdf-text-layer: var(--app-z-local-raised);
-    --app-z-pdf-link-layer: 2;
     --app-z-pdf-annotation-editor-layer: 3;
     --app-z-document-page-skeleton: 7;
     --app-z-pdf-image-placement: 8;
-    --app-z-pdf-debug-layer: var(--app-z-local-sticky);
     --app-z-pdf-selection-overlay: var(--app-z-progress);
-    --app-progress-overlay-z-index: var(--app-z-progress);
-    --app-progress-card-gap: var(--app-space-9xl);
-    --app-progress-card-padding: 2rem 3rem;
-    --app-progress-card-radius: var(--app-radius-3xl);
-    --app-scan-preview-message-width: 22rem;
     --app-scan-preview-skeleton-height: 18rem;
-    --app-scan-preview-elapsed-width: 4em;
     --app-scan-header-height: 3.5rem;
     --app-scan-settings-affordance-height: var(--app-control-height-xs);
     --app-scan-reset-confirmation-width: 17rem;
     --app-scan-details-width: 22rem;
-    --app-scan-toolbar-indeterminate-opacity: 0.55;
-    --app-scan-toolbar-activity-width: 44rem;
-    --app-scan-activity-details-width: 26rem;
-    --app-scan-activity-time-width: 3rem;
-    --app-scan-toolbar-meter-width: 48rem;
-    --app-scan-toolbar-primary-width: 11.5rem;
     --app-scan-preview-stale-opacity: var(--app-opacity-muted);
     --app-scan-preview-crossfade-duration: var(--app-transition-standard);
-    --app-scan-cutter-handle-width: var(--app-space-16xl);
-    --app-scan-cutter-handle-height: var(--app-space-13xl);
-    --app-scan-content-handle-size: var(--app-space-9xl);
     --app-scan-content-handle-hit-size: var(--app-space-13xl);
-    --app-scan-zone-handle-size: var(--app-space-9xl);
-    --app-scan-zone-stroke-width: var(--app-hairline-height);
-    --app-scan-zone-active-stroke-width: calc(var(--app-hairline-height) * 2);
-    --app-scan-zone-dash-array: var(--app-space-3xl) var(--app-space-sm);
-    --app-scan-zone-overlay-opacity: 14%;
-    --app-scan-zone-picture-color: var(--app-primary);
-    --app-scan-zone-fill-color: var(--app-warning);
     --app-progress-bar-width: 15rem;
 
     /* Progress reads as activity, not as another heavy control: a quiet
@@ -448,7 +406,6 @@
        soft sweep along the top edge of a surface that is loading. */
     --app-progress-track: color-mix(in oklab, var(--app-border) 80%, var(--app-bg-muted) 20%);
     --app-progress-indicator: var(--app-primary);
-    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 10%, transparent);
     --app-progress-edge-sweep: linear-gradient(
         90deg,
         transparent 0%,
@@ -461,13 +418,7 @@
     --app-choice-selected-bg: color-mix(in oklab, var(--app-bg-elevated) 25%, var(--app-bg-accented) 75%);
     --app-choice-selected-border: color-mix(in oklab, var(--app-border) 55%, var(--app-text-dimmed) 45%);
     --app-accent-soft-bg: color-mix(in oklab, var(--app-primary) 12%, var(--app-bg));
-    --app-activity-chip-gutter: var(--app-space-9xl);
-    --app-activity-chip-max-inline-size: 24rem;
-    --app-activity-row-block-size: 2.75rem;
-    --app-activity-detail-font-size: var(--app-text-size-micro);
     --app-activity-progress-block-size: var(--app-space-3xs);
-    --app-tab-busy-mark-size: 0.625rem;
-    --app-tab-busy-mark-stroke: 0.09375rem;
     --app-space-3xs: 0.125rem;
     --app-space-2xs: 0.15rem;
     --app-space-xs: 0.2rem;
@@ -484,7 +435,6 @@
     --app-space-8xl: 0.7rem;
     --app-space-9xl: 0.75rem;
     --app-space-10xl: 0.85rem;
-    --app-space-11xl: 0.9rem;
     --app-space-12xl: 1rem;
     --app-space-13xl: 1.05rem;
     --app-space-14xl: 1.1rem;
@@ -501,7 +451,6 @@
     --app-radius-full: 999px;
     --app-text-size-micro: 0.6875rem;
     --app-text-size-tiny: 0.5625rem;
-    --app-text-size-menu-shortcut: 0.64rem;
     --app-text-size-compact: 0.68rem;
     --app-text-size-badge: 0.7rem;
     --app-text-size-caption: 0.72rem;
@@ -521,9 +470,7 @@
     --app-font-weight-semibold: 600;
     --app-font-weight-heading: 650;
     --app-font-weight-bold: 700;
-    --app-letter-spacing-caps: 0.06em;
     --app-backdrop-blur-sm: 6px;
-    --app-backdrop-blur-md: 8px;
     --app-transition-fast: 0.1s ease;
     --app-transition-quick: 0.12s ease;
     --app-transition-standard: 0.15s ease;
@@ -543,10 +490,8 @@
     --app-control-height-sm: 2rem;
     --app-control-height-xs: 1.5rem;
     --app-control-height-md: 2.25rem;
-    --app-control-height-lg: 2.5rem;
     --app-control-radius: var(--app-radius-lg);
     --app-action-size-sm: 1.6rem;
-    --app-action-radius: var(--app-radius-sm);
     --app-divider-width: 1px;
     --app-hairline-height: 1px;
     --app-drop-indicator-height: 2px;
@@ -556,7 +501,6 @@
     --app-note-anchor-z-index: 25;
 
     /* The tallest editor (Draw) plus the footer's title and padding. */
-    --app-annotation-inspector-height: 15.25rem;
 
     /*
      * Virtualized annotation comment rows own their height and bottom margin in
@@ -564,51 +508,34 @@
      * box the row paints have to be one number, resolved against the effective
      * root font size, so they are applied inline rather than declared here.
      */
-    --app-annotation-preview-height: 4.7rem;
     --app-annotation-property-input-width: 5rem;
     --app-annotation-color-control-size: var(--app-control-height-xs);
     --app-annotation-action-size: 1.75rem;
     --app-outline-loading-icon-height: 1.125rem;
-    --app-outline-row-radius: var(--app-radius-md);
-    --app-outline-row-inset: var(--app-space-sm);
-    --app-outline-drop-indicator-radius: var(--app-radius-full);
-    --app-outline-expand-icon-width: var(--app-space-9xl);
-    --app-outline-action-radius: var(--app-radius-xs);
     --app-thumbnail-row-gap: var(--app-space-sm);
-    --app-thumbnail-selection-offset: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
     --app-thumbnail-row-radius: var(--app-radius-xs);
     --app-thumbnail-min-label-height: 1rem;
-    --app-thumbnail-drop-inset: var(--app-space-3xl);
-    --app-thumbnail-drop-radius: 1px;
     --app-opacity-disabled: 0.5;
     --app-opacity-muted: 0.6;
     --app-opacity-subtle: 0.65;
-    --app-opacity-faint: 0.7;
     --app-content-width-xs: 18rem;
     --app-content-width-sm: 24rem;
     --app-content-width-md: 38rem;
     --app-content-width-lg: 45rem;
     --app-content-width-xl: 76rem;
-    --app-content-width-2xl: 80rem;
-    --app-measure-readable: 44rem;
     --app-floating-panel-viewport-gutter: 1rem;
     --app-floating-panel-viewport-width: calc(100vw - var(--app-floating-panel-viewport-gutter));
     --app-floating-panel-max-width: 28rem;
     --app-floating-panel-max-inline-size: min(var(--app-floating-panel-max-width), var(--app-floating-panel-viewport-width));
     --app-context-menu-preferred-width: 13rem;
-    --app-context-menu-radius: var(--app-radius-2xl);
-    --app-pdf-context-menu-grid-padding: var(--app-space-sm);
-    --app-pdf-context-menu-item-radius: var(--app-radius-md);
     --app-settings-select-max-size: 24rem;
     --app-sidebar-content-padding: var(--app-space-3xl);
     --app-sidebar-row-padding-block: var(--app-space-2xl);
     --app-sidebar-row-padding-inline: var(--app-space-9xl);
     --app-sidebar-row-gap: var(--app-space-md);
     --app-sidebar-action-size: var(--app-action-size-sm);
-    --app-sidebar-tab-font-size: var(--app-text-size-kicker);
     --app-sidebar-row-font-size: var(--app-text-size-body-sm);
     --app-sidebar-caption-font-size: var(--app-text-size-caption);
-    --app-sidebar-outline-depth-indent: var(--app-space-12xl);
     --app-tooltip-max-inline-size: min(22rem, var(--app-floating-panel-viewport-width));
     --app-toast-edge-gutter: var(--app-space-12xl);
     --app-toast-statusbar-gap: var(--app-space-9xl);
@@ -626,18 +553,6 @@
     --app-install-hint-inline-start: 1rem;
     --app-install-hint-max-inline-size: var(--app-overlay-viewport-width);
     --app-tool-page-padding: var(--app-space-12xl) clamp(var(--app-space-12xl), 2.4vw, 2rem);
-    --app-tool-page-header-gap: var(--app-space-10xl);
-    --app-tool-page-kicker-gap: var(--app-space-xl);
-    --app-tool-page-kicker-font-size: var(--app-text-size-kicker);
-    --app-tool-page-title-margin-top: var(--app-space-xs);
-    --app-tool-page-title-font-size: var(--app-text-size-title-lg);
-    --app-tool-page-description-margin-top: var(--app-space-md);
-    --app-tool-page-description-font-size: var(--app-text-size-ui);
-    --app-empty-state-margin: 2rem;
-    --app-initial-surface-offset: var(--app-space-12xl);
-    --app-panel-empty-padding: var(--app-space-16xl);
-    --app-panel-empty-icon-size: var(--app-control-height-xs);
-    --app-panel-empty-max-width: 22rem;
     --app-search-virtual-group-row-height: 36px;
     --app-search-virtual-row-height: 100px;
     --app-search-progress-height: 3px;
@@ -654,18 +569,13 @@
     --app-optimize-dialog-max-width: 48rem;
     --app-review-popover-max-width: 16rem;
     --app-crop-margin-input-width: 6rem;
-    --app-page-range-input-max-width: 18rem;
-    --app-page-range-input-indent: 1.5rem;
     --app-zoom-menu-separator-height: var(--app-hairline-height);
     --app-zoom-control-min-height: 1.875rem;
     --app-zoom-icon-size: var(--app-space-12xl);
-    --app-annotation-context-swatch-size: 1.35rem;
     --app-editor-sash-width: var(--app-editor-sash-size);
     --app-privacy-page-padding: 3rem;
     --app-privacy-inline-padding: 1.25rem;
     --app-privacy-footer-padding: 2rem;
-    --app-privacy-document-max-width: 50rem;
-    --app-privacy-measure: 42rem;
     --app-privacy-section-margin: var(--app-space-12xl);
     --app-privacy-responsive-padding: 5rem;
     --app-privacy-title-size: 2rem;
@@ -712,24 +622,11 @@
     --app-toolbar-focus-ring: color-mix(in oklab, var(--app-border) 68%, var(--app-text) 32%);
     --app-toolbar-menu-trigger-fg: color-mix(in oklab, var(--app-text) 88%, var(--app-text-muted) 12%);
     --app-toolbar-menu-popover-bg: var(--app-bg);
-    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 82%, var(--app-border) 18%);
-    --app-toolbar-menu-item-active-bg: var(--app-toolbar-control-active-bg);
-    --app-toolbar-menu-item-active-hover-bg: var(--app-toolbar-control-active-hover-bg);
-    --app-toolbar-menu-item-active-border: var(--app-toolbar-control-active-border);
-    --app-toolbar-menu-item-active-hover-border: var(--app-toolbar-control-active-hover-border);
     --app-nav-bg-hover: #f2f2f4;
     --app-nav-bg-active: #f2f2f4;
     --app-nav-bg-active-hover: #ececef;
     --app-nav-border-active: #d9d9de;
-    --app-tab-list-start-padding: 0.25rem;
-    --app-tab-divider: color-mix(in oklab, var(--app-border) 55%, transparent);
-    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 55%, var(--app-bg) 45%);
-    --app-tab-active-bg: var(--app-bg);
-    --app-tab-active-radius: 0.5rem;
     --app-editor-pane-grid-bg: var(--app-window-bg);
-    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 86%, var(--app-text-muted) 14%);
-    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 60%, var(--app-text-muted) 40%);
-    --app-editor-pane-active-tabbar-glow: transparent;
     --app-editor-sash-size: 6px;
     --app-editor-sash-bg: color-mix(in oklab, var(--app-border) 68%, transparent);
     --app-editor-sash-bg-hover: color-mix(in oklab, var(--app-primary) 45%, var(--app-border) 55%);
@@ -737,16 +634,6 @@
     --app-status-bar-divider: color-mix(in oklab, var(--app-border) 86%, transparent 14%);
     --app-status-folder-hover-bg: color-mix(in oklab, var(--app-bg) 72%, var(--app-border) 28%);
     --app-status-folder-hover-border: color-mix(in oklab, var(--app-border) 78%, transparent 22%);
-    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 72%, var(--app-bg) 28%);
-    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-bg) 36%, var(--app-border) 64%);
-    --app-status-save-dot-dirty-bg: oklch(76% 0.16 74);
-    --app-status-save-dot-dirty-ring: oklch(52% 0.09 64);
-    --app-status-save-dot-clean-bg: oklch(64% 0.16 147);
-    --app-status-save-dot-clean-ring: oklch(44% 0.11 147);
-    --app-status-save-dot-saving-bg: oklch(61% 0.18 259);
-    --app-status-save-dot-saving-ring: oklch(43% 0.1 259);
-    --app-status-save-dot-failed-bg: oklch(58% 0.2 27);
-    --app-status-save-dot-failed-ring: oklch(41% 0.13 27);
     --app-document-viewer-bg: var(--app-bg-muted);
     --app-document-page-bg: var(--app-bg);
     --app-document-thumbnails-background: var(--app-bg-muted);
@@ -757,120 +644,38 @@
 
     /* Start / landing screen */
     --app-start-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-bg-muted) 12%);
-    --app-start-rail-item-active-bg: var(--app-nav-bg-active);
-    --app-start-rail-item-active-fg: var(--app-text);
-    --app-start-rail-item-active-border: var(--app-nav-border-active);
-    --app-start-rail-item-active-hover-bg: var(--app-nav-bg-active-hover);
-    --app-start-rail-item-hover-bg: var(--app-nav-bg-hover);
-    --app-start-rail-item-fg: color-mix(in oklab, var(--app-text) 78%, var(--app-text-muted) 22%);
     --app-start-card-bg: var(--app-bg);
     --app-start-card-border: color-mix(in oklab, var(--app-border) 88%, transparent);
-    --app-start-dropzone-border: color-mix(in oklab, var(--app-border) 78%, var(--app-primary) 22%);
-    --app-start-dropzone-bg: color-mix(in oklab, var(--app-bg) 96%, var(--app-primary) 4%);
     --app-start-row-divider: color-mix(in oklab, var(--app-border) 60%, transparent);
     --app-start-row-hover-bg: color-mix(in oklab, var(--app-bg) 93%, var(--app-text) 7%);
-    --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
-    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
-    --app-start-row-remove-fg: var(--app-text-dimmed);
-    --app-start-row-remove-hover-fg: var(--app-text);
-    --app-start-shell-rail-width: 17.5rem;
-    --app-start-shell-gap: var(--app-space-16xl);
-    --app-start-shell-min-height: 32rem;
-    --app-start-shell-padding: var(--app-space-10xl) clamp(var(--app-space-9xl), 2vw, var(--app-space-16xl)) var(--app-space-12xl);
-    --app-start-rail-gap: var(--app-space-14xl);
-    --app-start-rail-padding: var(--app-space-3xl) var(--app-space-sm);
-    --app-start-rail-section-gap: 0.18rem;
-    --app-start-rail-item-gap: var(--app-space-8xl);
-    --app-start-rail-item-height: 2.4rem;
-    --app-start-rail-item-padding-x: var(--app-space-5xl);
-    --app-start-rail-item-radius: var(--app-radius-xl);
-    --app-start-rail-item-font-size: var(--app-text-size-ui);
-    --app-start-rail-item-icon-size: var(--app-icon-size-lg);
-    --app-start-rail-badge-size: 1.25rem;
-    --app-start-rail-badge-padding-x: var(--app-space-md);
-    --app-start-rail-badge-font-size: var(--app-text-size-badge);
     --app-start-main-gap: var(--app-space-15xl);
     --app-start-panel-gap: var(--app-space-12xl);
-    --app-start-panel-padding: var(--app-space-8xl) var(--app-space-13xl);
     --app-start-panel-radius: var(--app-radius-surface);
-    --app-start-panel-copy-gap: var(--app-space-xs);
-    --app-start-panel-copy-font-size: 0.85rem;
-    --app-start-cta-min-width: 7.5rem;
     --app-start-recent-header-gap: var(--app-space-10xl);
     --app-start-recent-header-padding: var(--app-space-10xl) var(--app-space-13xl) var(--app-space-9xl);
     --app-start-recent-controls-gap: var(--app-space-4xl);
-    --app-start-control-gap: var(--app-space-2xl);
-    --app-start-row-actions-padding-right: var(--app-space-8xl);
     --app-start-table-time-width: 7.75rem;
-    --app-start-row-column-gap: var(--app-space-12xl);
-    --app-start-row-column-gap-compact: var(--app-space-8xl);
-    --app-start-row-padding: var(--app-space-8xl) 0 var(--app-space-8xl) var(--app-space-13xl);
-    --app-start-row-head-padding-block: var(--app-space-2xl);
-    --app-start-location-margin: calc(var(--app-space-2xl) * -1);
-    --app-start-location-padding: var(--app-space-xs) var(--app-space-2xl);
-    --app-start-empty-gap: var(--app-space-7xl);
-    --app-start-empty-min-height: 14rem;
-    --app-start-empty-icon-size: var(--app-document-icon-height);
-    --app-start-footer-gap: var(--app-space-12xl);
     --app-start-footer-padding: var(--app-space-5xl) var(--app-space-13xl);
-    --app-start-responsive-gap: var(--app-space-9xl);
-    --app-start-responsive-rail-gap: var(--app-space-xl);
-    --app-start-responsive-rail-padding: var(--app-space-sm) 0;
-    --app-start-responsive-panel-padding: var(--app-space-12xl) var(--app-space-15xl);
-    --app-start-responsive-panel-gap: var(--app-space-5xl);
     --app-start-search-width: 16rem;
     --app-start-search-min-width: 8rem;
-    --app-start-skeleton-name-width: min(25rem, 78%);
-    --app-start-skeleton-location-width: 7.5rem;
-    --app-start-skeleton-time-width: 5.75rem;
-    --app-combine-page-gap: var(--app-start-main-gap);
-    --app-combine-page-max-width: var(--app-content-width-xl);
-    --app-combine-empty-page-max-width: var(--app-content-width-lg);
-    --app-combine-rail-min-width: 20rem;
-    --app-combine-dropzone-min-height: 22rem;
-    --app-combine-empty-dropzone-min-height: 22.5rem;
-    --app-combine-dropzone-gap: var(--app-space-12xl);
-    --app-combine-dropzone-padding: var(--app-space-15xl);
-    --app-combine-dropzone-icon-size: var(--app-control-height-sm);
-    --app-combine-dropzone-copy-gap: var(--app-space-md);
-    --app-combine-workbench-min-height: 28rem;
     --app-combine-drag-handle-width: 1.25rem;
     --app-combine-file-row-columns: var(--app-combine-drag-handle-width) var(--app-document-icon-width) var(--app-document-icon-width)
         minmax(0, 1fr) auto;
-    --app-combine-file-row-gap: var(--app-space-7xl);
-    --app-combine-file-row-min-height: 3.25rem;
-    --app-combine-file-icon-width: 1.55rem;
-    --app-combine-file-icon-height: 1.85rem;
-    --app-combine-file-copy-gap: var(--app-space-2xs);
-    --app-combine-compact-dropzone-gap: var(--app-space-8xl);
-    --app-combine-compact-dropzone-padding: var(--app-space-5xl) var(--app-space-8xl) var(--app-space-5xl) var(--app-space-9xl);
-    --app-combine-compact-dropzone-icon-size: 1.15rem;
-    --app-combine-compact-copy-gap: 0.05rem;
-    --app-combine-small-row-columns: var(--app-combine-drag-handle-width) 1.5rem 1.75rem minmax(0, 1fr);
     --app-tab-context-menu-min-width: 13.125rem;
     --app-assistant-panel-default-width: 24rem;
-    --app-assistant-composer-min-height: 2.45rem;
     --app-assistant-message-max-height: 12rem;
     --app-assistant-provider-icon-size: 1em;
-    --app-assistant-claude-mark: #d97757;
-    --app-assistant-provider-badge-size: 0.95em;
-    --app-assistant-provider-badge-font-size: 0.42em;
     --app-assistant-image-preview-z-index: var(--app-z-preview);
     --app-assistant-image-preview-padding: var(--app-space-16xl);
     --app-assistant-image-preview-image-max-height: 86vh;
     --app-assistant-image-preview-max-width: 72rem;
 
     /* Chat geometry from the T3 port: 16px cards, 64px media and compact work rows. */
-    --app-assistant-send-button-size: 2rem;
     --app-assistant-card-radius: 1rem;
-    --app-assistant-thumbnail-size: 4rem;
     --app-assistant-work-indent: 1.75rem;
     --app-assistant-banner-max-height: min(18rem, 35vh);
 
     /* Model picker geometry from T3 Code: rail w-11, list w-90, effort column w-48, body h-86.5. */
-    --app-assistant-picker-rail-width: 2.75rem;
-    --app-assistant-picker-list-width: 22.5rem;
-    --app-assistant-picker-effort-width: 12rem;
     --app-assistant-picker-height: 21.625rem;
     --app-assistant-picker-row-height: 2rem;
     --app-assistant-picker-stacked-list-height: 14rem;
@@ -880,17 +685,9 @@
     --app-assistant-accent-popover-width: 13rem;
     --app-assistant-models-filter-width: 12rem;
     --app-assistant-user-bg: var(--app-bg-accented);
-    --app-assistant-error-bg: color-mix(in srgb, var(--app-error) 8%, transparent);
-    --app-assistant-error-border: color-mix(in srgb, var(--app-error) 28%, transparent);
-    --app-assistant-inline-code-padding: 0.1em 0.35em;
-    --app-assistant-table-cell-max-width: 24rem;
-    --app-assistant-table-header-rule: color-mix(in srgb, var(--app-text-dimmed) 55%, transparent);
     --app-assistant-image-overlay-bg: rgb(0 0 0 / 85%);
     --app-assistant-image-overlay-text: #fff;
     --app-pdf-annotation-properties-value-min-width: 44px;
-    --app-pdf-annotation-style-popover-z-index: var(--app-z-menu);
-    --app-pdf-context-menu-z-index: var(--app-z-menu);
-    --app-pdf-initial-surface-z-index: var(--app-z-progress);
     --app-workspace-transition-overlay-z-index: var(--app-z-modal);
     --app-pdf-zoom-menu-width: 22rem;
     --app-z-pdf-image-placement-virtual-cursor: 2147483647;
@@ -904,31 +701,11 @@
     --app-pdf-image-placement-rotate-stem-height: 1.9rem;
     --app-pdf-image-placement-controls-offset: 0.6rem;
     --app-pdf-image-placement-action-padding: 0.28rem var(--app-space-8xl);
-    --app-document-page-skeleton-reveal-delay: 0.2s;
-    --app-document-page-skeleton-reveal-duration: 0.15s;
-    --app-pdf-note-title-gap: var(--app-space-3xl);
-    --app-pdf-note-title-padding: var(--app-space-xl) var(--app-space-3xl) var(--app-space-md);
-    --app-pdf-note-title-main-gap: 0.12rem;
-    --app-pdf-note-summary-font-size: 0.98rem;
-    --app-pdf-note-meta-font-size: 0.88rem;
-    --app-pdf-note-title-side-gap: 0.18rem;
-    --app-pdf-note-actions-gap: 0.28rem;
-    --app-pdf-note-date-font-size: 0.86rem;
-    --app-pdf-note-action-size: 1.45rem;
-    --app-pdf-note-textarea-font-size: 1.02rem;
     --app-pdf-note-textarea-padding: 0.52rem;
-    --app-pdf-note-status-font-size: var(--app-text-size-compact);
-    --app-pdf-note-status-padding: 0 var(--app-pdf-note-textarea-padding) 0.3rem;
     --app-search-highlight-radius: 2px;
     --app-search-highlight-fragment-radius: 1px;
-    --app-pdf-search-highlight-radius: var(--app-search-highlight-radius);
-    --app-pdf-search-highlight-fragment-radius: var(--app-search-highlight-fragment-radius);
-    --app-pdf-virtual-spacer-width: 1px;
     --app-document-page-radius: 2px;
     --app-pdf-page-radius: var(--app-document-page-radius);
-    --app-pdf-annotation-editor-margin: 1px auto -3px;
-    --app-pdf-annotation-handle-size: 6px;
-    --app-pdf-annotation-handle-radius: 2px;
 
     /* File-type badge palette (for FileTypeIcon) */
     --app-file-icon-pdf-fill: oklch(98% 0.012 30);
@@ -948,86 +725,22 @@
     --app-file-icon-doc-stroke: oklch(82% 0.012 235);
     --app-file-icon-doc-fold: oklch(91% 0.012 235);
     --app-file-icon-doc-line: oklch(74% 0.012 235);
-    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 62%, transparent);
-    --app-snip-selection-border: color-mix(in oklab, var(--app-primary) 90%, var(--app-bg) 10%);
-    --app-snip-selection-border-width: 1.5px;
-    --app-snip-selection-radius: 2px;
-    --app-snip-flash-border: var(--app-primary);
-    --app-snip-flash-fill: color-mix(in oklab, var(--app-bg) 60%, var(--app-primary) 40%);
-    --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 36%, transparent);
-    --app-snip-badge-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-primary) 22%);
-    --app-snip-badge-fg: var(--app-text-highlighted);
-    --app-snip-badge-border: color-mix(in oklab, var(--app-primary) 45%, var(--app-border) 55%);
-    --app-snip-badge-shadow: var(--app-shadow-popup);
-    --app-snip-badge-padding: 0.35rem 0.6rem;
-    --app-snip-badge-radius: 999px;
-    --app-snip-badge-font-size: 0.74rem;
-    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-border) 12%);
-    --app-snip-hint-fg: var(--app-text-muted);
-    --app-snip-hint-border: var(--app-border);
-    --app-snip-hint-padding: 0.33rem 0.55rem;
-    --app-snip-hint-radius: 999px;
-    --app-snip-hint-font-size: 0.7rem;
-    --app-snip-hint-offset-top: 0.65rem;
-    --app-crop-cutout-fill: color-mix(in oklab, var(--app-bg) 55%, transparent);
-    --app-crop-selection-border: color-mix(in oklab, var(--app-primary) 85%, var(--app-bg) 15%);
-    --app-crop-selection-border-width: 2px;
-    --app-crop-selection-radius: 1px;
-    --app-crop-hint-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-border) 12%);
-    --app-crop-hint-fg: var(--app-text-muted);
-    --app-crop-hint-border: var(--app-border);
-    --app-crop-hint-padding: 0.33rem 0.55rem;
-    --app-crop-hint-radius: 999px;
-    --app-crop-hint-font-size: 0.7rem;
-    --app-crop-hint-offset-top: 0.65rem;
-    --app-pdf-note-bg: #fff5a0;
-    --app-pdf-note-text: #2b2206;
-    --app-pdf-note-text-heading: #473b08;
-    --app-pdf-note-text-secondary: rgb(71 59 8 / 88%);
-    --app-pdf-note-text-dim: rgb(71 59 8 / 84%);
-    --app-pdf-note-text-status: rgb(71 59 8 / 82%);
-    --app-pdf-note-button-border: rgb(88 72 7 / 28%);
-    --app-pdf-note-button-bg: rgb(255 255 255 / 70%);
-    --app-pdf-note-button-fg: #3e3307;
-    --app-pdf-note-delete-border: rgb(161 23 23 / 26%);
-    --app-pdf-note-delete-bg: rgb(255 255 255 / 72%);
-    --app-pdf-note-delete-fg: #a61414;
-    --app-pdf-note-shadow: 0 14px 28px rgb(0 0 0 / 16%), 0 4px 10px rgb(0 0 0 / 8%);
     --app-pdf-color-swatch-border: color-mix(in srgb, var(--app-border) 80%, var(--app-text) 20%);
-    --app-pdf-page-selection-bar-bg: var(--app-sidebar-bg);
     --app-search-highlight-bg: rgb(255 230 0 / 32%);
     --app-search-highlight-current-bg: rgb(255 150 0 / 42%);
     --app-search-highlight-current-outline: rgb(255 100 0 / 72%);
-    --app-debug-word-box-bg: rgb(0 100 255 / 10%);
-    --app-debug-word-box-current-bg: rgb(0 150 255 / 25%);
-    --app-debug-ocr-box-border: rgb(255 140 0 / 70%);
-    --app-debug-ocr-box-bg: rgb(255 140 0 / 15%);
     --app-pdf-search-highlight-bg: var(--app-search-highlight-bg);
     --app-pdf-search-highlight-current-bg: var(--app-search-highlight-current-bg);
     --app-document-search-result-highlight-bg: var(--app-search-highlight-bg);
-    --app-document-search-result-highlight-current-bg: var(--app-search-highlight-current-bg);
     --app-document-search-result-focus-ring: color-mix(in oklab, var(--app-primary) 52%, transparent);
-    --app-pdf-search-result-highlight-bg: var(--app-document-search-result-highlight-bg);
-    --app-pdf-context-menu-border: var(--app-border);
     --app-pdf-context-menu-divider: var(--app-border);
-    --app-pdf-context-menu-title-fg: var(--app-text-dimmed);
-    --app-pdf-context-menu-item-bg: var(--app-bg);
     --app-pdf-context-menu-item-fg: var(--app-text);
-    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 90%, var(--app-primary) 10%);
-    --app-pdf-context-menu-item-disabled-fg: var(--app-text-dimmed);
-    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--app-error) 72%, var(--app-text) 28%);
-    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--app-bg) 90%, var(--app-error) 10%);
     --app-pdf-context-menu-swatch-border: color-mix(in oklab, var(--app-border) 74%, var(--app-text-muted) 26%);
-    --app-pdf-context-menu-grid-shadow: 0 10px 24px rgb(0 0 0 / 15%), 0 3px 8px rgb(0 0 0 / 10%);
-    --app-pdf-context-menu-panel-bg: var(--app-bg);
     --app-pdf-context-menu-panel-shadow: 0 14px 30px color-mix(in srgb, var(--app-bg-inverted) 20%, transparent 80%);
-    --app-pdf-context-menu-panel-action-fg: var(--app-text-highlighted);
-    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--app-bg-muted) 55%, var(--app-bg) 45%);
     --app-pdf-context-menu-panel-action-border: var(--app-border);
     --app-image-placement-shadow: rgb(0 0 0 / 0.3);
     --app-pdf-text-selection-bg: rgb(0 0 255 / 0.25);
     --app-pdf-link-hover-bg: rgb(255 255 0 / 0.2);
-    --app-pdf-link-bg: rgb(255 255 0 / 0);
 
     --app-scrollbar-size: 12px;
     --app-scrollbar-track: transparent;
@@ -1049,7 +762,6 @@
     --app-success: oklch(72% 0.16 147);
     --app-window-bg: var(--app-bg, #18181b);
     --app-progress-track: color-mix(in oklab, var(--app-border) 85%, var(--app-text) 15%);
-    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 14%, transparent);
     --app-progress-edge-accent: var(--app-color-brand-300);
     --app-field-border: var(--app-color-neutral-700);
     --app-choice-selected-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
@@ -1077,7 +789,6 @@
     --app-toolbar-group-bg: color-mix(in oklab, var(--app-bg) 72%, var(--app-bg-elevated) 28%);
     --app-toolbar-group-border: color-mix(in oklab, var(--app-border) 72%, transparent);
     --app-toolbar-focus-ring: color-mix(in oklab, var(--app-border) 58%, var(--app-text) 42%);
-    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 68%, var(--app-border) 32%);
     --app-nav-bg-hover: color-mix(in oklab, var(--app-bg) 70%, var(--app-text) 5%);
     --app-nav-bg-active: color-mix(in oklab, var(--app-bg) 70%, var(--app-text) 5%);
     --app-nav-bg-active-hover: color-mix(in oklab, var(--app-bg) 60%, var(--app-text) 8%);
@@ -1085,36 +796,18 @@
 
     /* A dark tab strip marks the open tab by lifting it, as its controls do;
        the page colour sat below the strip and read as a hole in it. */
-    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 93%, var(--app-text) 7%);
-    --app-tab-active-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
-    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 80%, var(--app-text-muted) 20%);
-    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 50%, var(--app-text-muted) 50%);
     --app-editor-sash-bg: color-mix(in oklab, var(--app-border) 80%, transparent);
     --app-editor-sash-bg-hover: color-mix(in oklab, var(--app-primary) 58%, var(--app-border) 42%);
     --app-status-bar-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-bg-elevated) 14%);
     --app-status-bar-divider: color-mix(in oklab, var(--app-border) 72%, transparent 28%);
     --app-status-folder-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 82%, var(--app-border) 18%);
     --app-status-folder-hover-border: color-mix(in oklab, var(--app-border) 68%, transparent 32%);
-    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 80%, var(--app-bg) 20%);
-    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-border) 72%, transparent 28%);
-    --app-status-save-dot-dirty-bg: oklch(78% 0.15 74);
-    --app-status-save-dot-dirty-ring: oklch(60% 0.1 66);
-    --app-status-save-dot-clean-bg: oklch(69% 0.15 147);
-    --app-status-save-dot-clean-ring: oklch(53% 0.1 147);
-    --app-status-save-dot-saving-bg: oklch(68% 0.16 259);
-    --app-status-save-dot-saving-ring: oklch(51% 0.1 259);
-    --app-status-save-dot-failed-bg: oklch(65% 0.19 27);
-    --app-status-save-dot-failed-ring: oklch(48% 0.12 27);
     --app-document-viewer-bg: color-mix(in oklab, var(--app-bg-muted) 88%, var(--app-text) 12%);
     --app-document-page-shadow: 0 1px 5px color-mix(in srgb, #000 44%, transparent);
 
     /* Start / landing screen — dark */
     --app-start-bg: color-mix(in oklab, var(--app-bg) 92%, black 8%);
-    --app-start-dropzone-border: color-mix(in oklab, var(--app-border) 70%, var(--app-primary) 30%);
-    --app-start-dropzone-bg: color-mix(in oklab, var(--app-bg-elevated) 78%, var(--app-primary) 8%);
     --app-start-row-hover-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-text) 12%);
-    --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 80%, var(--app-text) 20%);
-    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 70%, var(--app-text) 30%);
 
     /* File-type badge palette — dark */
     --app-file-icon-pdf-fill: oklch(28% 0.012 30);
@@ -1133,44 +826,13 @@
     --app-file-icon-doc-stroke: oklch(40% 0.012 235);
     --app-file-icon-doc-fold: oklch(34% 0.012 235);
     --app-file-icon-doc-line: oklch(62% 0.012 235);
-    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 55%, transparent);
-    --app-snip-flash-fill: color-mix(in oklab, var(--app-bg-elevated) 45%, var(--app-primary) 55%);
-    --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 44%, transparent);
-    --app-snip-badge-bg: color-mix(in oklab, var(--app-bg-elevated) 74%, var(--app-primary) 26%);
-    --app-snip-badge-border: color-mix(in oklab, var(--app-primary) 52%, var(--app-border) 48%);
-    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg-elevated) 86%, var(--app-border) 14%);
-    --app-snip-hint-fg: var(--app-text);
-    --app-snip-hint-border: color-mix(in oklab, var(--app-border) 80%, var(--app-text-muted) 20%);
-    --app-crop-cutout-fill: color-mix(in oklab, var(--app-bg) 48%, transparent);
-    --app-crop-selection-border: color-mix(in oklab, var(--app-primary) 90%, var(--app-bg) 10%);
-    --app-crop-hint-bg: color-mix(in oklab, var(--app-bg-elevated) 86%, var(--app-border) 14%);
-    --app-crop-hint-fg: var(--app-text);
-    --app-crop-hint-border: color-mix(in oklab, var(--app-border) 80%, var(--app-text-muted) 20%);
-    --app-pdf-note-bg: #3d3520;
-    --app-pdf-note-text: #e8dfc0;
-    --app-pdf-note-text-heading: #f0e8d0;
-    --app-pdf-note-text-secondary: rgb(232 223 192 / 80%);
-    --app-pdf-note-text-dim: rgb(232 223 192 / 72%);
-    --app-pdf-note-text-status: rgb(232 223 192 / 68%);
-    --app-pdf-note-button-border: rgb(92 80 48 / 50%);
-    --app-pdf-note-button-bg: rgb(0 0 0 / 22%);
-    --app-pdf-note-button-fg: #e8dfc0;
-    --app-pdf-note-delete-border: rgb(220 80 80 / 35%);
-    --app-pdf-note-delete-bg: rgb(0 0 0 / 22%);
-    --app-pdf-note-delete-fg: #f08080;
-    --app-pdf-note-shadow: 0 14px 28px rgb(0 0 0 / 40%), 0 4px 10px rgb(0 0 0 / 25%);
     --app-pdf-color-swatch-border: color-mix(in srgb, var(--app-border) 74%, var(--app-text) 26%);
     --app-search-highlight-bg: rgb(255 200 0 / 35%);
     --app-search-highlight-current-bg: rgb(255 170 0 / 46%);
     --app-search-highlight-current-outline: rgb(255 130 0 / 74%);
     --app-document-search-result-focus-ring: color-mix(in oklab, var(--app-primary) 66%, transparent);
-    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 84%, var(--app-primary) 16%);
-    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--app-error) 78%, var(--app-text) 22%);
-    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 84%, var(--app-error) 16%);
     --app-pdf-context-menu-swatch-border: color-mix(in oklab, var(--app-border) 68%, var(--app-text-muted) 32%);
-    --app-pdf-context-menu-grid-shadow: 0 12px 28px rgb(0 0 0 / 40%), 0 4px 12px rgb(0 0 0 / 28%);
     --app-pdf-context-menu-panel-shadow: 0 18px 34px color-mix(in srgb, black 55%, transparent 45%);
-    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--app-bg-elevated) 62%, var(--app-bg) 38%);
     --app-pdf-context-menu-panel-action-border: color-mix(in oklab, var(--app-border) 82%, transparent 18%);
     --app-image-placement-shadow: rgb(0 0 0 / 0.5);
     --app-pdf-text-selection-bg: rgb(255 200 0 / 0.35);
@@ -1674,9 +1336,303 @@ html[data-toast-dismiss-all] .app-toast-viewport {
     }
 }
 
+html,
+body,
+#__nuxt {
+    min-height: 100%;
+}
+
+/* The app never scrolls at the page level, so a pull past the top of a pane
+   reaches the root only as the browser's pull-to-refresh, which reloads the
+   app. Panes keep their own scrolling; the horizontal axis keeps the
+   browser's swipe navigation. */
+html,
+body {
+    overscroll-behavior-y: none;
+
+    /* Chrome may use native pinch zoom; the document viewport handles its own pinch. */
+    touch-action: manipulation;
+}
+
 html {
+    background: var(--app-window-bg);
+    color: var(--app-text);
     font-size: calc(16px * var(--app-ui-scale, 1));
     font-family: var(--app-font-ui);
+}
+
+body {
+    margin: 0;
+    background: var(--app-window-bg);
+    color: var(--app-text);
+    font-family: inherit;
+}
+
+/* Critical shell layout geometry (previously in app-shell-critical.css) so
+   first paint and async shell chunks keep stable dimensions before component
+   styles mount. */
+.app-shell-root {
+    width: 100%;
+    max-width: 100vw;
+
+    /* Mobile browsers count the area under their address bar in 100vh, which
+       pushes the status bar off screen; dvh is the visible height. */
+    height: 100dvh;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--app-window-bg);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
+.app-shell-root > .flex-1,
+.editor-pane,
+.editor-pane-content,
+.editor-split,
+.editor-split-pane,
+.workspace-host {
+    min-width: 0;
+    min-height: 0;
+}
+
+.app-shell-root > .flex-1,
+.editor-pane-content,
+.editor-split-pane {
+    flex: 1 1 auto;
+}
+
+.browser-install-hint {
+    position: fixed;
+    top: auto;
+    inset-block-end: var(--app-install-hint-block-end);
+    inset-inline-start: var(--app-install-hint-inline-start);
+    z-index: var(--app-z-floating-chrome);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-install-hint-gap);
+    width: fit-content;
+    max-width: var(--app-install-hint-max-inline-size);
+    padding: var(--app-install-hint-padding);
+    border: var(--app-hairline-height) solid var(--app-border);
+    border-radius: var(--app-radius-full);
+    background: var(--app-bg);
+    backdrop-filter: blur(12px);
+    opacity: var(--app-opacity-subtle);
+}
+
+html.app-low-graphics .browser-install-hint {
+    background: var(--app-bg-elevated);
+    backdrop-filter: none;
+}
+
+.browser-install-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-install-hint-gap);
+    min-width: 0;
+    max-width: 100%;
+    padding: var(--app-install-hint-link-padding);
+    border: 0;
+    background: transparent;
+    color: var(--app-text-muted);
+    font: inherit;
+    text-decoration: none;
+}
+
+.browser-install-divider {
+    width: var(--app-install-hint-divider-width);
+    height: var(--app-install-hint-divider-height);
+    background: var(--app-border);
+    flex: 0 0 auto;
+}
+
+.browser-install-dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--app-text-dimmed);
+}
+
+/* The toolbar inside owns its height; an empty host still keeps one row. */
+.editor-global-toolbar-shell,
+.editor-global-toolbar-host {
+    display: flex;
+    box-sizing: border-box;
+    flex-direction: column;
+    flex: 0 0 auto;
+    min-height: var(--app-toolbar-row-height);
+}
+
+.toolbar {
+    display: flex;
+    box-sizing: border-box;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: var(--app-space-sm);
+    min-height: var(--app-toolbar-row-height);
+    padding-block: var(--app-space-3xl);
+    padding-inline: var(--toolbar-padding-inline-start, var(--app-space-7xl)) var(--toolbar-padding-inline-end, var(--app-space-7xl));
+    border-block: var(--app-hairline-height) solid var(--app-toolbar-border);
+    background: var(--app-toolbar-bg);
+    white-space: nowrap;
+    overflow: hidden;
+    --toolbar-control-height: var(--app-toolbar-control-size);
+}
+
+.toolbar-section,
+.toolbar-inline-group,
+.toolbar-button-group,
+.toolbar-group-item,
+.tab-list {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+.toolbar-section {
+    gap: var(--app-toolbar-section-gap);
+}
+
+.toolbar-center {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+}
+
+.toolbar-right {
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+
+.toolbar-separator {
+    width: var(--app-divider-width);
+    height: var(--app-control-height-xs);
+    flex: 0 0 auto;
+    background: var(--app-border);
+}
+
+.toolbar-btn,
+.tab-close,
+.tab-new {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--toolbar-control-height, var(--app-toolbar-control-size));
+    height: var(--toolbar-control-height, var(--app-toolbar-control-size));
+    padding: var(--app-space-sm);
+    border: var(--app-hairline-height) solid transparent;
+    border-radius: var(--app-radius-xs);
+    background: transparent;
+    color: var(--app-text);
+    font: inherit;
+}
+
+.tab-bar {
+    display: flex;
+    align-items: stretch;
+    min-height: var(--app-tabbar-height);
+    border-bottom: var(--app-hairline-height) solid var(--app-border);
+    background: var(--app-tabbar-bg);
+    overflow: hidden;
+}
+
+.tab-strip {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.tab-list {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.tab {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+    min-width: 0;
+    max-width: var(--app-content-width-xs);
+    padding: 0 var(--app-space-3xl) 0 var(--app-space-9xl);
+    border-right: var(--app-hairline-height) solid var(--app-border);
+}
+
+.tab-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.editor-pane {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: var(--app-window-bg);
+}
+
+.editor-pane-content {
+    display: flex;
+    overflow: hidden;
+}
+
+.editor-pane-content > * {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+}
+
+.editor-split {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--app-editor-pane-grid-bg);
+}
+
+.editor-split.is-horizontal {
+    flex-direction: row;
+}
+
+.editor-split.is-vertical {
+    flex-direction: column;
+}
+
+.editor-sash {
+    flex-shrink: 0;
+    background: var(--app-editor-sash-bg);
+}
+
+.editor-sash.is-vertical-line {
+    width: var(--app-editor-sash-size);
+}
+
+.editor-sash.is-horizontal-line {
+    height: var(--app-editor-sash-size);
+}
+
+.empty-state {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem var(--app-space-12xl);
+    overflow: hidden;
+}
+
+.recent-file-name {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* Icons are masks painted with `background-color: currentColor`. A contrast

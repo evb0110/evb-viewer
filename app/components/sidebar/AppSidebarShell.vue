@@ -158,7 +158,7 @@ watch(
     gap: var(--app-sidebar-row-gap);
     padding-inline: var(--app-sidebar-row-padding-inline);
     border: 1px solid transparent;
-    font-size: var(--app-sidebar-tab-font-size);
+    font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-semibold);
     white-space: nowrap;
 }

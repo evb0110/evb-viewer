@@ -58,6 +58,11 @@ function dismiss() {
 
 <style scoped>
 .djvu-banner-anchor {
+    --app-z-document-status: 65;
+    --app-backdrop-blur-md: 8px;
+}
+
+.djvu-banner-anchor {
     position: relative;
     height: 0;
     z-index: var(--app-z-document-status);

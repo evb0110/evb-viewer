@@ -58,6 +58,10 @@ const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clea
 </script>
 
 <style scoped>
+.compact-document-identity {
+    --app-compact-save-dot-size: 0.5rem;
+}
+
 .pdf-document-identity-error {
     color: var(--app-error);
 }

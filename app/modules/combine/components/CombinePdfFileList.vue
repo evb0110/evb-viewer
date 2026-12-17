@@ -198,6 +198,13 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 </script>
 
 <style scoped>
+.combine-file-list {
+    --app-combine-file-row-min-height: 3.25rem;
+    --app-combine-file-icon-width: 1.55rem;
+    --app-combine-file-icon-height: 1.85rem;
+    --app-combine-small-row-columns: var(--app-combine-drag-handle-width) 1.5rem 1.75rem minmax(0, 1fr);
+}
+
 .combine-file-grip-icon {
     width: var(--app-control-icon-sm);
     height: var(--app-control-icon-sm);
@@ -228,7 +235,7 @@ html[data-shell-layout='compact'] .combine-file-list {
     display: grid;
     grid-template-columns: var(--app-combine-file-row-columns);
     align-items: center;
-    gap: var(--app-combine-file-row-gap);
+    gap: var(--app-space-7xl);
     min-height: var(--app-combine-file-row-min-height);
     padding-block: var(--app-space-2xl);
     padding-inline: var(--app-space-13xl) var(--app-space-8xl);
@@ -301,7 +308,7 @@ html[data-shell-layout='compact'] .combine-file-list {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: var(--app-combine-file-copy-gap);
+    gap: var(--app-space-2xs);
 }
 
 .combine-file-copy strong {

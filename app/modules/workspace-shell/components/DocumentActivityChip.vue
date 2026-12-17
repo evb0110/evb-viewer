@@ -242,13 +242,18 @@ watch(
 
 <style scoped>
 .document-activity-chip {
+    --app-activity-chip-max-inline-size: 24rem;
+    --app-activity-row-block-size: 2.75rem;
+}
+
+.document-activity-chip {
     position: absolute;
-    inset-block-end: var(--app-activity-chip-gutter);
-    inset-inline-end: var(--app-activity-chip-gutter);
+    inset-block-end: var(--app-space-9xl);
+    inset-inline-end: var(--app-space-9xl);
     z-index: var(--app-z-progress);
     display: flex;
     flex-direction: column;
-    inline-size: min(var(--app-activity-chip-max-inline-size), 100% - 2 * var(--app-activity-chip-gutter));
+    inline-size: min(var(--app-activity-chip-max-inline-size), 100% - 2 * var(--app-space-9xl));
     box-sizing: border-box;
     overflow: hidden;
     border: 1px solid var(--app-border);
@@ -258,7 +263,7 @@ watch(
 }
 
 html[data-shell-layout='compact'] .document-activity-chip {
-    inset-block-end: calc(var(--app-activity-chip-gutter) + var(--app-bottom-lane-inset));
+    inset-block-end: calc(var(--app-space-9xl) + var(--app-bottom-lane-inset));
 }
 
 .document-activity-chip[hidden] {
@@ -320,7 +325,7 @@ html[data-shell-layout='compact'] .document-activity-chip {
     min-inline-size: 0;
     overflow: hidden;
     color: var(--app-text-muted);
-    font-size: var(--app-activity-detail-font-size);
+    font-size: var(--app-text-size-micro);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -346,7 +351,7 @@ html[data-shell-layout='compact'] .document-activity-chip {
     display: flex;
     justify-content: center;
     color: var(--app-text-muted);
-    font-size: var(--app-activity-detail-font-size);
+    font-size: var(--app-text-size-micro);
 }
 
 html[data-shell-layout='compact'] .document-activity-chip.is-reader {

@@ -58,6 +58,11 @@ const { isCompactViewport } = useCompactViewport();
 
 <style scoped>
 .page-scope {
+    --app-page-range-input-max-width: 18rem;
+    --app-page-range-input-indent: 1.5rem;
+}
+
+.page-scope {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xl);

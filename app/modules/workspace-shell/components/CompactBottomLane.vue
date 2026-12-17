@@ -42,6 +42,10 @@ onScopeDispose(() => style?.removeProperty(inset));
 
 <style scoped>
 .compact-bottom-lane {
+    --app-compact-bottom-lane-gutter: 0.75rem;
+}
+
+.compact-bottom-lane {
     display: none;
 }
 

@@ -516,6 +516,11 @@ defineExpose({ focusSearch });
 
 <style scoped>
 .model-picker-content {
+    --app-assistant-picker-rail-width: 2.75rem;
+    --app-assistant-picker-list-width: 22.5rem;
+}
+
+.model-picker-content {
     display: flex;
     width: calc(var(--app-assistant-picker-rail-width) + var(--app-assistant-picker-list-width));
     max-width: 100%;

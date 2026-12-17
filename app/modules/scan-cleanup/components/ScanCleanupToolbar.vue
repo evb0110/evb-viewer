@@ -309,6 +309,12 @@ const detectionCancelLabel = computed(() =>
 
 <style scoped>
 .scan-cleanup-toolbar {
+    --app-scan-toolbar-activity-width: 44rem;
+    --app-scan-toolbar-meter-width: 48rem;
+    --app-scan-toolbar-primary-width: 11.5rem;
+}
+
+.scan-cleanup-toolbar {
     display: grid;
 
     /* One row, as tall as the reader's, so switching tabs leaves the tab
