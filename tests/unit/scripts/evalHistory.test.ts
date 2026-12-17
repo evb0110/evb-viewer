@@ -65,10 +65,10 @@ describe('eval-history library and CLI', () => {
         expect(typeof record.identity.pagesHash).toBe('string');
         expect(record.provenance.workerSha256).toBe('deadbeef');
         expect(record.metrics['summary.offenderCount']).toBe(0);
-        expect(record.metrics['summary.subFloorComponentCount']).toBe(0);
-        expect(record.metrics['summary.corpusMaxP95P50Ratio']).toBe(1.4);
-        expect(record.metrics['page.line-01-clean.png.maxLineP95P50Ratio']).toBe(1.4);
-        expect(record.metrics['page.line-02-clean.png.maxLineP95P50Ratio']).toBe(1.25);
+        expect(record.metrics['summary.subFloorComponentCount']).toBe(2);
+        expect(record.metrics['summary.corpusMaxP95P50Ratio']).toBe(1.333333);
+        expect(record.metrics['page.line-01-clean.png.maxLineP95P50Ratio']).toBe(1.333333);
+        expect(record.metrics['page.line-02-clean.png.maxLineP95P50Ratio']).toBe(1.333333);
 
         const failedRaw = structuredClone(raw);
         failedRaw.summary.offenderCount = 2;

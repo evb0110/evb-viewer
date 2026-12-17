@@ -11,7 +11,7 @@
       "split/hard-04-dict-two-column.png",
       "split/hard-05-digital-two-column.png",
       "split/hard-06-digital-dict.png",
-      "split/hard-07-grammar-tables.png",
+      "split/hard-07-grammar-dense.png",
       "split/hard-08-sparse-word-lists.png",
       "split/hard-09-digital-list.png",
       "split/hard-10-grammar-neo-aramaic.png",
@@ -41,7 +41,7 @@
       "split/spread-soft-gutter-02.png",
       "split/spread-soft-gutter-03.png",
       "split/spread-soft-gutter-04.png",
-      "split/spread-soft-gutter-plate-01.png",
+      "split/spread-soft-gutter-sparse-leaf-01.png",
       "synthetic/synthetic-blank-page",
       "synthetic/synthetic-border-noise-black-edges",
       "synthetic/synthetic-curled-cylindrical",
@@ -135,35 +135,35 @@
       "offcutEvaluated": 1,
       "offcutMisclassifications": 0,
       "cutterEvaluated": 7,
-      "meanCutterErrorPx": 3.585714,
-      "meanCutterErrorWidthFraction": 0.003127,
-      "maxCutterErrorPx": 7.0,
+      "meanCutterErrorPx": 12.788571,
+      "meanCutterErrorWidthFraction": 0.010796,
+      "maxCutterErrorPx": 24.04,
       "misclassifiedIds": [],
       "cutterSamples": [
         {
           "id": "spread-soft-gutter-01",
-          "errorPx": 6.0,
-          "errorWidthFraction": 0.005
+          "errorPx": 13.98,
+          "errorWidthFraction": 0.01165
         },
         {
           "id": "spread-soft-gutter-02",
-          "errorPx": 7.0,
-          "errorWidthFraction": 0.005833
+          "errorPx": 17.44,
+          "errorWidthFraction": 0.014533
         },
         {
           "id": "spread-soft-gutter-03",
-          "errorPx": 2.0,
-          "errorWidthFraction": 0.001667
+          "errorPx": 20.04,
+          "errorWidthFraction": 0.0167
         },
         {
           "id": "spread-soft-gutter-04",
-          "errorPx": 5.0,
-          "errorWidthFraction": 0.004167
+          "errorPx": 9.52,
+          "errorWidthFraction": 0.007933
         },
         {
-          "id": "spread-soft-gutter-plate-01",
-          "errorPx": 0.6,
-          "errorWidthFraction": 0.0005
+          "id": "spread-soft-gutter-sparse-leaf-01",
+          "errorPx": 24.04,
+          "errorWidthFraction": 0.020033
         },
         {
           "id": "synthetic-page-with-offcut",
@@ -220,9 +220,9 @@
     },
     "content": {
       "evaluated": 14,
-      "meanIou": 0.881548,
+      "meanIou": 0.89925,
       "minimumIou": 0.350847,
-      "lostInkPixels": 17,
+      "lostInkPixels": 0,
       "contentLostOutsideCrop": 0,
       "samples": [
         {
@@ -234,17 +234,17 @@
         },
         {
           "id": "real-glyph-pointed-diacritics",
-          "iou": 0.994657,
-          "truthInkPixels": 10328,
+          "iou": 0.977674,
+          "truthInkPixels": 30098,
           "lostInkPixels": 0,
           "lostInkFraction": 0.0
         },
         {
           "id": "real-glyph-toc-speckles",
-          "iou": 0.719547,
-          "truthInkPixels": 51328,
-          "lostInkPixels": 17,
-          "lostInkFraction": 0.000331
+          "iou": 0.984359,
+          "truthInkPixels": 27197,
+          "lostInkPixels": 0,
+          "lostInkFraction": 0.0
         },
         {
           "id": "synthetic-border-noise-black-edges",
@@ -336,9 +336,9 @@
     "binarization": {
       "pagesEvaluated": 54,
       "componentPagesEvaluated": 15,
-      "expectedComponents": 2857,
-      "outputComponents": 2858,
-      "componentCountDelta": 1,
+      "expectedComponents": 2588,
+      "outputComponents": 2367,
+      "componentCountDelta": -221,
       "brokenStrokeDelta": 1,
       "brokenStrokeExplosions": 0,
       "blankPixelsEvaluated": 1918624,
@@ -395,10 +395,10 @@
           "binarization": {
             "pagesEvaluated": 1,
             "componentPagesEvaluated": 1,
-            "expectedComponents": 146,
-            "outputComponents": 155,
-            "componentCountDelta": 9,
-            "brokenStrokeDelta": 9,
+            "expectedComponents": 617,
+            "outputComponents": 439,
+            "componentCountDelta": -178,
+            "brokenStrokeDelta": 0,
             "brokenStrokeExplosions": 0,
             "blankPixelsEvaluated": 0,
             "pepperPixels": 0,
@@ -424,9 +424,9 @@
           "binarization": {
             "pagesEvaluated": 1,
             "componentPagesEvaluated": 1,
-            "expectedComponents": 1158,
-            "outputComponents": 1139,
-            "componentCountDelta": -19,
+            "expectedComponents": 418,
+            "outputComponents": 415,
+            "componentCountDelta": -3,
             "brokenStrokeDelta": 0,
             "brokenStrokeExplosions": 0,
             "blankPixelsEvaluated": 0,
@@ -887,8 +887,8 @@
           "sourceCoherentResidual": 0.070777,
           "sourceSubPaperPlate": 0.179487,
           "outputMode": "Mixed",
-          "outputDistinctGrayLevels": 76,
-          "outputLowGradientMidtone": 0.0,
+          "outputDistinctGrayLevels": 79,
+          "outputLowGradientMidtone": 0.007006,
           "collapsed": false
         },
         {
@@ -899,8 +899,8 @@
           "sourceCoherentResidual": 0.086687,
           "sourceSubPaperPlate": 0.696474,
           "outputMode": "Grayscale",
-          "outputDistinctGrayLevels": 86,
-          "outputLowGradientMidtone": 0.617917,
+          "outputDistinctGrayLevels": 77,
+          "outputLowGradientMidtone": 0.624158,
           "collapsed": false
         },
         {
@@ -923,7 +923,7 @@
           "sourceCoherentResidual": 0.153841,
           "sourceSubPaperPlate": 0.726603,
           "outputMode": "Grayscale",
-          "outputDistinctGrayLevels": 71,
+          "outputDistinctGrayLevels": 72,
           "outputLowGradientMidtone": 0.637238,
           "collapsed": false
         },

@@ -6757,15 +6757,15 @@ mod tests {
     }
 
     #[test]
-    fn corpus_glyph_goldens_preserve_niqqud_and_arabic_dots() {
+    fn corpus_glyph_goldens_preserve_diacritics_and_arabic_dots() {
         let cases = [
             (
-                "BHS p126 Hebrew niqqud",
+                "Pointed transliteration diacritics",
                 binary_fixture(include_bytes!(
                     "../tests/fixtures/glyphs/pointed-diacritics-input.png"
                 )),
                 300.0,
-                &[(380, 44), (676, 29), (763, 29), (928, 43), (971, 225)][..],
+                &[(953, 18), (220, 11), (205, 41), (413, 89), (676, 221)][..],
                 3,
             ),
             (
@@ -6806,7 +6806,7 @@ mod tests {
     }
 
     #[test]
-    fn niqqud_page_is_untouched_when_rescue_stays_within_budget() {
+    fn diacritic_page_is_untouched_when_rescue_stays_within_budget() {
         let raw = crate::io::png::decode_gray(
             include_bytes!("../tests/fixtures/glyphs/pointed-diacritics-input.png"),
             1_000_000,
@@ -6832,9 +6832,21 @@ mod tests {
             calibration,
             None,
         );
+        // Production completes Otsu output with restored thin strokes before
+        // the preview pipeline runs, so the reference starts from the same raster.
+        let completed = if mode == BinarizationMode::Otsu {
+            thresholded.or(&restored_thin_strokes_with_capture_contrast(
+                &thresholded,
+                &raw,
+                calibration,
+                false,
+            ))
+        } else {
+            thresholded.clone()
+        };
         let mut expected_interventions = LineStrokeBudgetInterventions::default();
         let (expected, _) = postprocess_binary_with_diagnostics_and_raw_budgeted(
-            &thresholded,
+            &completed,
             Some(&normalized),
             Some(&raw),
             &options,
@@ -6864,7 +6876,7 @@ mod tests {
         );
 
         let (_, expected_offenders, _) = LineStrokeBudget::from_binary(&expected, options.dpi)
-            .expect("niqqud fixture must have eligible lines");
+            .expect("diacritic fixture must have eligible lines");
         assert!(expected_offenders.is_empty());
         let (actual, _, _) = finish_thresholded_with_line_budget(
             &thresholded,

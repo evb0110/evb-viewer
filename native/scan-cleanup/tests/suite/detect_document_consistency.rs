@@ -32,7 +32,7 @@ struct DocumentPrior {
 
 fn page_options() -> serde_json::Value {
     json!({
-        "dpi": 81.7067635043123,
+        "dpi": 109.0,
         "binarization": "auto",
         "thickness": 0,
         "normalizeIllumination": true,
@@ -141,7 +141,7 @@ fn soft_gutter_batch_is_consistently_high_confidence() {
         assert!(result.layout_confidence >= 0.8, "page {page}: {result:?}");
         let cutter_ratio = result.cutter_x_px.unwrap() / 1200.0;
         assert!(
-            (cutter_ratio - 0.54).abs() <= 0.03,
+            (cutter_ratio - 0.49).abs() <= 0.03,
             "page {page}: {result:?}"
         );
         assert!(!result.reconciled, "page {page}: {result:?}");

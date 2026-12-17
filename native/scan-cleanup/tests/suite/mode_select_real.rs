@@ -666,7 +666,7 @@ fn assert_soft_gutter_low_resolution_page_stays_grayscale(page: usize) {
         &decoded.gray,
         Some(&decoded.rgb),
         &CleanupOptions {
-            dpi: 81.706_763_504_312_3,
+            dpi: 109.0,
             output_mode: OutputMode::Auto,
             normalize_illumination: false,
             crop_content: false,
