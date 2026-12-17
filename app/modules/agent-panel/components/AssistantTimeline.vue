@@ -368,13 +368,8 @@ async function layout() {
     }
 }
 const latestUser = computed(() => items.findLast((item) => item.kind === 'user') ?? null);
-const contentSignature = computed(() =>
-    items
-        .map((item) => `${item.id}:${item.status}:${item.text.length}:${item.toolDetail?.length ?? 0}:${item.attachments?.length ?? 0}`)
-        .join('|'),
-);
 watch(
-    () => [sessionKey, latestUser.value?.id, running, turn?.id, contentSignature.value] as const,
+    () => [sessionKey, latestUser.value?.id, running, turn?.id, items.length, items.at(-1)?.id, items.at(-1)?.status] as const,
     ([session, userId], [previousSession, previousUserId]) => {
         const resetSession = session !== previousSession;
         const user = userId && userId !== previousUserId ? latestUser.value : null;
