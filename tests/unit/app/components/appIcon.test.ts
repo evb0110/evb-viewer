@@ -1,28 +1,14 @@
 // @vitest-environment happy-dom
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { createAppIcon, resolveBundledIconName } from '../../../../packages/icons/createAppIcon';
 import { buildIconBundle } from '../../../../packages/icons/iconBundle';
 
-const { testBundle } = vi.hoisted(() => ({
-    testBundle: {} as Record<
-        string,
-        { readonly body: string; readonly viewBox: string; readonly attributes: Readonly<Record<string, string>> }
-    >,
-}));
-
-Object.assign(
-    testBundle,
-    buildIconBundle(process.cwd(), {
-        icons: ['circle-flags:gb', 'circle-flags:ru', 'ph:check'],
-    }),
-);
-
-vi.mock('#evb-icons', () => ({
-    ICON_BUNDLE: testBundle,
-}));
-
-const { default: AppIcon, resolveBundledIconName } = await import('../../../../packages/icons/AppIcon');
+const TEST_BUNDLE = buildIconBundle(process.cwd(), {
+    icons: ['circle-flags:gb', 'circle-flags:ru', 'ph:check'],
+});
+const AppIcon = createAppIcon(TEST_BUNDLE);
 
 describe('AppIcon', () => {
     let cleanup: (() => void) | null = null;
