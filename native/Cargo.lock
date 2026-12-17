@@ -423,6 +423,9 @@ version = "0.1.0"
 dependencies = [
  "djvu-rs",
  "evb-native-support",
+ "jbig2-codec",
+ "jpeg-encoder",
+ "lopdf",
  "scan-primitives",
  "serde",
  "serde_json",

@@ -1,4 +1,11 @@
 //! DjVu document access for the viewer and native document jobs.
+#[cfg(any(not(target_arch = "wasm32"), feature = "conversion"))]
+mod conversion;
+#[cfg(any(not(target_arch = "wasm32"), feature = "conversion"))]
+pub use conversion::{
+    convert, convert_to_file, convert_with_resolver, ConversionOptions, ConversionResult,
+    PdfStrategy,
+};
 mod index;
 mod render;
 mod viewer;
@@ -12,6 +19,12 @@ pub use viewer::Session;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("DjVu conversion cancelled")]
+    Cancelled,
+    #[error("DjVu PDF exceeds the output size limit")]
+    OutputTooLarge,
+    #[error(transparent)]
+    Io(std::io::Error),
     #[error("{0}")]
     Invalid(&'static str),
     #[error("Missing DjVu component: {0}")]
