@@ -14,6 +14,7 @@
                 data-slot="labelWrapper"
             >
                 <label
+                    :id="`${fieldId}-label`"
                     :for="controlId"
                     class="app-form-field__label"
                     data-slot="label"
@@ -78,9 +79,14 @@ const {
 const slots = useSlots();
 const fieldId = useId();
 const controlId = ref(fieldId);
+const hasLabelSlot = ref(Boolean(slots.label));
+onBeforeUpdate(() => {
+    hasLabelSlot.value = Boolean(slots.label);
+});
 
 provideAppFormField({
     id: controlId,
+    labelledBy: computed(() => (label || hasLabelSlot.value ? `${fieldId}-label` : undefined)),
     describedBy: computed(() => {
         const ids = [hint ? `${fieldId}-hint` : null, error ? `${fieldId}-error` : help ? `${fieldId}-help` : null].filter(Boolean);
         return ids.length > 0 ? ids.join(' ') : undefined;
