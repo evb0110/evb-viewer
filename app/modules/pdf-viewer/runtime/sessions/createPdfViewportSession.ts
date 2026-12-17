@@ -1451,7 +1451,10 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         if (!isFitWidth && container.scrollWidth > startWidth + 1) {
             return false;
         }
-        const anchor = singlePageScroll.captureRelayoutAnchor() ?? toRaw(viewportAuthority.committedAnchor.value);
+        const alreadyResized =
+            observedViewportSize !== null && (observedViewportSize.width !== startWidth || observedViewportSize.height !== startHeight);
+        const anchor =
+            (!alreadyResized ? singlePageScroll.captureRelayoutAnchor() : null) ?? toRaw(viewportAuthority.committedAnchor.value);
         if (!anchor) {
             return false;
         }
@@ -1573,11 +1576,17 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 observedViewportSize.width === container.clientWidth &&
                 observedViewportSize.height === container.clientHeight &&
                 (options.zoomMode.value === 'custom' || scale.isFitWidthScaleCurrent(container, { page: currentPage.value }));
+            const alreadyResized =
+                container !== null &&
+                observedViewportSize !== null &&
+                (observedViewportSize.width !== container.clientWidth || observedViewportSize.height !== container.clientHeight);
             if (!alreadySettledAfterResize) {
                 singlePageScroll.relayout(
                     fitToViewport,
                     previewAnchor ??
-                        (wasActive && resizing ? singlePageScroll.captureRelayoutAnchor() : toRaw(viewportAuthority.committedAnchor.value)),
+                        (wasActive && resizing && !alreadyResized
+                            ? singlePageScroll.captureRelayoutAnchor()
+                            : toRaw(viewportAuthority.committedAnchor.value)),
                 );
             }
             // A navigation the inactive view suspended runs again now.
