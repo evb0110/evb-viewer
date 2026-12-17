@@ -355,6 +355,10 @@ describe('Electron E2E - split-pane tagged PDF accessibility identity scope (R05
             }
 
             // Focus Pane B's native link anchor and activate with Enter: Pane B scrolls to page 2 independently.
+            const beforeScroll = await page.evaluate(() => {
+                const panes = Array.from(document.querySelectorAll<HTMLElement>('.editor-pane'));
+                return panes.map((pane) => pane.querySelector<HTMLElement>('.pdfViewer')?.scrollTop ?? 0);
+            });
             await page.evaluate((annotationLayerSelector) => {
                 const panes = Array.from(document.querySelectorAll<HTMLElement>('.editor-pane'));
                 const link = panes[1]?.querySelector<HTMLAnchorElement>(`:is(${annotationLayerSelector}) .linkAnnotation a`);
@@ -372,7 +376,12 @@ describe('Electron E2E - split-pane tagged PDF accessibility identity scope (R05
                         }),
                     { timeout: 15_000 },
                 )
-                .toBeGreaterThan(100);
+                .toBeGreaterThan((beforeScroll[1] ?? 0) + 20);
+            const paneAAfterScroll = await page.evaluate(() => {
+                const panes = Array.from(document.querySelectorAll<HTMLElement>('.editor-pane'));
+                return panes[0]?.querySelector<HTMLElement>('.pdfViewer')?.scrollTop ?? 0;
+            });
+            expect(paneAAfterScroll).toBe(beforeScroll[0] ?? 0);
         },
         TIMEOUT_MS,
     );
