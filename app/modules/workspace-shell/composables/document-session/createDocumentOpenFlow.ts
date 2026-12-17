@@ -18,6 +18,7 @@ import type { IPdfConformanceDeferralOptions } from '@app/modules/workspace-shel
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { createOpaqueTraceSourceId } from '@contracts/pdfDiagnostics';
 import { waitForVisualFrames } from '@app/utils/asyncHelpers';
 import { readDocumentBytes } from '@app/utils/documentBytes';
 import { getErrorMessage } from '@app/utils/error';
@@ -404,10 +405,11 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
 
     async function openFileDirect(path: TDocumentRef, options: IDocumentDirectOpenOptions = {}) {
         const openRequestId = beginOpenRequest();
+        const requestSourceId = createOpaqueTraceSourceId(path);
         resetOpenState();
         logPdfRenderTrace('pdf-open-direct-start', {
             openRequestId,
-            path,
+            sourceId: requestSourceId,
             wallTimeMs: Date.now(),
             performanceTimeOrigin: typeof performance === 'undefined' ? null : performance.timeOrigin,
         });
@@ -416,17 +418,24 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             const openCapabilityStartedAt = performance.now();
             logPdfRenderTrace('pdf-open-capability-start', {
                 openRequestId,
-                path,
+                sourceId: requestSourceId,
             });
             const result = await openDocumentDirectWith(getDocumentOpenCapability(), path, readDirectOpenRequest(options));
+            const workingSourceId = result && isPdfOpenResult(result) ? createOpaqueTraceSourceId(result.workingPath) : null;
             logPdfRenderTrace('pdf-open-capability-end', {
                 openRequestId,
-                path,
+                sourceId: requestSourceId,
                 elapsedMs: performance.now() - openCapabilityStartedAt,
                 resultKind: result?.kind ?? null,
-                workingPath: result && isPdfOpenResult(result) ? result.workingPath : null,
+                workingSourceId,
             });
             if (!isCurrentOpenRequest(openRequestId)) {
+                logPdfRenderTrace('pdf-open-direct-end', {
+                    openRequestId,
+                    sourceId: requestSourceId,
+                    status: 'stale',
+                    workingSourceId,
+                });
                 return result
                     ? settleStaleOpenResult(result, 'stale-direct-result')
                     : ({
@@ -439,6 +448,12 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
                 recordHandledOpenAbsence(message, {
                     path,
                     reason: 'null-open-result',
+                });
+                logPdfRenderTrace('pdf-open-direct-end', {
+                    openRequestId,
+                    sourceId: requestSourceId,
+                    status: 'failed',
+                    workingSourceId: null,
                 });
                 return {
                     status: 'failed',
@@ -469,6 +484,12 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
                     path,
                     workingPath: result.workingPath,
                 });
+                logPdfRenderTrace('pdf-open-direct-end', {
+                    openRequestId,
+                    sourceId: requestSourceId,
+                    status: 'stale',
+                    workingSourceId,
+                });
                 return outcome;
             }
             BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'openFileDirect completed', {
@@ -479,9 +500,9 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             });
             logPdfRenderTrace('pdf-open-direct-end', {
                 openRequestId,
-                path,
+                sourceId: requestSourceId,
                 status: outcome.status,
-                workingPath: result.workingPath,
+                workingSourceId,
             });
             return outcome;
         } catch (e) {
@@ -492,9 +513,8 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
                 });
                 logPdfRenderTrace('pdf-open-direct-end', {
                     openRequestId,
-                    path,
+                    sourceId: requestSourceId,
                     status: 'failed',
-                    error: getErrorMessage(e),
                 });
             });
         }
@@ -684,14 +704,15 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
     }
 
     async function readPdfStateFromPath(path: TDocumentRef, traceContext?: { openRequestId: string | null }): Promise<IPdfLoadedState> {
+        const sourceId = createOpaqueTraceSourceId(path);
         const statStartedAt = performance.now();
         logPdfRenderTrace('pdf-open-source-stat-start', {
-            path,
+            sourceId,
             ...traceContext,
         });
         const { size } = await getDocumentFilesCapability().statFile(path);
         logPdfRenderTrace('pdf-open-source-stat-end', {
-            path,
+            sourceId,
             ...traceContext,
             size,
             elapsedMs: performance.now() - statStartedAt,
@@ -700,7 +721,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
 
         if (size > maxInMemoryPdfBytes) {
             logPdfRenderTrace('pdf-open-source-ready', {
-                path,
+                sourceId,
                 ...traceContext,
                 sourceKind: 'path',
                 declaredSize: size,
@@ -718,7 +739,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
 
         const readStartedAt = performance.now();
         logPdfRenderTrace('pdf-open-source-read-start', {
-            path,
+            sourceId,
             ...traceContext,
             declaredSize: size,
         });
@@ -726,8 +747,11 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             knownSize: size,
             maxBytes: maxInMemoryPdfBytes,
         });
+        const blobSource = toPdfBlob(data) as TPdfSource;
+        const blobSourceId = createOpaqueTraceSourceId(blobSource);
         logPdfRenderTrace('pdf-open-source-read-end', {
-            path,
+            sourceId,
+            blobSourceId,
             ...traceContext,
             sourceKind: 'data',
             declaredSize: size,
@@ -736,7 +760,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         });
         return {
             pdfData: data,
-            pdfSrc: toPdfBlob(data) as TPdfSource,
+            pdfSrc: blobSource,
         };
     }
 
@@ -794,6 +818,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             validationBackingPath?: TDocumentRef;
         },
     ) {
+        const sourceId = createOpaqueTraceSourceId(path);
         const traceContext = { openRequestId: opts.openRequestId };
         const isCurrent = () => isCurrentOpenRequest(opts.openRequestId);
         // Yield one visual frame so upstream loading indicators (e.g. the
@@ -801,12 +826,12 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         // read blocks the renderer thread during IPC deserialization.
         const visualYieldStartedAt = performance.now();
         logPdfRenderTrace('pdf-open-visual-yield-start', {
-            path,
+            sourceId,
             ...traceContext,
         });
         await waitForVisualFrames();
         logPdfRenderTrace('pdf-open-visual-yield-end', {
-            path,
+            sourceId,
             ...traceContext,
             elapsedMs: performance.now() - visualYieldStartedAt,
         });
@@ -827,6 +852,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
                   .catch(() => null)
             : null;
         const nextState = await readPdfStateFromPath(path, traceContext);
+        const committedSourceId = createOpaqueTraceSourceId(nextState.pdfSrc);
 
         if (!isCurrent()) {
             BrowserLogger.debug('pdf-file', 'Skipped stale PDF load result', {
@@ -845,7 +871,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         // under the new document's title.
         const validateStartedAt = performance.now();
         logPdfRenderTrace('pdf-open-validate-start', {
-            path,
+            sourceId,
             ...traceContext,
         });
         const validationRevision = opts.validationBackingPath
@@ -876,7 +902,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         const assertValidationAccepted = (validationResult: Awaited<typeof validationPromise>) => {
             const { validation, cacheResult } = validationResult;
             logPdfRenderTrace('pdf-open-validate-end', {
-                path,
+                sourceId,
                 ...traceContext,
                 isValid: validation.isValid,
                 cacheResult,
@@ -903,9 +929,10 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             );
             const commitStartedAt = performance.now();
             logPdfRenderTrace('pdf-open-state-commit-start', {
-                path,
+                sourceId: committedSourceId ?? sourceId,
                 ...traceContext,
                 sourceKind: 'path',
+                revision: revisionBeforeRead?.token ?? null,
             });
             unvalidatedPublishedWorkingPath = path;
             let job: Awaited<ReturnType<typeof publishLoadedPdfState>>;
@@ -922,9 +949,10 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
                 throw error;
             }
             logPdfRenderTrace('pdf-open-state-commit-end', {
-                path,
+                sourceId: committedSourceId ?? sourceId,
                 ...traceContext,
                 didCommit: job !== null,
+                revision: state.documentRevisionInfo.value?.token ?? revisionBeforeRead?.token ?? null,
                 elapsedMs: performance.now() - commitStartedAt,
             });
             const validationOutcome = await settledValidation;
@@ -958,9 +986,10 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         // This avoids dropping recoverable state when opening the next file fails midway.
         const commitStartedAt = performance.now();
         logPdfRenderTrace('pdf-open-state-commit-start', {
-            path,
+            sourceId: committedSourceId ?? sourceId,
             ...traceContext,
             sourceKind: nextState.pdfData ? 'data' : 'path',
+            revision: revisionBeforeRead?.token ?? null,
         });
         const job = await publishLoadedPdfState(path, nextState, {
             ...(opts.originalPath ? { originalPath: opts.originalPath } : {}),
@@ -970,9 +999,10 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             previousPath: state.workingCopyPath.value,
         });
         logPdfRenderTrace('pdf-open-state-commit-end', {
-            path,
+            sourceId: committedSourceId ?? sourceId,
             ...traceContext,
             didCommit: job !== null,
+            revision: state.documentRevisionInfo.value?.token ?? revisionBeforeRead?.token ?? null,
             elapsedMs: performance.now() - commitStartedAt,
         });
         return job;
