@@ -1,3 +1,4 @@
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
 
 /**
@@ -13,6 +14,7 @@ export interface IPdfDocument {
     readonly loadingTask: IPdfLoadingTask;
     getPage(pageNumber: number): Promise<IPdfPage>;
     getPageLabels(): Promise<string[] | null>;
+    getPageLabelRanges?(): Promise<IPdfPageLabelRange[] | null>;
     getDestination(destination: string): Promise<unknown[] | null>;
     getPageIndex(pageRef: IPdfRef): Promise<number>;
     cleanup(): Promise<void>;
