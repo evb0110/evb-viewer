@@ -12,6 +12,7 @@ workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+evb-pdf-page-ops = { path = "../pdf-page-ops" }
 evb-native-support = { path = "../evb-native-support" }
 evb-pdf-image-combine = { path = "../pdf-image-combine", default-features = false }
 serde.workspace = true

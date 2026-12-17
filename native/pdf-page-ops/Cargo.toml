@@ -11,6 +11,9 @@ workspace = true
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+standalone-wasm = []
+
 [dependencies]
 getrandom = "0.4.3"
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }

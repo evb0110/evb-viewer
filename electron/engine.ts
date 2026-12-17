@@ -109,7 +109,7 @@ export async function shutdownDesktopEngine() {
 
 function processFor(job: Job) {
     // A concurrent operation gets its own cancellable process.
-    const short: readonly string[] = ['pdf-structure', 'pdf-operation'];
+    const short: readonly string[] = ['pdf-structure', 'pdf-operation', 'search'];
     if (short.includes(job.kind)) {
         warm ??= start('serve');
         if (warm.available) {
@@ -139,7 +139,7 @@ async function moveStage(source: string, target: string, signal?: AbortSignal) {
 }
 
 export function runDesktopEngine<K extends Job['kind']>(
-    job: Extract<Job, { kind: K }>,
+    job: { kind: K } & Extract<Job, { kind: K }>,
     inputs: readonly string[],
     options?: IDesktopOptions,
 ): Promise<IEngineResult<K, string>>;

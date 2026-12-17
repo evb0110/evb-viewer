@@ -2,6 +2,9 @@
 import '@app/platform/legacyBrowserBuiltins';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { createNativeWasmToolLoader } from '@app/platform/browser/nativeWasmTool';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { fillCheckedWasmCryptoRandom } from '@contracts/getCheckedWasmMemoryView';
 import { readEngineEvent } from '@contracts/engine';
 import type { Event, Job, Request } from '@contracts/engine.generated';
 
@@ -11,6 +14,7 @@ export interface IEngineWorkerRequest {
     job: Job;
     inputs: readonly Blob[];
     scratch: string;
+    outputPath?: string | undefined;
 }
 
 export type TEngineWorkerReply =
@@ -26,16 +30,21 @@ function createFiles(inputs: readonly Blob[]) {
     const reader = new FileReaderSync();
     const decoder = new TextDecoder();
     const handles = new Map<string, number>();
-    const files = new Map<number, Blob>();
+    const files = new Map<number, Blob[]>();
+    let stage: FileSystemSyncAccessHandle | undefined;
+    let stageIndex = -1;
+    let position = 0;
     let next = inputs.length;
     function get(index: number) {
-        return inputs[index] ?? files.get(index);
+        const chunks = files.get(index);
+        return inputs[index] ?? (chunks ? new Blob(chunks) : undefined);
     }
     function imports(memory: () => WebAssembly.Memory) {
         const view = (ptr: number, len: number) => new Uint8Array(memory().buffer, ptr >>> 0, len >>> 0);
         const name = (ptr: number, len: number) => decoder.decode(view(ptr, len).slice());
         return {
             evb_host: {
+                evb_host_random_fill: (ptr: number, len: number) => fillCheckedWasmCryptoRandom(memory, ptr, len),
                 evb_host_source_len: (index: number) => get(index)?.size ?? -1,
                 evb_host_source_read(index: number, offset: number, ptr: number, len: number) {
                     const file = get(index);
@@ -57,15 +66,29 @@ function createFiles(inputs: readonly Blob[]) {
                     }
                     const index = handles.get(path) ?? next++;
                     handles.set(path, index);
-                    files.set(index, new Blob());
+                    if (stage && path.endsWith('/output')) {
+                        stageIndex = index;
+                        position = 0;
+                        stage.truncate(0);
+                    } else {
+                        files.set(index, []);
+                    }
                     return index;
                 },
                 evb_host_write(index: number, ptr: number, len: number) {
+                    if (index === stageIndex && stage) {
+                        const bytes = view(ptr, len);
+                        if (stage.write(bytes, { at: position }) !== bytes.byteLength) {
+                            throw new DOMException('The document store is full', 'QuotaExceededError');
+                        }
+                        position += bytes.byteLength;
+                        return 0;
+                    }
                     const file = files.get(index);
                     if (!file) {
                         return -1;
                     }
-                    files.set(index, new Blob([file, view(ptr, len).slice()]));
+                    file.push(new Blob([view(ptr, len).slice()]));
                     return 0;
                 },
                 evb_host_move(ptr: number, len: number, to: number, toLen: number) {
@@ -97,8 +120,33 @@ function createFiles(inputs: readonly Blob[]) {
     }
     return {
         imports,
+        async prepare(path: string) {
+            stage = await (await opfsFileHandle(path, true)).createSyncAccessHandle();
+        },
+        close() {
+            const handle = stage;
+            stage = undefined;
+            if (handle) {
+                try {
+                    handle.truncate(0);
+                    handle.flush();
+                } finally {
+                    handle.close();
+                }
+            }
+        },
         result(path: string) {
-            const blob = files.get(handles.get(path) ?? -1);
+            const index = handles.get(path);
+            if (stage && index === stageIndex) {
+                stage.flush();
+                if (stage.getSize() !== position) {
+                    throw new DOMException('The document store did not retain the complete file', 'QuotaExceededError');
+                }
+                stage.close();
+                stage = undefined;
+                return null;
+            }
+            const blob = get(index ?? -1);
             if (!blob) {
                 throw new Error('The engine did not finish its output file');
             }
@@ -107,13 +155,13 @@ function createFiles(inputs: readonly Blob[]) {
     };
 }
 
-async function run({ inputs, scratch, job }: IEngineWorkerRequest) {
+async function run({ inputs, scratch, job, outputPath }: IEngineWorkerRequest) {
     const files = createFiles(inputs);
     const cores = navigator.hardwareConcurrency || 1;
     const threaded = self.crossOriginIsolated && typeof SharedArrayBuffer === 'function' && cores > 1 && job.kind.startsWith('scan-');
     const loader = createNativeWasmToolLoader({
         prefix: 'evb_engine',
-        runExport: 'evb_engine_run',
+        runExport: 'run',
         label: 'document engine',
         path: browserWasmPath('evb-engine.wasm'),
         maxRequestBytes: 64 * 1024 * 1024,
@@ -135,7 +183,11 @@ async function run({ inputs, scratch, job }: IEngineWorkerRequest) {
     });
     const request: Request = { inputs: inputs.map((_, i) => String(i)), scratch, job, cores: threaded ? cores : 1 };
     try {
-        const response = await loader.call(new TextEncoder().encode(JSON.stringify(request)));
+        const tool = await loader.load();
+        if (outputPath) {
+            await files.prepare(outputPath);
+        }
+        const response = loader.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), { rethrowNonTrapErrors: true });
         if (response.status === 'failed') {
             send({ type: 'error', code: response.error.code, message: response.error.message });
             return;
@@ -147,16 +199,17 @@ async function run({ inputs, scratch, job }: IEngineWorkerRequest) {
             send(event);
         }
     } finally {
+        files.close();
         loader.discard();
     }
 }
 
-self.addEventListener(
-    'message',
-    (event: MessageEvent<IEngineWorkerRequest>) => {
-        void run(event.data).catch((error: unknown) => {
-            send({ type: 'error', code: 'io', message: error instanceof Error ? error.message : String(error) });
-        });
-    },
-    { once: true },
-);
+self.addEventListener('message', (event: MessageEvent<IEngineWorkerRequest>) => {
+    if (handlePrecompiledWasmModuleMessage(event.data)) {
+        return;
+    }
+    void run(event.data).catch((error: unknown) => {
+        const code = error instanceof DOMException && error.name === 'QuotaExceededError' ? 'storage-full' : 'io';
+        send({ type: 'error', code, message: error instanceof Error ? error.message : String(error) });
+    });
+});

@@ -327,6 +327,7 @@ version = "0.1.0"
 dependencies = [
  "evb-native-support",
  "evb-pdf-image-combine",
+ "evb-pdf-page-ops",
  "jni",
  "rayon",
  "serde",

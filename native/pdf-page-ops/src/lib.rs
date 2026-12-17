@@ -190,9 +190,17 @@ mod tests {
 mod wasm;
 pub use wasm::run_request as execute_byte_request;
 mod wasm_abi;
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+#[cfg(all(
+    target_family = "wasm",
+    target_os = "unknown",
+    feature = "standalone-wasm"
+))]
 mod wasm_append_admission;
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+#[cfg(all(
+    target_family = "wasm",
+    target_os = "unknown",
+    feature = "standalone-wasm"
+))]
 mod wasm_host_files;
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]

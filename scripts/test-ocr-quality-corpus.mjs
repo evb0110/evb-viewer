@@ -148,9 +148,7 @@ async function loadProductionPipeline() {
             contents: `
                 export {setScanCleanupEngineLaneOpenerForTests} from './electron/features/scan-cleanup/engine/scanCleanupEngineClient.ts';
                 export {createBuiltWorkerPageOpsQpdfTestLane} from './tests/helpers/pageOpsQpdfTestLane.ts';
-                export {createInProcessPdfTextLaneFactory} from './tests/helpers/pdfTextTestLane.ts';
                 export {setDesktopWasmOpenLaneForTests} from './electron/native-tools/desktopWasmWorkerPool.ts';
-                export {setPdfTextLaneFactoryForTests} from './electron/features/search/pdfPageTexts.ts';
                 export {shutdownPdfPageOpsWorkers} from './electron/native-tools/pdfPageOpsWorkerClient.ts';
                 export {resolvePdfRasterDimensions} from './packages/pdf-core/popplerPageGeometry.ts';
                 export {runOcrJob} from './electron/features/ocr/pipeline/runOcrJob.ts';
@@ -169,7 +167,6 @@ async function loadProductionPipeline() {
     });
     const pipeline = await loadOcrBundle(bundlePath);
     pipeline.setDesktopWasmOpenLaneForTests(pipeline.createBuiltWorkerPageOpsQpdfTestLane({ workerPath: pdfPageOpsWorkerPath }));
-    pipeline.setPdfTextLaneFactoryForTests(pipeline.createInProcessPdfTextLaneFactory());
     // The app configures these at startup; OCR page leases need them.
     pipeline.configureMainJobBroker(
         pipeline.initializeHostResourceProfile({

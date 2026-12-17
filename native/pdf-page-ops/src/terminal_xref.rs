@@ -220,7 +220,14 @@ fn indexed_base_admission<S: ByteSource>(
 /// The same admission for a PDF held in memory, as the browser holds its
 /// working copies, judged against the browser buffer's policy: only a base its
 /// buffer cannot carry is refused, as the engine limit it is.
-#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        feature = "standalone-wasm"
+    )
+))]
 pub(crate) fn append_admission_of_bytes(bytes: &[u8]) -> Result<AppendAdmission> {
     let admission = append_admission_from(
         &mut std::io::Cursor::new(bytes),

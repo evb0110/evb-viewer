@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { TPdfViewerQuery } from '@contracts/pdfViewerData';
 import { classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata } from '@app/platform/browser-api/browserRasterImageMetadata';
-import { assertBrowserCombinedPdfOutputBytes } from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import { probeBrowserImageFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS } from '@app/platform/browser-api/browserImageResourcePolicy';
 
 const NativeWebAssembly = WebAssembly;
@@ -205,10 +204,6 @@ describe('browserRasterImageMetadata', () => {
         truncatedInfo.view.setInt32(18, 16, true);
         truncatedInfo.view.setInt32(22, 10, true);
         expect(readBrowserRasterImageMetadata(truncatedInfo.bytes, '.bmp')).toBeNull();
-    });
-
-    it('checks nonempty output', () => {
-        expect(() => assertBrowserCombinedPdfOutputBytes(new Uint8Array())).toThrow('ERR_BROWSER_PDF_COMBINE_INVALID_OUTPUT');
     });
 
     it('classifies proven ordinary BMP, GIF, and WebP variants for direct WASM decode and retains exceptions on Canvas', () => {

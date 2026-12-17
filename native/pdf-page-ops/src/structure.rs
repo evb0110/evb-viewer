@@ -17,6 +17,7 @@ type Reals = std::collections::HashMap<ObjectId, crate::RealSpellings>;
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[ts(rename = "StructureOperation")]
 pub enum Operation {
     Check,
     PageCount,
@@ -42,6 +43,7 @@ pub enum Operation {
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(rename = "StructureSelection")]
 pub struct Selection {
     pub input: usize,
     pub range: Option<String>,
@@ -49,6 +51,7 @@ pub struct Selection {
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(rename = "StructureRotation")]
 pub struct Rotation {
     pub degrees: u16,
     pub range: String,
@@ -56,6 +59,7 @@ pub struct Rotation {
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "StructureReport")]
 pub struct Report {
     pub page_count: u32,
     pub warnings: Vec<String>,

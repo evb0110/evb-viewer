@@ -4,6 +4,7 @@
 mod android;
 #[cfg(not(target_family = "wasm"))]
 mod files;
+mod pdf;
 mod protocol;
 #[cfg(target_family = "wasm")]
 mod wasm;
@@ -133,21 +134,20 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
     if request.inputs.is_empty() {
         return Err("A document job needs at least one input".into());
     }
-    let id = identity(&host, request)?;
+    let id = match request.job {
+        Job::PdfStructure(_) => "result".to_string(),
+        Job::ImagesToPdf(_) => identity(&host, request)?,
+    };
     host.files.prepare(&id)?;
     let outcome = match &request.job {
+        Job::PdfStructure(op) => {
+            Outcome::PdfStructure(pdf::structure(&host, op, request.inputs.len())?)
+        }
         Job::ImagesToPdf(options) => {
             if request.inputs.len() != options.names.len() {
                 return Err("Each image needs one file name".into());
             }
-            let page_count = evb_pdf_image_combine::job::write_images(
-                &host,
-                host.create("output")?,
-                &options.names,
-                0,
-                options.names.len(),
-                options.image_page_width_points,
-            )?;
+            let page_count = pdf::combine(&host, options)?;
             Outcome::ImagesToPdf(ImageReport { page_count })
         }
     };

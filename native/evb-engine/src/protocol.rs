@@ -24,6 +24,7 @@ pub struct Request {
     deny_unknown_fields
 )]
 pub enum Job {
+    PdfStructure(evb_pdf_page_ops::structure::Operation),
     ImagesToPdf(ImageOptions),
 }
 
@@ -48,6 +49,7 @@ pub struct ImageReport {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "report", rename_all = "kebab-case")]
 pub enum Outcome {
+    PdfStructure(evb_pdf_page_ops::structure::Report),
     ImagesToPdf(ImageReport),
 }
 

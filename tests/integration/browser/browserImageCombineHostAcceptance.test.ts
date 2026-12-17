@@ -10,72 +10,12 @@ import { PDFDocument } from 'pdf-lib';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeMultiPageTiffHeader } from '@pdf-core/tiffEncoding';
-import { createPdfImageCombineHostWasmRunner, loadPdfImageCombineHostWasmModule } from '@node-runtime/pdfImageCombineHostWasmRunner';
+import golden from '../../../native/protocol-fixtures/images-to-pdf.json';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const MiB = 1024 * 1024;
-const HOST_WASM = resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm');
-const COMBINE_FAULT_PRELUDE = `
-{
-    const fault = location.search.slice(1);
-    if (['abort', 'timeout', 'quarantine'].includes(fault)) {
-        const open = FileSystemFileHandle.prototype.createSyncAccessHandle;
-        FileSystemFileHandle.prototype.createSyncAccessHandle = async function () {
-            const handle = await open.call(this);
-            self.postMessage({scratchHeld: this.name});
-            // Keep the real exclusive handle held until the owner hard-terminates this worker.
-            await new Promise(() => {});
-            return handle;
-        };
-    } else if (fault === 'flush' || fault === 'close') {
-        FileSystemSyncAccessHandle.prototype[fault] = () => {
-            throw new Error('Injected scratch ' + fault + ' failure');
-        };
-    }
-}
-`;
-const STORE_SCRATCH_PRELUDE = `
-{
-    const open = FileSystemFileHandle.prototype.createSyncAccessHandle;
-    let held;
-    let released = location.search !== '?quarantine';
-    self.addEventListener('message', (event) => {
-        if (event.data === 'release-quarantine') {
-            event.stopImmediatePropagation();
-            released = true;
-            held?.close();
-        }
-    });
-    FileSystemFileHandle.prototype.createSyncAccessHandle = async function () {
-        if (!/^[0-9a-f-]{36}$/.test(this.name)) {
-            return open.call(this);
-        }
-        try {
-            if (!released && !held) {
-                held = await open.call(this);
-                if (released) {
-                    held.close();
-                }
-            }
-            const handle = await open.call(this);
-            self.postMessage({scratchPhase: 'reacquired', name: this.name});
-            return handle;
-        } catch (error) {
-            self.postMessage({scratchPhase: 'held', name: this.name});
-            throw error;
-        }
-    };
-    const removeEntry = FileSystemDirectoryHandle.prototype.removeEntry;
-    FileSystemDirectoryHandle.prototype.removeEntry = async function (name, options) {
-        await removeEntry.call(this, name, options);
-        if (this.name === 'combine-scratch') {
-            self.postMessage({scratchPhase: 'removed', name});
-        }
-    };
-}
-`;
-
+const HOST_WASM = resolve(process.cwd(), 'public/wasm/evb-engine.wasm');
 let server: Server;
 let origin = '';
 let temporaryDirectory = '';
@@ -195,20 +135,21 @@ beforeAll(async () => {
         });
     await Promise.all([
         bundle('tests/integration/browser/browserImageCombineHostAcceptanceEntry.ts', 'entry.js'),
-        bundle('app/platform/browser-api/browserPdfCombine.worker.ts', 'combine-worker.js', COMBINE_FAULT_PRELUDE),
-        bundle('app/platform/browser/opfsStore.worker.ts', 'store-worker.js', STORE_SCRATCH_PRELUDE),
+        bundle('app/platform/browser-api/engine.worker.ts', 'combine-worker.js'),
     ]);
     fixtures.set('01-rotated.jpg', withExifOrientation(canvasImage(180, 90, '#c83232', 'image/jpeg'), 6));
     fixtures.set('02-page.png', canvasImage(120, 80, '#3264c8', 'image/png'));
     fixtures.set('03-frames.tif', twoFrameTiff());
-    fixtures.set('tiny.jpg', canvasImage(32, 24, '#406080', 'image/jpeg'));
+    for (const [index, path] of golden.inputs.entries()) {
+        fixtures.set(golden.names[index]!, await readFile(path));
+    }
     fixtures.set('padded.jpg', paddedJpeg(3));
 
     const files: Record<string, { path: string; type: string }> = {
         '/entry.js': { path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript' },
-        '/browserPdfCombine.worker.ts': { path: join(temporaryDirectory, 'combine-worker.js'), type: 'text/javascript' },
-        '/opfsStore.worker.ts': { path: join(temporaryDirectory, 'store-worker.js'), type: 'text/javascript' },
-        [browserWasmPath('evb-pdf-image-combine-host.wasm')]: { path: HOST_WASM, type: 'application/wasm' },
+        '/engine.worker.ts': { path: join(temporaryDirectory, 'combine-worker.js'), type: 'text/javascript' },
+
+        [browserWasmPath('evb-engine.wasm')]: { path: HOST_WASM, type: 'application/wasm' },
     };
     server = createServer((request, response) => {
         const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/';
@@ -226,7 +167,7 @@ beforeAll(async () => {
             return;
         }
         const file = files[pathname];
-        if (!file || (pathname === browserWasmPath('evb-pdf-image-combine-host.wasm') && !serveHostEngine)) {
+        if (!file || (pathname === browserWasmPath('evb-engine.wasm') && !serveHostEngine)) {
             if (pathname === '/' || pathname === '/isolated') {
                 const { ['cross-origin-embedder-policy']: embedderPolicy, ...shared } = isolation;
                 response.writeHead(200, {
@@ -268,35 +209,17 @@ afterAll(async () => {
 
 interface IAcceptance {
     reset(): Promise<void>;
-    warmHost(): Promise<string>;
     combineFixtures(
         names: string[],
         output: string,
     ): Promise<{
-        receipt: { status: string; outputLength?: number; pageCount?: number; wasmMemoryBytes?: number; reason?: string };
+        pageCount?: number;
+        error?: string;
         progress: Array<[number, number]>;
-        engineSha256: string | null;
         output: { size: number; unlocked: true | string } | null;
         base64: string | null;
     }>;
-    combineFixturesInMemory(names: string[]): Promise<{ engineSha256: string | null; base64: string }>;
-    combineAggregate(count: number, segments: number): Promise<Record<string, unknown> & { receipt: Record<string, number | string> }>;
-    cancelAggregate(
-        count: number,
-        segments: number,
-    ): Promise<{ settled: string; name?: string; unlocked: true | string; releaseMs: number }>;
-    timeCombines(names: string[], warm: number): Promise<{ host: number[]; inMemory: number[] }>;
-    productionScratch(fault: string): Promise<{
-        error: string | null;
-        name: string | undefined;
-        beforeRelease: string[];
-        afterRelease: string[];
-        phases: string[];
-        documents: number;
-        sourceIntact: boolean;
-        terminated: boolean;
-        header: string | null;
-    }>;
+    combineFixturesInMemory(names: string[], imagePageWidthPoints?: number): Promise<{ base64: string }>;
 }
 
 /**
@@ -351,43 +274,31 @@ function checkWithIndependentReaders(bytes: Uint8Array, name: string, pageCount:
     });
 }
 
-describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
-    it.each(['/', '/isolated'])(
-        'combines stored images into an OPFS file on the shipped host engine, byte for byte as desktop (%s)',
-        async (path) => {
-            const { context, call, problems } = await openAcceptance(path);
-            try {
-                const names = ['01-rotated.jpg', '02-page.png', '03-frames.tif'];
-                const combined = await call<Awaited<ReturnType<IAcceptance['combineFixtures']>>>('combineFixtures', names, 'small.pdf');
+describe('browser image assembly in real Chromium', () => {
+    it.each(['/', '/isolated'])('combines stored images into an OPFS file with the Rust document engine (%s)', async (path) => {
+        const { context, call, problems } = await openAcceptance(path);
+        try {
+            const names = ['01-rotated.jpg', '02-page.png', '03-frames.tif'];
+            const combined = await call<Awaited<ReturnType<IAcceptance['combineFixtures']>>>('combineFixtures', names, 'small.pdf');
 
-                expect(combined.receipt).toMatchObject({ status: 'written', pageCount: 4, outputLength: combined.output?.size });
-                expect(combined.engineSha256).toBe(sha256(await readFile(HOST_WASM)));
-                expect(combined.output?.unlocked).toBe(true);
-                expect(combined.progress.at(-1)).toEqual([3, 3]);
-                const bytes = Buffer.from(combined.base64!, 'base64');
-                expect((await PDFDocument.load(bytes)).getPageCount()).toBe(4);
-                await checkWithIndependentReaders(bytes, `chromium-small${path === '/' ? '' : '-isolated'}.pdf`, 4);
+            expect(combined.error).toBeUndefined();
+            expect(combined.pageCount).toBe(4);
+            expect(combined.output?.unlocked).toBe(true);
+            expect(combined.progress.at(-1)).toEqual([3, 3]);
+            const bytes = Buffer.from(combined.base64!, 'base64');
+            expect((await PDFDocument.load(bytes)).getPageCount()).toBe(4);
+            await checkWithIndependentReaders(bytes, `chromium-small${path === '/' ? '' : '-isolated'}.pdf`, 4);
 
-                const runner = createPdfImageCombineHostWasmRunner(await loadPdfImageCombineHostWasmModule(HOST_WASM));
-                try {
-                    const inputPaths = [];
-                    for (const name of names) {
-                        const inputPath = join(temporaryDirectory, name);
-                        await writeFile(inputPath, fixtures.get(name)!);
-                        inputPaths.push(inputPath);
-                    }
-                    const desktopPath = join(temporaryDirectory, 'desktop-small.pdf');
-                    runner.combineImagesToFile({ inputPaths, outputPath: desktopPath, rotationDegrees: [90, 0, 0] });
-                    expect(sha256(await readFile(desktopPath))).toBe(sha256(bytes));
-                } finally {
-                    runner.dispose();
-                }
-                expect(problems).toEqual([]);
-            } finally {
-                await context.close();
-            }
-        },
-    );
+            expect(combined.output?.size).toBe(bytes.byteLength);
+            const [rotated] = (await PDFDocument.load(bytes)).getPages();
+            expect(rotated!.getRotation().angle).toBe(90);
+            const pdf = await call<{ base64: string }>('combineFixturesInMemory', golden.names, golden.imagePageWidthPoints);
+            expect(sha256(Buffer.from(pdf.base64, 'base64'))).toBe(golden.sha256);
+            expect(problems).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
 
     it('reports a full store as storage-full, leaving the file empty and unlocked', async () => {
         const { context, page, call } = await openAcceptance();
@@ -401,7 +312,7 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
             );
             await writeEvidence('quota.json', full);
 
-            expect(full.receipt).toEqual({ status: 'storage-full' });
+            expect(full.error).toBe('QuotaExceededError');
             expect(full.output).toEqual({ size: 0, unlocked: true });
         } finally {
             await session.send('Storage.overrideQuotaForOrigin', { origin }).catch(() => undefined);
@@ -415,7 +326,6 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
             const inMemory = await served.call<Awaited<ReturnType<IAcceptance['combineFixturesInMemory']>>>('combineFixturesInMemory', [
                 '02-page.png',
             ]);
-            expect(inMemory.engineSha256).toBe(sha256(await readFile(HOST_WASM)));
             expect((await PDFDocument.load(Buffer.from(inMemory.base64, 'base64'))).getPageCount()).toBe(1);
         } finally {
             await served.context.close();
@@ -429,12 +339,11 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
                 ['02-page.png'],
                 'missing.pdf',
             );
-            expect(missing.receipt).toMatchObject({ status: 'unavailable' });
-            expect(missing.receipt.reason).toContain('could not be loaded');
+            expect(missing.error).toBe('Error');
             // It gave up before taking the output: no store file was made.
             expect(missing.output).toBeNull();
 
-            await expect(call('combineFixturesInMemory', ['02-page.png'])).rejects.toThrow('ERR_BROWSER_PDF_COMBINE_WASM_UNAVAILABLE');
+            await expect(call('combineFixturesInMemory', ['02-page.png'])).rejects.toThrow(/404|fetch|load/iu);
         } finally {
             serveHostEngine = true;
             await context.close();

@@ -1,8 +1,15 @@
+import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { engineError, type IEngineOptions, type IEngineResult } from '@contracts/engine';
 import type { Job } from '@contracts/engine.generated';
 import type { IEngineWorkerRequest, TEngineWorkerReply } from './engine.worker';
 
-async function runWorker(job: Job, inputs: readonly Blob[], options: IEngineOptions) {
+interface IBrowserOptions extends IEngineOptions {
+    /** A new private stage in the browser document store. */
+    outputPath?: string | undefined;
+}
+
+async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOptions) {
     options.signal?.throwIfAborted();
     const worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
     const ports: MessagePort[] = [];
@@ -13,18 +20,22 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IEngineOpti
         worker.onerror = (event) => reject(new Error(event.message || 'The document engine stopped'));
         worker.onmessageerror = () => reject(new Error('Could not read the document engine response'));
         worker.onmessage = ({ data }: MessageEvent<TEngineWorkerReply>) => {
+            if (handlePrecompiledWasmModuleMessage(data)) {
+                return;
+            }
             if (data.type === 'thread') {
                 ports.push(data.port);
                 data.port.onmessage = (fault: MessageEvent<string>) => reject(new Error(fault.data));
             } else if (data.type === 'error') {
-                reject(engineError(data));
+                reject(data.code === 'storage-full' ? new DOMException(data.message, 'QuotaExceededError') : engineError(data));
             } else if (data.type === 'progress') {
                 options.onProgress?.(data.completed, data.total);
             } else {
                 resolve({ output: data.output, report: data.result.report });
             }
         };
-        worker.postMessage({ job, inputs, scratch: options.scratch ?? '' } satisfies IEngineWorkerRequest);
+        postPrecompiledWasmModules(worker, [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]);
+        worker.postMessage({ job, inputs, outputPath: options.outputPath, scratch: options.scratch ?? '' } satisfies IEngineWorkerRequest);
         return await promise;
     } finally {
         options.signal?.removeEventListener('abort', abort);
@@ -38,11 +49,11 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IEngineOpti
 // WebAssembly address space belongs to one document operation at a time.
 let idle = Promise.resolve();
 export function runBrowserEngine<K extends Job['kind']>(
-    job: Extract<Job, { kind: K }>,
+    job: { kind: K } & Extract<Job, { kind: K }>,
     inputs: readonly Blob[],
-    options?: IEngineOptions,
+    options?: IBrowserOptions,
 ): Promise<IEngineResult<K, Blob>>;
-export function runBrowserEngine(job: Job, inputs: readonly Blob[], options: IEngineOptions = {}) {
+export function runBrowserEngine(job: Job, inputs: readonly Blob[], options: IBrowserOptions = {}) {
     const result = idle.then(() => runWorker(job, inputs, options));
     idle = result.then(
         () => undefined,

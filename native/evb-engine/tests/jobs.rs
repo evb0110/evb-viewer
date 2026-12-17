@@ -1,7 +1,7 @@
 use evb_engine::{run, Control};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, fs, path::Path};
+use std::{cell::RefCell, fmt::Write, fs, path::Path};
 
 #[test]
 fn images_to_pdf() {
@@ -33,6 +33,10 @@ fn images_to_pdf() {
     let pdf = fs::read(scratch.join(result["output"].as_str().unwrap())).unwrap();
     fs::remove_dir_all(scratch).unwrap();
     assert_eq!(result["report"]["pageCount"], golden["pageCount"]);
-    assert_eq!(format!("{:x}", Sha256::digest(&pdf)), golden["sha256"]);
+    let mut digest = String::new();
+    for byte in Sha256::digest(&pdf) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    assert_eq!(digest, golden["sha256"]);
     assert_eq!(progress.into_inner(), [(1, 2), (2, 2)]);
 }
