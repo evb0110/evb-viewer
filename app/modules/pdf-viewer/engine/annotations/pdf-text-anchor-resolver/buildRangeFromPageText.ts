@@ -21,7 +21,7 @@ function fold(value: string, caseSensitive: boolean) {
 
 export function buildRangeFromPageText(pageContainer: HTMLElement, options: IBuildRangeFromPageTextOptions) {
     const caseSensitive = options.caseSensitive === true;
-    const spans = Array.from(pageContainer.querySelectorAll<HTMLElement>('.text-layer span, .textLayer span')).filter(
+    const spans = Array.from(pageContainer.querySelectorAll<HTMLElement>('.text-layer span')).filter(
         (span) => !span.parentElement?.closest('span'),
     );
     // `positions[i]` is the source of `haystack[i]`. Search highlighting

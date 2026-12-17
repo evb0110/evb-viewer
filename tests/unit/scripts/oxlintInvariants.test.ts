@@ -845,3 +845,23 @@ tester.run('no-shell-identity-branching', rules['no-shell-identity-branching']!,
         errors: [{ message: 'Select platform capabilities at the composition root, not by shell identity.' }],
     })),
 });
+
+tester.run('no-body-mutation-observer', rules['no-body-mutation-observer']!, {
+    valid: [
+        { code: 'useMutationObserver(containerRef, onChange, { childList: true });', filename: 'app/components/Foo.vue' },
+        { code: 'observer.observe(document.documentElement, { attributes: true });', filename: 'app/composables/useTheme.ts' },
+        { code: 'useMutationObserver(document.body, onChange, { subtree: true });', filename: 'app/components/AgentationWidget.vue' },
+    ],
+    invalid: [
+        { code: 'useMutationObserver(document.body, onChange, { subtree: true });', filename: 'app/components/Shell.vue' },
+        { code: 'useMutationObserver(defaultWindow?.document.body, onChange, { subtree: true });', filename: 'app/components/Shell.vue' },
+        {
+            code: 'useMutationObserver(() => globalThis.document?.body, onChange, { subtree: true });',
+            filename: 'app/components/Shell.vue',
+        },
+        { code: 'observer.observe(document.body, { childList: true, subtree: true });', filename: 'app/composables/useShell.ts' },
+    ].map((fixture) => ({
+        ...fixture,
+        errors: [{ message: 'Do not observe document.body with MutationObserver; update shell state directly from its owner.' }],
+    })),
+});

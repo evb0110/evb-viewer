@@ -84,7 +84,7 @@ describe('browser OCR output admission', () => {
                 }
                 expect(terminal).toContain('OCR complete - PDF is now searchable');
                 expect(await page.locator('.document-activity-row[data-activity-kind="ocr"]').count()).toBe(0);
-                await expect.poll(async () => (await page.locator('.textLayer').allTextContents()).join(' ')).toContain('lantern');
+                await expect.poll(async () => (await page.locator('.text-layer').allTextContents()).join(' ')).toContain('lantern');
             }
             const download = page.waitForEvent('download');
             await page

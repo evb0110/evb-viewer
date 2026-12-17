@@ -563,7 +563,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         if (!pageContainer) {
             return result(false, null, `Page ${pageNumber} is not rendered.`);
         }
-        const textLayer = pageContainer.querySelector<HTMLElement>('.text-layer, .textLayer');
+        const textLayer = pageContainer.querySelector<HTMLElement>('.text-layer');
         if (!textLayer) {
             return result(false, null, `Text was not found on page ${pageNumber}.`);
         }

@@ -366,22 +366,12 @@ onUnmounted(clearResizeListeners);
     cursor: row-resize;
 }
 
-@media (forced-colors: active) {
-    .editor-sash:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
+html[data-shell-layout='compact'] .editor-split-pane[data-contains-active='false'],
+html[data-shell-layout='compact'] .editor-split:has(> [data-contains-active]) > .editor-sash {
+    display: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .editor-split-pane[data-contains-active='false'],
-    html[data-shell-runtime='browser'] .editor-split:has(> [data-contains-active]) > .editor-sash {
-        display: none;
-    }
-
-    html[data-shell-runtime='browser'] .editor-split-pane-first[data-contains-active='true'] {
-        flex-grow: 1;
-    }
+html[data-shell-layout='compact'] .editor-split-pane-first[data-contains-active='true'] {
+    flex-grow: 1;
 }
 </style>

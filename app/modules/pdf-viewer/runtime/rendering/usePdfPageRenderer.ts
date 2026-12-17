@@ -190,7 +190,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     const getMountedPageContainer = (pageNumber: TPageNumber, root = options.container.value) => findPdfPageContainer(root, pageNumber);
     const clearSelectionBeforePageLayerTeardown = (pageNumber: TPageNumber) =>
         clearPdfSelectionForLayerTeardown({
-            target: getMountedPageContainer(pageNumber)?.querySelector<HTMLElement>(pdfViewerDomSelectors.textLayerAny) ?? null,
+            target: getMountedPageContainer(pageNumber)?.querySelector<HTMLElement>(pdfViewerDomSelectors.textLayer) ?? null,
             root: options.container.value,
             includeDetached: true,
             includeAnyPdfTextSelection: pageNumber === viewport.currentPage.value,

@@ -21,11 +21,14 @@ describe('staticDocumentHead', () => {
 
         expect(electronScript).toContain('window.sessionStorage');
         expect(electronScript).not.toContain('evb-viewer:browser:settings');
+        expect(electronScript).not.toContain('data-shell-layout');
         expect(electronScript).toContain('classList.add("light")');
         expect(browserScript).toContain('window.sessionStorage');
         expect(browserScript).toContain('evb-viewer:browser:settings');
         expect(browserScript).toContain('nuxt-color-mode');
         expect(browserScript).toContain('document.documentElement.classList.add(t||"light")');
+        expect(browserScript).toContain("setAttribute('data-shell-layout','compact')");
+        expect(browserScript).toContain('(max-width: 640px), (pointer: coarse) and (max-height: 500px)');
     });
 
     it('emits full OpenGraph, Twitter, canonical, and JSON-LD tags on / for standalone web builds', () => {

@@ -45,6 +45,12 @@ const badgeStyle = computed(() => {
 
 <style scoped>
 .assistant-provider-mark {
+    --app-assistant-claude-mark: #d97757;
+    --app-assistant-provider-badge-size: 0.95em;
+    --app-assistant-provider-badge-font-size: 0.42em;
+}
+
+.assistant-provider-mark {
     position: relative;
     display: inline-flex;
     flex: 0 0 auto;

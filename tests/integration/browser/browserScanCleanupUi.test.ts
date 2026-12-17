@@ -1430,4 +1430,123 @@ describe('browser Scan Cleanup workspace', () => {
         },
         scanCleanupUiTimeoutMs,
     );
+
+    it(
+        'restores an evicted compact Scan Cleanup tab after cleanup without stale finishing notice or opening overlay',
+        async () => {
+            const context = await lifecycle.browser.newContext({
+                hasTouch: true,
+                isMobile: true,
+                viewport: {
+                    width: 390,
+                    height: 844,
+                },
+            });
+            const page = await context.newPage();
+            const problems = collectConsoleProblems(page);
+            try {
+                await openPdfFromChooser(page, await createFixture(0.25));
+                await settleActiveOpen(page);
+                await page.evaluate(() => {
+                    (Reflect.get(window, '__setTabMemoryPolicyForE2E') as ((policy: 'aggressive' | 'conservative') => void) | undefined)?.(
+                        'aggressive',
+                    );
+                });
+                const sourceRef = await documentRef(page);
+                expect(sourceRef).toBeTruthy();
+
+                await page.getByRole('button', { name: 'More tools' }).tap();
+                await page.getByRole('menuitem', { name: 'Scan cleanup', exact: true }).tap();
+                await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
+                await expect
+                    .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 90_000 })
+                    .toBe('completed');
+                await waitForPixels(page, 1);
+
+                // Run cleanup to completion so the generated PDF opens in a new tab and evicts the source tab.
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
+                await expect.poll(() => newDocumentRef(page, sourceRef), { timeout: 120_000 }).toBe(true);
+                await settleActiveOpen(page);
+                await expect.poll(() => page.locator('.workspace-host').count(), { timeout: 15_000 }).toBe(1);
+
+                // Watch for any frame that shows the stale finishing notice or an opening indicator over Scan Cleanup.
+                await page.evaluate(() => {
+                    const seen = {
+                        staleFinishingNotice: false,
+                        openingIndicatorOverCleanup: false,
+                    };
+                    const sample = () => {
+                        const surface = document.querySelector('.scan-cleanup-surface');
+                        if (!surface) {
+                            return;
+                        }
+                        if (document.querySelector('.scan-cleanup-toolbar')?.textContent?.includes('Cleanup is finishing')) {
+                            seen.staleFinishingNotice = true;
+                        }
+                        if (document.querySelector('[data-testid="document-opening-indicator"]')) {
+                            seen.openingIndicatorOverCleanup = true;
+                        }
+                    };
+                    const observer = new MutationObserver(sample);
+                    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+                    Reflect.set(window, '__scanCleanupRestoreWatch', {
+                        read: () => {
+                            sample();
+                            return { ...seen };
+                        },
+                        stop: () => observer.disconnect(),
+                    });
+                });
+
+                // Return to the evicted source tab, which restores directly into Scan Cleanup.
+                await page.getByRole('button', { name: 'Menu' }).tap();
+                await page
+                    .getByRole('menuitem', { name: /sc3b-three-scans\.pdf/u })
+                    .first()
+                    .tap();
+                await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
+                await waitForPixels(page, 1);
+
+                // Trigger re-detection while restored in Scan Cleanup so the activity meter renders.
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
+                await page.getByRole('button', { name: 'Pages', exact: true }).tap();
+                const redetectButton = page.getByRole('button', { name: 'Detect layout for all pages', exact: true });
+                await redetectButton.waitFor({ state: 'visible' });
+                await redetectButton.tap();
+                await page.getByRole('button', { name: 'Back', exact: true }).tap();
+
+                // The restore open settles without reader paint, and the finished run never leaks its finishing notice.
+                await expect.poll(() => page.locator('.workspace-host__opening-progress').count(), { timeout: 15_000 }).toBe(0);
+                await expect
+                    .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 90_000 })
+                    .toBe('completed');
+                const observed = await page.evaluate(() => {
+                    const watch = Reflect.get(window, '__scanCleanupRestoreWatch') as {
+                        read: () => { staleFinishingNotice: boolean; openingIndicatorOverCleanup: boolean };
+                        stop: () => void;
+                    };
+                    const result = watch.read();
+                    watch.stop();
+                    return result;
+                });
+                expect(observed).toEqual({
+                    staleFinishingNotice: false,
+                    openingIndicatorOverCleanup: false,
+                });
+
+                // Leaving Scan Cleanup returns cleanly to the rendered reader page.
+                await page.locator('.scan-cleanup-toolbar-done').tap();
+                await page.locator('.scan-cleanup-surface').waitFor({ state: 'hidden' });
+                await settleActiveOpen(page);
+                await page
+                    .locator('.page_container[data-page="1"][data-page-raster="current"] canvas')
+                    .first()
+                    .waitFor({ state: 'visible' });
+                expect(problems).toEqual([]);
+            } finally {
+                await context.close();
+            }
+        },
+        scanCleanupUiTimeoutMs,
+    );
 });

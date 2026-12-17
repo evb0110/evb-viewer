@@ -2364,9 +2364,60 @@ const noShellIdentityBranching = {
     },
 };
 
+const BODY_MUTATION_OBSERVER_ALLOWLIST = new Set([
+    // Dev-only <DevOnly> wrapper for agentation-vue3; excluded from production builds.
+    'app/components/AgentationWidget.vue',
+]);
+
+function referencesDocumentBody(node) {
+    if (!node) {
+        return false;
+    }
+    if (TRANSPARENT_EXPRESSIONS.has(node.type)) {
+        return referencesDocumentBody(node.expression);
+    }
+    if (node.type === 'ConditionalExpression') {
+        return referencesDocumentBody(node.consequent) || referencesDocumentBody(node.alternate);
+    }
+    if (node.type === 'LogicalExpression') {
+        return referencesDocumentBody(node.left) || referencesDocumentBody(node.right);
+    }
+    if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') {
+        return referencesDocumentBody(node.body);
+    }
+    if (node.type === 'MemberExpression' && getMemberName(node) === 'body') {
+        const object = node.object?.type === 'ChainExpression' ? node.object.expression : node.object;
+        const objectName = getReferenceName(object);
+        return objectName === 'document';
+    }
+    return false;
+}
+
+const noBodyMutationObserverRule = makeArchitectureRule('Do not attach MutationObserver to document.body in app code', (context) => {
+    const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+    if (!hasRepoPathPrefix(fileName, 'app') || isTestSource(fileName) || BODY_MUTATION_OBSERVER_ALLOWLIST.has(fileName)) {
+        return {};
+    }
+
+    const message = 'Do not observe document.body with MutationObserver; update shell state directly from its owner.';
+    return {
+        CallExpression(node) {
+            const calleeName = getReferenceName(node.callee);
+            if (calleeName === 'useMutationObserver' && referencesDocumentBody(node.arguments[0])) {
+                context.report({ node, message });
+                return;
+            }
+            if (calleeName === 'observe' && node.callee.type === 'MemberExpression' && referencesDocumentBody(node.arguments[0])) {
+                context.report({ node, message });
+            }
+        },
+    };
+});
+
 export default {
     rules: {
         ...architectureRules,
+        'no-body-mutation-observer': noBodyMutationObserverRule,
         'no-raw-wasm-instantiation': noRawWasmInstantiationRule,
         'object-curly-spacing': objectCurlySpacingRule,
         'single-renderer-app-version-owner': singleRendererAppVersionOwnerRule,

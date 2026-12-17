@@ -266,7 +266,7 @@ async function collectDomPressure(): Promise<IDomPressureSnapshot> {
                     renderedPages: host.querySelectorAll('.page_container--rendered').length,
                     canvases: host.querySelectorAll('canvas').length,
                     canvasPixels: countCanvasPixels(host),
-                    textSpans: host.querySelectorAll('.text-layer span, .textLayer span').length,
+                    textSpans: host.querySelectorAll('.text-layer span').length,
                     annotationLayerNodes: host.querySelectorAll('.annotation-layer *, .annotation-editor-layer *').length,
                     djvuImages: host.querySelectorAll('[data-testid="document-page-source-image"]').length,
                 };
@@ -281,7 +281,7 @@ async function collectDomPressure(): Promise<IDomPressureSnapshot> {
                 renderedPages: document.querySelectorAll('.page_container--rendered').length,
                 canvases: canvases.length,
                 canvasPixels: canvases.reduce((total, canvas) => total + ((canvas.width || 0) * (canvas.height || 0)), 0),
-                textSpans: document.querySelectorAll('.text-layer span, .textLayer span').length,
+                textSpans: document.querySelectorAll('.text-layer span').length,
                 annotationLayerNodes: document.querySelectorAll('.annotation-layer *, .annotation-editor-layer *').length,
                 djvuImages: document.querySelectorAll('[data-testid="document-page-source-image"]').length,
                 hosts,

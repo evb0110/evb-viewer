@@ -232,7 +232,7 @@ describe('browser document lifecycle UI', () => {
                 await pageInput.fill(String(number));
                 await pageInput.press('Enter');
                 await page
-                    .locator(`.page_container[data-page="${String(number)}"] .textLayer`)
+                    .locator(`.page_container[data-page="${String(number)}"] .text-layer`)
                     .filter({ hasText: `Recovery reading page ${String(number)}` })
                     .waitFor({ state: 'visible' });
                 await expect.poll(async () => (await readRecovery()).tab?.currentPage, { timeout: 15_000 }).toBe(number);

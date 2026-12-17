@@ -146,6 +146,8 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 
 <style scoped>
 .notes-panel {
+    --app-annotation-inspector-height: 15.25rem;
+
     /* The inspector's floor in a short pane: its rule, padding, title and one
        control row. Below it the annotations panel scrolls instead. */
     --app-annotation-inspector-head-height: calc(
@@ -189,11 +191,8 @@ function deleteComment(comment: IAnnotationCommentSummary) {
     min-height: var(--app-control-height-xs);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .annotation-tool-options {
-        display: none;
-    }
+html[data-shell-layout='compact'] .annotation-tool-options {
+    display: none;
 }
 
 .annotation-properties-inline {

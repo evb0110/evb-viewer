@@ -105,7 +105,7 @@ async function collectPdfStageDiagnostics(page: Parameters<typeof installCommitt
             }),
             layers: Array.from(
                 viewport?.querySelectorAll<HTMLElement>(
-                    '.page_container:not(.page_container--buffered) :is(.text-layer, .textLayer, .annotation-layer, .annotationLayer, .annotation-editor-layer, .annotationEditorLayer)',
+                    '.page_container:not(.page_container--buffered) :is(.text-layer, .annotation-layer, .annotation-editor-layer, .annotationEditorLayer)',
                 ) ?? [],
             ).map((layer) => {
                 const owner = layer.closest<HTMLElement>('.page_container');
