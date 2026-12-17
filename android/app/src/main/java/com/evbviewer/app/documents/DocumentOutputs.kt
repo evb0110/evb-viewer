@@ -11,9 +11,13 @@ import androidx.core.content.FileProvider
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.evbviewer.app.engine.jobDirectory
+import com.evbviewer.app.engine.publish
 import com.getcapacitor.JSObject
+import org.json.JSONObject
 import com.getcapacitor.PluginCall
 import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -32,7 +36,7 @@ internal data class OutputSpec(val name: String, val mime: String, val purpose: 
     companion object {
         fun from(call: PluginCall): OutputSpec {
             val purpose = requireNotNull(call.getString("purpose"))
-            require(purpose in setOf("print", "share", "save"))
+            require(purpose in setOf("print", "share", "save", "engine"))
             val mime = requireNotNull(call.getString("mime"))
             require(mime.length in 1..256 && mime.contains('/'))
             val size = call.data.getLong("size")
@@ -62,14 +66,16 @@ internal class DocumentOutputs(
         }
     }
 
+    private val snapshots = mutableMapOf<String, File>()
     private val transfers = mutableMapOf<String, Transfer>()
     private val supported = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
 
     init {
         worker.execute {
-            for (root in listOf("document-shares", "document-print")) {
-                File(activity.cacheDir, root).listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
+            val roots = listOf("document-shares", "document-print", "engine-inputs").map { File(activity.cacheDir, it) }
+            for (root in roots + File(activity.filesDir, "engine/staging")) {
+                root.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
                     ?.forEach { it.deleteRecursively() }
             }
         }
@@ -101,7 +107,9 @@ internal class DocumentOutputs(
             try {
                 check(supported && transfers.size < 4)
                 val id = UUID.randomUUID().toString()
-                val file = if (uri == null) {
+                val file = if (spec.purpose == "engine") {
+                    File(activity.cacheDir, "engine-inputs/$id").also { check(it.mkdirs()) }.resolve("input")
+                } else if (uri == null) {
                     val dir = if (spec.purpose == "share") "document-shares" else "document-print"
                     File(activity.cacheDir, "$dir/$id").also { check(it.mkdirs()) }.resolve(cacheFileName(spec.name))
                 } else null
@@ -128,15 +136,22 @@ internal class DocumentOutputs(
             val transfer = transfers.remove(call.getString("id").orEmpty())
             if (call.getBoolean("abort") == true) {
                 transfer?.abort()
+                snapshots.remove(call.getString("id"))?.parentFile?.deleteRecursively()
                 call.resolve(JSObject().apply { put("ok", true) })
                 return@execute
             }
             try {
                 requireNotNull(transfer)
+                if (transfer.spec.purpose == "engine") (transfer.output as FileOutputStream).fd.sync()
                 transfer.output.close()
                 val input = transfer.uri?.let { activity.contentResolver.openInputStream(it) } ?: transfer.file?.inputStream()
                 requireNotNull(input).use(transfer.writer::verify)
                 val result = JSObject().apply { put("ok", true) }
+                if (transfer.spec.purpose == "engine") {
+                    snapshots[requireNotNull(call.getString("id"))] = requireNotNull(transfer.file)
+                    call.resolve(result)
+                    return@execute
+                }
                 if (transfer.uri != null && transfer.spec.mime == "application/pdf" && call.getBoolean("returnFile") == true) {
                     // Only issue a receipt after byte-for-byte verification. Missing provider
                     // metadata must not turn a completed copy into a failed (and retried) save.
@@ -154,6 +169,34 @@ internal class DocumentOutputs(
             } catch (_: Exception) {
                 transfer?.abort()
                 call.reject("Document verification failed; the exported copy may be incomplete")
+            }
+        }
+    }
+
+    fun stage(call: PluginCall, ready: (String, File) -> Unit) {
+        worker.execute {
+            val id = UUID.randomUUID().toString()
+            val dir = File(activity.filesDir, "engine/staging").jobDirectory(id)
+            try {
+                check(dir.mkdirs())
+                val ids = call.data.getJSONArray("inputs")
+                require(ids.length() > 0)
+                repeat(ids.length()) { index ->
+                    val input = requireNotNull(snapshots.remove(ids.getString(index)))
+                    try {
+                        check(input.renameTo(dir.resolve("input-$index")))
+                    } finally {
+                        input.parentFile?.deleteRecursively()
+                    }
+                }
+                // Never accept a path, scratch location or extra request field from JS.
+                val job = JSONObject().put("kind", call.data.getString("kind"))
+                    .put("options", call.data.get("options")).put("count", ids.length())
+                dir.resolve("job.json").publish { it.write(job.toString().toByteArray()) }
+                activity.runOnUiThread { ready(id, dir) }
+            } catch (_: Exception) {
+                dir.deleteRecursively()
+                call.reject("Cannot stage document inputs")
             }
         }
     }
@@ -182,6 +225,8 @@ internal class DocumentOutputs(
         worker.execute {
             transfers.values.forEach { it.abort() }
             transfers.clear()
+            snapshots.values.forEach { it.parentFile?.deleteRecursively() }
+            snapshots.clear()
         }
     }
 }

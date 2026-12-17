@@ -17,6 +17,7 @@ import {
 import { contentOf, sameWitness } from '@document-store/contentWitness';
 import type { IPublicationPort } from '@document-store/documentDirectory';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { observeAndroidEngine } from './androidEngine';
 import { evbShell } from '@app/platform/android/bridge';
 import { blobChunks, sendDocument } from '@app/platform/android/androidDocumentTransport';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
@@ -229,6 +230,11 @@ async function drainNotices(pendingSave: ReturnType<typeof takePendingSave>) {
 function subscribe(receive: (refs: TDocumentRef[]) => void) {
     openSources = receive;
     let active = true;
+    const stopEngine = observeAndroidEngine(async (output) => {
+        const { storeHostLaunch } = await import('@app/platform/browser-api/public');
+        const ref = await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false);
+        openPdf(ref);
+    });
     let draining = false;
     let pending = false;
     async function drain() {
@@ -291,6 +297,7 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         if (openSources === receive) {
             openSources = undefined;
         }
+        stopEngine();
         active = false;
         window.removeEventListener('evb-document-intent', wake);
     };
@@ -332,9 +339,9 @@ export function installAndroidDocuments() {
             }
         },
         sharePdf(ref) {
-            return readManagedPdf(ref, (blob) =>
-                sendDocument('share', getBrowserDocumentFileName(ref), 'application/pdf', blob.size, blobChunks(blob)),
-            );
+            return readManagedPdf(ref, async (blob) => {
+                await sendDocument('share', getBrowserDocumentFileName(ref), 'application/pdf', blob.size, blobChunks(blob));
+            });
         },
     });
     installExternalDocuments({
@@ -361,10 +368,12 @@ export function installAndroidDocuments() {
             }
             return picked;
         },
-        saveCopy: (name, blob, signal) =>
-            sendDocument('save', name, blob.type || 'application/octet-stream', blob.size, blobChunks(blob), signal),
-        printBlob: (blob, title, signal) =>
-            sendDocument('print', title || 'document.pdf', 'application/pdf', blob.size, blobChunks(blob), signal),
+        async saveCopy(name, blob, signal) {
+            await sendDocument('save', name, blob.type || 'application/octet-stream', blob.size, blobChunks(blob), signal);
+        },
+        async printBlob(blob, title, signal) {
+            await sendDocument('print', title || 'document.pdf', 'application/pdf', blob.size, blobChunks(blob), signal);
+        },
         async printPdfData(bytes, name) {
             try {
                 const blob = new Blob([new Uint8Array(bytes)]);
@@ -374,7 +383,7 @@ export function installAndroidDocuments() {
                 return { success: false, error: getErrorMessage(error) };
             }
         },
-        sharePdf(name, blob, beforeHandoff, signal) {
+        async sharePdf(name, blob, beforeHandoff, signal) {
             // Only finishDocument opens the chooser. Refuse a stale snapshot even
             // when the last frame has already been acknowledged by the shell.
             async function* checkedChunks() {
@@ -382,7 +391,7 @@ export function installAndroidDocuments() {
                 await beforeHandoff();
             }
             const fileName = /\.pdf$/iu.test(name) ? name : name + '.pdf';
-            return sendDocument('share', fileName, 'application/pdf', blob.size, checkedChunks(), signal);
+            await sendDocument('share', fileName, 'application/pdf', blob.size, checkedChunks(), signal);
         },
         async share(ref) {
             const blob = await browserDocumentStore.readableBlob(ref);

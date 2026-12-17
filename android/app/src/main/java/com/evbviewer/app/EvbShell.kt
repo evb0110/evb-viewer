@@ -3,13 +3,13 @@ package com.evbviewer.app
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
-import com.evbviewer.app.ota.UpdaterPlugin
+import com.evbviewer.app.engine.EnginePlugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 
 @CapacitorPlugin(name = "EvbShell")
-class EvbShell : UpdaterPlugin() {
+class EvbShell : EnginePlugin() {
     @PluginMethod
     fun markBundleHealthy(call: PluginCall) {
         val host = activity as MainActivity

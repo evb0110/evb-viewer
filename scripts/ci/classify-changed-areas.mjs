@@ -137,6 +137,7 @@ const ANDROID_PATTERNS = Object.freeze([
 ]);
 
 const ANDROID_SHARED_RUNTIME_PATTERNS = Object.freeze([
+    'native/evb-engine/**',
     'app/platform/browser*/**',
     'app/utils/platform.ts',
     'packages/document-store/**',

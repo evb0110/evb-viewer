@@ -1184,7 +1184,7 @@ jobs:
           grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$receipt"
           grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$receipt"
           node scripts/android/assertAndroidBundle.mjs "$CI_KEYSTORE/ci-signed.apk"
-          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk"
+          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk" --debug
 
       - name: Upload debug Android APK for the nightly AOSP smoke
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

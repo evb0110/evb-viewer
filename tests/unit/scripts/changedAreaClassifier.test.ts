@@ -377,6 +377,7 @@ describe('changed-area classifier', () => {
             'packages/document-store/documentDirectory.ts',
             'packages/wasm-runtime/verified.ts',
             'android/app/src/main/AndroidManifest.xml',
+            'native/evb-engine/src/android.rs',
             'nuxt.config.ts',
         ]) {
             const result = classifyChangedFiles([file], pr);

@@ -234,6 +234,7 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         }
     }
 
+    internal fun stage(call: PluginCall, ready: (String, java.io.File) -> Unit) = outputs.stage(call, ready)
     fun finish(call: PluginCall) = outputs.finish(call)
     fun intercept(request: WebResourceRequest): WebResourceResponse? = sources.intercept(request)
 

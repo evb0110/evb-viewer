@@ -6,6 +6,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.evbviewer.app.BridgeAbi
 import com.evbviewer.app.BuildConfig
+import com.evbviewer.app.R
+import com.evbviewer.app.UPDATE_ROUTE
+import com.evbviewer.app.postAlert
 import com.evbviewer.app.documents.DocumentsPlugin
 import com.getcapacitor.JSObject
 import com.getcapacitor.PluginCall
@@ -107,6 +110,14 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @Synchronized private fun publish(value: JSObject) {
         // A manual check can take over while the worker finishes the current blob.
         if (!manual && operation == Operation.CHECK) return
+        // The automatic web delta runs here, outside UpdateDownloads. A
+        // restored, already staged candidate must not alert again on launch.
+        if (operation == Operation.STARTUP && current.optString("phase") == "downloading") {
+            when (value.optString("phase")) {
+                "downloaded" -> context.postAlert(R.string.update_ready, UPDATE_ROUTE)
+                "error" -> context.postAlert(R.string.update_failed, UPDATE_ROUTE)
+            }
+        }
         current = value
         notifyListeners("updateStatus", value)
     }

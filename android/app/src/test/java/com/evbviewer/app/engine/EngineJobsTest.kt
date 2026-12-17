@@ -1,7 +1,6 @@
 package com.evbviewer.app.engine
 
 import java.io.File
-import java.io.OutputStream
 import java.util.UUID
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -12,83 +11,108 @@ import org.junit.rules.TemporaryFolder
 class EngineJobsTest {
     @get:Rule val tmp = TemporaryFolder()
     private val id = UUID.randomUUID().toString()
-    private val input = "original".toByteArray()
-
-    private class TestRuntime : IEngineRuntime {
-        override var supported = setOf(Kind.OCR)
-        var cancelled: String? = null
+    private val root get() = tmp.root.resolve("jobs")
+    private val dir get() = root.resolve(id)
+    private val runtime = object : IEngineRuntime {
         var onProgress: () -> Unit = {}
-        override fun cancel(id: String) { cancelled = id }
-        override fun execute(job: Job, output: OutputStream, progress: (Int) -> Unit) {
-            check(job.options.getInt("page") == 2)
-            job.input.inputStream().use { it.copyTo(output) }
-            progress(50)
+        var output: String? = "nested/output.pdf"
+        override fun cancel() = Unit
+        override fun setConcurrency(limit: Int) = Unit
+        override fun execute(request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
+            val inputs = request.getJSONArray("inputs")
+            val scratch = File(request.getString("scratch"))
+            val result = scratch.resolve("nested/output.pdf")
+            result.parentFile!!.mkdirs()
+            assertEquals("images-to-pdf", request.getJSONObject("job").getString("kind"))
+            assertEquals(2, request.getJSONObject("job").getJSONObject("options").getInt("pages"))
+            result.writeText(File(inputs.getString(0)).readText())
+            progress(1, 2)
             onProgress()
-            progress(100)
+            result.appendText(File(inputs.getString(1)).readText())
+            progress(2, 2)
+            return JSONObject().put("type", "result").put("result",
+                JSONObject().put("output", output ?: JSONObject.NULL).put("report", "done"))
         }
     }
+    private fun service() = EngineJobs(root, runtime).also { it.recover() }
+    private fun stage(kind: String = "images-to-pdf") {
+        val staging = tmp.root.resolve("staging/$id")
+        staging.mkdirs()
+        staging.resolve("input-0").writeText("first")
+        staging.resolve("input-1").writeText("second")
+        staging.resolve("job.json").writeText("""{"kind":"$kind","options":{"pages":2},"count":2}""")
+    }
 
-    private val runtime = TestRuntime()
-    private fun service() = EngineJobs(tmp.root, runtime).also { it.recover() }
-    private fun submit(jobs: EngineJobs, job: String = id, size: Long = input.size.toLong()) =
-        jobs.submit(job, Kind.OCR, """{"page":2}""", input.inputStream(), size)
-
-    @Test fun restartsFromOriginalInputAndRetainsOutputUntilAcknowledged() {
+    @Test fun restartsFromOriginalInputsOnlyAfterResumeAndRetainsOutputUntilAcknowledged() {
         val app = service()
-        submit(app)
-        assertThrows(IllegalArgumentException::class.java) { submit(app) }
-        assertThrows(IllegalStateException::class.java) { EngineJobs.output(tmp.root, id) }
-        // A process exit cannot run finally blocks: leave its last committed journal and partial file.
-        val dir = File(tmp.root, id)
-        val state = File(dir, "state.json")
-        state.writeText(JSONObject(state.readText()).put("phase", "RUNNING").toString())
-        File(dir, "staging-1.part").writeText("partial")
-        File(dir, "output").writeText("incomplete")
+        stage()
+        app.submit(id)
+        assertThrows(IllegalStateException::class.java) { app.submit(id) }
+        assertThrows(IllegalStateException::class.java) { EngineJobs.output(root, id) }
+        val state = dir.resolve("state.json")
+        state.writeText(JSONObject(state.readText()).put("phase", "running").toString())
+        dir.resolve("staging-1.part").writeText("partial")
+        dir.resolve("scratch").mkdir()
+        dir.resolve("scratch/checkpoint").writeText("keep")
         val restarted = service()
-        assertFalse(File(dir, "staging-1.part").exists())
-        assertEquals(listOf(id), restarted.ready())
+        assertFalse(dir.resolve("staging-1.part").exists())
+        restarted.execute(id) { _, _ -> fail() }
+        assertEquals("interrupted", JSONObject(restarted.status()).getString("reason"))
+        assertEquals("keep", dir.resolve("scratch/checkpoint").readText())
+        restarted.resume(id)
         val progress = mutableListOf<Int>()
-        restarted.execute(id) { progress.add(it) }
+        restarted.execute(id) { completed, total -> progress.add(100 * completed / total) }
         assertEquals(listOf(50, 100), progress)
         val reconnected = service()
-        assertTrue(reconnected.ready().isEmpty())
-        assertEquals(listOf(id), reconnected.pending())
-        assertArrayEquals(input, EngineJobs.output(tmp.root, id).readBytes())
-        assertEquals(0, reconnected.prune())
+        assertEquals("complete", JSONObject(reconnected.status()).getString("phase"))
+        assertFalse(reconnected.cancel(id)) // A stale notification cannot discard a published result.
+        assertEquals("firstsecond", EngineJobs.output(root, id).readText())
         reconnected.acknowledge(id)
         reconnected.acknowledge(id)
-        assertTrue(service().pending().isEmpty())
-        assertEquals(1, reconnected.prune())
+        assertEquals("{}", service().status())
         assertFalse(dir.exists())
     }
 
     @Test fun cancellationWinsAgainstLateWrites() {
         val jobs = service()
-        submit(jobs)
+        stage()
+        jobs.submit(id)
         runtime.onProgress = { assertTrue(jobs.cancel(id)) }
-        jobs.execute(id) {}
-        assertEquals(id, runtime.cancelled)
-        assertEquals("CANCELLED", JSONObject(jobs.status(id)).getString("phase"))
+        jobs.execute(id) { _, _ -> }
         assertFalse(jobs.cancel(id))
-        assertTrue(service().pending().isEmpty())
-        assertThrows(IllegalStateException::class.java) { EngineJobs.output(tmp.root, id) }
-        assertEquals(1, jobs.prune())
+        assertEquals("{}", service().status())
+        assertFalse(dir.exists())
     }
 
-    @Test fun refusesMalformedOrUnqualifiedJobsAndNeverExposesPartialResults() {
+    @Test fun refusesMalformedJobsAndNeverExposesPartialOrEscapedResults() {
         val jobs = service()
-        assertThrows(IllegalArgumentException::class.java) { submit(jobs, "../escape") }
-        assertThrows(IllegalStateException::class.java) { submit(jobs, size = 200) }
-        runtime.supported = emptySet()
-        assertThrows(IllegalArgumentException::class.java) { submit(jobs) }
-        assertTrue(jobs.ready().isEmpty())
-        runtime.supported = setOf(Kind.OCR)
-        submit(jobs)
-        runtime.onProgress = { error("worker failed") }
-        jobs.execute(id) {}
-        assertEquals("FAILED", JSONObject(jobs.status(id)).getString("phase"))
-        assertTrue(jobs.pending().isEmpty())
-        assertFalse(File(tmp.root, "$id/output").exists())
+        assertThrows(IllegalArgumentException::class.java) { jobs.submit("../escape") }
+        stage("unsupported")
+        assertThrows(IllegalArgumentException::class.java) { jobs.submit(id) }
+        stage()
+        jobs.submit(id)
+        runtime.output = "../input-0"
+        jobs.execute(id) { _, _ -> }
+        assertEquals("failed", JSONObject(jobs.status()).getString("phase"))
+        assertThrows(IllegalStateException::class.java) { EngineJobs.output(root, id) }
+    }
+
+    @Test fun pausedJobKeepsItsSnapshotAndCanCompleteWithOnlyAReport() {
+        val jobs = service()
+        stage()
+        jobs.submit(id)
+        runtime.onProgress = { jobs.pause(id, "thermal") }
+        jobs.execute(id) { _, _ -> }
+        assertEquals("paused", JSONObject(jobs.status()).getString("phase"))
+        assertThrows(IllegalStateException::class.java) { EngineJobs.output(root, id) }
+        runtime.onProgress = {}
+        runtime.output = null
+        jobs.resume(id)
+        jobs.execute(id) { _, _ -> }
+        assertEquals(0, JSONObject(jobs.status()).getInt("size"))
+        assertEquals("done", EngineJobs.result(root, id).getString("report"))
+        jobs.acknowledge(id)
+        assertFalse(dir.exists())
     }
 
     @Test fun modelImportChecksBytesAndDigestBeforePublicationAndOnReuse() {

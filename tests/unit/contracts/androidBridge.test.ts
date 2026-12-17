@@ -96,7 +96,14 @@ describe('EvbShell ABI', () => {
         }
     });
     const started = { started: true };
+    const key = { id: 'db794e0f-7635-4151-bf73-eea2df8b1914' };
     const samples = {
+        submitEngine: [{ kind: 'images-to-pdf', options: { names: ['page.png'] }, inputs: ['7b9c78ca-e3fd-4901-944e-9175dfbfecef'] }, key],
+        engineStatus: [{}, { visible: true, job: { ...key, kind: 'optimize', phase: 'complete', size: 0 }, report: { smaller: false } }],
+        resumeEngine: [key, key],
+        cancelEngine: [key, {}],
+        acknowledgeEngine: [key, {}],
+        promptEngine: [{ reason: 'thermal' }, { action: 'resume' }],
         pickDocuments: [{ multiple: true, accept: 'application/pdf', purpose: 'open' }, { files }],
         takeDocumentIntent: [{}, { files }],
         takeDocumentNotice: [{}, { notice: { kind: 'save-interrupted', name: 'book copy.pdf' } }],

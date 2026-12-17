@@ -44,13 +44,13 @@ class MainActivity : BridgeActivity() {
     }
     // Notification access is optional. Never gate a transfer on the answer
     // or ask at startup. Settings also exposes progress and cancellation.
-    private val updateNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    internal fun offerUpdateNotifications() {
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    internal fun offerNotifications() {
         if (Build.VERSION.SDK_INT < 33) return
         val prefs = getSharedPreferences("updates", MODE_PRIVATE)
         if (prefs.getBoolean("askedNotifications", false)) return
         prefs.edit().putBoolean("askedNotifications", true).apply()
-        updateNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private val timeout = Runnable {

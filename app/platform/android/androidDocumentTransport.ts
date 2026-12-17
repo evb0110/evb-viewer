@@ -57,7 +57,7 @@ async function writeFrame(channel: IOutputChannel, id: string, sequence: number,
 }
 
 export async function sendDocument(
-    purpose: 'save' | 'print' | 'share',
+    purpose: 'save' | 'print' | 'share' | 'engine',
     name: string,
     mime: string,
     size: number,
@@ -98,6 +98,7 @@ export async function sendDocument(
             throw new Error('The document copy could not be verified');
         }
         receipt?.(file);
+        return id;
     } catch (error) {
         await evbShell.finishDocument({ id, abort: true }).catch(() => undefined);
         throw error;

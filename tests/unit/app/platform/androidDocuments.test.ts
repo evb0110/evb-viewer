@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAndroidEngine } from '@app/platform/android/androidEngine';
 import { androidSafPublication, installAndroidDocuments } from '@app/platform/android/androidExternalDocuments';
 import { sendDocument, blobChunks } from '@app/platform/android/androidDocumentTransport';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
@@ -12,6 +13,13 @@ import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapt
 import { onDocumentNotice, type TDocumentNotice } from '@app/utils/managedDocuments';
 
 const shell = vi.hoisted(() => ({
+    onEngineJob: vi.fn(async () => ({ remove: vi.fn() })),
+    engineStatus: vi.fn<() => Promise<unknown>>(async () => ({ visible: true })),
+    submitEngine: vi.fn(),
+    promptEngine: vi.fn(),
+    resumeEngine: vi.fn(),
+    cancelEngine: vi.fn(),
+    acknowledgeEngine: vi.fn(),
     beginDocument: vi.fn(),
     finishDocument: vi.fn(),
     takeDocumentIntent: vi.fn(),
@@ -42,6 +50,61 @@ describe('Android SAF publication', () => {
         vi.resetAllMocks();
         vi.unstubAllGlobals();
         Reflect.deleteProperty(window, 'EvbDocumentOutput');
+    });
+    it('streams ordered snapshots and imports the completed engine result before releasing it', async () => {
+        const chunks: number[] = [];
+        channel((bytes) => chunks.push(bytes.length));
+        shell.beginDocument.mockResolvedValueOnce({ id: 'first' }).mockResolvedValueOnce({ id: 'second' });
+        shell.submitEngine.mockResolvedValue({ id: 'job' });
+        const report = { pageCount: 2 };
+        shell.engineStatus.mockResolvedValueOnce({
+            visible: true,
+            job: { id: 'job', phase: 'complete', size: 5 },
+            report,
+        });
+        vi.stubGlobal('fetch', async (url: string) => {
+            expect(url).toBe('/_evb/engine/out/job/output');
+            expect(shell.acknowledgeEngine).not.toHaveBeenCalled();
+            return new Response('%PDF-');
+        });
+        const job = { kind: 'images-to-pdf', options: { names: ['a.png', 'b.png'] } };
+        const result = await runAndroidEngine(job, [new Blob(['a']), new Blob(['bb'])]);
+        expect(chunks).toEqual([1, 2]);
+        expect(shell.submitEngine).toHaveBeenCalledWith({ ...job, inputs: ['first', 'second'] });
+        expect(await result.output?.text()).toBe('%PDF-');
+        expect(result.report).toEqual(report);
+        expect(shell.acknowledgeEngine).toHaveBeenCalledWith('job');
+    });
+    it('waits for explicit resume and returns a report without downloading a missing PDF', async () => {
+        channel(() => {});
+        shell.submitEngine.mockResolvedValue({ id: 'job' });
+        const report = { smaller: false };
+        shell.engineStatus
+            .mockResolvedValueOnce({ visible: true, job: { id: 'job', phase: 'paused', reason: 'battery' } })
+            .mockResolvedValueOnce({ visible: true, job: { id: 'job', phase: 'complete', size: 0 }, report });
+        const choice = Promise.withResolvers<{ action: string }>();
+        shell.promptEngine.mockReturnValue(choice.promise);
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
+        const result = runAndroidEngine({ kind: 'optimize', options: {} }, [new Blob(['%PDF-'])]);
+        await vi.waitFor(() => expect(shell.promptEngine).toHaveBeenCalledWith('battery'));
+        expect(shell.resumeEngine).not.toHaveBeenCalled();
+        choice.resolve({ action: 'resume' });
+        await expect(result).resolves.toEqual({ output: null, report });
+        expect(shell.resumeEngine).toHaveBeenCalledWith('job');
+        expect(fetch).not.toHaveBeenCalled();
+        expect(shell.acknowledgeEngine).toHaveBeenCalledWith('job');
+    });
+    it('cancels the paused native job when the user discards it', async () => {
+        channel(() => {});
+        shell.submitEngine.mockResolvedValue({ id: 'job' });
+        shell.engineStatus.mockResolvedValueOnce({ visible: true, job: { id: 'job', phase: 'paused', reason: 'interrupted' } });
+        shell.promptEngine.mockResolvedValue({ action: 'discard' });
+        await expect(runAndroidEngine({ kind: 'optimize', options: {} }, [new Blob(['%PDF-'])])).rejects.toMatchObject({
+            name: 'AbortError',
+        });
+        expect(shell.cancelEngine).toHaveBeenCalledWith('job');
+        expect(shell.resumeEngine).not.toHaveBeenCalled();
     });
     it('streams the current PDF with its display name and PDF type, without opening a save picker', async () => {
         installAndroidDocuments();

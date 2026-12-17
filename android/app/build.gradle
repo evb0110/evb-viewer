@@ -11,7 +11,6 @@ repositories {
     mavenCentral()
 }
 
-def engineQa = project.findProperty('evbEngineQa') == 'true'
 def channel = project.findProperty('evbChannel') ?: System.getenv('EVB_ANDROID_CHANNEL') ?: 'stable'
 if (!(channel in ['stable', 'nightly'])) throw new GradleException('Expected evbChannel=stable or nightly')
 def repo = rootDir.parentFile
@@ -29,6 +28,7 @@ if (sentryDsn) {
 android {
     namespace 'com.evbviewer.app'
     compileSdk 36
+    ndkVersion '27.1.12297006'
     buildToolsVersion '36.0.0'
 
     defaultConfig {
@@ -50,19 +50,15 @@ android {
     buildTypes {
         debug {
             ndk { abiFilters 'arm64-v8a', 'x86_64' }
-            buildConfigField 'boolean', 'ENGINE_QA', engineQa.toString()
         }
         release {
             ndk { abiFilters 'arm64-v8a' }
-            buildConfigField 'boolean', 'ENGINE_QA', 'false'
         }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
-    sourceSets.release.java.srcDir 'src/disabledEngine/java'
-    sourceSets.debug.java.srcDir(engineQa ? 'src/engineQa/java' : 'src/disabledEngine/java')
     sourceSets.main {
         java.srcDir new File(generated, 'java')
         res.srcDir new File(generated, 'res')
@@ -73,7 +69,6 @@ android {
 
 dependencies {
     implementation project(':capacitor-android')
-    debugImplementation 'androidx.javascriptengine:javascriptengine:1.1.1'
     implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation "androidx.webkit:webkit:${rootProject.ext.androidxWebkitVersion}"
     implementation 'com.google.crypto.tink:tink-android:1.18.0'
@@ -154,30 +149,32 @@ tasks.matching { it.name in ['packageDebug', 'packageRelease'] }.configureEach {
     dependsOn requireWebBundle
 }
 
-// The qualification harness and fixture rasters never enter a release APK.
-if (engineQa) {
-    android.sourceSets.debug.assets.srcDir 'src/engineQa/assets'
-    def qa = layout.buildDirectory.dir('generated/engineQa').get().asFile
-    android.sourceSets.debug.assets.srcDir new File(qa, 'debug')
-    // The signed-pair drill sets testBuildType 'release' later in the DSL.
-    androidComponents.finalizeDsl { dsl ->
-        if (dsl.testBuildType == 'debug') {
-            dsl.sourceSets.androidTest.java.srcDir 'src/engineQaTest/java'
-            dsl.sourceSets.androidTest.assets.srcDir new File(qa, 'androidTest')
+// Compile only for APK packaging. JVM tests and Kotlin compilation need no NDK.
+// Both variants use optimized compute code, including on the AOSP emulator.
+android.buildTypes.each { variant ->
+    def name = variant.name.capitalize()
+    def output = layout.buildDirectory.dir("rust/" + variant.name).get().asFile
+    android.sourceSets.getByName(variant.name).jniLibs.srcDir output
+    def buildEngine = tasks.register("build${name}Engine", Exec) {
+        workingDir new File(repo, 'native')
+        environment 'ANDROID_NDK_HOME', new File(android.sdkDirectory, "ndk/" + android.ndkVersion).absolutePath
+        environment 'EVB_NATIVE_BUILD_ID_EVB_ENGINE', android.defaultConfig.versionName
+        environment 'RUSTFLAGS', '-C link-arg=-Wl,-z,max-page-size=16384'
+        doFirst {
+            delete output
+            def targets = variant.ndk.abiFilters.collectMany { ['-t', it] }
+            commandLine(['cargo', 'ndk', '-P', '29', '-o', output.absolutePath] + targets +
+                ['build', '--locked', '--release', '--lib', '-p', 'evb-engine'])
         }
-    }
-    def generateEngineQa = tasks.register('generateEngineQa') {
-        inputs.files(fileTree(new File(repo, 'packages/contracts')), fileTree(new File(repo, 'packages/ocr-core')),
-            new File(repo, 'scripts/android/generateEngineQa.mjs'), new File(repo, 'scripts/ocrLanguageQualityFixtures.mjs'),
-            new File(repo, 'scripts/fixtures/ocr-quality-corpus.json'),
-            new File(repo, 'tests/fixtures/fonts/liberation-sans/LiberationSans-Regular.ttf'))
-        outputs.dir qa
         doLast {
-            delete qa
-            tsx(['scripts/android/generateEngineQa.mjs', qa.absolutePath])
+            // cargo-ndk also copies the cdylibs of linked workspace crates.
+            delete fileTree(output).matching { exclude '*/libevb_engine.so' }
+            variant.ndk.abiFilters.each { abi ->
+                if (!new File(output, abi + '/libevb_engine.so').isFile()) {
+                    throw new GradleException("Missing Android engine for " + abi)
+                }
+            }
         }
     }
-    tasks.matching { it.name in ['preDebugBuild', 'preDebugAndroidTestBuild'] }.configureEach {
-        dependsOn generateEngineQa
-    }
+    tasks.matching { it.name == "merge${name}JniLibFolders" }.configureEach { dependsOn buildEngine }
 }

@@ -40,9 +40,16 @@ Viewer** in that app.
 
 With a document open, tap **More tools** (⋯) and use **Search tools** to
 find actions inside File, Edit, Pages and View. Back returns to the section
-you chose. OCR, Scan cleanup and PDF optimization run in the foreground.
-Keep EVB Viewer open while they run. Hiding a progress window inside EVB
-is different from leaving the app or locking the screen.
+you chose. Allow document processing notifications to keep native jobs
+running when you switch apps or lock the screen. Tap the notification to
+return or choose Cancel. Removing EVB Viewer from Recents cancels running
+document work. Update transfers are independent.
+
+Processing pauses when the phone gets too hot, Battery Saver is on, charge
+drops to 15% or below while unplugged, or Android ends the background time
+allowance. With notifications off, keep EVB Viewer visible. After a pause
+or interruption, return to EVB Viewer and choose Resume or Discard. A PDF
+recovered after a restart opens separately from your original document.
 
 ## Updating a direct-download installation
 
@@ -92,19 +99,20 @@ latest official APK over the existing app; do not uninstall and erase its data.
 
 ## Build and test
 
-Use this repository's pinned Node/pnpm versions, JDK 21, Android SDK 36 and Build Tools 36.0.0. Set `JAVA_HOME` and `ANDROID_HOME`. From the repository root:
+Use this repository's pinned Node/pnpm versions, JDK 21, Android SDK 36, Build Tools 36.0.0, NDK 27.1.12297006 and rustup. Set `JAVA_HOME` and `ANDROID_HOME`. From the repository root:
 
 ```sh
+(cd native && rustup target add aarch64-linux-android x86_64-linux-android && cargo install cargo-ndk --version 4.1.2 --locked)
 pnpm install --frozen-lockfile
 pnpm exec nuxt prepare
 node scripts/build-android-web.mjs
 ./android/gradlew -p android :app:verifyNoPlayServices :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
-node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug/app-debug.apk
+node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug/app-debug.apk --debug
 ```
 
 Don't run workspace Nuxt preparation or typechecking concurrently with the build in the same checkout: they can replace the generated TypeScript config while Vite reads it. Use the generated `android/app/build/outputs/apk/debug/app-debug.apk` to test locally. On Linux with KVM, CI runs `scripts/android/run-emulator-smoke.sh` with that APK and `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` against a dedicated API 35 AOSP emulator. The runner refuses to take over an existing emulator on its test port.
 
-The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The background engine service currently rejects processing until a complete runtime is qualified; the existing workspace engines still run in the foreground.
+The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The instrumentation suite sends a PNG to the private engine service and compares the PDF digest to the desktop result. Bridge ABI 7 moves immutable snapshots into the service. The APK contains libevb_engine.so for arm64-v8a and, in debug builds, x86_64. The bundle check verifies ELF and APK alignment for 16 KiB pages.
 
 ## Android update channels
 

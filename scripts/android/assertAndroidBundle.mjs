@@ -57,8 +57,52 @@ export function assertAndroidBundle(bundle) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
     if (!process.argv[2]) {
-        throw new Error('Usage: node scripts/android/assertAndroidBundle.mjs <apk-or-public-directory>');
+        throw new Error('Usage: node scripts/android/assertAndroidBundle.mjs <apk-or-public-directory> [--debug]');
     }
     const files = assertAndroidBundle(path.resolve(process.argv[2]));
+    if (!statSync(process.argv[2]).isDirectory()) {
+        assertEngine(process.argv[2], process.argv.includes('--debug'));
+        console.log('Verified Android engine ABIs and 16 KiB ELF and APK alignment');
+    }
     console.log(`Verified Android WASM hashes and ABI (${files.filter((file) => file.startsWith('wasm/')).length} files)`);
+}
+
+/** @param {string} apk @param {boolean} debug */
+function assertEngine(apk, debug) {
+    const paths = execFileSync('unzip', ['-Z1', apk], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+        .split(/\r?\n/u)
+        .filter((file) => file.startsWith('lib/') && !file.endsWith('/'));
+    const abis = debug ? ['arm64-v8a', 'x86_64'] : ['arm64-v8a'];
+    if (paths.length !== abis.length) {
+        throw new Error('Unexpected Android native libraries: ' + paths.join(', '));
+    }
+    for (const abi of abis) {
+        const file = 'lib/' + abi + '/libevb_engine.so';
+        if (!paths.includes(file)) {
+            throw new Error('Missing ' + file);
+        }
+        const elf = execFileSync('unzip', ['-p', apk, file], { maxBuffer: 256 * 1024 * 1024 });
+        if (elf.readUInt32BE() !== 0x7f454c46 || elf[4] !== 2 || elf[5] !== 1 || elf.readUInt16LE(18) !== (abi === 'x86_64' ? 62 : 183)) {
+            throw new Error('Unexpected ELF architecture in ' + file);
+        }
+        // ELF64 program header table. Every PT_LOAD must support 16 KiB pages.
+        let loads = 0;
+        for (let index = 0; index < elf.readUInt16LE(56); index += 1) {
+            const offset = Number(elf.readBigUInt64LE(32)) + index * elf.readUInt16LE(54);
+            if (elf.readUInt32LE(offset) === 1) {
+                loads += 1;
+                if (
+                    elf.readBigUInt64LE(offset + 48) < 16384n ||
+                    (elf.readBigUInt64LE(offset + 8) - elf.readBigUInt64LE(offset + 16)) % 16384n !== 0n
+                ) {
+                    throw new Error('Unaligned ELF segment in ' + file);
+                }
+            }
+        }
+        if (!loads) {
+            throw new Error('No loadable segments in ' + file);
+        }
+    }
+    const sdk = process.env.ANDROID_HOME;
+    execFileSync(sdk ? path.join(sdk, 'build-tools/36.0.0/zipalign') : 'zipalign', ['-c', '-P', '16', '4', apk]);
 }

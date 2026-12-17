@@ -29,7 +29,7 @@ cp -R android/{gradlew,settings.gradle,gradle.properties,build.gradle,gradle} "$
 cp -R android/app/{build.gradle,src} "$work/android/app/"
 mkdir "$work/scripts"
 cp -R scripts/android "$work/scripts/"
-for file in packages public capacitor.config.ts tsconfig.base.json package.json node_modules; do
+for file in native packages public capacitor.config.ts tsconfig.base.json package.json node_modules; do
     ln -s "$root/$file" "$work/$file"
 done
 # Keep AGP outputs from the disposable build out of the working node_modules.

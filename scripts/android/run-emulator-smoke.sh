@@ -133,7 +133,7 @@ if [[ "$channel" == true ]]; then
   device shell input keyevent KEYCODE_WAKEUP
   device shell wm dismiss-keyguard
   # The instrumented case independently requires offline state, a fresh
-  # installation, exact API and ABI, plus DEX-only fixture packages.
+  # installation, exact API and ABI, plus the expected JNI libraries in candidate APKs.
   printf 'Supplemental x86_64, not ARM64: commit=%s guest=%s build=%s locale=%s zip=%s\n' \
     "$GITHUB_SHA" "$image" "$(prop ro.build.fingerprint)" "$locale" "$expected"
   bash scripts/android/qaChannelSwitch.sh --run-x64-supplement
