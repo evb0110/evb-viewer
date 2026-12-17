@@ -6,6 +6,7 @@ export const vitestResolveAlias = {
     // Nuxt's own alias for the generated build directory, so a test can read the
     // resolved component themes the app runs against instead of a copy of them.
     '#build': resolve(projectRoot, '.nuxt'),
+    '#evb-icons': resolve(projectRoot, '.nuxt/evb-icons.ts'),
     '@app': resolve(projectRoot, 'app'),
     '@electron': resolve(projectRoot, 'electron'),
     '@electron-worker-bundles': resolve(projectRoot, 'packages/electron-worker-bundles'),

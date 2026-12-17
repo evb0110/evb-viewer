@@ -1,4 +1,3 @@
-import { replaceIDs } from '@iconify/utils';
 import { defineComponent, h, type PropType } from 'vue';
 import { ICON_BUNDLE } from '#evb-icons';
 
@@ -55,7 +54,7 @@ export default defineComponent({
                 ...icon.attributes,
                 // `i-<prefix>-<name>` identifies the glyph for tests and diagnostics.
                 class: ['iconify', `i-${key.replace(':', '-')}`, props.mode === 'svg' && 'iconify--block'],
-                innerHTML: icon.body.includes(' id=') ? replaceIDs(icon.body) : icon.body,
+                innerHTML: icon.body,
             });
         };
     },
