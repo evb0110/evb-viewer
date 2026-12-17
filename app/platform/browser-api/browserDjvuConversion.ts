@@ -2,6 +2,7 @@ import { isAbortError } from '@contracts/isAbortError';
 import { getErrorMessage } from '@app/utils/error';
 import { uniq } from 'es-toolkit/array';
 import type { IDjvuConvertOptions, IDjvuInfo, IDjvuProgress, IDjvuSizeEstimate } from '@contracts/electronApiDjvu';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { createJobId, type TJobId } from '@contracts/shared';
 import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
@@ -81,20 +82,22 @@ export function assertBrowserDjvuSource(path: TDocumentRef, operation: TBrowserD
     }
 }
 
-async function publishPdf(outputPath: TDocumentRef, pdf: Blob, signal: AbortSignal) {
+async function publishPdf(outputPath: TDocumentRef, token: TDocumentRevisionToken, pdf: Blob, signal: AbortSignal) {
     const { saveHandle, saveName } = await browserDocumentStore.getSaveTarget(outputPath);
     signal.throwIfAborted();
     if (!saveHandle) {
-        await browserDocumentStore.write(outputPath, pdf, { opened: true });
+        await browserDocumentStore.write(outputPath, pdf, { opened: true, expectedDocumentRevisionToken: token });
         // Keep the output classification until the workspace opens this copy.
         await browserDocumentStore.setRetention(outputPath, 'durable');
         return;
     }
+    await browserDocumentStore.assertDocumentRevisionCurrent(outputPath, token);
     const writable = await saveHandle.createWritable();
     try {
         signal.throwIfAborted();
         await writable.write(pdf);
         signal.throwIfAborted();
+        await browserDocumentStore.assertDocumentRevisionCurrent(outputPath, token);
         await writable.close();
     } catch (error) {
         await writable.abort().catch(() => undefined);
@@ -246,6 +249,7 @@ export async function runBrowserDjvuConversion(
         }
 
         reportProgress('loading', 0);
+        const { token: destinationToken } = await browserDocumentStore.getDocumentRevision(outputPath);
         const { blob, token } = await browserDocumentStore.readableRevision(djvuPath);
         // The viewer already admits indirect files against the index digest and
         // reads the page table used to display the converted PDF at native scale.
@@ -293,7 +297,7 @@ export async function runBrowserDjvuConversion(
         signal.throwIfAborted();
         await browserDocumentStore.assertDocumentRevisionCurrent(djvuPath, token);
         reportProgress('assembling', 99);
-        await publishPdf(outputPath, output, signal);
+        await publishPdf(outputPath, destinationToken, output, signal);
         reportProgress('assembling', 100);
         return {
             success: true as const,
