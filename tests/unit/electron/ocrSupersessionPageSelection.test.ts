@@ -1,38 +1,19 @@
 import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
-import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TOcrTextSupersessionPolicy } from '@contracts/electronApiOcr';
 import type { IOcrPdfPageRequest } from '@electron/features/ocr/pipeline/types';
-import {
-    createPdfTextBatchWriter,
-    type TPdfTextAppendedBoxesBatchRecord,
-    type TPdfTextOcrProbeBatchRecord,
-} from '@electron/features/search/pdfTextWorkerProtocol';
-import type { IDesktopEngineLane } from '@electron/utils/desktopEngineHostClient';
-import { getErrorMessage } from '@electron/utils/error';
-import { createWorkerTaskErrorFrame } from '@electron/utils/workerTask';
-
 const probe = vi.hoisted(() => {
     const state = {
-        workerTaskCalls: [] as Array<Record<string, unknown>>,
-        openDocumentCalls: [] as Array<Record<string, unknown>>,
-        getPageCalls: [] as number[],
-        bboxGetPageCalls: [] as number[],
-        getTextContentCalls: [] as Array<{ pageNumber: number; options: Record<string, unknown> | undefined }>,
-        cleanupCalls: [] as number[],
-        destroyCount: 0,
-        numPages: 2_000,
         visibilityInvocations: [] as Array<TDesktopPageOpsRequest<'ocrTextVisibility' | 'closeOcrTextVisibilitySession'>>,
         visibilityMaxResponseBytes: 0,
         textByPage: new Map<number, string>(),
         unsupportedActualTextPages: new Set<number>(),
         unsupportedAnnotationPages: new Set<number>(),
         failOpen: null as string | null,
-        failPages: new Map<number, string>(),
         visibilityByPage: new Map<number, Record<string, unknown>>(),
         stripIncrementBase64: null as string | null,
         visibilityFailure: null as string | null,
@@ -81,280 +62,38 @@ const probe = vi.hoisted(() => {
         }
         return report;
     };
-    const openRustPdfViewerDocument = async (params: { pdfPath: string; increment?: Uint8Array; signal?: AbortSignal }) => {
-        if (params.signal?.aborted) {
-            throw params.signal.reason instanceof Error ? params.signal.reason : new DOMException('aborted', 'AbortError');
-        }
-        state.openDocumentCalls.push(params as unknown as Record<string, unknown>);
-        const isBoxProbe = params.increment !== undefined;
-        if (state.failOpen !== null) {
+    return { state, runDesktopPageOpsWasm };
+});
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({ runDesktopPageOpsWasm: probe.runDesktopPageOpsWasm }));
+vi.mock('@electron/features/search/pdfTextExtraction', () => ({
+    async *readNativeTextPages(_path: string, purpose: string, pages: number[], signal: AbortSignal) {
+        const { state } = probe;
+        if (state.failOpen) {
             throw new Error(state.failOpen);
         }
-        if (isBoxProbe && state.failBbox) {
+        if (purpose === 'appended-boxes' && state.failBbox) {
             throw new Error('rust bbox probe exploded');
         }
-        return {
-            numPages: state.numPages,
-            hasLabels: false,
-            hasDestinations: false,
-            // A text page reads like a full page here.
-            get getTextPage() {
-                return this.getPage;
-            },
-            getPage: async (pageNumber: number) => {
-                if (isBoxProbe) {
-                    state.bboxGetPageCalls.push(pageNumber);
-                } else {
-                    state.getPageCalls.push(pageNumber);
-                }
-                const pageFailure = state.failPages.get(pageNumber);
-                if (pageFailure !== undefined) {
-                    throw new Error(pageFailure);
-                }
-                return {
-                    pageNumber,
-                    view: [0, 0, 100, 200] as const,
-                    rotate: 0 as const,
-                    userUnit: 1,
-                    hasAnnotations: state.unsupportedAnnotationPages.has(pageNumber),
-                    hasStructure: false,
-                    getViewport: () => ({
-                        width: 100,
-                        height: 200,
-                        transform: [1, 0, 0, -1, 0, 200] as const,
-                    }),
-                    getTextContent: async (options?: Record<string, unknown>) => {
-                        if (!isBoxProbe) {
-                            state.getTextContentCalls.push({ pageNumber, options });
-                        }
-                        if (options?.includeAnnotationText === true && state.unsupportedAnnotationPages.has(pageNumber)) {
-                            throw new Error(
-                                `Rust viewer text query is unsupported for page ${pageNumber}: annotation text extraction is not supported when page has annotations`,
-                            );
-                        }
-                        if (state.unsupportedActualTextPages.has(pageNumber)) {
-                            return {
-                                items: [],
-                                styles: {},
-                                lang: null,
-                                hasUnsupportedActualText: true,
-                            };
-                        }
-                        const text = state.textByPage.get(pageNumber) ?? '';
-                        return {
-                            items:
-                                text.length > 0
-                                    ? [
-                                          {
-                                              str: text,
-                                              dir: 'ltr',
-                                              hasEOL: false,
-                                              fontName: 'F1',
-                                              transform: [10, 0, 0, 10, 10, 180],
-                                              width: 10,
-                                              height: 10,
-                                          },
-                                      ]
-                                    : [],
-                            styles: {
-                                F1: {
-                                    fontFamily: 'sans-serif',
-                                    ascent: 1,
-                                    descent: 0,
-                                },
-                            },
-                            lang: null,
-                        };
-                    },
-                    getStructTree: async () => null,
-                    getOperatorList: async () => {
-                        throw new Error('operator list unsupported');
-                    },
-                    cleanup: () => {
-                        state.cleanupCalls.push(pageNumber);
-                    },
-                };
-            },
-            cleanup: async () => {},
-            destroy: async () => {
-                state.destroyCount += 1;
-            },
-            memoryBytes: () => 0,
-        };
-    };
-    return {
-        state,
-        runDesktopPageOpsWasm,
-        openRustPdfViewerDocument,
-    };
-});
-
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({ runDesktopPageOpsWasm: probe.runDesktopPageOpsWasm }));
-vi.mock('@electron/features/search/rustPdfViewerSource', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/features/search/rustPdfViewerSource')>();
-    return {
-        ...actual,
-        openRustPdfViewerDocument: probe.openRustPdfViewerDocument,
-    };
-});
-const { setPdfTextLaneFactoryForTests } = await import('@electron/features/search/pdfPageTexts');
-const { extractPdfAppendedPageTextBoxes, probePdfOcrPageBatchInWorker } = await import('@electron/features/search/pdfTextExtraction');
+        for (const pageNumber of pages) {
+            signal.throwIfAborted();
+            const text = state.textByPage.get(pageNumber);
+            yield {
+                pageNumber,
+                async getTextContent() {
+                    if (state.unsupportedAnnotationPages.has(pageNumber)) {
+                        throw new Error('unsupported annotation text');
+                    }
+                    return {
+                        items: text ? [{ str: text, dir: 'ltr' }] : [],
+                        hasUnsupportedActualText: state.unsupportedActualTextPages.has(pageNumber),
+                    };
+                },
+            };
+        }
+    },
+}));
 const { selectOcrPagesForSupersession } = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
 const { validateCreateSearchablePdfPayload } = await import('@electron/features/ocr/contracts');
-
-function installNodePdfTextProbeLane() {
-    setPdfTextLaneFactoryForTests((start, options) => {
-        const emitter = new EventEmitter();
-        const exitDeferred = Promise.withResolvers<number>();
-        let exited = false;
-        const wd = (start.workerData ?? {}) as {
-            op?: string;
-            pdfPath?: string;
-            pageOpsWasmPath?: string;
-            outputPath?: string;
-            incrementPath?: string;
-            maxResultBytes?: number;
-            firstPage?: number;
-            lastPage?: number;
-            pageNumbers?: number[];
-            maxOutputBytes?: number;
-        };
-        probe.state.workerTaskCalls.push({
-            kind: start.kind,
-            workerData: wd,
-            timeoutMs: options?.startupTimeoutMs,
-        });
-        const lane: IDesktopEngineLane = Object.assign(emitter, {
-            id: 1,
-            family: 'page-ops' as const,
-            kind: 'pdf-text' as const,
-            ready: Promise.resolve({}),
-            failure: undefined,
-            get exited() {
-                return exited;
-            },
-            exitProof: exitDeferred.promise,
-            postMessage() {},
-            cancel() {},
-            terminate() {
-                if (!exited) {
-                    exited = true;
-                    exitDeferred.resolve(0);
-                    emitter.emit('exit', 0);
-                }
-                return exitDeferred.promise;
-            },
-        });
-        queueMicrotask(() => {
-            void (async () => {
-                if (exited || options?.signal?.aborted) {
-                    return;
-                }
-                try {
-                    if (typeof wd.outputPath !== 'string' || wd.outputPath.length === 0) {
-                        throw new Error('PDF text worker payload has no outputPath');
-                    }
-                    if (wd.op === 'extract-appended-text-boxes') {
-                        const increment = wd.incrementPath ? new Uint8Array(await readFile(wd.incrementPath)) : new Uint8Array(0);
-                        const boxesByPage = await extractPdfAppendedPageTextBoxes({
-                            pdfPath: wd.pdfPath!,
-                            ...(wd.pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath: wd.pageOpsWasmPath }),
-                            increment,
-                            pageNumbers: wd.pageNumbers ?? [],
-                            ...(options?.signal === undefined ? {} : { signal: options.signal }),
-                        });
-                        if (exited || options?.signal?.aborted) {
-                            return;
-                        }
-                        const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes ?? 32 * 1024 * 1024);
-                        try {
-                            for (const [pageNumber, boxes] of boxesByPage) {
-                                const record: TPdfTextAppendedBoxesBatchRecord = {
-                                    pageNumber,
-                                    boxes,
-                                };
-                                writer.writeRecord(record);
-                            }
-                            const witness = writer.closeAndWitness();
-                            emitter.emit('message', {
-                                type: 'result',
-                                ok: true,
-                                data: {
-                                    resultPath: witness.resultPath,
-                                    resultBytes: witness.resultBytes,
-                                    resultIdentity: witness.resultIdentity,
-                                    pageCount: witness.recordCount,
-                                },
-                            });
-                        } catch (writeError) {
-                            writer.abortAndCleanup();
-                            throw writeError;
-                        }
-                        return;
-                    }
-                    if (wd.op !== 'probe-ocr-batch') {
-                        throw new Error(`Unexpected worker op: ${String(wd.op)}`);
-                    }
-                    const data = await probePdfOcrPageBatchInWorker({
-                        pdfPath: wd.pdfPath!,
-                        ...(wd.pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath: wd.pageOpsWasmPath }),
-                        firstPage: wd.firstPage!,
-                        lastPage: wd.lastPage!,
-                        maxOutputBytes: wd.maxOutputBytes!,
-                        ...(options?.signal === undefined ? {} : { signal: options.signal }),
-                    });
-                    if (exited || options?.signal?.aborted) {
-                        return;
-                    }
-                    const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes ?? 128 * 1024 * 1024);
-                    try {
-                        for (const [pageNumber, result] of data.entries) {
-                            const record: TPdfTextOcrProbeBatchRecord = {
-                                kind: 'entry',
-                                pageNumber,
-                                result,
-                            };
-                            writer.writeRecord(record);
-                        }
-                        for (const message of data.warnings) {
-                            const record: TPdfTextOcrProbeBatchRecord = {
-                                kind: 'warning',
-                                message,
-                            };
-                            writer.writeRecord(record);
-                        }
-                        const witness = writer.closeAndWitness();
-                        emitter.emit('message', {
-                            type: 'result',
-                            ok: true,
-                            data: {
-                                resultPath: witness.resultPath,
-                                resultBytes: witness.resultBytes,
-                                resultIdentity: witness.resultIdentity,
-                                entryCount: data.entries.length,
-                                warningCount: data.warnings.length,
-                            },
-                        });
-                    } catch (writeError) {
-                        writer.abortAndCleanup();
-                        throw writeError;
-                    }
-                } catch (error) {
-                    if (exited) {
-                        return;
-                    }
-                    emitter.emit('message', {
-                        type: 'result',
-                        ok: false,
-                        error: getErrorMessage(error),
-                        errorFrame: createWorkerTaskErrorFrame(error, { source: 'search:pdf-text-worker' }),
-                    });
-                }
-            })();
-        });
-        return lane;
-    });
-}
 
 let tempDir: string | null = null;
 
@@ -395,27 +134,13 @@ function runSelection(
     });
 }
 
-beforeEach(() => {
-    installNodePdfTextProbeLane();
-});
-
 afterEach(async () => {
-    setPdfTextLaneFactoryForTests(null);
-    probe.state.workerTaskCalls = [];
-    probe.state.openDocumentCalls = [];
-    probe.state.getPageCalls = [];
-    probe.state.bboxGetPageCalls = [];
-    probe.state.getTextContentCalls = [];
-    probe.state.cleanupCalls = [];
-    probe.state.destroyCount = 0;
-    probe.state.numPages = 2_000;
     probe.state.visibilityInvocations = [];
     probe.state.visibilityMaxResponseBytes = 0;
     probe.state.textByPage = new Map();
     probe.state.unsupportedActualTextPages = new Set();
     probe.state.unsupportedAnnotationPages = new Set();
     probe.state.failOpen = null;
-    probe.state.failPages = new Map();
     probe.state.visibilityByPage = new Map();
     probe.state.stripIncrementBase64 = null;
     probe.state.visibilityFailure = null;
@@ -479,7 +204,6 @@ describe('OCR supersession page selection', () => {
 
     it('keeps the page to text mapping aligned across a batched probe', async () => {
         const sourcePdfPath = await createSourcePdf(5);
-        probe.state.numPages = 5;
         probe.state.textByPage = new Map([[2, 'only page two carries text']]);
 
         const selection = await runSelection(sourcePdfPath, [1, 2, 3, 4, 5], []);
@@ -513,7 +237,6 @@ describe('OCR supersession page selection', () => {
     // The reported run: a 500-page scan under replace-all whose text probe failed still OCRs every page.
     it('reports a failed probe under replace-all once per page span without claiming the pages were left untouched', async () => {
         const sourcePdfPath = await createSourcePdf(500);
-        probe.state.numPages = 500;
         probe.state.failOpen = 'probe-ocr-batch failed';
         const logs: Array<[string, string]> = [];
         const pageNumbers = Array.from({ length: 500 }, (_, index) => index + 1);
@@ -532,7 +255,6 @@ describe('OCR supersession page selection', () => {
 
     it('fails closed on unsupported ActualText without affecting sibling pages', async () => {
         const sourcePdfPath = await createSourcePdf(2);
-        probe.state.numPages = 2;
         probe.state.unsupportedActualTextPages = new Set([1]);
         const logs: Array<[string, string]> = [];
 
@@ -565,7 +287,6 @@ describe('OCR supersession page selection', () => {
 
     it('keeps a page whose visible text follows a hidden layer and repairs a hidden-only page', async () => {
         const sourcePdfPath = await createSourcePdf(2);
-        probe.state.numPages = 2;
         probe.state.textByPage = new Map([
             [1, 'stale hidden note Harbor lantern signal'],
             [2, 'Qu1et rneadow'],
@@ -595,7 +316,6 @@ describe('OCR supersession page selection', () => {
 
     it('skips a page the writer cannot replace instead of failing the run after recognition', async () => {
         const sourcePdfPath = await createSourcePdf(2);
-        probe.state.numPages = 2;
         probe.state.textByPage = new Map([[1, 'hidden words']]);
         probe.state.visibilityByPage = new Map([
             [
@@ -665,7 +385,6 @@ describe('OCR supersession page selection', () => {
 
     it('fails closed on annotation-bearing pages when Rust viewer annotation text is unsupported without affecting sibling pages', async () => {
         const sourcePdfPath = await createSourcePdf(2);
-        probe.state.numPages = 2;
         probe.state.unsupportedAnnotationPages = new Set([1]);
         const logs: Array<[string, string]> = [];
 

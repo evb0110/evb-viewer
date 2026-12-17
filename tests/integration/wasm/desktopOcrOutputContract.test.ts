@@ -21,7 +21,6 @@ import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf } from '@tests/helpers/ocrOutputFixtures';
 import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 import { addUnsupportedText } from '@tests/helpers/pdfWithUnsupportedText';
-import { installPdfTextTestLane } from '@tests/helpers/pdfTextTestLane';
 import { installScanCleanupTestLane } from '@tests/helpers/scanCleanupTestLane';
 import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
 
@@ -43,12 +42,10 @@ const recognize = createTesseractEngine({
 });
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
-let uninstallPdfTextLane: (() => void) | null = null;
 let uninstallScanCleanupLane: (() => Promise<void>) | null = null;
 
 beforeAll(async () => {
     uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-    uninstallPdfTextLane = installPdfTextTestLane();
     uninstallScanCleanupLane = installScanCleanupTestLane();
     expect(GlobalFonts.registerFromPath('scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf', 'EvbOcrJourneySans')).toBeTruthy();
     root = await mkdtemp(join(tmpdir(), 'evb-ocr-output-'));
@@ -58,8 +55,6 @@ afterAll(async () => {
     await shutdownPdfPageOpsWorkers();
     await uninstallScanCleanupLane?.();
     uninstallScanCleanupLane = null;
-    uninstallPdfTextLane?.();
-    uninstallPdfTextLane = null;
     uninstallPageOpsQpdfLane?.();
     uninstallPageOpsQpdfLane = null;
     await rm(root, { recursive: true, force: true });

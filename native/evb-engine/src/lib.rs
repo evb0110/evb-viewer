@@ -140,10 +140,16 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         notify,
         workers: worker_count(request),
     };
-    if request.inputs.is_empty() {
-        return Err("A document job needs at least one input".into());
-    }
-    let id = match request.job {
+    // A range read has no resumable outputs. Hashing the entire document
+    // here would turn a one-page query into a full scan.
+    let id = match &request.job {
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        Job::Search(evb_pdf_search::job::SearchTask::Clear) => String::from("search"),
+        _ if request.inputs.is_empty() => {
+            return Err("A document job needs at least one input".into())
+        }
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        Job::Search(_) => String::from("search"),
         Job::Fingerprint | Job::PdfStructure(_) => "result".to_string(),
         Job::DjvuToPdf(_) | Job::Optimize(_) | Job::ImagesToPdf(_) => identity(&host, request)?,
     };
@@ -190,6 +196,8 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         Job::PdfStructure(op) => {
             Outcome::PdfStructure(pdf::structure(&host, op, request.inputs.len())?)
         }
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        Job::Search(options) => Outcome::Search(evb_pdf_search::job::run(&host, options)?),
         Job::ImagesToPdf(options) => {
             if request.inputs.len() != options.names.len() {
                 return Err("Each image needs one file name".into());

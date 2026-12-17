@@ -253,7 +253,7 @@ describe('extractBrowserSearchPageText', () => {
     });
 });
 
-// Real Rust native text items (`evb-pdf-page-ops.wasm`) checked on public fixtures
+// Real Rust native text items checked on public fixtures
 // and synthetic PDFs, with independent test-only PDF.js differential comparisons.
 describe('word boxes from Rust native text items', () => {
     async function loadTestOnlyPdfjs() {
@@ -265,18 +265,10 @@ describe('word boxes from Rust native text items', () => {
 
     async function readRustFixturePath(path: string, pageNumber = 1, includeWordBoxes = true) {
         const { extractPdfDocumentText } = await import('@electron/features/search/pdfTextExtraction');
-        const { openRustPdfViewerDocument } = await import('@electron/features/search/rustPdfViewerSource');
+        const { readNativeTextPages } = await import('@electron/features/search/pdfTextExtraction');
         const desktop = await extractPdfDocumentText(path);
-        const doc = await openRustPdfViewerDocument({ pdfPath: path });
-        try {
-            const page = await doc.getPage(pageNumber);
-            return {
-                data: await extractBrowserSearchPageData(page, { includeWordBoxes }),
-                desktop: desktop[pageNumber - 1]!.text,
-            };
-        } finally {
-            await doc.destroy();
-        }
+        const [page] = await Array.fromAsync(readNativeTextPages(path, 'visible-search', [pageNumber]));
+        return { data: await extractBrowserSearchPageData(page!, { includeWordBoxes }), desktop: desktop[pageNumber - 1]!.text };
     }
 
     async function readRustFixture(name: string, pageNumber = 1) {
@@ -374,22 +366,14 @@ describe('word boxes from Rust native text items', () => {
         const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
         const { tmpdir } = await import('node:os');
         const { join } = await import('node:path');
-        const { openRustPdfViewerDocument } = await import('@electron/features/search/rustPdfViewerSource');
+        const { readNativeTextPages } = await import('@electron/features/search/pdfTextExtraction');
         const bytes = onePagePdf(stream, form, cropBox);
         const dir = mkdtempSync(join(tmpdir(), 'evb-browser-search-rust-'));
         const pdfPath = join(dir, 'synthetic.pdf');
         writeFileSync(pdfPath, bytes);
         try {
-            const doc = await openRustPdfViewerDocument({ pdfPath });
-            try {
-                const page = await doc.getPage(1);
-                return {
-                    bytes,
-                    data: await extractBrowserSearchPageData(page, { includeWordBoxes: true }),
-                };
-            } finally {
-                await doc.destroy();
-            }
+            const [page] = await Array.fromAsync(readNativeTextPages(pdfPath, 'visible-search', [1]));
+            return { bytes, data: await extractBrowserSearchPageData(page!, { includeWordBoxes: true }) };
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

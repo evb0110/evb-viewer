@@ -7,7 +7,6 @@ import { vi } from 'vitest';
 import type { TOcrJobResult } from '@electron/features/ocr/pipeline/types';
 import type { TDesktopOcrEngineRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import type { IOcrRasterRecipeIdentity } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
-import { setPdfTextLaneFactoryForTests } from '@electron/features/search/pdfPageTexts';
 import { setDesktopWasmOpenLaneForTests } from '@electron/native-tools/desktopWasmWorkerPool';
 import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
@@ -16,7 +15,6 @@ import { getErrorMessage } from '@electron/utils/error';
 import { encodePnm, readPnmSize } from '@ocr-core/ppmRaster';
 import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 import { createPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-import { createInProcessPdfTextLaneFactory } from '@tests/helpers/pdfTextTestLane';
 import { tesseractHocrLine } from '@tests/helpers/tesseractHocr';
 import { requirePageNumber } from '@contracts/pageNumbers';
 
@@ -45,7 +43,6 @@ function ensureOcrWorkerPipelineTestLanes() {
         return;
     }
     setDesktopWasmOpenLaneForTests(createPageOpsQpdfTestLane());
-    setPdfTextLaneFactoryForTests(createInProcessPdfTextLaneFactory());
     installedPipelineTestLanes = true;
 }
 
@@ -56,7 +53,6 @@ async function teardownOcrWorkerPipelineTestLanes() {
     installedPipelineTestLanes = false;
     await Promise.allSettled([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
     setDesktopWasmOpenLaneForTests(null);
-    setPdfTextLaneFactoryForTests(null);
 }
 
 function createInProcessRasterHostOpener(pageCount: number, fallbackRoot: string) {

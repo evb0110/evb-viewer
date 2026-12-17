@@ -1,5 +1,7 @@
 // Generated from evb-engine by the generated_typescript test.
 
+export type Coverage = { pageCount: number, pagesScanned: number, pagesWritten: number, truncated: boolean, incompleteText?: boolean, missingTextPageSample: Array<number>, };
+
 export type DjvuOptions = { components?: Array<string>, pageNumbers?: Array<number>, pdfStrategy?: 'direct' | 'auto' | 'compact-djvu-aware', subsample?: number, preserveBookmarks?: boolean, reportSourceText?: boolean, maxOutputBytes?: number, };
 
 export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean, };
@@ -12,9 +14,9 @@ export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number
 
 export type ImageReport = { pageCount: number, };
 
-export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "images-to-pdf", "options": ImageOptions };
+export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions };
 
-export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "images-to-pdf", "report": ImageReport });
+export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport });
 
 export type OptimizeColor = "original" | "grayscale" | "blackAndWhite";
 
@@ -36,6 +38,16 @@ export type OptimizeScope = "all" | "embeddedImagesOnly";
 
 export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, };
 
+export type SearchExcerpt = { prefix: boolean, suffix: boolean, before: string, match: string, after: string, };
+
+export type SearchMatch = { pageNumber: number, pageMatchIndex: number, matchIndex: number, startOffset: number, endOffset: number, excerpt: SearchExcerpt, };
+
+export type SearchReport = { "op": "cleared" } | { "op": "stale" } | { "op": "coverage", "value": Coverage } | { "op": "matches", "value": SearchResponse } | { "op": "text", "value": number };
+
+export type SearchResponse = { results: Array<SearchMatch>, truncated: boolean, pageCount: number, coverage: Coverage, };
+
+export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, pageCount: number | null, } | { "op": "lookup", revision: string, query: WireSearchQuery | null, } | { "op": "pages", revision: string, offset: number, length: number, query: WireSearchQuery, } | { "op": "text", purpose: TextPurpose, pages: Array<number>, };
+
 export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
 
 export type StructureReport = { pageCount: number, warnings: Array<string>, };
@@ -43,3 +55,9 @@ export type StructureReport = { pageCount: number, warnings: Array<string>, };
 export type StructureRotation = { degrees: number, range: string, };
 
 export type StructureSelection = { input: number, range: string | null, };
+
+export type TextPurpose = "catalog" | "visible-search" | "ocr-probe" | "appended-boxes";
+
+export type WireResultOffset = number | string;
+
+export type WireSearchQuery = { query: string, limit: number | null, contextChars: number | null, resultOffset: WireResultOffset | null, matchCase: boolean, wholeWord: boolean, useRegex: boolean, pages: Array<number> | null, };

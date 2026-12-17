@@ -28,3 +28,9 @@ ts-rs = "12.0.1"
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 rayon.workspace = true
+
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+evb-pdf-search = { path = "../pdf-search", features = ["job"] }
+
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dev-dependencies]
+evb-pdf-search = { path = "../pdf-search", features = ["bindings"] }

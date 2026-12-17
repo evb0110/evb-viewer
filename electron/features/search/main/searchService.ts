@@ -15,7 +15,6 @@ import {
     type ISearchQueryOptions,
     type IProvisionalSearchMatches,
 } from '@electron/features/search/searchIndex';
-import { shutdownPdfSearchWorkers } from '@electron/features/search/pdfSearchWorkerClient';
 import { getErrorMessage } from '@electron/utils/error';
 
 export interface ISearchSenderContext {
@@ -258,7 +257,6 @@ export function createSearchService() {
             lastSentProvisionalByJob.clear();
             await jobs.dispose();
             await cancelAllSearchIndexBuilds();
-            await shutdownPdfSearchWorkers();
         },
     };
 }

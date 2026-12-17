@@ -1,0 +1,101 @@
+{
+  "pages": [
+    {
+      "pageNumber": 1,
+      "text": "Café naïve résumé\nneedle Needle"
+    },
+    {
+      "pageNumber": 2,
+      "text": "Whole word: cat caterpillar cat"
+    },
+    {
+      "pageNumber": 3,
+      "text": "",
+      "textUnavailable": true
+    },
+    {
+      "pageNumber": 4,
+      "overBudget": true
+    }
+  ],
+  "query": {
+    "query": "needle",
+    "matchCase": false,
+    "wholeWord": false,
+    "useRegex": false,
+    "contextChars": 56,
+    "limit": 1,
+    "resultOffset": 1,
+    "pages": null
+  },
+  "result": {
+    "results": [
+      {
+        "pageNumber": 1,
+        "pageMatchIndex": 1,
+        "matchIndex": 1,
+        "startOffset": 25,
+        "endOffset": 31,
+        "excerpt": {
+          "prefix": false,
+          "suffix": false,
+          "before": "Café naïve résumé needle ",
+          "match": "Needle",
+          "after": ""
+        }
+      }
+    ],
+    "truncated": false,
+    "pageCount": 4,
+    "coverage": {
+      "pageCount": 4,
+      "pagesScanned": 3,
+      "pagesWritten": 2,
+      "truncated": true,
+      "incompleteText": true,
+      "missingTextPageSample": [
+        3
+      ]
+    }
+  },
+  "extraction": [
+    {
+      "file": "s2-crop-boundary.pdf",
+      "visible": [
+        {
+          "pageNumber": 1,
+          "text": "INSIDE_100\nX"
+        },
+        {
+          "pageNumber": 2,
+          "text": "T VISIBLE_275"
+        }
+      ],
+      "catalog": [
+        {
+          "pageNumber": 1,
+          "text": "INSIDE_100\nX\nOUTSIDE_100"
+        },
+        {
+          "pageNumber": 2,
+          "text": "LEFT VISIBLE_275"
+        }
+      ]
+    },
+    {
+      "file": "tagged-prose-table.pdf",
+      "visible": [
+        {
+          "pageNumber": 1,
+          "text": "Approval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice"
+        }
+      ],
+      "catalog": [
+        {
+          "pageNumber": 1,
+          "text": "Approval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice\nApproval condition includes prior consent Review response requires signed notice"
+        }
+      ]
+    }
+  ]
+}

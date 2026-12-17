@@ -1,39 +1,21 @@
-import { renameSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { buildPdfWithUnsupportedText, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
 import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
-import {
-    extractPdfAppendedPageTextBoxes,
-    extractPdfPageTexts,
-    extractPdfDocumentText,
-    probePdfOcrPageBatchInWorker,
-    type TExtractPdfPageTextPurpose,
-} from '@electron/features/search/pdfTextExtraction';
+import { readNativeTextPages, extractPdfDocumentText, type TExtractPdfPageTextPurpose } from '@electron/features/search/pdfTextExtraction';
 import { buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/e2e/electron/helpers/fixtures';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
-import {
-    PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA,
-    PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA,
-    PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA,
-    readAuthorizedPdfTextAppendedBoxesBatch,
-    readAuthorizedPdfTextExtractBatch,
-    readAuthorizedPdfTextOcrProbeBatch,
-} from '@electron/features/search/pdfTextWorkerProtocol';
-import { openRustPdfViewerDocument, PDF_SOURCE_CHANGED_ERROR_MESSAGE } from '@electron/features/search/rustPdfViewerSource';
-import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { extractPdfAppendedPageTextBoxes, probePdfOcrPageBatches } from '@electron/features/search/pdfPageTexts';
 import { probePdfPageTextAndBoxes } from '@ocr-core/paintedTextBoxes';
 import { readPdfPageText, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
-import * as v from 'valibot';
 
 let tempDir: string | null = null;
 
 async function ensureTempDir(): Promise<string> {
-    tempDir ??= await mkdtemp(join(tmpdir(), 'evb-rust-pdf-text-worker-'));
+    tempDir ??= await mkdtemp(join(tmpdir(), 'evb-native-pdf-text-'));
     return tempDir;
 }
 
@@ -168,90 +150,30 @@ function expectBoxesClose(
     }
 }
 
-async function runRealPdfTextWorker(workerData: Record<string, unknown>) {
-    const workerPath = resolve('electron/features/search/pdfTextWorker.ts');
-    const progressMessages: Array<{ pageNumber: number; bytesWritten?: number }> = [];
-    return new Promise<{
-        progressMessages: Array<{ pageNumber: number; bytesWritten?: number }>;
-        result: { type: 'result'; ok: boolean; data?: unknown; error?: string };
-    }>((resolvePromise, rejectPromise) => {
-        const worker = new Worker(workerPath, {
-            workerData,
-            execArgv: ['--import', 'tsx'],
-        });
-        let settled = false;
-        worker.on('message', (message: unknown) => {
-            if (typeof message === 'object' && message !== null && (message as { type?: unknown }).type === 'progress') {
-                progressMessages.push(message as { pageNumber: number; bytesWritten?: number });
-                return;
-            }
-            settled = true;
-            void worker.terminate();
-            resolvePromise({
-                progressMessages,
-                result: message as { type: 'result'; ok: boolean; data?: unknown; error?: string },
-            });
-        });
-        worker.on('error', (error) => {
-            if (!settled) {
-                settled = true;
-                rejectPromise(error);
-            }
-        });
-        worker.on('exit', (code) => {
-            if (!settled) {
-                settled = true;
-                rejectPromise(new Error(`pdfTextWorker exited with code ${code} without posting a result`));
-            }
-        });
+async function probeText({
+    pdfPath,
+    firstPage,
+    lastPage,
+    maxOutputBytes,
+}: {
+    pdfPath: string;
+    firstPage: number;
+    lastPage: number;
+    maxOutputBytes: number;
+}) {
+    const warnings: string[] = [];
+    const results = await probePdfOcrPageBatches({
+        pdfPath,
+        batches: [{ firstPage, lastPage }],
+        maxOutputBytes,
+        timeoutMs: 30_000,
+        signal: new AbortController().signal,
+        onWarning: (message) => warnings.push(message),
     });
+    return { entries: [...results], warnings };
 }
 
-describe('Rust EPPO op54 desktop search worker integration', () => {
-    it('removes PDF.js runtime, asset snapshot, and DOM stubs from desktop search worker production modules', async () => {
-        const searchFiles = [
-            'electron/features/search/rustPdfViewerSource.ts',
-            'electron/features/search/pdfTextExtraction.ts',
-            'electron/features/search/pdfPageTexts.ts',
-            'electron/features/search/pdfTextWorker.ts',
-        ];
-        for (const relativePath of searchFiles) {
-            const source = await readFile(resolve(relativePath), 'utf8');
-            expect(source, `${relativePath} must not import pdfjs-dist`).not.toMatch(/from\s+['"]pdfjs-dist/u);
-            expect(source, `${relativePath} must not import domPolyfill`).not.toContain('domPolyfill');
-            expect(source, `${relativePath} must not import getBundledPdfjsSnapshot`).not.toContain('getBundledPdfjsSnapshot');
-        }
-
-        // Run real extraction, OCR probe, and box extraction with `globalThis.DOMMatrix === undefined`.
-        const originalDomMatrix = Object.getOwnPropertyDescriptor(globalThis, 'DOMMatrix');
-        delete (globalThis as { DOMMatrix?: unknown }).DOMMatrix;
-        try {
-            expect(typeof globalThis.DOMMatrix).toBe('undefined');
-            const fixture = resolve('tests/fixtures/browser/search/foreign-rtl.pdf');
-            const pages = await extractPdfDocumentText(fixture, {}, { purpose: 'catalog' });
-            expect(pages.map((p) => p.pageNumber)).toEqual([1, 2]);
-            const probe = await probePdfOcrPageBatchInWorker({
-                pdfPath: fixture,
-                firstPage: 1,
-                lastPage: 2,
-                maxOutputBytes: 1024 * 1024,
-            });
-            expect(probe.warnings).toEqual([]);
-            expect(probe.entries).toHaveLength(2);
-            const boxes = await extractPdfAppendedPageTextBoxes({
-                pdfPath: fixture,
-                increment: new Uint8Array(0),
-                pageNumbers: [1, 2],
-            });
-            expect(boxes.get(1)?.length).toBeGreaterThan(0);
-            expect(boxes.get(2)?.length).toBeGreaterThan(0);
-        } finally {
-            if (originalDomMatrix !== undefined) {
-                Object.defineProperty(globalThis, 'DOMMatrix', originalDomMatrix);
-            }
-        }
-    });
-
+describe('Native desktop PDF reader', () => {
     it('reads Type 3 text from a page with custom glyphs in both search modes', async () => {
         const pdfPath = resolve('tests/fixtures/viewer/compound-paint.pdf');
         for (const purpose of ['catalog', 'visible-search'] as const) {
@@ -308,7 +230,7 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
 
         // Verify OCR probe and painted-box geometry parity on mixed/invisible OCR fixture.
         const rtlOcrPath = resolve('tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf');
-        const rustProbe = await probePdfOcrPageBatchInWorker({
+        const rustProbe = await probeText({
             pdfPath: rtlOcrPath,
             firstPage: 1,
             lastPage: 2,
@@ -328,37 +250,6 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
         expectBoxesClose(rustBoxes.get(2), refBoxes.get(2));
     });
 
-    it('honors cancellation even when an untagged page can skip the structure query', async () => {
-        const controller = new AbortController();
-        const pdfPath = resolve('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
-        const doc = await openRustPdfViewerDocument({ pdfPath, signal: controller.signal });
-        try {
-            const page = await doc.getPage(1);
-            expect(await page.getStructTree()).toBeNull();
-            controller.abort();
-            await expect(page.getStructTree()).rejects.toMatchObject({ name: 'AbortError' });
-        } finally {
-            await doc.destroy();
-        }
-    });
-
-    it('reads the same text and structure through a text page as through a full page', async () => {
-        for (const relativePath of ['tests/fixtures/pdf-text/tagged-prose-table.pdf', 'tests/fixtures/pdf-text/s2-crop-boundary.pdf']) {
-            const doc = await openRustPdfViewerDocument({ pdfPath: resolve(relativePath) });
-            try {
-                for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
-                    const page = await doc.getPage(pageNumber);
-                    const textPage = await doc.getTextPage(pageNumber);
-                    const options = { applyActualText: true, includeAnnotationText: true, textBox: 'media' as const };
-                    expect(await textPage.getTextContent(options), relativePath).toEqual(await page.getTextContent(options));
-                    expect(await textPage.getStructTree(), relativePath).toEqual(await page.getStructTree());
-                }
-            } finally {
-                await doc.destroy();
-            }
-        }
-    });
-
     it('matches visible and appearance text independently across the catalog, search and OCR', async () => {
         const annotationFixtures = [
             'tests/fixtures/electron/generated-text.pdf',
@@ -367,15 +258,8 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
         ];
         for (const relativePath of annotationFixtures) {
             const pdfPath = resolve(relativePath);
-            const doc = await openRustPdfViewerDocument({ pdfPath });
-            try {
-                const page = await doc.getPage(1);
-                expect(page.hasAnnotations, `${relativePath} hasAnnotations`).toBe(true);
-                page.cleanup();
-            } finally {
-                await doc.destroy();
-            }
-
+            const pages = await Array.fromAsync(readNativeTextPages(pdfPath, 'visible-search', [1]));
+            expect(pages[0]?.hasAnnotations, relativePath).toBe(true);
             // Visible-search (`includeAnnotationText: false`) succeeds and matches reference PDF.js.
             const rustVisible = await extractPdfDocumentText(pdfPath, {}, { purpose: 'visible-search' });
             const refVisible = await readReferencePdfjsPageTexts(pdfPath, 'visible-search');
@@ -384,7 +268,7 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
             const catalog = await extractPdfDocumentText(pdfPath, {}, { purpose: 'catalog' });
             expect(catalog, relativePath).toEqual(await readReferencePdfjsPageTexts(pdfPath, 'catalog'));
             const expected = await readReferencePdfjsPageTexts(pdfPath, 'ocr-probe');
-            const probe = await probePdfOcrPageBatchInWorker({
+            const probe = await probeText({
                 pdfPath,
                 firstPage: 1,
                 lastPage: 1,
@@ -403,7 +287,7 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
             expect(await extractPdfDocumentText(pdfPath, {}, { purpose })).toEqual(expected);
         }
         const reference = await readReferencePdfjsPageTexts(pdfPath, 'ocr-probe');
-        const probe = await probePdfOcrPageBatchInWorker({
+        const probe = await probeText({
             pdfPath,
             firstPage: 1,
             lastPage: 1,
@@ -415,39 +299,12 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
         expectBoxesClose(boxes.get(1), (await readReferencePdfjsBoxes(pdfPath, [1])).get(1));
     });
 
-    it('keeps readable pages around unsupported text through worker framing and continuation', async () => {
+    it('keeps readable pages around unsupported text during native extraction', async () => {
         const dir = await ensureTempDir();
         const pdfPath = join(dir, 'partial.pdf');
         await writeFile(pdfPath, await buildPdfWithUnsupportedText());
         for (const purpose of ['visible-search', 'catalog'] as const) {
-            const path = join(dir, purpose + '.bin');
-            const { result, progressMessages } = await runRealPdfTextWorker({
-                op: 'extract-pages',
-                pdfPath,
-                outputPath: path,
-                firstPage: 1,
-                lastPage: 5,
-                purpose,
-                maxPageBytes: 1024,
-                maxBatchBytes: 4096,
-                maxResultBytes: 65536,
-            });
-            expect(result.ok, result.error).toBe(true);
-            const batch = await readAuthorizedPdfTextExtractBatch(
-                path,
-                65536,
-                v.parse(PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA, result.data),
-                {
-                    lastPageNumber: 0,
-                    sliceFirstPage: 1,
-                    sliceLastPage: 5,
-                    sliceAllowedPages: null,
-                    sliceExpectedCount: 5,
-                },
-            );
-            expect(progressMessages.map((m) => m.pageNumber)).toEqual([1, 2, 3, 4, 5]);
-            expect(batch.pages).toEqual(EXPECTED_VISIBLE_PDF_TEXT);
-            expect(await extractPdfDocumentText(pdfPath, {}, { purpose, maxBatchBytes: 20 })).toEqual(EXPECTED_VISIBLE_PDF_TEXT);
+            expect(await extractPdfDocumentText(pdfPath, {}, { purpose })).toEqual(EXPECTED_VISIBLE_PDF_TEXT);
         }
     });
 
@@ -459,7 +316,7 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
             expect(await extractPdfDocumentText(pdfPath, {}, { purpose })).toEqual([{ pageNumber: 1, text: '', textUnavailable: true }]);
         }
 
-        const probe = await probePdfOcrPageBatchInWorker({
+        const probe = await probeText({
             pdfPath,
             firstPage: 1,
             lastPage: 1,
@@ -531,165 +388,130 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
         }
     });
 
-    it('enforces abort signals, source file witnesses, and verified WASM SHA-256 integrity', async () => {
+    it('rejects malformed forms and reads stamp text and ActualText through the Rust OCR probe', async () => {
         const dir = await ensureTempDir();
-        const fixture = resolve('tests/fixtures/browser/search/foreign-rtl.pdf');
 
-        // 1) Pre-aborted signal rejects immediately.
-        const preAborted = new AbortController();
-        preAborted.abort(new DOMException('canceled', 'AbortError'));
-        await expect(extractPdfPageTexts(fixture, {}, () => undefined, preAborted.signal)).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(
-            probePdfOcrPageBatchInWorker({
-                pdfPath: fixture,
-                firstPage: 1,
-                lastPage: 1,
-                maxOutputBytes: 1024,
-                signal: preAborted.signal,
+        const damagedPath = join(dir, 'damaged-form.pdf');
+        await writeFile(
+            damagedPath,
+            buildSyntheticPdf({
+                pageExtra: '/MediaBox [0 0 600 800]',
+                resourcesExtra: '/XObject << /Fm 6 0 R >>',
+                content: '/Fm Do',
+                extraObjects: ['6 0 obj\n<< /Type /XObject /Subtype /Form >>\nendobj\n'],
             }),
-        ).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(
-            extractPdfAppendedPageTextBoxes({
-                pdfPath: fixture,
-                increment: new Uint8Array(0),
-                pageNumbers: [1],
-                signal: preAborted.signal,
-            }),
-        ).rejects.toMatchObject({ name: 'AbortError' });
-
-        // 2) Wrong SHA-256 fails closed with WasmIntegrityError.
-        const badSha = '0'.repeat(64);
-        await expect(extractPdfPageTexts(fixture, {}, () => undefined, undefined, { pageOpsWasmSha256: badSha })).rejects.toSatisfy(
-            isWasmIntegrityError,
         );
-        await expect(
-            probePdfOcrPageBatchInWorker({
-                pdfPath: fixture,
-                firstPage: 1,
-                lastPage: 1,
-                maxOutputBytes: 1024,
-                pageOpsWasmSha256: badSha,
-            }),
-        ).rejects.toSatisfy(isWasmIntegrityError);
-        await expect(
-            extractPdfAppendedPageTextBoxes({
-                pdfPath: fixture,
-                increment: new Uint8Array(0),
-                pageNumbers: [1],
-                pageOpsWasmSha256: badSha,
-            }),
-        ).rejects.toSatisfy(isWasmIntegrityError);
+        const damaged = await probeText({
+            pdfPath: damagedPath,
+            firstPage: 1,
+            lastPage: 1,
+            maxOutputBytes: 64 * 1024 * 1024,
+        });
+        expect(damaged.entries).toEqual([[1, expect.objectContaining({ status: 'unavailable', reason: 'unsupported-text' })]]);
+        expect(damaged.warnings).toHaveLength(1);
 
-        // 3) Mid-extraction file replacement on disk trips the source witness check.
-        const copyPath = join(dir, 'witness-doc.pdf');
-        const replacementPath = join(dir, 'witness-replacement.pdf');
-        const fixtureBytes = await readFile(fixture);
-        await writeFile(copyPath, fixtureBytes);
-        await writeFile(replacementPath, Buffer.concat([fixtureBytes, Buffer.from('\n%changed\n')]));
+        // A page with text only in the stamp appearance is not blank.
+        const apStream = 'BT /F1 12 Tf 10 15 Td (Author note) Tj ET';
+        const stampPath = join(dir, 'stamp.pdf');
+        await writeFile(
+            stampPath,
+            buildSyntheticPdf({
+                pageExtra: '/MediaBox [0 0 600 800] /Annots [6 0 R]',
+                content: '',
+                extraObjects: [
+                    '6 0 obj\n<< /Type /Annot /Subtype /Stamp /F 4 /Rect [50 700 250 740] /AP << /N 7 0 R >> >>\nendobj\n',
+                    `7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 200 40] /Resources << /Font << /F1 5 0 R >> >> /Length ${apStream.length} >>\nstream\n${apStream}\nendstream\nendobj\n`,
+                ],
+            }),
+        );
+        const stamp = await probeText({
+            pdfPath: stampPath,
+            firstPage: 1,
+            lastPage: 1,
+            maxOutputBytes: 64 * 1024 * 1024,
+        });
+        expect(stamp.entries).toEqual([[1, { status: 'available', text: 'Author note' }]]);
+        expect(stamp.warnings).toEqual([]);
 
-        let sawPage1 = false;
-        await expect(
-            extractPdfPageTexts(
-                copyPath,
-                {},
-                (page) => {
-                    if (page.pageNumber === 1) {
-                        sawPage1 = true;
-                        renameSync(replacementPath, copyPath);
-                    }
-                },
-                undefined,
-                {
-                    purpose: 'catalog',
-                    readMemoryStats: () => ({
-                        used_heap_size: 16 * 1024 * 1024,
-                        heap_size_limit: 96 * 1024 * 1024,
-                        external_memory: 8 * 1024 * 1024,
-                    }),
-                },
-            ),
-        ).rejects.toThrow(PDF_SOURCE_CHANGED_ERROR_MESSAGE);
-        expect(sawPage1).toBe(true);
+        const cleanPath = join(dir, 'clean-actualtext.pdf');
+        await writeFile(
+            cleanPath,
+            buildSyntheticPdf({
+                pageExtra: '/MediaBox [0 0 600 800]',
+                content: 'BT /F1 12 Tf 72 700 Td /Span << /ActualText (Logical Heading) >> BDC (Raw) Tj EMC ET',
+            }),
+        );
+        const clean = await probeText({
+            pdfPath: cleanPath,
+            firstPage: 1,
+            lastPage: 1,
+            maxOutputBytes: 64 * 1024 * 1024,
+        });
+        expect(clean.entries).toEqual([[1, { status: 'available', text: 'Logical Heading' }]]);
+        expect(clean.warnings).toEqual([]);
     });
 
-    it('executes pdfTextWorker.ts directly in a Node Worker thread without pdfjsAssetRoot for all three operations', async () => {
+    it('extracts catalog vs visible-search projections, sparse page lists, and enforces single-page maxPageBytes via shared readPdfPageText', async () => {
         const dir = await ensureTempDir();
-        const fixture = resolve('tests/fixtures/browser/search/foreign-rtl.pdf');
-
-        // 1) op: 'extract-pages'
-        const extractOut = join(dir, 'extract.bin');
-        const extractRun = await runRealPdfTextWorker({
-            op: 'extract-pages',
-            pdfPath: fixture,
-            outputPath: extractOut,
-            maxResultBytes: 1024 * 1024,
-            firstPage: 1,
-            lastPage: 2,
-            purpose: 'catalog',
-            maxPageBytes: 64 * 1024,
-            maxBatchBytes: 64 * 1024,
-        });
-        expect(extractRun.result.ok).toBe(true);
-        expect(extractRun.progressMessages.map((m) => m.pageNumber)).toEqual([1, 2]);
-        const extractMeta = v.parse(PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA, extractRun.result.data);
-        const extractedBatch = await readAuthorizedPdfTextExtractBatch(extractOut, 1024 * 1024, extractMeta, {
-            lastPageNumber: 0,
-            sliceFirstPage: 1,
-            sliceLastPage: 2,
-            sliceAllowedPages: null,
-            sliceExpectedCount: 2,
-        });
-        expect(extractedBatch.pages).toEqual([
-            { pageNumber: 1, text: 'السلام عليكم\nاللغة العربية جميلة' },
-            { pageNumber: 2, text: 'הַקְדְשָה וְהַטְהֶרֶה' },
-        ]);
-
-        // 2) op: 'probe-ocr-batch'
-        const probeOut = join(dir, 'probe.bin');
-        const probeRun = await runRealPdfTextWorker({
-            op: 'probe-ocr-batch',
-            pdfPath: fixture,
-            outputPath: probeOut,
-            maxResultBytes: 1024 * 1024,
-            firstPage: 1,
-            lastPage: 2,
-            maxOutputBytes: 64 * 1024,
-        });
-        expect(probeRun.result.ok).toBe(true);
-        const probeMeta = v.parse(PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA, probeRun.result.data);
-        const probedBatch = await readAuthorizedPdfTextOcrProbeBatch(probeOut, 1024 * 1024, probeMeta, {
-            firstPage: 1,
-            lastPage: 2,
-        });
-        expect(probedBatch.warnings).toEqual([]);
-        expect(probedBatch.entries).toEqual([
-            [1, { status: 'available', text: 'السلام عليكم\nاللغة العربية جميلة' }],
-            [2, { status: 'available', text: 'הַקְדְשָה וְהַטְהֶרֶה' }],
-        ]);
-
-        // 3) op: 'extract-appended-text-boxes' with real incrementPath
-        const base = buildMinimalSyntheticPdf(
-            'BT /F1 12 Tf 72 720 Td (VisibleHeader) Tj ET\nBT 3 Tr /F1 12 Tf 72 400 Td (HiddenLine) Tj 0 Tr ET',
-        );
-        const basePath = join(dir, 'worker-base.pdf');
-        const incPath = join(dir, 'worker-inc.bin');
-        const boxesOut = join(dir, 'boxes.bin');
-        await writeFile(basePath, base.bytes);
+        const croppedPath = join(dir, 'cropped-actualtext.pdf');
         await writeFile(
-            incPath,
-            buildContentReplaceIncrement(base.bytes.byteLength, base.prevXrefOffset, 'BT /F1 12 Tf 72 720 Td (VisibleHeader) Tj ET'),
+            croppedPath,
+            buildSyntheticPdf({
+                pagesExtra: '/MediaBox [0 0 600 800] /CropBox [100 100 500 700]',
+                content: [
+                    'BT /F1 12 Tf 15 760 Td (CROPPED_OUTSIDE) Tj ET',
+                    'BT /F1 12 Tf 150 400 Td /Span << /ActualText (LOGICAL_SPAN) >> BDC (RAW_SPAN) Tj EMC ET',
+                ].join('\n'),
+            }),
         );
-        const boxesRun = await runRealPdfTextWorker({
-            op: 'extract-appended-text-boxes',
-            pdfPath: basePath,
-            incrementPath: incPath,
-            outputPath: boxesOut,
-            maxResultBytes: 1024 * 1024,
-            pageNumbers: [1],
-        });
-        expect(boxesRun.result.ok).toBe(true);
-        const boxesMeta = v.parse(PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA, boxesRun.result.data);
-        const boxesBatch = await readAuthorizedPdfTextAppendedBoxesBatch(boxesOut, 1024 * 1024, boxesMeta, new Set([1]));
-        expect(boxesBatch.get(1)?.length).toBe(1);
+
+        const catalogPages = await extractPdfDocumentText(croppedPath, {}, { purpose: 'catalog' });
+        expect(catalogPages).toHaveLength(1);
+        expect(catalogPages[0]!.text).toContain('CROPPED_OUTSIDE');
+        expect(catalogPages[0]!.text).toContain('LOGICAL_SPAN');
+        expect(catalogPages[0]!.text).not.toContain('RAW_SPAN');
+
+        const visiblePages = await extractPdfDocumentText(croppedPath);
+        expect(visiblePages).toHaveLength(1);
+        expect(visiblePages[0]!.text).not.toContain('CROPPED_OUTSIDE');
+        expect(visiblePages[0]!.text).toContain('RAW_SPAN');
+
+        expect(await extractPdfDocumentText(croppedPath, {}, { maxPageBytes: 4 })).toEqual([{ pageNumber: 1, text: '', overBudget: true }]);
+        expect(await extractPdfDocumentText(croppedPath, {}, { pageNumbers: [1, 99] })).toEqual(visiblePages);
     });
 });
+function buildSyntheticPdf({
+    pagesExtra = '',
+    pageExtra = '',
+    content = '',
+    resourcesExtra = '',
+    extraObjects = [],
+}: {
+    pagesExtra?: string;
+    pageExtra?: string;
+    content?: string;
+    resourcesExtra?: string;
+    extraObjects?: string[];
+}) {
+    const objects = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        `2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 ${pagesExtra} >>\nendobj\n`,
+        `3 0 obj\n<< /Type /Page /Parent 2 0 R ${pageExtra} /Resources << /Font << /F1 5 0 R >> ${resourcesExtra} >> /Contents 4 0 R >>\nendobj\n`,
+        `4 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`,
+        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+        ...extraObjects,
+    ];
+    let pdf = '%PDF-1.5\n';
+    const offsets = [0];
+    for (const obj of objects) {
+        offsets.push(pdf.length);
+        pdf += obj;
+    }
+    const xrefOffset = pdf.length;
+    pdf += `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+    for (let index = 1; index < offsets.length; index += 1) {
+        pdf += `${String(offsets[index]).padStart(10, '0')} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+    return Buffer.from(pdf, 'latin1');
+}

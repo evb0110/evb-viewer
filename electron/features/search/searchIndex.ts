@@ -1,5 +1,9 @@
-import { mkdir, open, type FileHandle } from 'node:fs/promises';
+import { mkdir, open, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { runDesktopEngine } from '@electron/engine';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import type { Coverage, SearchReport, WireSearchQuery } from '@contracts/engine.generated';
 import {
     type TSearchResultOffset,
     type IPdfSearchResult,
@@ -9,31 +13,22 @@ import {
 } from '@contracts/search';
 import {
     encodePdfSearchPageRecord,
-    isStaleSearchIndexAnswer,
-    SEARCH_INDEX_COVERAGE_SCHEMA,
-    SEARCH_INDEX_RESPONSE_SCHEMA,
     SEARCH_INDEX_TEXT_BUDGET,
-    type IPdfSearchWasmQueryFields,
+    encodePdfSearchPagesPayload,
     type ISearchIndexCoverage,
     type ISearchIndexResponse,
 } from '@contracts/searchIndexWire';
 import { registerMainOperation, runWithMainOperationCancellationSignal } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type { IPageText } from '@electron/features/search/pageText';
-import { evictPdfSearchWorkerIndexCache, runPdfSearchWorkerCommand } from '@electron/features/search/pdfSearchWorkerClient';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
-import { createManagedScratchTempDir, removeManagedScratchTempDir, type TManagedScratchPrefix } from '@electron/utils/managedScratchTemp';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
 import { getWorkingCopyDerivedPath, isWorkingCopyDocumentPath } from '@electron/file-access/documentStore';
-import * as v from 'valibot';
-
-// Reuse a managed scratch prefix swept by `cleanupStaleAppTempNamespaces` so
-// crash/force-quit orphans are reclaimed automatically on a later startup.
-const SEARCH_SPOOL_SCRATCH_PREFIX: TManagedScratchPrefix = 'pdf-page-ops-';
 
 /**
  * A document whose text is indexed for search. The index file is a derived
- * cache keyed by the document revision: `evb-pdf-search.wasm` reports a missing
+ * cache keyed by the document revision: the engine reports a missing
  * or foreign-revision file as stale and the index is rebuilt from `readPages`.
  */
 export interface ISearchIndexedDocument {
@@ -79,8 +74,19 @@ export function getSearchIndexPath(documentPath: string) {
         : `${documentPath}.evb-search-index`;
 }
 
-function unwrapIndexAnswer(value: unknown) {
-    return isStaleSearchIndexAnswer(value) ? null : value;
+function coverage({ incompleteText, ...rest }: Coverage): ISearchIndexCoverage {
+    return incompleteText ? { ...rest, incompleteText: true } : rest;
+}
+
+function matches(report: SearchReport): ISearchIndexResponse {
+    if (report.op !== 'matches') {
+        throw new Error('Missing search results');
+    }
+    return {
+        ...report.value,
+        coverage: coverage(report.value.coverage),
+        results: report.value.results.map((hit) => ({ ...hit, pageNumber: requirePageNumber(hit.pageNumber) })),
+    };
 }
 
 async function writeRecordToHandle(handle: FileHandle, bytes: Uint8Array, position: number): Promise<void> {
@@ -102,22 +108,8 @@ interface IIndexBuildFollower {
 interface IIndexBuild {
     promise: Promise<ISearchIndexCoverage>;
     followers: Set<IIndexBuildFollower>;
-    /** Active provisional matchers reading disjoint committed byte ranges from the append-only spool. */
-    provisionalReaders: Set<() => void>;
-    /** Registers an asynchronous reader exit proof that must settle before removing the spool. */
-    addReaderExitProof: (proof: Promise<void>) => void;
-    releaseSpoolIfUnused: () => void;
-    /** Main-owned append-only binary spool of framed page records shared across provisional search and final indexing. */
-    input: {
-        spoolRoot: string | null;
-        spoolDir: string | null;
-        spoolPath: string | null;
-        committedBytes: number;
-        pagesScanned: number;
-        extractionComplete: boolean;
-        writerClosed: boolean;
-        indexingActive: boolean;
-    };
+    input: { spoolPath?: string; committedBytes: number; pagesScanned: number; closed: boolean };
+    readers: Set<Promise<void>>;
     cancel: () => void;
 }
 
@@ -162,144 +154,55 @@ async function collectIndexInputToSpool(
     }
 }
 
-async function runIndexBuild(
-    document: ISearchIndexedDocument,
-    followers: ReadonlySet<IIndexBuildFollower>,
-    input: IIndexBuild['input'],
-    addReaderExitProof: (proof: Promise<void>) => void,
-    releaseSpoolIfUnused: () => void,
-    signal: AbortSignal,
-) {
+async function runIndexBuild(document: ISearchIndexedDocument, build: Omit<IIndexBuild, 'promise' | 'cancel'>, signal: AbortSignal) {
+    const { input, followers, readers } = build;
     await mkdir(dirname(document.indexPath), { recursive: true });
     const pageCount = await document.readPageCount?.(signal);
-    const reportProgress = (pageNumber: number) => {
-        input.pagesScanned = Math.max(input.pagesScanned, pageNumber);
+    const progress = (page: number) => {
+        input.pagesScanned = Math.max(input.pagesScanned, page);
         for (const follower of followers) {
             follower.onProgress?.(input.pagesScanned);
         }
     };
-    let handle: FileHandle | null = null;
-    let rawCoverage: unknown;
-    try {
-        const scratchRoot = getAppTempDir();
-        const spoolDir = await createManagedScratchTempDir(SEARCH_SPOOL_SCRATCH_PREFIX, scratchRoot);
-        const spoolPath = join(spoolDir, 'pages.spool');
-        input.spoolRoot = scratchRoot;
-        input.spoolDir = spoolDir;
+    return usingManagedScratchScope('engine-', getAppTempDir(), async (dir) => {
+        const spoolPath = join(dir, 'pages');
         input.spoolPath = spoolPath;
-        handle = await open(spoolPath, 'wx', 0o600);
-        // Extraction finishes and closes the spool writer before the indexer runs
-        // over the immutable completed prefix [0, finalLength).
-        await collectIndexInputToSpool(
-            document.readPages(signal, pageCount, reportProgress),
-            handle,
-            input,
-            (page) => reportProgress(page.pageNumber),
-            signal,
-        );
-        await handle.close();
-        handle = null;
-        input.writerClosed = true;
-        input.extractionComplete = true;
-        const finalLength = input.committedBytes;
-        input.indexingActive = true;
         try {
-            rawCoverage = await runPdfSearchWorkerCommand(
-                {
-                    op: 'index',
-                    indexPath: document.indexPath,
-                    documentRevision: indexRevision(document),
-                    ...(pageCount !== undefined && pageCount > 0 ? { pageCount } : {}),
-                    maxPageTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes,
-                    maxTotalTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes,
-                    pagesSpool: {
-                        path: spoolPath,
-                        offset: 0,
-                        length: finalLength,
-                    },
-                },
-                signal,
-                { onTerminationProof: addReaderExitProof },
+            const handle = await open(spoolPath, 'wx', 0o600);
+            try {
+                await collectIndexInputToSpool(
+                    document.readPages(signal, pageCount, progress),
+                    handle,
+                    input,
+                    (page) => progress(page.pageNumber),
+                    signal,
+                );
+            } finally {
+                await handle.close();
+            }
+            const { report } = await runDesktopEngine(
+                { kind: 'search', options: { op: 'index', revision: indexRevision(document), pageCount: pageCount || null } },
+                [spoolPath],
+                { signal, outputPath: document.indexPath },
             );
+            if (report.op !== 'coverage') {
+                throw new Error('Missing search index coverage');
+            }
+            return coverage(report.value);
         } finally {
-            input.indexingActive = false;
+            input.closed = true;
+            await Promise.allSettled(readers);
         }
-    } finally {
-        if (handle !== null) {
-            await handle.close().catch(() => undefined);
-            handle = null;
-        }
-        input.writerClosed = true;
-        input.extractionComplete = true;
-        input.indexingActive = false;
-        releaseSpoolIfUnused();
-        if (signal.aborted) {
-            evictPdfSearchWorkerIndexCache(document.indexPath);
-        }
-    }
-    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, unwrapIndexAnswer(rawCoverage), { abortEarly: true });
-    if (!parsed.success) {
-        throw new Error('evb-pdf-search index returned an invalid coverage report');
-    }
-    return parsed.output;
+    });
 }
 
 function startIndexBuild(document: ISearchIndexedDocument, key: string) {
-    const operation = registerMainOperation({
-        kind: 'abortable-work',
-        workingCopyPath: document.workingCopyPath,
-        // The build listens to operation.signal; also evict any cached index when its working copy closes.
-        cancel: () => {
-            evictPdfSearchWorkerIndexCache(document.indexPath);
-        },
-    });
+    const operation = registerMainOperation({ kind: 'abortable-work', workingCopyPath: document.workingCopyPath });
     const { signal } = operation;
-    const followers = new Set<IIndexBuildFollower>();
-    const provisionalReaders = new Set<() => void>();
-    const readerExitProofs = new Set<Promise<void>>();
-    let spoolCleanupScheduled = false;
-    const input: IIndexBuild['input'] = {
-        spoolRoot: null,
-        spoolDir: null,
-        spoolPath: null,
-        committedBytes: 0,
-        pagesScanned: 0,
-        extractionComplete: false,
-        writerClosed: false,
-        indexingActive: false,
-    };
-    const addReaderExitProof = (proof: Promise<void>) => {
-        readerExitProofs.add(proof);
-        void proof.finally(() => {
-            readerExitProofs.delete(proof);
-        });
-    };
-    const releaseSpoolIfUnused = () => {
-        if (!input.extractionComplete || !input.writerClosed) {
-            return;
-        }
-        for (const releaseIfDrained of [...provisionalReaders]) {
-            releaseIfDrained();
-        }
-        if (input.indexingActive || provisionalReaders.size > 0 || spoolCleanupScheduled) {
-            return;
-        }
-        const dirToRemove = input.spoolDir;
-        const rootToRemove = input.spoolRoot;
-        if (dirToRemove === null || rootToRemove === null) {
-            return;
-        }
-        spoolCleanupScheduled = true;
-        input.spoolRoot = null;
-        input.spoolDir = null;
-        input.spoolPath = null;
-        const pendingProofs = [...readerExitProofs];
-        const removeDir = () => removeManagedScratchTempDir(dirToRemove, SEARCH_SPOOL_SCRATCH_PREFIX, rootToRemove).catch(() => undefined);
-        if (pendingProofs.length === 0) {
-            void removeDir();
-        } else {
-            void Promise.allSettled(pendingProofs).then(removeDir);
-        }
+    const state = {
+        followers: new Set<IIndexBuildFollower>(),
+        readers: new Set<Promise<void>>(),
+        input: { committedBytes: 0, pagesScanned: 0, closed: false },
     };
     // A build that is stopping is no longer joined: a search that arrives
     // while it unwinds starts a fresh build instead of sharing its failure.
@@ -310,16 +213,12 @@ function startIndexBuild(document: ISearchIndexedDocument, key: string) {
     };
     signal.addEventListener('abort', release, { once: true });
     const build: IIndexBuild = {
-        promise: runIndexBuild(document, followers, input, addReaderExitProof, releaseSpoolIfUnused, signal).finally(() => {
+        ...state,
+        promise: runIndexBuild(document, state, signal).finally(() => {
             signal.removeEventListener('abort', release);
             release();
             operation.complete();
         }),
-        followers,
-        provisionalReaders,
-        addReaderExitProof,
-        releaseSpoolIfUnused,
-        input,
         cancel: () => operation.abort('Search index build canceled'),
     };
     builds.set(key, build);
@@ -370,14 +269,13 @@ export function buildSearchIndex(
     return awaitIndexBuild(build, context.onProgress, context.signal);
 }
 
-/** Stops index builds for a document whose revision moved on and evicts its in-worker cached index. */
+/** Stops index builds for a document whose revision moved on. */
 export function cancelSearchIndexBuilds(indexPath: string) {
     for (const [key, build] of builds) {
         if (key.startsWith(`${indexPath}\0`)) {
             build.cancel();
         }
     }
-    evictPdfSearchWorkerIndexCache(indexPath);
 }
 
 /** Cancels and awaits every in-flight shared search index build during shutdown. */
@@ -389,11 +287,6 @@ export async function cancelAllSearchIndexBuilds(): Promise<void> {
     await Promise.allSettled(active.map((build) => build.promise));
 }
 
-/** Evicts cached search index bytes from live desktop search workers. */
-export function evictSearchIndexCache(indexPath?: string) {
-    evictPdfSearchWorkerIndexCache(indexPath);
-}
-
 const log = createLogger('search-index');
 
 /** The first window of a query over the pages extracted so far, in document order. */
@@ -403,25 +296,24 @@ export interface IProvisionalSearchMatches {
     truncated: boolean;
 }
 
-function searchQueryFields(query: string, options: ISearchQueryOptions): IPdfSearchWasmQueryFields {
+function searchQueryFields(query: string, options: ISearchQueryOptions): WireSearchQuery {
     return {
         query,
         limit: options.limit ?? SEARCH_RESULT_LIMIT,
         contextChars: SEARCH_EXCERPT_CONTEXT_CHARS,
-        ...(options.resultOffset === undefined ? {} : { resultOffset: options.resultOffset }),
+        resultOffset: options.resultOffset ?? 0,
         matchCase: options.matchCase,
         wholeWord: options.wholeWord,
         useRegex: options.useRegex,
-        ...(options.pages && options.pages.length > 0 ? { pages: options.pages } : {}),
+        pages: options.pages?.length ? [...options.pages] : null,
     };
 }
 
-function parseSearchResponse(response: unknown) {
-    const parsed = v.safeParse(SEARCH_INDEX_RESPONSE_SCHEMA, response, { abortEarly: true });
-    if (!parsed.success) {
-        throw new Error('evb-pdf-search returned an invalid search response');
-    }
-    return parsed.output;
+async function searchRange(path: string, revision: string, offset: number, length: number, query: WireSearchQuery, signal?: AbortSignal) {
+    const { report } = await runDesktopEngine({ kind: 'search', options: { op: 'pages', revision, offset, length, query } }, [path], {
+        signal,
+    });
+    return matches(report);
 }
 
 /**
@@ -434,7 +326,7 @@ function parseSearchResponse(response: unknown) {
 function followProvisionalMatches(
     build: IIndexBuild,
     document: ISearchIndexedDocument,
-    queryFields: IPdfSearchWasmQueryFields,
+    queryFields: WireSearchQuery,
     onMatches: (matches: IProvisionalSearchMatches) => void,
 ) {
     const controller = new AbortController();
@@ -448,24 +340,18 @@ function followProvisionalMatches(
     const searchDelta = async (spoolPath: string, offset: number, length: number) => {
         const remainingLimit = limit - accumulatedResults.length;
         const probingOverflow = remainingLimit <= 0;
-        const raw = await runPdfSearchWorkerCommand(
+        const response = await searchRange(
+            spoolPath,
+            indexRevision(document),
+            offset,
+            length,
             {
-                op: 'searchPages',
-                documentRevision: indexRevision(document),
-                allowRegex: false,
-                pagesSpool: {
-                    path: spoolPath,
-                    offset,
-                    length,
-                },
                 ...queryFields,
                 limit: probingOverflow ? 1 : remainingLimit,
                 resultOffset: 0,
             },
             controller.signal,
-            { onTerminationProof: build.addReaderExitProof },
         );
-        const response = parseSearchResponse(raw);
         if (controller.signal.aborted) {
             return;
         }
@@ -504,27 +390,9 @@ function followProvisionalMatches(
         // it exists, more pages cannot change it.
         finished ||= truncated;
     };
-    const releaseIfDrained = () => {
-        if (
-            running === null &&
-            (finished || controller.signal.aborted || (build.input.extractionComplete && build.input.committedBytes <= searchedOffset))
-        ) {
-            if (build.provisionalReaders.delete(releaseIfDrained)) {
-                build.releaseSpoolIfUnused();
-            }
-        }
-    };
     const schedule = () => {
-        const { spoolPath, committedBytes } = build.input;
-        if (finished || controller.signal.aborted) {
-            releaseIfDrained();
-            return;
-        }
-        if (running !== null) {
-            return;
-        }
-        if (spoolPath === null || committedBytes <= searchedOffset) {
-            releaseIfDrained();
+        const { spoolPath, committedBytes, closed } = build.input;
+        if (closed || finished || controller.signal.aborted || running || !spoolPath || committedBytes <= searchedOffset) {
             return;
         }
         const rangeOffset = searchedOffset;
@@ -538,12 +406,15 @@ function followProvisionalMatches(
                 }
             })
             .finally(() => {
+                if (running) {
+                    build.readers.delete(running);
+                }
                 running = null;
                 schedule();
             });
+        build.readers.add(running);
     };
     const follower = { onProgress: schedule };
-    build.provisionalReaders.add(releaseIfDrained);
     build.followers.add(follower);
     schedule();
     return async () => {
@@ -552,7 +423,6 @@ function followProvisionalMatches(
         while (running !== null) {
             await running;
         }
-        releaseIfDrained();
     };
 }
 
@@ -568,29 +438,36 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined
     });
 }
 
-/** Searches an already-built search index without triggering a full index build on cache miss. */
+async function lookup(document: ISearchIndexedDocument, query: WireSearchQuery | null, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    try {
+        await stat(document.indexPath);
+    } catch (error) {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
+            return null;
+        }
+        throw error;
+    }
+    const { report } = await runDesktopEngine(
+        { kind: 'search', options: { op: 'lookup', revision: indexRevision(document), query } },
+        [document.indexPath],
+        { signal },
+    );
+    return report.op === 'stale' ? null : report;
+}
+
+/** Query only the derived cache. A stale or missing index is a miss. */
 export async function searchExistingIndex(
     document: ISearchIndexedDocument,
     query: string,
     options: ISearchQueryOptions,
     context: { signal?: AbortSignal } = {},
 ): Promise<ISearchIndexResponse | null> {
-    const queryFields = searchQueryFields(query, options);
-    const response = unwrapIndexAnswer(
-        await runPdfSearchWorkerCommand(
-            {
-                op: 'search',
-                indexPath: document.indexPath,
-                documentRevision: indexRevision(document),
-                ...queryFields,
-            },
-            context.signal,
-        ),
-    );
-    return response === null ? null : parseSearchResponse(response);
+    const report = await lookup(document, searchQueryFields(query, options), context.signal);
+    return report && matches(report);
 }
 
-/** Searches a bounded set of extracted page texts through the search worker without building a full index. */
+/** Search a bounded selection without building the document index. */
 export async function searchPdfPages(
     document: ISearchIndexedDocument,
     pages: readonly IPageText[],
@@ -599,48 +476,12 @@ export async function searchPdfPages(
     context: { signal?: AbortSignal } = {},
 ): Promise<ISearchIndexResponse> {
     const queryFields = searchQueryFields(query, options);
-    const scratchRoot = getAppTempDir();
-    const spoolDir = await createManagedScratchTempDir(SEARCH_SPOOL_SCRATCH_PREFIX, scratchRoot);
-    const spoolPath = join(spoolDir, 'pages.spool');
-    const exitProofs: Promise<void>[] = [];
-    let handle: FileHandle | null = null;
-    try {
-        handle = await open(spoolPath, 'wx', 0o600);
-        let writtenBytes = 0;
-        for (const page of pages) {
-            const record = encodePdfSearchPageRecord(page);
-            await writeRecordToHandle(handle, record, writtenBytes);
-            writtenBytes += record.byteLength;
-        }
-        await handle.close();
-        handle = null;
-        const raw = await runPdfSearchWorkerCommand(
-            {
-                op: 'searchPages',
-                documentRevision: indexRevision(document),
-                allowRegex: true,
-                pagesSpool: {
-                    path: spoolPath,
-                    offset: 0,
-                    length: writtenBytes,
-                },
-                ...queryFields,
-            },
-            context.signal,
-            { onTerminationProof: (proof) => exitProofs.push(proof) },
-        );
-        return parseSearchResponse(raw);
-    } finally {
-        if (handle !== null) {
-            await handle.close().catch(() => undefined);
-        }
-        const removeSpool = () => removeManagedScratchTempDir(spoolDir, SEARCH_SPOOL_SCRATCH_PREFIX, scratchRoot).catch(() => undefined);
-        if (exitProofs.length === 0) {
-            await removeSpool();
-        } else {
-            void Promise.allSettled(exitProofs).then(removeSpool);
-        }
-    }
+    return usingManagedScratchScope('engine-', getAppTempDir(), async (dir) => {
+        const path = join(dir, 'pages');
+        const bytes = encodePdfSearchPagesPayload(pages);
+        await writeFile(path, bytes, { signal: context.signal });
+        return searchRange(path, indexRevision(document), 0, bytes.byteLength, queryFields, context.signal);
+    });
 }
 
 /** Searches the document, building its index first when it is missing or stale. */
@@ -695,19 +536,9 @@ export async function ensureSearchIndex(
         onIndexProgress?: (pagesScanned: number) => void;
     } = {},
 ): Promise<ISearchIndexCoverage> {
-    const coverage = unwrapIndexAnswer(
-        await runPdfSearchWorkerCommand(
-            {
-                op: 'stat',
-                indexPath: document.indexPath,
-                documentRevision: indexRevision(document),
-            },
-            context.signal,
-        ),
-    );
-    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, coverage, { abortEarly: true });
-    if (parsed.success) {
-        return parsed.output;
+    const report = await lookup(document, null, context.signal);
+    if (report?.op === 'coverage') {
+        return coverage(report.value);
     }
     return buildSearchIndex(document, {
         ...(context.signal === undefined ? {} : { signal: context.signal }),

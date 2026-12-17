@@ -1,12 +1,35 @@
+import { instantiateNativeWasmTool, callNativeWasmTool } from '@wasm-runtime/nativeWasmTool';
+import {
+    PDF_SEARCH_WASM_EXPORT_PREFIX,
+    PDF_SEARCH_WASM_MAX_REQUEST_BYTES,
+    PDF_SEARCH_WASM_MAX_OUTPUT_BYTES,
+} from '@contracts/searchIndexWire';
 import { expect, it } from 'vitest';
 import * as v from 'valibot';
-import { createPdfSearchWasmRunner } from '@electron/features/search/pdfSearchWasmRunner';
 import { decodePdfSearchJsonOutput, encodePdfSearchWasmRequest, PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA } from '@contracts/searchIndexWire';
 import type { TBrowserSearchWorkerResponse } from '@app/platform/browser-api/browserSearchWorker.types';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { matchPdfSearchPageWindow } from '@pdf-core/matchPdfSearchPageWindow';
 import { loadStagedWasmFixture } from '../stagedWasmFixture';
 import { installBrowserWasmHostShim } from './browserWasmHostShim';
+
+function fixtureRunner(module: WebAssembly.Module) {
+    const tool = instantiateNativeWasmTool(module, { prefix: PDF_SEARCH_WASM_EXPORT_PREFIX, runExport: 'run' });
+    if (!tool) {
+        throw new Error('Missing search WASM exports');
+    }
+    return (request: Uint8Array) => {
+        const result = callNativeWasmTool(
+            tool,
+            { label: 'search', maxRequestBytes: PDF_SEARCH_WASM_MAX_REQUEST_BYTES, maxOutputBytes: PDF_SEARCH_WASM_MAX_OUTPUT_BYTES },
+            request,
+        );
+        if (result.status === 'failed') {
+            throw Object.assign(new Error(result.error.message), result.error);
+        }
+        return result.output;
+    };
+}
 
 const LITERAL_PARITY_VECTORS = [
     ['ascii case', 'The Needle and the needle and NEEDLE.', 'needle'],
@@ -63,7 +86,7 @@ const LITERAL_PARITY_OPTIONS = [
 
 it('agrees on UTF-16 match offsets and replays a query after the guest refuses a truncated frame', async () => {
     const { module } = loadStagedWasmFixture('public/wasm/evb-pdf-search.wasm');
-    const desktop = createPdfSearchWasmRunner(module);
+    const run = fixtureRunner(module);
     const browser = installBrowserWasmHostShim(() => '.', [browserWasmPath('evb-pdf-search.wasm')]);
     try {
         const match = await browser.worker<TBrowserSearchWorkerResponse>(() => import('@app/platform/browser-api/browserSearch.worker'));
@@ -81,7 +104,7 @@ it('agrees on UTF-16 match offsets and replays a query after the guest refuses a
             matchCount: 3,
             truncated: false,
         };
-        const clean = decodePdfSearchJsonOutput(desktop.run(request));
+        const clean = decodePdfSearchJsonOutput(run(request));
         expect(clean).toEqual(expected);
 
         const reply = await match({ type: 'matchPageText', payload: { text, query, options, maxMatches } });
@@ -93,38 +116,33 @@ it('agrees on UTF-16 match offsets and replays a query after the guest refuses a
         expect(browserResult).toEqual(clean);
 
         // The header is intact. Removing the last byte splits the final UTF-8 code point in the guest payload.
-        expect(() => desktop.run(request.subarray(0, -1))).toThrow(
+        expect(() => run(request.subarray(0, -1))).toThrow(
             expect.objectContaining({ code: 'invalid-request', message: 'Match page payload is not valid UTF-8' }),
         );
-        expect(decodePdfSearchJsonOutput(desktop.run(request))).toEqual(clean);
+        expect(decodePdfSearchJsonOutput(run(request))).toEqual(clean);
     } finally {
         browser.dispose();
-        desktop.dispose();
     }
 });
 
 it('matches identical UTF-16 ranges between TS matchPdfSearchPageWindow and Rust evb-pdf-search matchPage for literal queries', () => {
     const { module } = loadStagedWasmFixture('public/wasm/evb-pdf-search.wasm');
-    const desktop = createPdfSearchWasmRunner(module);
+    const run = fixtureRunner(module);
     const encoder = new TextEncoder();
     const maxMatches = 100;
-    try {
-        for (const [name, text, query] of LITERAL_PARITY_VECTORS) {
-            const payload = encoder.encode(text);
-            for (const options of LITERAL_PARITY_OPTIONS) {
-                const tsMatches = matchPdfSearchPageWindow(text, query, options, maxMatches, 0).matches.map((match) => [
-                    match.startOffset,
-                    match.endOffset,
-                ]);
-                const request = encodePdfSearchWasmRequest({ op: 'matchPage', query, ...options, maxMatches }, payload);
-                const rustDecoded = v.parse(PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA, decodePdfSearchJsonOutput(desktop.run(request)));
-                const rustMatches = rustDecoded.matches.map((match) => [match.startOffset, match.endOffset]);
-                expect(tsMatches, `${name} (matchCase=${String(options.matchCase)}, wholeWord=${String(options.wholeWord)})`).toEqual(
-                    rustMatches,
-                );
-            }
+    for (const [name, text, query] of LITERAL_PARITY_VECTORS) {
+        const payload = encoder.encode(text);
+        for (const options of LITERAL_PARITY_OPTIONS) {
+            const tsMatches = matchPdfSearchPageWindow(text, query, options, maxMatches, 0).matches.map((match) => [
+                match.startOffset,
+                match.endOffset,
+            ]);
+            const request = encodePdfSearchWasmRequest({ op: 'matchPage', query, ...options, maxMatches }, payload);
+            const rustDecoded = v.parse(PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA, decodePdfSearchJsonOutput(run(request)));
+            const rustMatches = rustDecoded.matches.map((match) => [match.startOffset, match.endOffset]);
+            expect(tsMatches, `${name} (matchCase=${String(options.matchCase)}, wholeWord=${String(options.wholeWord)})`).toEqual(
+                rustMatches,
+            );
         }
-    } finally {
-        desktop.dispose();
     }
 });

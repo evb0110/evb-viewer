@@ -1,3 +1,4 @@
+import { runDesktopEngine } from '@electron/engine';
 import { basename } from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
 import type { TFeatureMainBindings } from '@contracts/platformFeature';
@@ -19,7 +20,7 @@ import { normalizePathForLookup } from '@electron/file-access/normalizePathForLo
 import { isWorkingCopyQuarantined } from '@electron/file-access/workingCopyQuarantine';
 import { resolveAllowedReadPath } from '@electron/utils/pathValidator';
 import { createSearchService, searchPathDeniedError, type ISearchSenderContext } from '@electron/features/search/main/searchService';
-import { evictSearchIndexCache, getSearchIndexPath } from '@electron/features/search/searchIndex';
+import { getSearchIndexPath } from '@electron/features/search/searchIndex';
 import { streamPdfPageTexts } from '@electron/features/search/pdfPageTexts';
 import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 
@@ -108,7 +109,6 @@ export function pdfSearchDocument(pdfPath: string, documentRevision: TDocumentRe
                     signal,
                     purpose: 'visible-search',
                     visiblePageOnly: true,
-                    priority: 'user',
                     maxPageBytes: SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes,
                     maxTotalTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes,
                     ...(pageCount === undefined ? {} : { lastPage: pageCount }),
@@ -195,9 +195,8 @@ const searchMainBindings = {
     run: handlePdfSearch,
     warmIndex: handlePdfSearchWarmIndex,
     cancel: (context, requestId) => searchService.cancel(context, requestId),
-    // Evict in-worker cached search index bytes; on-disk indexes carry their revision/text identity.
-    resetCache: () => {
-        evictSearchIndexCache();
+    async resetCache() {
+        await runDesktopEngine({ kind: 'search', options: { op: 'clear' } }, []);
         return true;
     },
     subscribeProgress: (context) => searchService.subscribeProgress(context),

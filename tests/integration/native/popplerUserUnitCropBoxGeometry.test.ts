@@ -9,7 +9,6 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 import { installPdfImageCombineTestLane } from '@tests/helpers/pdfImageCombineTestLane';
-import { installPdfTextTestLane } from '@tests/helpers/pdfTextTestLane';
 import { encodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireRequestId } from '@contracts/shared';
@@ -30,18 +29,14 @@ import { cast } from '@tests/helpers/cast';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 let uninstallPdfImageCombineLane: (() => void) | null = null;
-let uninstallPdfTextLane: (() => void) | null = null;
 
 beforeAll(() => {
     uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
     uninstallPdfImageCombineLane = installPdfImageCombineTestLane();
-    uninstallPdfTextLane = installPdfTextTestLane();
 });
 
 afterAll(async () => {
     await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
-    uninstallPdfTextLane?.();
-    uninstallPdfTextLane = null;
     uninstallPdfImageCombineLane?.();
     uninstallPdfImageCombineLane = null;
     uninstallPageOpsQpdfLane?.();
