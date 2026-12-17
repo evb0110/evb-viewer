@@ -1,19 +1,34 @@
-import { PDF_ANNOTATION_ELEMENT_ID_PREFIX } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import {
+    allocatePdfPageIdentityScope,
+    formatPdfAnnotationDomId,
+    formatPdfMarkedContentDomId,
+    formatPdfStructNodeDomId,
+    normalizeLegacyAnnotationLeafId,
+    PDF_ANNOTATION_ELEMENT_ID_PREFIX,
+} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IPdfPage } from '@app/types/pdfDocument';
 
 export interface IPdfStructTreeAriaOptions {
     enableLinkOwnership?: boolean | undefined;
 }
 
+export interface IPdfStructTreeReconcileOptions {
+    isLinkEligible?: ((anchor: HTMLAnchorElement) => boolean) | undefined;
+}
+
 export interface IPdfStructTreeLayer {
+    readonly identityScope: string;
     render(): Promise<HTMLElement | null>;
     updateTextLayer(textLayer: HTMLElement): void;
+    reconcileAnnotations?(annotationLayer: HTMLElement | null, options?: IPdfStructTreeReconcileOptions): Promise<void>;
+    clearAnnotationOwnership?(): void;
     getAriaAttributes?(annotationId: string, options?: IPdfStructTreeAriaOptions): Promise<Map<string, string> | null | undefined>;
 }
 
 export interface ICreatePdfStructTreeLayerOptions {
     page: IPdfPage;
     rawDims?: object | undefined;
+    identityScope?: string | undefined;
 }
 
 export interface IPdfStructTreeRawDims {
@@ -63,20 +78,33 @@ function hasControlChar(value: string): boolean {
     return false;
 }
 
-let nextInstanceId = 0;
+interface ILinkOwnedCandidate {
+    readonly id: string;
+    readonly element: HTMLSpanElement;
+}
 
 interface ILinkOwnershipState {
     activeOwnerAnnotationId: string | null;
+    readonly ownerElement: HTMLSpanElement;
+    readonly alt: string | null;
+    readonly ownedCandidates: readonly ILinkOwnedCandidate[];
 }
 
 interface IAnnotationAriaRecord {
-    readonly canonicalId: string;
+    readonly logicalId: string;
+    readonly scopedDomId: string;
+    readonly leafElement: HTMLSpanElement;
     readonly ownerElement: HTMLSpanElement;
     readonly isLink: boolean;
     readonly alt: string | null;
     readonly lang: string | null;
-    readonly ownedChildIds: readonly string[];
+    readonly ownedCandidates: readonly ILinkOwnedCandidate[];
     readonly linkOwnershipState: ILinkOwnershipState | null;
+}
+
+interface IContentOwnershipBinding {
+    readonly element: HTMLSpanElement;
+    readonly domIds: readonly string[];
 }
 
 interface IFigureTextLayerBox {
@@ -84,7 +112,6 @@ interface IFigureTextLayerBox {
     readonly bbox: readonly [number, number, number, number];
     readonly alt: string | null;
     readonly lang: string | null;
-    applied: boolean;
 }
 
 interface IPendingHeaderRef {
@@ -94,14 +121,15 @@ interface IPendingHeaderRef {
 
 interface IAnnotationLeafRef {
     readonly id: string;
+    readonly domId: string;
     readonly leafElement: HTMLSpanElement;
     readonly fallbackAlt: string | null;
     readonly fallbackLang: string | null;
 }
 
 type TBuiltChildPart =
-    | { readonly kind: 'content'; readonly id: string }
-    | { readonly kind: 'annotation'; readonly id: string }
+    | { readonly kind: 'content'; readonly id: string; readonly domId: string }
+    | { readonly kind: 'annotation'; readonly id: string; readonly domId: string }
     | {
           readonly kind: 'element';
           readonly element: HTMLSpanElement;
@@ -398,17 +426,51 @@ function createBuildFrame(node: Record<string, unknown>, depth: number, parentFr
 export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptions): IPdfStructTreeLayer {
     const { page } = options;
     const dims = resolveRawDims(options.rawDims);
-    const instanceId = ++nextInstanceId;
-    const pageTag = Number.isFinite(page.pageNumber) ? Math.max(0, Math.trunc(page.pageNumber)) : 0;
+    const identityScope =
+        typeof options.identityScope === 'string' && options.identityScope.trim().length > 0
+            ? options.identityScope.trim()
+            : allocatePdfPageIdentityScope();
 
     let domIdSeq = 0;
     let renderPromise: Promise<HTMLElement | null> | null = null;
+    let builtRootElement: HTMLElement | null = null;
     const annotationRecords = new Map<string, IAnnotationAriaRecord>();
+    const linkOwnershipStates: ILinkOwnershipState[] = [];
+    const contentOwnershipBindings: IContentOwnershipBinding[] = [];
     const figureTextLayerBoxes: IFigureTextLayerBox[] = [];
+    const boundOwnedTargets = new Set<HTMLElement>();
 
     function allocateDomId(): string {
         domIdSeq += 1;
-        return `evb_st_${instanceId}_p${pageTag}_${domIdSeq}`;
+        return formatPdfStructNodeDomId(identityScope, domIdSeq);
+    }
+
+    function hasResolvableContent(element: HTMLElement): boolean {
+        if (element.hasAttribute('aria-owns') || element.hasAttribute('aria-label') || element.hasAttribute('role')) {
+            return true;
+        }
+        return element.querySelector('[aria-owns], [aria-label], [role]') !== null;
+    }
+
+    function restoreLinkOwnerElement(linkState: ILinkOwnershipState): void {
+        const hasFallbackMeaning =
+            linkState.alt !== null || linkState.ownedCandidates.some((candidate) => hasResolvableContent(candidate.element));
+        if (hasFallbackMeaning) {
+            linkState.ownerElement.setAttribute('role', 'link');
+            if (linkState.alt !== null) {
+                linkState.ownerElement.setAttribute('aria-label', linkState.alt);
+            }
+        } else {
+            linkState.ownerElement.removeAttribute('role');
+            linkState.ownerElement.removeAttribute('aria-label');
+        }
+    }
+
+    function clearBoundOwnedTargets(): void {
+        for (const target of boundOwnedTargets) {
+            target.removeAttribute('aria-owns');
+        }
+        boundOwnedTargets.clear();
     }
 
     function lookupAnnotationRecord(annotationId: string): IAnnotationAriaRecord | null {
@@ -417,10 +479,17 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
             return direct;
         }
         if (annotationId.startsWith(PDF_ANNOTATION_ELEMENT_ID_PREFIX)) {
-            const stripped = annotationId.slice(PDF_ANNOTATION_ELEMENT_ID_PREFIX.length);
-            return annotationRecords.get(stripped) ?? null;
+            const stripped = normalizeLegacyAnnotationLeafId(annotationId);
+            if (stripped) {
+                return annotationRecords.get(stripped) ?? null;
+            }
         }
-        return annotationRecords.get(`${PDF_ANNOTATION_ELEMENT_ID_PREFIX}${annotationId}`) ?? null;
+        for (const record of annotationRecords.values()) {
+            if (record.scopedDomId === annotationId) {
+                return record;
+            }
+        }
+        return null;
     }
 
     function buildStructureDom(rawTree: unknown): HTMLElement | null {
@@ -470,13 +539,22 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                     if (leafType === 'content') {
                         if (!claimedContentIds.has(leafId)) {
                             claimedContentIds.add(leafId);
-                            frame.builtParts.push({ kind: 'content', id: leafId });
+                            frame.builtParts.push({
+                                kind: 'content',
+                                id: leafId,
+                                domId: formatPdfMarkedContentDomId(identityScope, leafId),
+                            });
                             frame.hasSemanticContent = true;
                         }
-                    } else if (leafType === 'annotation' || leafType === 'object') {
-                        if (!claimedAnnotationIds.has(leafId)) {
-                            claimedAnnotationIds.add(leafId);
-                            frame.builtParts.push({ kind: 'annotation', id: leafId });
+                    } else if (leafType === 'annotation') {
+                        const logicalAnnotationId = normalizeLegacyAnnotationLeafId(leafId);
+                        if (logicalAnnotationId && !claimedAnnotationIds.has(logicalAnnotationId)) {
+                            claimedAnnotationIds.add(logicalAnnotationId);
+                            frame.builtParts.push({
+                                kind: 'annotation',
+                                id: logicalAnnotationId,
+                                domId: formatPdfAnnotationDomId(identityScope, logicalAnnotationId),
+                            });
                             frame.hasSemanticContent = true;
                         }
                     }
@@ -548,23 +626,31 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
             let firstContentId: string | null = null;
             const allPartsAreContent = frame.builtParts.length > 0 && frame.builtParts.every((part) => part.kind === 'content');
             const frameAnnotations: IAnnotationLeafRef[] = [];
-            const linkOwnedCandidates: Array<{ readonly id: string; readonly element: HTMLSpanElement }> = [];
+            const linkOwnedCandidates: ILinkOwnedCandidate[] = [];
 
             if (!frame.isRoot && !frame.isLink && allPartsAreContent) {
-                const contentIds: string[] = [];
+                const contentDomIds: string[] = [];
                 for (const part of frame.builtParts) {
                     if (part.kind === 'content') {
-                        contentIds.push(part.id);
+                        contentDomIds.push(part.domId);
                         firstContentId ??= part.id;
                     }
                 }
-                element.setAttribute('aria-owns', contentIds.join(' '));
+                element.setAttribute('aria-owns', contentDomIds.join(' '));
+                contentOwnershipBindings.push({
+                    element,
+                    domIds: contentDomIds,
+                });
             } else {
                 for (const part of frame.builtParts) {
                     if (part.kind === 'content') {
                         firstContentId ??= part.id;
                         const contentSpan = document.createElement('span');
-                        contentSpan.setAttribute('aria-owns', part.id);
+                        contentSpan.setAttribute('aria-owns', part.domId);
+                        contentOwnershipBindings.push({
+                            element: contentSpan,
+                            domIds: [part.domId],
+                        });
                         if (frame.isLink) {
                             const childId = allocateDomId();
                             contentSpan.id = childId;
@@ -573,10 +659,10 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                         element.append(contentSpan);
                     } else if (part.kind === 'annotation') {
                         const annotSpan = document.createElement('span');
-                        annotSpan.setAttribute('aria-owns', part.id);
                         element.append(annotSpan);
                         frameAnnotations.push({
                             id: part.id,
+                            domId: part.domId,
                             leafElement: annotSpan,
                             fallbackAlt: label,
                             fallbackLang: frame.lang,
@@ -601,28 +687,41 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                 if (!frame.isLink && frame.isWrapperForLink && hasEnclosingLinkFrame(frame.parentFrame)) {
                     bubbledAnnotations = frameAnnotations.map((entry) => ({
                         id: entry.id,
+                        domId: entry.domId,
                         leafElement: entry.leafElement,
                         fallbackAlt: label ?? entry.fallbackAlt,
                         fallbackLang: frame.lang ?? entry.fallbackLang,
                     }));
                 } else {
-                    const linkOwnershipState: ILinkOwnershipState | null = frame.isLink ? { activeOwnerAnnotationId: null } : null;
+                    const linkOwnershipState: ILinkOwnershipState | null = frame.isLink
+                        ? {
+                              activeOwnerAnnotationId: null,
+                              ownerElement: element,
+                              alt: label,
+                              ownedCandidates: linkOwnedCandidates,
+                          }
+                        : null;
+                    if (linkOwnershipState) {
+                        linkOwnershipStates.push(linkOwnershipState);
+                    }
                     for (const entry of frameAnnotations) {
-                        const ownedChildIds: string[] = [];
+                        const ownedCandidates: ILinkOwnedCandidate[] = [];
                         if (frame.isLink) {
                             for (const candidate of linkOwnedCandidates) {
                                 if (!candidate.element.contains(entry.leafElement)) {
-                                    ownedChildIds.push(candidate.id);
+                                    ownedCandidates.push(candidate);
                                 }
                             }
                         }
                         annotationRecords.set(entry.id, {
-                            canonicalId: entry.id,
+                            logicalId: entry.id,
+                            scopedDomId: entry.domId,
+                            leafElement: entry.leafElement,
                             ownerElement: element,
                             isLink: frame.isLink,
                             alt: label ?? entry.fallbackAlt,
                             lang: frame.lang ?? entry.fallbackLang,
-                            ownedChildIds,
+                            ownedCandidates,
                             linkOwnershipState,
                         });
                     }
@@ -635,7 +734,6 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                     bbox: frame.bbox,
                     alt: label,
                     lang: frame.lang,
-                    applied: false,
                 });
             }
 
@@ -668,6 +766,7 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
             }
         }
 
+        builtRootElement = rootElement;
         return rootElement;
     }
 
@@ -684,22 +783,37 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
     }
 
     function updateTextLayer(textLayer: HTMLElement): void {
-        if (!dims || figureTextLayerBoxes.length === 0 || typeof document === 'undefined') {
+        if (typeof document === 'undefined') {
             return;
         }
         // A page can be staged off-DOM, or open in two views with equal MCIDs.
-        const marked = new Map(
-            Array.from(textLayer.querySelectorAll<HTMLElement>('.markedContent[id]'), (item) => [item.id, item] as const),
-        );
-        for (const box of figureTextLayerBoxes) {
-            if (box.applied) {
+        const marked = new Map<string, HTMLElement>();
+        for (const item of textLayer.querySelectorAll<HTMLElement>('.markedContent[id]')) {
+            if (item.hidden || item.style.visibility === 'hidden') {
                 continue;
             }
-            const target = marked.get(box.mcid);
+            if (!marked.has(item.id)) {
+                marked.set(item.id, item);
+            }
+        }
+
+        for (const binding of contentOwnershipBindings) {
+            const presentDomIds = binding.domIds.filter((domId) => marked.has(domId));
+            if (presentDomIds.length > 0) {
+                binding.element.setAttribute('aria-owns', presentDomIds.join(' '));
+            } else {
+                binding.element.removeAttribute('aria-owns');
+            }
+        }
+
+        if (!dims || figureTextLayerBoxes.length === 0) {
+            return;
+        }
+        for (const box of figureTextLayerBoxes) {
+            const target = marked.get(formatPdfMarkedContentDomId(identityScope, box.mcid));
             if (!target) {
                 continue;
             }
-            box.applied = true;
             if (target.querySelector('span[data-struct-figure-box="true"]')) {
                 continue;
             }
@@ -733,6 +847,133 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
         }
     }
 
+    function reconcileAnnotationsSync(annotationLayer: HTMLElement | null, reconcileOptions?: IPdfStructTreeReconcileOptions): void {
+        clearBoundOwnedTargets();
+        for (const linkState of linkOwnershipStates) {
+            linkState.activeOwnerAnnotationId = null;
+        }
+
+        if (!annotationLayer || !builtRootElement) {
+            for (const record of annotationRecords.values()) {
+                record.leafElement.removeAttribute('aria-owns');
+            }
+            for (const linkState of linkOwnershipStates) {
+                restoreLinkOwnerElement(linkState);
+            }
+            return;
+        }
+
+        const mountedByLogicalId = new Map<string, HTMLElement>();
+        for (const candidate of annotationLayer.querySelectorAll<HTMLElement>('[data-element-id][id]')) {
+            const logicalId = candidate.dataset.elementId;
+            if (!logicalId || mountedByLogicalId.has(logicalId)) {
+                continue;
+            }
+            if (candidate.id !== formatPdfAnnotationDomId(identityScope, logicalId)) {
+                continue;
+            }
+            if (candidate.hidden || candidate.style.visibility === 'hidden') {
+                continue;
+            }
+            const section = candidate.closest<HTMLElement>('section');
+            if (section && (section.hidden || section.style.visibility === 'hidden')) {
+                continue;
+            }
+            mountedByLogicalId.set(logicalId, candidate);
+        }
+
+        for (const record of annotationRecords.values()) {
+            const target = mountedByLogicalId.get(record.logicalId) ?? null;
+            if (!target) {
+                record.leafElement.removeAttribute('aria-owns');
+                continue;
+            }
+            const createsCycle =
+                target === record.leafElement || target.contains(record.leafElement) || record.leafElement.contains(target);
+            if (createsCycle) {
+                record.leafElement.removeAttribute('aria-owns');
+                continue;
+            }
+
+            if (record.isLink && record.linkOwnershipState) {
+                const isEligibleAnchor =
+                    target.localName === 'a' &&
+                    (reconcileOptions?.isLinkEligible ? reconcileOptions.isLinkEligible(target as HTMLAnchorElement) : true);
+                if (!isEligibleAnchor) {
+                    record.leafElement.removeAttribute('aria-owns');
+                    continue;
+                }
+                record.leafElement.setAttribute('aria-owns', target.id);
+                if (record.alt !== null && record.alt.trim().length > 0) {
+                    target.setAttribute('aria-label', record.alt);
+                }
+                if (record.lang !== null) {
+                    target.setAttribute('lang', record.lang);
+                }
+                if (record.linkOwnershipState.activeOwnerAnnotationId === null) {
+                    record.linkOwnershipState.activeOwnerAnnotationId = record.logicalId;
+                    const ownedIds = record.ownedCandidates
+                        .filter(
+                            (candidate) =>
+                                candidate.element !== target &&
+                                !candidate.element.contains(target) &&
+                                !target.contains(candidate.element) &&
+                                !candidate.element.contains(record.leafElement) &&
+                                builtRootElement?.contains(candidate.element) === true &&
+                                hasResolvableContent(candidate.element),
+                        )
+                        .map((candidate) => candidate.id);
+                    if (ownedIds.length > 0) {
+                        target.setAttribute('aria-owns', ownedIds.join(' '));
+                        boundOwnedTargets.add(target);
+                    }
+                }
+                continue;
+            }
+
+            record.leafElement.setAttribute('aria-owns', target.id);
+            const hasExistingName =
+                (target.getAttribute('aria-label')?.trim().length ?? 0) > 0 ||
+                (target.getAttribute('aria-labelledby')?.trim().length ?? 0) > 0;
+            if (record.alt !== null && record.alt.trim().length > 0 && !hasExistingName) {
+                target.setAttribute('aria-label', record.alt);
+            }
+            if (record.lang !== null && !target.hasAttribute('lang')) {
+                target.setAttribute('lang', record.lang);
+            }
+        }
+
+        for (const linkState of linkOwnershipStates) {
+            if (linkState.activeOwnerAnnotationId !== null) {
+                linkState.ownerElement.removeAttribute('role');
+                linkState.ownerElement.removeAttribute('aria-label');
+            } else {
+                restoreLinkOwnerElement(linkState);
+            }
+        }
+    }
+
+    async function reconcileAnnotations(
+        annotationLayer: HTMLElement | null,
+        reconcileOptions?: IPdfStructTreeReconcileOptions,
+    ): Promise<void> {
+        if (!builtRootElement) {
+            try {
+                const rendered = await render();
+                if (!rendered) {
+                    return;
+                }
+            } catch {
+                return;
+            }
+        }
+        reconcileAnnotationsSync(annotationLayer, reconcileOptions);
+    }
+
+    function clearAnnotationOwnership(): void {
+        reconcileAnnotationsSync(null);
+    }
+
     async function getAriaAttributes(annotationId: string, ariaOptions?: IPdfStructTreeAriaOptions): Promise<Map<string, string> | null> {
         const normalizedId = normalizeIdRef(annotationId);
         if (!normalizedId) {
@@ -757,6 +998,7 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
 
         if (record.isLink && record.linkOwnershipState) {
             if (enableLinkOwnership) {
+                record.leafElement.setAttribute('aria-owns', record.scopedDomId);
                 record.ownerElement.removeAttribute('role');
                 if (record.alt !== null) {
                     record.ownerElement.removeAttribute('aria-label');
@@ -767,20 +1009,21 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                 }
                 if (
                     record.linkOwnershipState.activeOwnerAnnotationId === null ||
-                    record.linkOwnershipState.activeOwnerAnnotationId === record.canonicalId
+                    record.linkOwnershipState.activeOwnerAnnotationId === record.logicalId
                 ) {
-                    record.linkOwnershipState.activeOwnerAnnotationId = record.canonicalId;
-                    if (record.ownedChildIds.length > 0) {
-                        attributes.set('aria-owns', record.ownedChildIds.join(' '));
+                    record.linkOwnershipState.activeOwnerAnnotationId = record.logicalId;
+                    const ownedIds = record.ownedCandidates
+                        .filter((candidate) => hasResolvableContent(candidate.element))
+                        .map((candidate) => candidate.id);
+                    if (ownedIds.length > 0) {
+                        attributes.set('aria-owns', ownedIds.join(' '));
                     }
                 }
             } else {
-                if (record.linkOwnershipState.activeOwnerAnnotationId === record.canonicalId) {
+                record.leafElement.removeAttribute('aria-owns');
+                if (record.linkOwnershipState.activeOwnerAnnotationId === record.logicalId) {
                     record.linkOwnershipState.activeOwnerAnnotationId = null;
-                    record.ownerElement.setAttribute('role', 'link');
-                    if (record.alt !== null) {
-                        record.ownerElement.setAttribute('aria-label', record.alt);
-                    }
+                    restoreLinkOwnerElement(record.linkOwnershipState);
                 }
                 if (record.alt !== null) {
                     attributes.set('aria-label', record.alt);
@@ -802,8 +1045,11 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
     }
 
     return {
+        identityScope,
         render,
         updateTextLayer,
+        reconcileAnnotations,
+        clearAnnotationOwnership,
         getAriaAttributes,
     };
 }

@@ -89,15 +89,21 @@ export function resolveBrowserOcrWasmHeapRecycleBytes(environment?: {
     deviceMemory?: number | undefined;
 }): number {
     const profile = environment ? undefined : resolvePerformanceProfile();
-    if (environment?.mobile ?? profile?.mobile ?? false) {
-        return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE;
-    }
+    const mobile = environment?.mobile ?? profile?.mobile ?? false;
+    const lowMemory = environment?.lowMemory ?? profile?.lowMemory ?? false;
     const deviceMemory = environment && 'deviceMemory' in environment ? environment.deviceMemory : readNavigatorDeviceMemory();
-    if (
-        (environment?.lowMemory ?? profile?.lowMemory ?? false) ||
-        (typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory <= 4)
-    ) {
-        return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_LOW_MEMORY;
+    const hasPositiveDeviceMemory = typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory > 0;
+    if (lowMemory) {
+        return mobile ? BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE : BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_LOW_MEMORY;
+    }
+    if (hasPositiveDeviceMemory) {
+        if (deviceMemory > 4) {
+            return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_DEFAULT;
+        }
+        return mobile ? BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE : BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_LOW_MEMORY;
+    }
+    if (mobile) {
+        return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_MOBILE;
     }
     return BROWSER_OCR_WASM_HEAP_RECYCLE_BYTES_DEFAULT;
 }

@@ -89,6 +89,7 @@ export const BROWSER_SPEC_DURATION_SECONDS = new Map(
         documentRtlSearchUi: 21,
         documentSearchHighlightsUi: 17,
         documentSettingsUi: 23,
+        documentSplitTaggedAccessibilityUi: 21,
         documentStartupUi: 27,
         documentTransfersUi: 16,
         pdfRegionSnipUi: 6,

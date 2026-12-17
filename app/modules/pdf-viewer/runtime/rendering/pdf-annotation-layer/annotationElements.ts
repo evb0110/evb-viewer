@@ -1,4 +1,3 @@
-import { PDF_ANNOTATION_ELEMENT_ID_PREFIX } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import { inspectAllowedExternalUrl } from '@contracts/externalUrl';
 import {
     appendQuadClipPath,
@@ -72,11 +71,14 @@ function sanitizeSafeAnchorHref(rawHref: unknown): string {
     return decision.ok ? decision.normalizedUrl : '#';
 }
 
-function assignElementIdentity(element: HTMLElement, annotationId: string | undefined): void {
+function assignElementIdentity(element: HTMLElement, annotationId: string | undefined, context: IAnnotationRenderContext): void {
     if (!annotationId) {
         return;
     }
-    element.id = `${PDF_ANNOTATION_ELEMENT_ID_PREFIX}${annotationId}`;
+    const domId = context.allocateElementDomId(annotationId);
+    if (domId) {
+        element.id = domId;
+    }
     element.setAttribute('data-element-id', annotationId);
 }
 
@@ -100,7 +102,7 @@ function bindLinkAnchor(
     context: IAnnotationRenderContext,
 ): void {
     const annotationId = resolveAnnotationId(annotation);
-    assignElementIdentity(anchor, annotationId);
+    assignElementIdentity(anchor, annotationId, context);
     anchor.draggable = false;
 
     const overlaidText = resolveLinkCaption(annotation);
@@ -322,7 +324,7 @@ export function renderWidgetAnnotationElement(
         const value = typeof annotation.fieldValue === 'string' ? annotation.fieldValue : '';
 
         const control = isMultiLine ? context.doc.createElement('textarea') : context.doc.createElement('input');
-        assignElementIdentity(control, annotationId);
+        assignElementIdentity(control, annotationId, context);
         if (control instanceof HTMLInputElement) {
             control.type = isPassword ? 'password' : 'text';
             if (isComb && maxLen > 0) {
@@ -357,7 +359,7 @@ export function renderWidgetAnnotationElement(
 
     if (isCheckBox || isRadio) {
         const input = context.doc.createElement('input');
-        assignElementIdentity(input, annotationId);
+        assignElementIdentity(input, annotationId, context);
         input.type = isRadio ? 'radio' : 'checkbox';
         input.name = typeof annotation.fieldName === 'string' ? annotation.fieldName : '';
         if (isRadio) {
@@ -382,7 +384,7 @@ export function renderWidgetAnnotationElement(
 
     if (isPushButton) {
         const button = context.doc.createElement('button');
-        assignElementIdentity(button, annotationId);
+        assignElementIdentity(button, annotationId, context);
         button.type = 'button';
         button.disabled = isReadOnly;
         if (label) {
@@ -397,7 +399,7 @@ export function renderWidgetAnnotationElement(
         const isCombo = Boolean(annotation.combo) || (flags & FIELD_FLAG_COMBO) !== 0;
         const isMultiSelect = Boolean(annotation.multiSelect) || (flags & FIELD_FLAG_MULTISELECT) !== 0;
         const select = context.doc.createElement('select');
-        assignElementIdentity(select, annotationId);
+        assignElementIdentity(select, annotationId, context);
         select.name = typeof annotation.fieldName === 'string' ? annotation.fieldName : '';
         if (!isCombo) {
             const optionCount = annotation.options?.length ?? 0;
