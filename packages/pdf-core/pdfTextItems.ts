@@ -720,11 +720,6 @@ export function coalesceMirroredRtlTextContent<TContent extends IPdfTextLayerCon
     };
 }
 
-/**
- * Streaming transform for `page.streamTextContent()` that buffers only an open
- * mirrored RTL tail across chunk boundaries, keeping non-mirrored chunks
- * zero-copy.
- */
 const INLINE_COALESCE_MIN_AXIS_DOT = 0.999;
 const INLINE_COALESCE_MAX_HEIGHT_DIFF_RATIO = 0.1;
 const INLINE_COALESCE_MAX_ACROSS_RATIO = 0.25;
@@ -1077,86 +1072,4 @@ export function coalescePdfTextLayerContent<TContent extends IPdfTextLayerConten
         ...content,
         items: coalesced,
     };
-}
-
-export function createPdfTextLayerCoalesceTransformStream<TContent extends IPdfTextLayerContentLike>() {
-    const rtlTransform = createMirroredRtlTextContentTransformStream<TContent>();
-    const inlineTransform = new TransformStream<TContent, TContent>({
-        transform(chunk, controller) {
-            controller.enqueue(coalescePdfTextLayerContent(chunk));
-        },
-    });
-    void rtlTransform.readable.pipeTo(inlineTransform.writable).catch(() => undefined);
-    return {
-        readable: inlineTransform.readable,
-        writable: rtlTransform.writable,
-    };
-}
-
-export function createMirroredRtlTextContentTransformStream<TContent extends IPdfTextLayerContentLike>() {
-    let pendingItems: TPdfTextLayerContentItem[] = [];
-    let mergedStyles: Record<string, IPdfTextRunStyle> = {};
-    let mergedLang: string | null = null;
-    let lastChunk: TContent | null = null;
-
-    return new TransformStream<TContent, TContent>({
-        transform(chunk, controller) {
-            if (pendingItems.length === 0) {
-                let hasMirrored = false;
-                for (const item of chunk.items) {
-                    if (isMirroredNonVerticalTextLayerItem(item, chunk.styles)) {
-                        hasMirrored = true;
-                        break;
-                    }
-                }
-                if (!hasMirrored) {
-                    controller.enqueue(chunk);
-                    return;
-                }
-            }
-
-            lastChunk = chunk;
-            mergedStyles = { ...mergedStyles, ...chunk.styles };
-            mergedLang = chunk.lang ?? mergedLang;
-            const combined = pendingItems.length > 0 ? [...pendingItems, ...chunk.items] : [...chunk.items];
-
-            // Find the last hard boundary (marked content, non-mirrored item,
-            // or non-empty explicit EOL) so a mirrored RTL line split across
-            // stream chunks stays together until its next boundary or flush.
-            let flushEnd = 0;
-            for (let index = combined.length - 1; index >= 0; index -= 1) {
-                const item = combined[index]!;
-                if (!isMirroredNonVerticalTextLayerItem(item, mergedStyles) || (item.hasEOL && item.str !== '')) {
-                    flushEnd = index + 1;
-                    break;
-                }
-            }
-
-            if (flushEnd > 0) {
-                const ready = combined.slice(0, flushEnd);
-                pendingItems = combined.slice(flushEnd);
-                controller.enqueue({
-                    ...chunk,
-                    items: coalesceMirroredRtlTextLayerItems(ready, mergedStyles),
-                    styles: mergedStyles,
-                    lang: mergedLang,
-                });
-            } else {
-                pendingItems = combined;
-            }
-        },
-        flush(controller) {
-            if (pendingItems.length === 0 || !lastChunk) {
-                return;
-            }
-            const remaining = pendingItems;
-            pendingItems = [];
-            controller.enqueue({
-                ...lastChunk,
-                items: coalesceMirroredRtlTextLayerItems(remaining, mergedStyles),
-                styles: mergedStyles,
-                lang: mergedLang,
-            });
-        },
-    });
 }

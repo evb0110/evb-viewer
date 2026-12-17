@@ -1676,4 +1676,69 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             }
         },
     );
+
+    it('reads compact page-label ranges over the JSPI range worker on a 100,001-page sparse PDF without whole-file reads', async () => {
+        stubWasmFetchAndGlobals();
+        const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
+
+        vi.stubGlobal(
+            'Worker',
+            class MockWorker extends InMemoryRangePdfWorker {
+                public constructor(url: string | URL, options?: WorkerOptions) {
+                    super(url, options, async (postReply) => createRangePdfWorkerController(postReply));
+                }
+            },
+        );
+
+        const padding = 'X'.repeat(512 * 1024);
+        const objects = [
+            '<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /P (i) >> 1 << /P (ii) >> 100000 << /S /D /P (Appendix ) /St 1 >>] >> >>',
+            '<< /Type /Pages /Count 100001 /Kids [3 0 R] >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>',
+            `<< /Length ${padding.length} >>\nstream\n${padding}\nendstream`,
+        ];
+        const parts: string[] = ['%PDF-1.7\n'];
+        const offsets: number[] = [0];
+        let byteOffset = parts[0]!.length;
+        for (let i = 0; i < objects.length; i += 1) {
+            offsets.push(byteOffset);
+            const entry = `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
+            parts.push(entry);
+            byteOffset += entry.length;
+        }
+        const xrefOffset = byteOffset;
+        parts.push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+        for (let i = 1; i <= objects.length; i += 1) {
+            parts.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+        }
+        parts.push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+        const sparsePdf = new TextEncoder().encode(parts.join(''));
+
+        const rangeCalls: Array<{ offset: number; length: number }> = [];
+        const doc = await openRangePdfDocument({
+            length: sparsePdf.byteLength,
+            maxRangeBytes: 16_384,
+            signal: new AbortController().signal,
+            workerUrl: './rangePdf.worker.js',
+            async readRange(offset, length, signal) {
+                signal.throwIfAborted();
+                rangeCalls.push({ offset, length });
+                return sparsePdf.slice(offset, offset + length);
+            },
+        });
+        try {
+            expect(doc.numPages).toBe(100_001);
+            const ranges = await doc.getPageLabelRanges?.();
+            expect(ranges).toEqual([
+                { startPage: 1, style: null, prefix: 'i', startNumber: 1 },
+                { startPage: 2, style: null, prefix: 'ii', startNumber: 1 },
+                { startPage: 100_001, style: 'D', prefix: 'Appendix ', startNumber: 1 },
+            ]);
+            const totalRead = rangeCalls.reduce((sum, call) => sum + call.length, 0);
+            expect(totalRead).toBeLessThan(sparsePdf.byteLength / 2);
+        } finally {
+            await doc.loadingTask.destroy();
+        }
+    });
 });

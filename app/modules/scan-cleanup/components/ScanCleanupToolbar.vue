@@ -442,15 +442,15 @@ const detectionCancelLabel = computed(() =>
 
 /* The running Cancel shows its icon only where its label is hidden. */
 @media (width >= 37.5rem) {
-    .scan-cleanup-toolbar-cancel-run :deep([data-slot='leadingIcon']) {
-        display: none;
+    .scan-cleanup-toolbar-cancel-run {
+        --app-button-icon-display: none;
     }
 }
 
 /* Canceling has no notice in the meter, so on a phone too the disabled
    Cancel says “Canceling…” in words. */
-.scan-cleanup-toolbar-cancel-run.is-canceling :deep([data-slot='leadingIcon']) {
-    display: none;
+.scan-cleanup-toolbar-cancel-run.is-canceling {
+    --app-button-icon-display: none;
 }
 
 /* Below tablet width (or at large UI scale on compact desktop), hide the title
@@ -481,9 +481,9 @@ const detectionCancelLabel = computed(() =>
         gap: var(--app-space-sm);
     }
 
-    .scan-cleanup-toolbar-done :deep([data-slot='label']),
-    .scan-cleanup-toolbar-primary-action:not(.is-canceling) :deep([data-slot='label']) {
-        display: none;
+    .scan-cleanup-toolbar-done,
+    .scan-cleanup-toolbar-primary-action:not(.is-canceling) {
+        --app-button-label-display: none;
     }
 
     .scan-cleanup-toolbar-primary-slot {
@@ -542,8 +542,8 @@ const detectionCancelLabel = computed(() =>
     display: none;
 }
 
-.is-compact-scan-toolbar .scan-cleanup-toolbar-done :deep([data-slot='label']) {
-    display: none;
+.is-compact-scan-toolbar .scan-cleanup-toolbar-done {
+    --app-button-label-display: none;
 }
 
 /* While no meter or message needs the bar, the phone's top app bar names the

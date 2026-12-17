@@ -68,33 +68,21 @@ defineExpose<IAppSearchInputExpose>({ focus });
 @media (max-width: 640px), (pointer: coarse) {
     html[data-shell-runtime='browser'] .app-search-input {
         --app-search-input-button-size: var(--app-compact-touch-target);
+        --app-input-min-height: var(--app-compact-touch-target);
     }
 }
 
-.app-search-input :deep([data-slot='base']) {
+.app-search-input {
     --app-search-input-button-track: calc(var(--app-search-input-button-size) + var(--app-search-input-button-gap));
     --app-search-input-cluster-size: calc(var(--app-search-input-button-count, 1) * var(--app-search-input-button-track));
-
-    padding-inline-end: calc(
+    --app-input-padding-inline-end: calc(
         var(--app-search-input-cluster-size) + 2 * var(--app-search-input-trailing-inset) - var(--app-search-input-button-gap)
     );
-}
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) {
-    html[data-shell-runtime='browser'] .app-search-input :deep([data-slot='base']) {
-        min-block-size: var(--app-compact-touch-target);
-    }
-}
-
-/* The buttons render only once there is a query, so an empty field gives the
-   placeholder the whole width instead of clipping it on narrow phones. */
-.app-search-input :deep([data-slot='base']:placeholder-shown) {
-    padding-inline-end: var(--app-search-input-trailing-inset);
-}
-
-.app-search-input :deep([data-slot='trailing']) {
-    padding-inline-end: var(--app-search-input-trailing-inset);
+    /* The buttons render only once there is a query, so an empty field gives the
+       placeholder the whole width instead of clipping it on narrow phones. */
+    --app-input-placeholder-padding-inline-end: var(--app-search-input-trailing-inset);
+    --app-input-trailing-padding-inline-end: var(--app-search-input-trailing-inset);
 }
 
 .app-search-input-actions {

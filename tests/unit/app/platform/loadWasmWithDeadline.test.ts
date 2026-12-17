@@ -12,6 +12,9 @@ import {
     retainSpeculativeWasmModule,
     compileWasmWithDeadline,
     wasmMemoryHighWaterBytes,
+    WASM_MEMORY_HIGH_WATER_HIGH_BYTES,
+    WASM_MEMORY_HIGH_WATER_LOW_BYTES,
+    WASM_MEMORY_HIGH_WATER_WEBKIT_BYTES,
 } from '@app/platform/browser/loadWasmWithDeadline';
 import { createWasmIdentityObserver } from '@app/platform/browser/wasmEngineIdentity';
 import { settleBrowserWorkerResult } from '@app/platform/browser-api/settleBrowserWorkerResult';
@@ -677,5 +680,30 @@ describe('a native tool on its threaded build', () => {
         expect(await tool.call(Uint8Array.of(2))).toMatchObject({ status: 'succeeded' });
         expect(build.threadWorkers).toHaveLength(6);
         expect(build.compile).toHaveBeenCalledOnce();
+    });
+
+    it('scales WASM linear-memory high-water mark by reported memory across mobile and desktop', () => {
+        const androidUa =
+            'Mozilla/5.0 (Linux; Android 16; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.0.0 Mobile Safari/537.36';
+        const iosUa =
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+        const macSafariUa =
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+
+        expect(wasmMemoryHighWaterBytes(8, { mobile: true, hardwareConcurrency: 8, userAgent: androidUa })).toBe(
+            WASM_MEMORY_HIGH_WATER_HIGH_BYTES,
+        );
+        expect(wasmMemoryHighWaterBytes(4, { mobile: true, hardwareConcurrency: 8, userAgent: androidUa })).toBe(
+            WASM_MEMORY_HIGH_WATER_LOW_BYTES,
+        );
+        expect(wasmMemoryHighWaterBytes(8, { mobile: true, hardwareConcurrency: 2, userAgent: androidUa })).toBe(
+            WASM_MEMORY_HIGH_WATER_LOW_BYTES,
+        );
+        expect(wasmMemoryHighWaterBytes(undefined, { mobile: true, hardwareConcurrency: 6, userAgent: iosUa })).toBe(
+            WASM_MEMORY_HIGH_WATER_LOW_BYTES,
+        );
+        expect(
+            wasmMemoryHighWaterBytes(undefined, { mobile: false, hardwareConcurrency: 8, maxTouchPoints: 0, userAgent: macSafariUa }),
+        ).toBe(WASM_MEMORY_HIGH_WATER_WEBKIT_BYTES);
     });
 });

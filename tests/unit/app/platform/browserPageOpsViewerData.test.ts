@@ -177,6 +177,17 @@ describe('browserPageOps readViewerData WASM transport', () => {
         const annotations = (url: string) => ({ kind: 'annotations', annotations: [{ ...link, url }] });
         expect(v.is(PDF_VIEWER_DATA_SCHEMA, annotations('https://example.org'))).toBe(true);
         expect(v.is(PDF_VIEWER_DATA_SCHEMA, annotations('javascript:alert(1)'))).toBe(false);
+        expect(v.is(PDF_VIEWER_DATA_SCHEMA, { kind: 'labelRanges', ranges: null })).toBe(true);
+        expect(v.is(PDF_VIEWER_DATA_SCHEMA, { kind: 'labelRanges', ranges: [] })).toBe(true);
+        expect(
+            v.is(PDF_VIEWER_DATA_SCHEMA, {
+                kind: 'labelRanges',
+                ranges: [{ pageIndex: 0 }, { pageIndex: 100_000, style: 'D', prefix: 'Appendix ', start: 4_294_967_295 }],
+            }),
+        ).toBe(true);
+        expect(v.is(PDF_VIEWER_DATA_SCHEMA, { kind: 'labelRanges', ranges: [{ pageIndex: -1 }] })).toBe(false);
+        expect(v.is(PDF_VIEWER_DATA_SCHEMA, { kind: 'labelRanges', ranges: [{ pageIndex: 0, start: 0 }] })).toBe(false);
+        expect(v.is(PDF_VIEWER_DATA_SCHEMA, { kind: 'labelRanges', ranges: [{ pageIndex: 0, style: 'X' }] })).toBe(false);
     });
 
     it('frames EPPO op 54 with sourceCount=1, afterPage=0, pages=[], UTF-8 JSON tail, and reads only by range', async () => {

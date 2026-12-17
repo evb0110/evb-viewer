@@ -21,6 +21,8 @@ import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IPdfPageMetric, TPdfSource } from '@app/types/pdfUi';
 import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { createOpaqueTraceSourceId } from '@contracts/pdfDiagnostics';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import { runGuardedTask } from '@app/utils/asyncGuard';
 import {
@@ -877,11 +879,39 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         if (signal?.aborted) {
             return null;
         }
+        const loadStartedAtMs = typeof performance === 'undefined' ? Date.now() : performance.now();
+        const sourceKind = src instanceof Blob ? 'blob' : 'path';
+        const sourceId = createOpaqueTraceSourceId(src);
+        const declaredSizeBytes =
+            src instanceof Blob ? src.size : typeof src.size === 'number' && Number.isSafeInteger(src.size) ? src.size : null;
         const version = startLoad(loadOptions?.preservePageStructure === true);
         const lifecycleKey = normalizePdfDocumentLifecycleKey(loadOptions?.lifecycleKey, fallbackLifecycleKey);
         const loadToken = documentLoadToken;
         const path = isPathPdfSource(src) ? src.path : options.workingCopyPath?.value;
         const revision = (isPathPdfSource(src) ? src.revision : undefined) ?? options.documentRevisionToken?.value;
+        const emitLoadSettled = (status: 'ready' | 'stale' | 'aborted' | 'failed', resolvedNumPages: number | null = null) => {
+            const nowMs = typeof performance === 'undefined' ? Date.now() : performance.now();
+            logPdfRenderTrace('pdf-document-load-settled', {
+                loadToken,
+                version,
+                sourceKind,
+                sourceId,
+                revision: revision ?? null,
+                status,
+                numPages: resolvedNumPages,
+                elapsedMs: nowMs - loadStartedAtMs,
+            });
+        };
+        logPdfRenderTrace('pdf-document-load-start', {
+            loadToken,
+            version,
+            sourceKind,
+            sourceId,
+            revision: revision ?? null,
+            declaredSizeBytes,
+            isReload: activePlan.isReload,
+            preservePageMetrics: loadOptions?.preservePageMetrics === true,
+        });
         const sourceRef = options.reloadSrc?.value === src ? options.reloadSrc : options.src?.value === src ? options.src : null;
         const isCurrent = () =>
             version === getRenderVersion() &&
@@ -937,11 +967,13 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             );
             await pdfDocumentTeardownCoordinator.waitForIdle(lifecycleKey, signal);
             if (!isCurrent()) {
+                emitLoadSettled(signal?.aborted ? 'aborted' : 'stale');
                 return null;
             }
             const nativeGeometryRead = loadOptions?.preservePageMetrics !== true && isPathPdfSource(src) ? readGeometry() : null;
             const document = await sourceLoader.open(src, version, revision);
             if (!document) {
+                emitLoadSettled(signal?.aborted ? 'aborted' : 'stale');
                 return null;
             }
             const preservePageMetrics = loadOptions?.preservePageMetrics === true && document.numPages === numPages.value;
@@ -956,6 +988,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             };
             if (!isCurrent()) {
                 retire('Failed to destroy stale PDF document');
+                emitLoadSettled(signal?.aborted ? 'aborted' : 'stale');
                 return null;
             }
             if (
@@ -978,6 +1011,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }
             if (!isCurrent()) {
                 retire('Failed to destroy stale PDF document');
+                emitLoadSettled(signal?.aborted ? 'aborted' : 'stale');
                 return null;
             }
 
@@ -1018,6 +1052,11 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 bumpPageMetricsVersion();
             }
             numPages.value = document.numPages;
+            const geometrySourceKind = preservePageMetrics
+                ? 'preserved'
+                : nativeGeometry && isNativeGeometryCurrent()
+                  ? 'native-exact'
+                  : 'page-metrics';
             if (!preservePageMetrics) {
                 if (nativeGeometry && isNativeGeometryCurrent()) {
                     if (loadOptions?.preservePageStructure) {
@@ -1041,15 +1080,29 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 if (signal?.aborted) {
                     cleanupFailedLoadAttempt(version);
                 }
+                emitLoadSettled(signal?.aborted ? 'aborted' : 'stale');
                 return null;
             }
 
+            const nowMs = typeof performance === 'undefined' ? Date.now() : performance.now();
+            logPdfRenderTrace('pdf-document-geometry-ready', {
+                loadToken,
+                version,
+                sourceKind,
+                sourceId,
+                revision: revision ?? null,
+                numPages: document.numPages,
+                geometrySource: geometrySourceKind,
+                sparseFallback: willUseSparseFallback,
+                elapsedMs: nowMs - loadStartedAtMs,
+            });
             loadState.value = {
                 status: 'ready',
                 version,
                 document,
                 source: src,
             };
+            emitLoadSettled('ready', document.numPages);
 
             return {
                 version,
@@ -1057,12 +1110,15 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             };
         } catch (error) {
             if (loadToken !== documentLoadToken) {
+                emitLoadSettled('stale');
                 return null;
             }
             cleanupFailedLoadAttempt(version);
             if (signal?.aborted) {
+                emitLoadSettled('aborted');
                 return null;
             }
+            emitLoadSettled('failed');
             return handleLoadError(error, version);
         } finally {
             pageCount.resolve(null);

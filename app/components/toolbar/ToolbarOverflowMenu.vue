@@ -1042,7 +1042,7 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 
 /* A rule, not a separator entry, divides a shown section from the one before
    it, so no entry's position depends on which sections are shown. */
-:global(.overflow-menu [data-slot='group']:not(:empty) ~ [data-slot='group']:not(:empty)) {
+:global(.overflow-menu .app-dropdown__group:not(:empty) ~ .app-dropdown__group:not(:empty)) {
     margin-top: var(--app-space-sm);
     padding-top: var(--app-space-sm);
     border-top: var(--app-hairline-height) solid var(--app-toolbar-separator);
@@ -1110,13 +1110,13 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 }
 
 /* Keep the menu surface separate from its scrolling viewport on Android. */
-:global(html[data-shell-layout='compact'] .overflow-menu.toolbar-menu-panel > [data-slot='viewport']) {
+:global(html[data-shell-layout='compact'] .overflow-menu.toolbar-menu-panel > .app-dropdown__viewport) {
     min-block-size: 0;
     overscroll-behavior: contain;
     background: var(--app-toolbar-menu-popover-bg);
 }
 
-:global(html[data-shell-layout='compact'] .overflow-menu [data-slot='itemLabel']) {
+:global(html[data-shell-layout='compact'] .overflow-menu .app-dropdown-item__label) {
     overflow: visible;
     hyphens: auto;
     overflow-wrap: anywhere;

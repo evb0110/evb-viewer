@@ -1,7 +1,7 @@
 import type { IReviewParagraph } from '@app/utils/textReview';
 
-// A text layer may be replaced on zoom. Rebuild only the transient range,
-// without changing PDF.js spans or interfering with selection and search.
+// A text layer may be replaced on zoom. Rebuild only the transient range
+// against EVB text spans, without mutating them or interfering with selection and search.
 export function useReviewHighlight(
     host: () => HTMLElement | null,
     page: Readonly<Ref<number>>,

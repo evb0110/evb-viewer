@@ -39,6 +39,7 @@
                 variant="table"
                 orientation="horizontal"
                 indicator="hidden"
+                block
                 @update:model-value="updateTheme"
             />
         </SettingsFormField>
@@ -66,6 +67,7 @@
                 variant="table"
                 :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                 indicator="hidden"
+                block
                 @update:model-value="updateUiScale"
             />
         </SettingsFormField>
@@ -164,66 +166,35 @@ function updateUiScale(value: TUiScalePreference) {
 .settings-choice-group {
     inline-size: 100%;
     max-inline-size: 100%;
+
+    --app-radio-fieldset-wrap: wrap;
+    --app-radio-fieldset-padding-block-start: var(--app-hairline-height);
+    --app-radio-item-flex: 1 0 auto;
+    --app-radio-item-margin-block-start: calc(var(--app-hairline-height) * -1);
+    --app-radio-item-cursor: pointer;
+    --app-radio-wrapper-direction: row;
+    --app-radio-wrapper-gap: var(--app-space-lg);
 }
 
-.settings-choice-group :deep([data-slot='fieldset']) {
-    inline-size: 100%;
-    flex-wrap: wrap;
-    gap: 0;
-    padding-block-start: var(--app-hairline-height);
+.settings-theme-options {
+    --app-radio-item-flex: 1 1 0%;
 }
 
-.settings-choice-group :deep([data-slot='item']) {
-    flex: 1 0 auto;
-    max-inline-size: 100%;
-    min-block-size: var(--app-control-height-sm);
-    margin-block-start: calc(var(--app-hairline-height) * -1);
-    align-items: center;
-    justify-content: center;
-    padding: var(--app-space-sm) var(--app-space-6xl);
-    overflow-wrap: anywhere;
-    cursor: pointer;
-}
-
-.settings-theme-options :deep([data-slot='item']) {
-    flex: 1 1 0%;
-}
-
-.settings-scale-options :deep([data-slot='item']) {
-    padding-inline: var(--app-space-3xl);
-}
-
-.settings-choice-group :deep([data-slot='wrapper']) {
-    flex-direction: row;
-    align-items: center;
-    justify-content: center;
-    gap: var(--app-space-lg);
-}
-
-.settings-choice-group :deep([data-slot='label']) {
-    text-align: center;
-    font-size: var(--app-text-size-body-sm);
-    line-height: var(--app-line-height-text);
+.settings-scale-options {
+    --app-radio-item-padding: var(--app-space-sm) var(--app-space-3xl);
 }
 
 html[data-shell-layout='compact'] .settings-section {
     /* Stacked rows already share one border through the vertical table variant. */
-    & .settings-scale-options :deep([data-slot='item']) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        margin-block-start: 0;
-    }
-
-    .settings-suppress-switch :deep(label[data-slot='label']) {
-        display: flex;
-        min-block-size: var(--app-compact-touch-target);
-        align-items: center;
+    & .settings-scale-options {
+        --app-radio-item-min-height: var(--app-compact-touch-target);
+        --app-radio-item-margin-block-start: 0;
     }
 }
 
 @media (pointer: coarse) {
-    .settings-choice-group :deep([data-slot='item']) {
-        min-block-size: var(--app-compact-touch-target);
+    .settings-choice-group {
+        --app-radio-item-min-height: var(--app-compact-touch-target);
     }
 }
 </style>

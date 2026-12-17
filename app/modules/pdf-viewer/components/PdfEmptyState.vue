@@ -955,13 +955,6 @@ html[data-shell-layout='compact'] .empty-state {
         max-inline-size: 100%;
         justify-content: center;
     }
-
-    html[data-shell-runtime='browser'] .start-open-panel :deep(button [data-slot='label']) {
-        white-space: normal;
-        overflow: visible;
-        overflow-wrap: break-word;
-        text-overflow: clip;
-    }
 }
 
 .start-open-panel:has(.open-panel-library) {

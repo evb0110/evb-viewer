@@ -55,7 +55,7 @@ describe('resolvePerformanceProfile', () => {
         expect(resolvePerformanceProfile({})).toMatchObject({ performanceMode: 'auto' });
     });
 
-    it('classifies small browsers as low on evidence of few cores, little memory or a mobile device', () => {
+    it('classifies browsers by RAM and CPU rather than throttling high-memory phones to low tier', () => {
         expect(resolvePerformanceProfile({ hardwareConcurrency: 2 }).tier).toBe('low');
         expect(
             resolvePerformanceProfile({
@@ -65,7 +65,7 @@ describe('resolvePerformanceProfile', () => {
         ).toBe('low');
         expect(
             resolvePerformanceProfile({
-                deviceMemory: 8,
+                deviceMemory: 4,
                 hardwareConcurrency: 8,
                 mobile: true,
             }),
@@ -73,17 +73,57 @@ describe('resolvePerformanceProfile', () => {
             tier: 'low',
             mobile: true,
         });
+        expect(
+            resolvePerformanceProfile({
+                hardwareConcurrency: 8,
+                mobile: true,
+            }),
+        ).toMatchObject({
+            tier: 'low',
+            mobile: true,
+        });
+        expect(
+            resolvePerformanceProfile({
+                deviceMemory: 8,
+                hardwareConcurrency: 8,
+                mobile: true,
+            }),
+        ).toMatchObject({
+            tier: 'high',
+            mobile: true,
+            lowMemory: false,
+            lowCpu: false,
+            settledMaxCanvasDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+        });
+        expect(
+            resolvePerformanceProfile({
+                deviceMemory: 8,
+                hardwareConcurrency: 6,
+                mobile: true,
+            }),
+        ).toMatchObject({
+            tier: 'medium',
+            mobile: true,
+            lowMemory: false,
+            lowCpu: false,
+        });
     });
 
     it('prefetches like the default tier on a phone with no evidence of little RAM or few cores', () => {
         expect(resolvePerformanceProfile({ deviceMemory: 8, hardwareConcurrency: 8, mobile: true })).toMatchObject({
+            tier: 'high',
+            pdfBufferPages: 2,
+            concurrentPdfRenders: 3,
+            maxBufferCanvasPixels: 16_777_216,
+            maxCachedPdfPages: 48,
+        });
+        expect(resolvePerformanceProfile({ hardwareConcurrency: 8, mobile: true })).toMatchObject({
             tier: 'low',
             pdfBufferPages: 2,
             concurrentPdfRenders: 3,
             maxBufferCanvasPixels: 16_777_216,
             maxCachedPdfPages: 16,
         });
-        expect(resolvePerformanceProfile({ hardwareConcurrency: 8, mobile: true })).toMatchObject({ pdfBufferPages: 2 });
         expect(resolvePerformanceProfile({ deviceMemory: 2, hardwareConcurrency: 8, mobile: true })).toMatchObject({
             pdfBufferPages: 1,
             concurrentPdfRenders: 1,

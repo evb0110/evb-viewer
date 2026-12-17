@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { readFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as v from 'valibot';
@@ -6,13 +7,15 @@ import { isErrnoException } from '@contracts/runtimeGuards';
 import { atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace } from '@electron/utils/atomicReplace';
 import { normalizeVersion } from '@electron/updates/versionCompare';
 
+const UPDATE_HEALTH_MARKER_FILENAME = 'update-health.json';
+
 const updateHealthMarkerSchema = v.object({
     version: v.literal(1),
     pendingVersion: v.string(),
     installRequestedAt: v.number(),
     startupAttempts: v.number(),
 });
-type TUpdateHealthMarker = v.InferOutput<typeof updateHealthMarkerSchema>;
+export type TUpdateHealthMarker = v.InferOutput<typeof updateHealthMarkerSchema>;
 
 export const UPDATE_STARTUP_FAILURE_THRESHOLD = 3;
 export const UPDATE_SUPPRESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -28,8 +31,25 @@ function runMarkerMutation<TResult>(action: () => Promise<TResult>) {
     return result;
 }
 
-function getMarkerPath() {
-    return join(app.getPath('userData'), 'update-health.json');
+function getMarkerPath(userDataDir = app.getPath('userData')) {
+    return join(userDataDir, UPDATE_HEALTH_MARKER_FILENAME);
+}
+
+function parseMarkerContent(content: string): TUpdateHealthMarker | null {
+    try {
+        const parsed = v.safeParse(updateHealthMarkerSchema, JSON.parse(content) as unknown, { abortEarly: true });
+        return parsed.success ? parsed.output : null;
+    } catch {
+        return null;
+    }
+}
+
+export function readPendingUpdateMarkerSync(userDataDir: string): TUpdateHealthMarker | null {
+    try {
+        return parseMarkerContent(readFileSync(getMarkerPath(userDataDir), 'utf-8'));
+    } catch {
+        return null;
+    }
 }
 
 async function readMarker() {
@@ -51,12 +71,7 @@ async function readMarker() {
             return null;
         }
     }
-    try {
-        const parsed = v.safeParse(updateHealthMarkerSchema, JSON.parse(content) as unknown, { abortEarly: true });
-        return parsed.success ? parsed.output : null;
-    } catch {
-        return null;
-    }
+    return parseMarkerContent(content);
 }
 
 async function writeMarker(marker: TUpdateHealthMarker) {

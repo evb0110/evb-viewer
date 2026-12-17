@@ -78,6 +78,7 @@ export interface IRunInitSequenceOptions {
     broadcastUpdateStatus(status: IAppUpdateStatus): void;
     cleanupStaleWorkingCopyDirectories(): Promise<{ removedDirectories: number }>;
     cleanupStaleAppTempNamespaces?: () => Promise<number>;
+    cleanupLegacyAssistantChatStorage?: () => Promise<{ removed: boolean }>;
     reapOrphanedManagedNativeProcesses?: () => Promise<unknown>;
     createWindow(options?: { showStartupPlaceholder?: boolean; waitForInitialRendererReady?: boolean }): Promise<BrowserWindow>;
     createAdditionalWindow?: () => Promise<BrowserWindow>;
@@ -427,6 +428,7 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
     const {
         cleanupStaleWorkingCopyDirectories,
         cleanupStaleAppTempNamespaces,
+        cleanupLegacyAssistantChatStorage,
         reapOrphanedManagedNativeProcesses,
         logger,
         sweepStaleDefaultAppTempPdfs,
@@ -462,6 +464,19 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
                           const removed = await cleanupStaleAppTempNamespaces();
                           if (removed > 0) {
                               logger.info('Removed stale EVB app temp namespaces', { removed });
+                          }
+                      },
+                  },
+              ]
+            : []),
+        ...(cleanupLegacyAssistantChatStorage
+            ? [
+                  {
+                      label: 'legacy assistant chat storage',
+                      run: async () => {
+                          const result = await cleanupLegacyAssistantChatStorage();
+                          if (result.removed) {
+                              logger.info('Removed legacy persisted assistant chat storage');
                           }
                       },
                   },

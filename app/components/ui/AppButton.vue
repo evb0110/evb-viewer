@@ -6,10 +6,9 @@
             `app-button--${color}`,
             `app-button--${variant}`,
             `app-button--${size}`,
-            { 'app-button--square': isSquare(), 'app-button--block': block },
+            { 'app-button--square': isSquare(), 'app-button--block': block, 'app-button--wrap': wrapLabel },
         ]"
         :disabled="disabled || loading"
-        data-slot="base"
     >
         <slot name="leading">
             <AppIcon
@@ -17,7 +16,6 @@
                 :name="leadingIconName"
                 class="app-button__icon"
                 :class="[iconClass, { 'app-spin': loading }]"
-                data-slot="leadingIcon"
             />
         </slot>
         <slot>
@@ -34,7 +32,6 @@
                 :name="trailingIconName"
                 class="app-button__icon app-button__icon--trailing"
                 :class="[iconClass, { 'app-spin': loading && !leadingIconName }]"
-                data-slot="trailingIcon"
             />
         </slot>
     </button>
@@ -54,6 +51,7 @@ const {
     size = 'md',
     square = false,
     block = false,
+    wrapLabel = false,
     loading = false,
     loadingIcon = 'i-ph-circle-notch',
     disabled = false,
@@ -72,6 +70,8 @@ const {
     /** Equal padding on every side; implied for an icon-only button. */
     square?: boolean | undefined;
     block?: boolean | undefined;
+    /** Wraps the button label across lines instead of truncating with an ellipsis. */
+    wrapLabel?: boolean | undefined;
     /** Disables the button and spins `loadingIcon` in place of its icon. */
     loading?: boolean | undefined;
     loadingIcon?: string | undefined;
@@ -125,13 +125,46 @@ const trailingIconName = computed(() => {
     }
 
     .app-button__label {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        display: var(--app-button-label-display, inline);
+        min-inline-size: 0;
+        overflow: var(--app-button-label-overflow, hidden);
+        text-overflow: var(--app-button-label-text-overflow, ellipsis);
+        white-space: var(--app-button-label-white-space, nowrap);
+        overflow-wrap: var(--app-button-label-overflow-wrap, normal);
+        line-height: var(--app-button-label-line-height, inherit);
+        text-align: var(--app-button-label-align, inherit);
+    }
+
+    .app-button--wrap .app-button__label {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+        overflow-wrap: break-word;
+    }
+
+    html[data-shell-layout='compact'] .app-button__label {
+        overflow: var(--app-button-label-overflow, visible);
+        text-overflow: var(--app-button-label-text-overflow, clip);
+        white-space: var(--app-button-label-white-space, normal);
+        overflow-wrap: var(--app-button-label-overflow-wrap, break-word);
+    }
+
+    @media (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-button__label {
+            overflow: var(--app-button-label-overflow, visible);
+            text-overflow: var(--app-button-label-text-overflow, clip);
+            white-space: var(--app-button-label-white-space, normal);
+            overflow-wrap: var(--app-button-label-overflow-wrap, break-word);
+        }
     }
 
     .app-button__icon {
+        display: var(--app-button-icon-display, inline-block);
         flex-shrink: 0;
+    }
+
+    .app-button__icon--trailing {
+        display: inline-block;
     }
 
     .app-button--xs {
@@ -170,19 +203,19 @@ const trailingIconName = computed(() => {
 
     .app-button--xs .app-button__icon,
     .app-button--sm .app-button__icon {
-        width: var(--app-control-icon-sm);
-        height: var(--app-control-icon-sm);
+        width: var(--app-button-icon-size, var(--app-control-icon-sm));
+        height: var(--app-button-icon-size, var(--app-control-icon-sm));
     }
 
     .app-button--md .app-button__icon,
     .app-button--lg .app-button__icon {
-        width: var(--app-control-icon-md);
-        height: var(--app-control-icon-md);
+        width: var(--app-button-icon-size, var(--app-control-icon-md));
+        height: var(--app-button-icon-size, var(--app-control-icon-md));
     }
 
     .app-button--xl .app-button__icon {
-        width: var(--app-control-icon-lg);
-        height: var(--app-control-icon-lg);
+        width: var(--app-button-icon-size, var(--app-control-icon-lg));
+        height: var(--app-button-icon-size, var(--app-control-icon-lg));
     }
 
     .app-button--square.app-button--xs {

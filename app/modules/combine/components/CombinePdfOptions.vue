@@ -36,15 +36,4 @@ const { t } = useTypedI18n();
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-body);
 }
-
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) {
-    html[data-shell-runtime='browser'] .combine-option {
-        & :deep(label[data-slot='label']) {
-            display: flex;
-            min-block-size: var(--app-compact-touch-target);
-            align-items: center;
-        }
-    }
-}
 </style>

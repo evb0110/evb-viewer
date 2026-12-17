@@ -14,6 +14,11 @@ import type { IPdfLayerRenderResult, IUsePdfPageRendererOptions } from '@app/mod
 import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
 import { createPdfDocumentProxy } from '@tests/helpers/createPdfDocumentProxy';
+import {
+    ensurePdfPageIdentityScope,
+    pdfViewerDomSelectors,
+    registerPdfAnnotationLayerClearedListener,
+} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 
 const rendererFixture = vi.hoisted(() => ({
     canReuseTextLayer: vi.fn(() => false),
@@ -432,6 +437,74 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
             expect(harness.pageResources.get(page1).layers).toBe('canvas-only');
             expect(harness.renderer.resolveLayerPromotionDemand([1])).not.toBeNull();
         } finally {
+            harness.root.remove();
+        }
+    });
+
+    it('retains one page identity scope across atomic staging and text-layer reuse, and notifies annotation clear on swap and teardown', async () => {
+        const harness = createHarness();
+        const stagedScopes: string[] = [];
+        const clearEvents: string[] = [];
+        const unregisterClear = registerPdfAnnotationLayerClearedListener(harness.pageContainer, () => {
+            clearEvents.push(harness.pageContainer.querySelector<HTMLElement>(pdfViewerDomSelectors.annotationLayer)?.id ?? 'cleared');
+        });
+        rendererFixture.renderTextLayer.mockImplementation(
+            async (
+                _page: unknown,
+                textLayerDiv: HTMLElement,
+                _viewport: unknown,
+                _options: unknown,
+                commitOptions?: { beforeCommit?: () => boolean },
+            ) => {
+                stagedScopes.push(ensurePdfPageIdentityScope(textLayerDiv));
+                commitOptions?.beforeCommit?.();
+            },
+        );
+        try {
+            const firstJob = createJob();
+            harness.pageResources.want(page1, firstJob);
+            harness.pageResources.beginRaster(page1, firstJob, harness.pageContainer);
+            await harness.renderer.renderCommittedPageLayers(
+                {
+                    pageNumber: page1,
+                    container: harness.pageContainer,
+                    renderResult: harness.renderResult,
+                    renderOptions: { prioritizeTextLayer: true },
+                },
+                (layers) => harness.pageResources.publish(page1, firstJob, publication(harness, layers)),
+            );
+
+            const initialScope = harness.pageContainer.dataset.pdfPageScope;
+            expect(initialScope).toBeTruthy();
+            expect(stagedScopes).toEqual([initialScope]);
+            expect(clearEvents).toHaveLength(1);
+            expect(rendererFixture.syncStructTreeAnnotationLinks).toHaveBeenCalledTimes(1);
+
+            // Second atomic render reuses the mounted text layer (zoom/scale path) and swaps the annotation layer.
+            rendererFixture.canReuseTextLayer.mockReturnValue(true);
+            const secondJob = createJob();
+            harness.pageResources.want(page1, secondJob);
+            harness.pageResources.beginRaster(page1, secondJob, harness.pageContainer);
+            await harness.renderer.renderCommittedPageLayers(
+                {
+                    pageNumber: page1,
+                    container: harness.pageContainer,
+                    renderResult: harness.renderResult,
+                    renderOptions: { prioritizeTextLayer: true },
+                },
+                (layers) => harness.pageResources.publish(page1, secondJob, publication(harness, layers)),
+            );
+
+            expect(harness.pageContainer.dataset.pdfPageScope).toBe(initialScope);
+            expect(stagedScopes).toEqual([initialScope, initialScope]);
+            expect(clearEvents).toHaveLength(2);
+            expect(rendererFixture.syncStructTreeAnnotationLinks).toHaveBeenCalledTimes(2);
+
+            await harness.renderer.cleanupAllLayers();
+            expect(clearEvents).toHaveLength(3);
+        } finally {
+            unregisterClear();
+            rendererFixture.canReuseTextLayer.mockReturnValue(false);
             harness.root.remove();
         }
     });

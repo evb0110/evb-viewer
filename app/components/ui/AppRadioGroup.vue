@@ -9,19 +9,15 @@
             `app-radio-group--${orientation}`,
             ...sizeClasses,
             `app-radio-group--indicator-${indicator}`,
+            { 'app-radio-group--block': block, 'app-radio-group--compact': compact },
         ]"
-        data-slot="root"
         @update:model-value="select"
     >
-        <fieldset
-            class="app-radio-group__fieldset"
-            data-slot="fieldset"
-        >
+        <fieldset class="app-radio-group__fieldset">
             <legend
                 v-if="legend || slots.legend"
                 class="app-radio-group__legend"
-                :class="legendClass"
-                data-slot="legend"
+                :class="[legendClass, { 'app-visually-hidden': hideLegend }]"
             >
                 <slot name="legend">{{ legend }}</slot>
             </legend>
@@ -31,12 +27,11 @@
                 :key="item.key"
                 class="app-radio-group__item"
                 :class="[itemClass, item.class, { 'is-disabled': item.disabled || disabled }]"
+                :data-state="item.value === modelValue ? 'checked' : 'unchecked'"
+                :data-disabled="item.disabled === true || disabled ? '' : undefined"
                 data-slot="item"
             >
-                <div
-                    class="app-radio-group__container"
-                    data-slot="container"
-                >
+                <div class="app-radio-group__container">
                     <!-- A card or table item is one big <label>; naming the radio by its
                          label alone keeps the description out of its name. -->
                     <RadioGroupItem
@@ -47,24 +42,18 @@
                         :disabled="item.disabled === true || disabled"
                         class="app-radio-group__base"
                         :class="{ 'app-radio': indicator !== 'hidden' }"
-                        data-slot="base"
                     >
-                        <RadioGroupIndicator
-                            class="app-radio-group__indicator"
-                            data-slot="indicator"
-                        />
+                        <RadioGroupIndicator class="app-radio-group__indicator" />
                     </RadioGroupItem>
                 </div>
                 <div
                     v-if="item.icon || item.label || slots.label || item.description || slots.description"
                     class="app-radio-group__wrapper"
-                    data-slot="wrapper"
                 >
                     <AppIcon
                         v-if="item.icon"
                         :name="item.icon"
                         class="app-radio-group__icon"
-                        data-slot="icon"
                     />
                     <component
                         :is="variant === 'list' ? 'label' : 'span'"
@@ -85,7 +74,6 @@
                         v-if="item.description || slots.description"
                         :id="`${item.id}-description`"
                         class="app-radio-group__description"
-                        data-slot="description"
                     >
                         <slot
                             name="description"
@@ -109,10 +97,13 @@ const {
     modelValue = undefined,
     legend = undefined,
     legendClass = undefined,
+    hideLegend = false,
     variant = 'list',
     orientation = 'vertical',
     indicator = 'start',
     size = 'md',
+    block = false,
+    compact = false,
     name = undefined,
     disabled = false,
 } = defineProps<{
@@ -121,12 +112,18 @@ const {
     legend?: string | undefined;
     /** Styles the legend as a section heading, such as `app-inspector-title`. */
     legendClass?: string | undefined;
+    /** Keeps the legend accessible to screen readers without taking visual space. */
+    hideLegend?: boolean;
     /** `list` stacks dots and labels; `card` and `table` make each choice a framed surface. */
     variant?: 'list' | 'card' | 'table';
     orientation?: 'vertical' | 'horizontal';
     /** `hidden` drops the dot: the selected surface itself shows the choice. */
     indicator?: 'start' | 'end' | 'hidden';
     size?: 'xs' | 'sm' | 'md';
+    /** Stretches a segmented/table group across its container with equal-width wrapping options. */
+    block?: boolean;
+    /** Gives each option a touch-sized target and wrapping label. */
+    compact?: boolean;
     name?: string | undefined;
     disabled?: boolean;
 }>();
@@ -166,11 +163,17 @@ const itemClass = computed(() => [
 @layer app-primitives {
     .app-radio-group__fieldset {
         display: flex;
-        gap: var(--app-space-sm) var(--app-space-3xl);
+        align-items: var(--app-radio-fieldset-align, stretch);
+        gap: var(--app-radio-fieldset-gap, var(--app-space-sm) var(--app-space-3xl));
+        padding-block-start: var(--app-radio-fieldset-padding-block-start, 0);
+    }
+
+    .app-radio-group--block .app-radio-group__fieldset {
+        inline-size: 100%;
     }
 
     .app-radio-group--sm .app-radio-group__fieldset {
-        row-gap: var(--app-space-3xs);
+        gap: var(--app-radio-fieldset-gap, var(--app-space-3xs) var(--app-space-3xl));
     }
 
     .app-radio-group--horizontal .app-radio-group__fieldset {
@@ -183,32 +186,49 @@ const itemClass = computed(() => [
 
     .app-radio-group--list .app-radio-group__fieldset,
     .app-radio-group--card .app-radio-group__fieldset {
-        flex-wrap: wrap;
+        flex-wrap: var(--app-radio-fieldset-wrap, wrap);
     }
 
     .app-radio-group--table .app-radio-group__fieldset {
-        gap: 0;
+        flex-wrap: var(--app-radio-fieldset-wrap, nowrap);
+        gap: var(--app-radio-fieldset-gap, 0);
     }
 
     .app-radio-group__legend {
         display: block;
-        margin-bottom: var(--app-space-sm);
-        color: var(--app-text);
-        font-size: var(--app-font-size-sm);
-        font-weight: var(--app-font-weight-medium);
-        line-height: var(--app-line-height-sm);
+        margin: var(--app-radio-legend-margin, 0 0 var(--app-space-sm));
+        color: var(--app-radio-legend-color, var(--app-text));
+        font-size: var(--app-radio-legend-size, var(--app-font-size-sm));
+        font-weight: var(--app-radio-legend-weight, var(--app-font-weight-medium));
+        line-height: var(--app-radio-legend-line-height, var(--app-line-height-sm));
     }
 
     .app-radio-group--sm .app-radio-group__legend {
-        font-size: var(--app-font-size-xs);
-        line-height: var(--app-line-height-xs);
+        font-size: var(--app-radio-legend-size, var(--app-font-size-xs));
+        line-height: var(--app-radio-legend-line-height, var(--app-line-height-xs));
     }
 
     .app-radio-group__item {
         display: flex;
-        align-items: flex-start;
+        align-items: var(--app-radio-item-align, flex-start);
+        min-block-size: var(--app-radio-item-min-height, auto);
         font-size: var(--app-font-size-sm);
         line-height: var(--app-line-height-sm);
+        cursor: var(--app-radio-item-cursor, auto);
+    }
+
+    .app-radio-group--block .app-radio-group__item {
+        flex: var(--app-radio-item-flex, 1 1 0%);
+        min-inline-size: 0;
+        max-inline-size: 100%;
+        align-items: center;
+        justify-content: center;
+        margin-block-start: var(--app-radio-item-margin-block-start, 0);
+        overflow-wrap: var(--app-radio-label-overflow-wrap, anywhere);
+    }
+
+    .app-radio-group--compact .app-radio-group__item {
+        min-block-size: var(--app-compact-touch-target);
     }
 
     .app-radio-group--sm .app-radio-group__item {
@@ -227,7 +247,7 @@ const itemClass = computed(() => [
     .app-radio-group--card .app-radio-group__item,
     .app-radio-group--table .app-radio-group__item {
         border: var(--app-hairline-height) solid var(--app-border);
-        padding: var(--app-space-10xl);
+        padding: var(--app-radio-item-padding, var(--app-space-10xl));
         transition-property: color, background-color, border-color;
         transition-duration: var(--app-duration-standard);
         transition-timing-function: var(--app-ease-standard);
@@ -235,15 +255,15 @@ const itemClass = computed(() => [
 
     .app-radio-group--sm.app-radio-group--card .app-radio-group__item,
     .app-radio-group--sm.app-radio-group--table .app-radio-group__item {
-        padding: var(--app-space-9xl);
+        padding: var(--app-radio-item-padding, var(--app-space-9xl));
     }
 
     .app-radio-group--card .app-radio-group__item {
-        border-radius: var(--app-radius-2xl);
+        border-radius: var(--app-radio-item-radius, var(--app-radius-2xl));
     }
 
     :is(.app-radio-group--card, .app-radio-group--table)
-        .app-radio-group__item:hover:not(:has(:disabled, :focus-visible, [data-state='checked'])) {
+        .app-radio-group__item:hover:not(.is-disabled, [data-state='checked'], :has(:focus-visible)) {
         border-color: var(--app-border-accented);
         background-color: color-mix(in oklab, var(--app-bg-elevated) 50%, transparent);
     }
@@ -253,7 +273,7 @@ const itemClass = computed(() => [
         outline: var(--app-focus-ring-width) solid color-mix(in oklab, var(--app-primary) 25%, transparent);
     }
 
-    :is(.app-radio-group--card, .app-radio-group--table) .app-radio-group__item:has(:focus-visible):not(:has(:disabled)) {
+    :is(.app-radio-group--card, .app-radio-group--table) .app-radio-group__item:not(.is-disabled):has(:focus-visible) {
         border-color: var(--app-primary);
     }
 
@@ -264,9 +284,9 @@ const itemClass = computed(() => [
     }
 
     .app-radio-group--table.app-radio-group--md .app-radio-group__item {
-        align-items: center;
-        min-height: var(--app-control-height-sm);
-        padding: var(--app-space-sm) var(--app-space-6xl);
+        align-items: var(--app-radio-item-align, center);
+        min-block-size: var(--app-radio-item-min-height, var(--app-control-height-sm));
+        padding: var(--app-radio-item-padding, var(--app-space-sm) var(--app-space-6xl));
         font-size: var(--app-text-size-body-sm);
         line-height: var(--app-line-height-control);
     }
@@ -307,6 +327,7 @@ const itemClass = computed(() => [
         display: flex;
         align-items: center;
         height: var(--app-control-icon-md);
+        margin-block-start: var(--app-radio-container-margin-top, 0);
     }
 
     .app-radio-group--sm .app-radio-group__container {
@@ -337,7 +358,7 @@ const itemClass = computed(() => [
     }
 
     .app-radio-group--xs:is(.app-radio-group--card, .app-radio-group--table) .app-radio-group__item {
-        padding: var(--app-space-6xl);
+        padding: var(--app-radio-item-padding, var(--app-space-6xl));
     }
 
     .app-radio-group--list:not(.app-radio-group--indicator-hidden) .app-radio-group__base:focus-visible {
@@ -384,21 +405,28 @@ const itemClass = computed(() => [
 
     .app-radio-group__wrapper {
         width: 100%;
+        min-inline-size: 0;
+    }
+
+    .app-radio-group--compact .app-radio-group__wrapper {
+        display: flex;
+        flex: 1;
     }
 
     .app-radio-group--indicator-start .app-radio-group__wrapper {
-        margin-inline-start: var(--app-space-3xl);
+        margin-inline-start: var(--app-radio-wrapper-margin-start, var(--app-space-3xl));
     }
 
     .app-radio-group--indicator-end .app-radio-group__wrapper {
-        margin-inline-end: var(--app-space-3xl);
+        margin-inline-end: var(--app-radio-wrapper-margin-start, var(--app-space-3xl));
     }
 
     .app-radio-group--indicator-hidden .app-radio-group__wrapper {
         display: flex;
-        flex-direction: column;
+        flex-direction: var(--app-radio-wrapper-direction, column);
         align-items: center;
-        gap: var(--app-space-sm);
+        justify-content: center;
+        gap: var(--app-radio-wrapper-gap, var(--app-space-sm));
         text-align: center;
     }
 
@@ -415,8 +443,30 @@ const itemClass = computed(() => [
 
     .app-radio-group__label {
         display: block;
+        min-inline-size: 0;
         color: var(--app-text);
-        font-weight: var(--app-font-weight-medium);
+        font-size: var(--app-radio-label-size, inherit);
+        font-weight: var(--app-radio-label-weight, var(--app-font-weight-medium));
+        line-height: var(--app-radio-label-line-height, inherit);
+        white-space: var(--app-radio-label-white-space, normal);
+        overflow-wrap: var(--app-radio-label-overflow-wrap, normal);
+    }
+
+    .app-radio-group--block .app-radio-group__label {
+        text-align: center;
+        white-space: normal;
+        overflow-wrap: var(--app-radio-label-overflow-wrap, anywhere);
+        font-size: var(--app-radio-label-size, var(--app-text-size-body-sm));
+        font-variant-numeric: tabular-nums;
+        line-height: var(--app-radio-label-line-height, var(--app-line-height-text));
+    }
+
+    .app-radio-group--compact .app-radio-group__label {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        min-block-size: var(--app-compact-touch-target);
+        white-space: normal;
     }
 
     .app-radio-group__item.is-disabled :is(.app-radio-group__label, .app-radio-group__description) {
@@ -425,6 +475,14 @@ const itemClass = computed(() => [
 
     .app-radio-group__description {
         color: var(--app-text-muted);
+        font-size: var(--app-radio-description-size, inherit);
+        line-height: var(--app-radio-description-line-height, inherit);
+    }
+
+    @media (pointer: coarse) {
+        .app-radio-group--block .app-radio-group__item {
+            min-block-size: var(--app-compact-touch-target);
+        }
     }
 }
 </style>

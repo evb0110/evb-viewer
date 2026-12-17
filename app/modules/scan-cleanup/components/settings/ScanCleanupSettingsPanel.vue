@@ -46,6 +46,7 @@
                             <AppSelect
                                 :model-value="documentOutputModelValue"
                                 :items="documentOutputItems"
+                                wrap-value
                                 class="scan-inspector-select"
                                 content-class="scan-inspector-select-content"
                                 data-document-output
@@ -122,6 +123,7 @@
                         <AppSelect
                             :model-value="outputModeOverrideModelValue"
                             :items="outputModeOverrideItems"
+                            wrap-value
                             class="scan-inspector-select"
                             content-class="scan-inspector-select-content"
                             data-page-output
@@ -150,6 +152,7 @@
                         <AppSelect
                             :model-value="layoutModelValue"
                             :items="layoutItems"
+                            wrap-value
                             class="scan-inspector-select"
                             content-class="scan-inspector-select-content"
                             data-page-layout-control
@@ -277,6 +280,7 @@
                                 >
                                     <AppInputNumber
                                         data-margin-side="all"
+                                        density="compact"
                                         :model-value="linkedMarginValue"
                                         :min="0"
                                         :max="SCAN_CLEANUP_MARGIN_MAX_MM"
@@ -326,6 +330,7 @@
                                 <AppInputNumber
                                     :model-value="side.value"
                                     :data-margin-side="side.key"
+                                    density="compact"
                                     :min="0"
                                     :max="SCAN_CLEANUP_MARGIN_MAX_MM"
                                     :step="1"
@@ -553,6 +558,7 @@
                                         <AppSelect
                                             :model-value="binarizationModelValue"
                                             :items="binarizationItems"
+                                            wrap-value
                                             class="scan-inspector-select"
                                             content-class="scan-inspector-select-content"
                                             :aria-label="t('scanCleanup.advanced.binarization.label')"
@@ -609,6 +615,7 @@
                                         <AppSelect
                                             :model-value="despeckleLevelModelValue"
                                             :items="despeckleItems"
+                                            wrap-value
                                             class="scan-inspector-select"
                                             content-class="scan-inspector-select-content"
                                             :aria-label="t('scanCleanup.advanced.despeckle.label')"
@@ -658,6 +665,7 @@
                             <AppButton
                                 type="button"
                                 class="scan-cleanup-footer-action"
+                                wrap-label
                                 data-reset-document
                                 color="neutral"
                                 variant="outline"
@@ -704,6 +712,7 @@
                             <AppButton
                                 type="button"
                                 class="scan-cleanup-footer-action"
+                                wrap-label
                                 data-copy-page-settings
                                 color="neutral"
                                 variant="outline"
@@ -720,6 +729,7 @@
                             <AppButton
                                 type="button"
                                 class="scan-cleanup-footer-action"
+                                wrap-label
                                 data-run-selection
                                 color="primary"
                                 variant="soft"
@@ -734,6 +744,7 @@
                             v-if="hasPageOverrides"
                             type="button"
                             class="scan-cleanup-footer-action"
+                            wrap-label
                             data-reset-pages
                             color="neutral"
                             variant="ghost"
@@ -1287,28 +1298,15 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 </script>
 
 <style scoped>
-.scan-cleanup-footer-action :deep([data-slot='label']) {
-    min-width: 0;
-    text-align: center;
-    white-space: normal;
-    text-overflow: clip;
-    overflow-wrap: break-word;
+.scan-cleanup-footer-action {
+    --app-button-label-align: center;
 }
 
 .scan-inspector-select {
     width: 100%;
 }
 
-.scan-inspector-select :deep([data-slot='value']) {
-    flex: 1;
-    min-width: 0;
-    text-align: start;
-    white-space: normal;
-    text-overflow: clip;
-    overflow-wrap: break-word;
-}
-
-:global(.scan-inspector-select-content [data-slot='itemLabel']) {
+:global(.scan-inspector-select-content .app-select-content__item-label) {
     text-align: start;
     white-space: normal;
     text-overflow: clip;
@@ -1433,16 +1431,33 @@ html[data-shell-layout='compact'] .scan-cleanup-margins-control {
 }
 
 /* Selects, steppers and checkbox labels share the inspector's text size. */
-.scan-cleanup-settings-scroll :deep(button[data-slot='base']),
-.scan-cleanup-settings-scroll :deep(input[data-slot='base']) {
-    font-size: var(--app-text-size-body-sm);
+.scan-cleanup-settings-scroll {
+    --app-select-font-size: var(--app-text-size-body-sm);
+    --app-input-font-size: var(--app-text-size-body-sm);
+    --app-input-number-font-size: var(--app-text-size-body-sm);
 }
 
 /* A checkbox is optically centred on its label's first line, so a label
    that wraps hangs under its own text rather than under the box. */
+.scan-cleanup-check {
+    --app-checkbox-container-height: var(--app-line-height-control);
+    --app-checkbox-wrapper-margin-start: var(--app-space-3xl);
+    --app-checkbox-label-size: var(--app-text-size-body-sm);
+    --app-checkbox-label-weight: var(--app-font-weight-medium);
+    --app-checkbox-label-line-height: var(--app-line-height-control);
+    --app-checkbox-description-margin-top: var(--app-space-2xs);
+    --app-checkbox-description-size: var(--app-text-size-kicker);
+    --app-checkbox-description-line-height: var(--app-line-height-body);
+}
+
 html[data-shell-layout='compact'] .scan-cleanup-check {
     position: relative;
     align-items: center;
+
+    --app-checkbox-label-display: flex;
+    --app-checkbox-label-min-width: var(--app-compact-touch-target);
+    --app-checkbox-label-min-height: var(--app-compact-touch-target);
+    --app-checkbox-label-line-height: var(--app-line-height-text);
 
     /* Extend the checkbox hit area into the empty leading part of the row. */
     & :deep([role='checkbox']::before) {
@@ -1452,27 +1467,6 @@ html[data-shell-layout='compact'] .scan-cleanup-check {
         inline-size: var(--app-compact-touch-target);
         content: '';
     }
-}
-
-.scan-cleanup-check :deep([data-slot='container']) {
-    height: var(--app-line-height-control);
-}
-
-.scan-cleanup-check :deep([data-slot='wrapper']) {
-    margin-inline-start: var(--app-space-3xl);
-}
-
-.scan-cleanup-check :deep([data-slot='label']) {
-    color: var(--app-text);
-    font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-medium);
-    line-height: var(--app-line-height-control);
-}
-
-.scan-cleanup-check :deep([data-slot='description']) {
-    margin-block-start: var(--app-space-2xs);
-    font-size: var(--app-text-size-kicker);
-    line-height: var(--app-line-height-body);
 }
 
 /* A note under a checkbox starts where the label's text starts. */
@@ -1657,34 +1651,9 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
     font-size: var(--app-text-size-body-sm);
 }
 
-.scan-cleanup-unit-field :deep([data-slot='decrement']),
-.scan-cleanup-unit-field :deep([data-slot='increment']),
-.scan-cleanup-margins-grid :deep([data-slot='decrement']),
-.scan-cleanup-margins-grid :deep([data-slot='increment']) {
-    padding-inline: var(--app-space-3xs);
-}
-
-.scan-cleanup-unit-field :deep([data-slot='decrement'] > button),
-.scan-cleanup-unit-field :deep([data-slot='increment'] > button),
-.scan-cleanup-margins-grid :deep([data-slot='decrement'] > button),
-.scan-cleanup-margins-grid :deep([data-slot='increment'] > button) {
-    width: var(--app-control-height-xs);
-    height: var(--app-control-height-xs);
-    justify-content: center;
-    padding: 0;
-}
-
-.scan-cleanup-unit-field :deep([data-slot='decrement'] .iconify),
-.scan-cleanup-unit-field :deep([data-slot='increment'] .iconify),
-.scan-cleanup-margins-grid :deep([data-slot='decrement'] .iconify),
-.scan-cleanup-margins-grid :deep([data-slot='increment'] .iconify) {
-    width: var(--app-icon-size-xs);
-    height: var(--app-icon-size-xs);
-}
-
-.scan-cleanup-unit-field :deep(input[data-slot='base']) {
-    padding-inline: var(--scan-cleanup-stepper-inset) calc(var(--scan-cleanup-stepper-inset) + var(--scan-cleanup-unit-space));
-    font-variant-numeric: tabular-nums;
+.scan-cleanup-unit-field {
+    --app-input-number-padding-inline: var(--scan-cleanup-stepper-inset)
+        calc(var(--scan-cleanup-stepper-inset) + var(--scan-cleanup-unit-space));
 }
 
 .scan-cleanup-unit-suffix {
@@ -1714,17 +1683,11 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--app-space-3xl) var(--app-space-5xl);
-}
 
-.scan-cleanup-margins-grid :deep(label[data-slot='label']) {
-    color: var(--app-text-muted);
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-medium);
-}
-
-.scan-cleanup-margins-grid :deep(input[data-slot='base']) {
-    padding-inline: var(--scan-cleanup-stepper-inset);
-    font-variant-numeric: tabular-nums;
+    --app-form-field-label-color: var(--app-text-muted);
+    --app-form-field-label-size: var(--app-text-size-kicker);
+    --app-form-field-label-weight: var(--app-font-weight-medium);
+    --app-input-number-padding-inline: var(--scan-cleanup-stepper-inset);
 }
 
 /* Content placement trigger: compact field reading out the active placement
@@ -2077,26 +2040,17 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
 
 html[data-shell-layout='compact'] .scan-cleanup-settings-scroll {
     --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+    --app-button-label-line-height: var(--app-line-height-text);
+    --app-input-min-width: var(--app-compact-touch-target);
+    --app-input-min-height: var(--app-compact-touch-target);
+    --app-input-number-min-width: var(--app-compact-touch-target);
+    --app-input-number-min-height: var(--app-compact-touch-target);
+    --app-input-number-button-size: var(--app-compact-touch-target);
 }
 
-html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep(button:not([role='checkbox'])),
-html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep(input[data-slot='base']) {
+html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep(button:not([role='checkbox'])) {
     min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-touch-target);
-}
-
-html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep([data-slot='decrement'] > button),
-html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep([data-slot='increment'] > button) {
-    width: var(--app-compact-touch-target);
-    height: var(--app-compact-touch-target);
-}
-
-html[data-shell-layout='compact'] .scan-cleanup-check :deep(label[data-slot='label']) {
-    display: flex;
-    min-inline-size: var(--app-compact-touch-target);
-    min-block-size: var(--app-compact-touch-target);
-    align-items: center;
-    line-height: var(--app-line-height-text);
 }
 
 html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep(.app-segmented) {
@@ -2127,12 +2081,5 @@ html[data-shell-layout='compact'] .scan-cleanup-placement-ink,
 html[data-shell-layout='compact'] .scan-cleanup-placement-anchor {
     min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-touch-target);
-}
-
-html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep(button [data-slot='label']) {
-    overflow: visible;
-    white-space: normal;
-    line-height: var(--app-line-height-text);
-    text-overflow: clip;
 }
 </style>

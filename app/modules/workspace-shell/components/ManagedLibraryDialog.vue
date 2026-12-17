@@ -327,11 +327,11 @@ function fileActions(file: IManagedPdf): IAppMenuItem[][] {
     line-height: var(--app-line-height-sm);
 }
 
-:global(.library-menu [data-slot='item']) {
+:global(.library-menu .app-dropdown__item) {
     min-height: var(--app-compact-touch-target);
 }
 
-:global(.library-menu [data-slot='itemLabel']) {
+:global(.library-menu .app-dropdown-item__label) {
     white-space: normal;
 }
 </style>

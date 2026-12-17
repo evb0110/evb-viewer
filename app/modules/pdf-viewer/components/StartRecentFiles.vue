@@ -1185,18 +1185,16 @@ html.app-low-graphics .recent-skeleton-line::after {
 }
 
 @container (max-width: 520px) {
-    /* The trash icon alone; its accessible name stays. */
-    .recent-clear :deep([data-slot='label']) {
-        display: none;
-    }
-
     .recent-search {
         flex: 1 1 var(--app-start-search-min-width);
         width: auto;
         min-width: 0;
     }
 
+    /* The trash icon alone; its accessible name stays. */
     .recent-clear {
+        --app-button-label-display: none;
+
         flex: 0 0 auto;
     }
 }
@@ -1261,9 +1259,9 @@ html[data-shell-layout='compact'] .start-recent {
             overflow-wrap: anywhere;
         }
 
-        .recent-search :deep([data-slot='base']:placeholder-shown) {
-            padding-inline-end: var(--app-space-3xl);
-            text-overflow: ellipsis;
+        .recent-search {
+            --app-input-placeholder-padding-inline-end: var(--app-space-3xl);
+            --app-input-placeholder-text-overflow: ellipsis;
         }
 
         & :deep(button),
@@ -1277,13 +1275,6 @@ html[data-shell-layout='compact'] .start-recent {
 
         & :deep(button:not(.recent-open)) {
             justify-content: center;
-        }
-
-        & :deep(button [data-slot='label']) {
-            white-space: normal;
-            overflow: visible;
-            overflow-wrap: break-word;
-            text-overflow: clip;
         }
     }
 }

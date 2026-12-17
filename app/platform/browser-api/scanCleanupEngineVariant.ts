@@ -77,6 +77,8 @@ function readPageEnvironment(): IThreadedScanCleanupEngineEnvironment {
 
 export interface IBrowserArchitecture {
     userAgent: string;
+    /** `navigator.platform` (e.g. `Linux aarch64` on 64-bit Android where Chromium returns empty `bitness`). */
+    platform?: string;
     /** Chromium's high-entropy `bitness`: undefined where the browser has no client hints, null where it would not tell. */
     bitness?: string | null;
     /** Chromium's `wow64`: a 32-bit browser on 64-bit Windows, which reports the platform's bitness. */
@@ -87,25 +89,34 @@ export interface IBrowserArchitecture {
  * Whether the browser is a 64-bit build. The threaded engine relies on guard
  * pages to bounds-check plain loads and stores, which only 64-bit engines use.
  * Chromium freezes its user agent (Linux always reads x86_64), so its client
- * hint decides; elsewhere the platform token does: every macOS browser is
- * 64-bit, and Windows and Linux name the build. Anything unclear is not.
+ * hint decides when populated; Android Chromium returns an empty `bitness`,
+ * where `navigator.platform` (e.g. `Linux aarch64`) and the user-agent tokens
+ * identify 64-bit builds. Anything unclear is not.
  */
-export function isSixtyFourBitBrowser({ userAgent, bitness, wow64 }: IBrowserArchitecture) {
-    if (bitness !== undefined) {
+export function isSixtyFourBitBrowser({ userAgent, platform, bitness, wow64 }: IBrowserArchitecture) {
+    if (bitness !== undefined && bitness !== '') {
         return bitness === '64' && wow64 !== true;
     }
-    if (/WOW64|\bi[3-6]86\b|armv7|armv8l/u.test(userAgent)) {
+    if (wow64 === true) {
         return false;
     }
-    return /Macintosh|\bWin64\b|\bx86_64\b|\baarch64\b|\barm64\b/u.test(userAgent);
+    // Chromium freezes `userAgent` on desktop Linux/Windows, so when UA-CH
+    // returns an empty `bitness` (as Chromium does on Android), consult
+    // `navigator.platform` alone rather than the frozen user-agent string.
+    const candidate = bitness === '' ? (platform ?? '') : platform ? `${userAgent} ${platform}` : userAgent;
+    if (/WOW64|\bi[3-6]86\b|armv7|armv8l/u.test(candidate)) {
+        return false;
+    }
+    return /Macintosh|\bWin64\b|\bx86_64\b|\baarch64\b|\barm64\b/u.test(candidate);
 }
 
 async function readBrowserArchitecture(): Promise<IBrowserArchitecture> {
     const userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+    const platform = typeof navigator === 'undefined' ? '' : navigator.platform;
     const hints: unknown = typeof navigator === 'undefined' ? undefined : Reflect.get(navigator, 'userAgentData');
     const getHighEntropyValues: unknown = hints === undefined || hints === null ? undefined : Reflect.get(hints, 'getHighEntropyValues');
     if (typeof getHighEntropyValues !== 'function') {
-        return { userAgent };
+        return { userAgent, platform };
     }
     try {
         const values: unknown = await getHighEntropyValues.call(hints, ['bitness', 'wow64']);
@@ -113,6 +124,7 @@ async function readBrowserArchitecture(): Promise<IBrowserArchitecture> {
         const bitness = read('bitness');
         return {
             userAgent,
+            platform,
             bitness: typeof bitness === 'string' ? bitness : null,
             // Unknown counts as 32-bit: the bitness alone may be the platform's.
             wow64: read('wow64') !== false,
@@ -120,6 +132,7 @@ async function readBrowserArchitecture(): Promise<IBrowserArchitecture> {
     } catch {
         return {
             userAgent,
+            platform,
             bitness: null,
         };
     }
