@@ -672,7 +672,7 @@ async function collectOpenSnapshot(page: Page, label: string, startedAtMs: numbe
             const ownedFrameCandidates = [
                 document.querySelector<HTMLElement>('.document-viewer-chassis__opening-page'),
                 legacyInitialPageFrame,
-                firstPage?.querySelector<HTMLElement>(`${selectors.pageCanvasSelector}.canvasWrapper`) ?? null,
+                firstPage?.querySelector<HTMLElement>(selectors.pageCanvasSelector) ?? null,
             ];
             const ownedPageFrame = ownedFrameCandidates.find((candidate) => candidate !== null && isVisibleElement(candidate)) ?? null;
 
