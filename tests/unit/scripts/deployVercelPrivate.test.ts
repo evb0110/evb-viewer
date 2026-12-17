@@ -16,14 +16,27 @@ interface IPreparedPrivateDeploySource {
 }
 
 interface IPrivateDeployModule {
+    buildPrivateDeployArgs: (
+        sourceRoot: string,
+        rawArgs?: string[],
+        options?: { appVersion?: string; buildEnv?: Record<string, string | undefined>; prebuilt?: boolean },
+    ) => string[];
+    parsePrivateDeployOptions: (rawArgs?: string[]) => {
+        deployArgs: string[];
+        deployTarget: string;
+        prebuilt: boolean;
+        skipCiWasmPromote: boolean;
+    };
     preparePrivateDeploySource: (options?: {
         deployTarget?: string;
+        env?: NodeJS.ProcessEnv;
         prebuilt?: boolean;
         projectRoot?: string;
     }) => IPreparedPrivateDeploySource;
+    resolveProductionAcceptanceUrls: (options: { deployTarget: string; env: NodeJS.ProcessEnv }) => string[];
 }
 
-const { preparePrivateDeploySource } = (await import(
+const { buildPrivateDeployArgs, parsePrivateDeployOptions, preparePrivateDeploySource, resolveProductionAcceptanceUrls } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/deployVercelPrivate.mjs')).href
 )) as IPrivateDeployModule;
 
@@ -296,5 +309,95 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
         expect(() => preparePrivateDeploySource({ projectRoot: wasmFixture('changed-source') })).toThrow(
             /evb-pdf-page-ops\.wasm.*ensure-wasm-artifacts\.mjs/su,
         );
+    });
+
+    it('isolates viewer-nightly linkage from production project.json and forwards nightly build env', () => {
+        const projectRoot = createProjectFixture();
+        let prepared: IPreparedPrivateDeploySource | undefined;
+
+        try {
+            // Never falls back to root .vercel/project.json when project.nightly.json and env vars are absent.
+            expect(() => preparePrivateDeploySource({ deployTarget: 'viewer-nightly', env: {}, projectRoot })).toThrow(
+                /project\.nightly\.json/u,
+            );
+
+            // Rejects a nightly link pointing to the wrong Vercel project.
+            writeFileSync(
+                path.join(projectRoot, '.vercel', 'project.nightly.json'),
+                '{"projectId":"wrong","projectName":"evb-viewer-web"}\n',
+            );
+            expect(() => preparePrivateDeploySource({ deployTarget: 'viewer-nightly', env: {}, projectRoot })).toThrow(
+                /expected evb-viewer-nightly/u,
+            );
+
+            // Accepts explicit evb-viewer-nightly linkage and writes it as .vercel/project.json in scratch.
+            writeFileSync(
+                path.join(projectRoot, '.vercel', 'project.nightly.json'),
+                '{"projectId":"prj_nightly","orgId":"team_1","projectName":"evb-viewer-nightly"}\n',
+            );
+            prepared = preparePrivateDeploySource({ deployTarget: 'viewer-nightly', env: {}, projectRoot });
+            expect(JSON.parse(readFileSync(path.join(prepared.sourceRoot, '.vercel', 'project.json'), 'utf8'))).toMatchObject({
+                projectId: 'prj_nightly',
+                projectName: 'evb-viewer-nightly',
+            });
+            prepared.cleanup();
+            prepared = undefined;
+
+            // Synthesizes linkage from VERCEL_ORG_ID + VERCEL_PROJECT_ID when project.nightly.json is absent.
+            rmSync(path.join(projectRoot, '.vercel', 'project.nightly.json'));
+            prepared = preparePrivateDeploySource({
+                deployTarget: 'viewer-nightly',
+                env: { VERCEL_ORG_ID: 'team_ci', VERCEL_PROJECT_ID: 'prj_ci_nightly' },
+                projectRoot,
+            });
+            expect(JSON.parse(readFileSync(path.join(prepared.sourceRoot, '.vercel', 'project.json'), 'utf8'))).toEqual({
+                orgId: 'team_ci',
+                projectId: 'prj_ci_nightly',
+                projectName: 'evb-viewer-nightly',
+            });
+
+            expect(parsePrivateDeployOptions(['--target=viewer-nightly', '--skip-ci-wasm-promote', '--prod'])).toEqual({
+                deployArgs: ['--prod'],
+                deployTarget: 'viewer-nightly',
+                prebuilt: false,
+                skipCiWasmPromote: true,
+            });
+            expect(resolveProductionAcceptanceUrls({ deployTarget: 'viewer-nightly', env: {} })).toEqual([
+                'https://nightly.web.evb-viewer.com/',
+            ]);
+            expect(
+                buildPrivateDeployArgs('/tmp/src', ['--prod'], {
+                    appVersion: '0.1.618-nightly.20261217.1',
+                    buildEnv: {
+                        EVB_NOINDEX: '1',
+                        EVB_SENTRY_ENVIRONMENT: 'nightly',
+                        NUXT_PUBLIC_SITE_URL: 'https://nightly.web.evb-viewer.com',
+                    },
+                }),
+            ).toEqual([
+                'deploy',
+                '/tmp/src',
+                '--yes',
+                '--archive=tgz',
+                '--build-env',
+                'EVB_APP_VERSION=0.1.618-nightly.20261217.1',
+                '--build-env',
+                'EVB_NOINDEX=1',
+                '--build-env',
+                'EVB_SENTRY_ENVIRONMENT=nightly',
+                '--build-env',
+                'NUXT_PUBLIC_SITE_URL=https://nightly.web.evb-viewer.com',
+                '--skip-domain',
+                '--prod',
+            ]);
+        } finally {
+            prepared?.cleanup();
+            rmSync(projectRoot, {
+                force: true,
+                maxRetries: 5,
+                recursive: true,
+                retryDelay: 20,
+            });
+        }
     });
 });

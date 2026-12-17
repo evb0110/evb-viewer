@@ -380,7 +380,7 @@ import { useScanCleanupRunCoordinator } from '@app/modules/workspace-shell/compo
 import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs/pruneStartPresentationByTabId';
 import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
 import type { ICompactTabGroup, ITab } from '@app/types/tabs';
-import { defaultWindow, useDocumentVisibility, useMutationObserver } from '@vueuse/core';
+import { useDocumentVisibility } from '@vueuse/core';
 import { isElectronRoutePath, usesSystemUpdateInstaller } from '@app/utils/platform';
 import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
@@ -1045,20 +1045,27 @@ function findEmptyTab(isReusable: (tab: ITab) => boolean) {
         ) ?? null
     );
 }
-const modalVisible = ref(false);
-useMutationObserver(
-    defaultWindow?.document.body,
-    () => {
-        modalVisible.value = Boolean(defaultWindow?.document.querySelector('[role="dialog"][data-state="open"][aria-modal="true"]'));
+const { hasOpenModal } = useOpenModalState();
+watch(
+    isFullscreen,
+    (zenMode) => {
+        if (typeof document !== 'undefined') {
+            document.documentElement.toggleAttribute('data-shell-statusbar', !zenMode);
+        }
     },
-    { childList: true, subtree: true, attributes: true, attributeFilter: ['data-state', 'aria-modal'] },
+    { immediate: true, flush: 'sync' },
 );
+onScopeDispose(() => {
+    if (typeof document !== 'undefined') {
+        document.documentElement.removeAttribute('data-shell-statusbar');
+    }
+});
 const hideImmersiveToolbar = computed(
     () =>
         shellToolbarSnapshot.value.immersiveChromeHidden &&
         !shellToolbarAppMenuOpen.value &&
         !shellToolbarOverflowMenuOpen.value &&
-        !modalVisible.value &&
+        !hasOpenModal.value &&
         !shellToolbarSnapshot.value.showSidebar &&
         !shellToolbarSnapshot.value.compactSearchOpen,
 );

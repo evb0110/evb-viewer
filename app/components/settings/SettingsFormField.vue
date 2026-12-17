@@ -3,6 +3,7 @@
         <div class="settings-field-label-col">
             <label
                 v-if="label !== undefined"
+                :id="labelId"
                 :for="controlId"
                 class="settings-field-label"
                 >{{ label }}</label
@@ -33,11 +34,13 @@ const { label = undefined, help = undefined } = defineProps<{
 // The label names the control inside (by this id, or by the control's own id),
 // and the help text describes it.
 const fieldId = useId();
+const labelId = `${fieldId}-label`;
 const helpId = `${fieldId}-help`;
 const controlId = ref(fieldId);
 
 provideAppFormField({
     id: controlId,
+    labelledBy: computed(() => (label === undefined ? undefined : labelId)),
     describedBy: computed(() => (help === undefined ? undefined : helpId)),
     invalid: computed(() => false),
 });

@@ -206,21 +206,18 @@ function updateUiScale(value: TUiScalePreference) {
     line-height: var(--app-line-height-text);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .settings-section {
-        /* Stacked rows already share one border through the vertical table variant. */
-        & .settings-scale-options :deep([data-slot='item']) {
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
-            margin-block-start: 0;
-        }
+html[data-shell-layout='compact'] .settings-section {
+    /* Stacked rows already share one border through the vertical table variant. */
+    & .settings-scale-options :deep([data-slot='item']) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        margin-block-start: 0;
+    }
 
-        .settings-suppress-switch :deep(label[data-slot='label']) {
-            display: flex;
-            min-block-size: var(--app-compact-touch-target);
-            align-items: center;
-        }
+    .settings-suppress-switch :deep(label[data-slot='label']) {
+        display: flex;
+        min-block-size: var(--app-compact-touch-target);
+        align-items: center;
     }
 }
 

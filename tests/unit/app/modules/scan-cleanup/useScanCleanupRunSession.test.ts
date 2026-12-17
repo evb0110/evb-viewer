@@ -313,6 +313,18 @@ it('treats completed handoff as finishing and non-cancelable for owner and other
     await runSession.cancelOtherDocumentRun();
     expect(cancel).not.toHaveBeenCalled();
     expect(runSession.otherDocumentRun.value?.canceling).toBe(false);
+
+    // Once the handoff finishes, activeJobId and inFlight clear while the
+    // coordinator retains the completed snapshot; the owner session must no
+    // longer report finishing or leak cancelFinishing onto idle/analysis UI.
+    scanCleanupRun.activeJobId = null;
+    scanCleanupRun.inFlight = false;
+    expect(ownerSession.isRunning.value).toBe(false);
+    expect(ownerSession.finishing.value).toBe(false);
+    expect(ownerSession.cancelRequested.value).toBe(false);
+    expect(ownerSession.cancelStatusText.value).toBe('');
+    expect(ownerSession.jobProgress.value).toBeNull();
+    expect(runSession.otherDocumentRun.value).toBeNull();
 });
 
 it('retires queued cleanup without a failure toast when its workspace unmounts during analysis', async () => {

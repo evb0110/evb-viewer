@@ -1220,11 +1220,6 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     outline: 2px solid var(--app-primary);
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .provider-rail-icon {
@@ -1332,11 +1327,6 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     outline: 2px solid var(--app-primary);
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .providers-add-row:disabled {

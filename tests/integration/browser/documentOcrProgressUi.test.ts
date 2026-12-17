@@ -11,7 +11,7 @@ import { getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SH
 import { LOCALE_MESSAGES } from '@i18n-app';
 import { inspectLayout } from '@scripts/visual-review/inspect';
 import { chooseViewerFile, openBrowserViewer, seedBrowserViewer, settleActiveOpen } from './browserViewer';
-import { lifecycle, openPdfFromChooser, readDownloadBytes } from './documentLifecycleTestHelpers';
+import { lifecycle, openPdfFromChooser, readDownloadBytes, setViewportSizeAndSettle } from './documentLifecycleTestHelpers';
 
 async function openOcrEngineFixture(page: Page) {
     const worker = (entry: string) =>
@@ -110,7 +110,7 @@ describe('browser OCR progress', () => {
             });
             expect(await start.isDisabled()).toBe(true);
             const before = await frame();
-            await page.setViewportSize(short);
+            await setViewportSizeAndSettle(page, short);
             await cancel.focus();
             const beforeShort = await frame();
 
@@ -118,9 +118,9 @@ describe('browser OCR progress', () => {
             await dialog.getByRole('button', { name: 'Download and start OCR', exact: true }).waitFor();
             expect(await start.isEnabled()).toBe(true);
             expect(await cancel.evaluate((button) => document.activeElement === button)).toBe(true);
-            expect.soft(await frame()).toEqual(beforeShort);
-            await page.setViewportSize(tall);
-            expect.soft(await frame()).toEqual(before);
+            await expect.poll(() => frame()).toEqual(beforeShort);
+            await setViewportSizeAndSettle(page, tall);
+            await expect.poll(() => frame()).toEqual(before);
             await dialog.getByRole('textbox', { name: LOCALE_MESSAGES.en.ocr.languagePicker.searchPlaceholder }).fill('zzzzzz');
             await dialog.getByText(LOCALE_MESSAGES.en.ocr.languagePicker.noResults).waitFor();
             expect(await frame()).toEqual(before);

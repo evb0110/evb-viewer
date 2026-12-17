@@ -30,7 +30,7 @@ const skeletonContentHeight = 760;
 .pdf-initial-surface-placeholder {
     position: absolute;
     inset: 0;
-    z-index: var(--app-pdf-initial-surface-z-index);
+    z-index: var(--app-z-progress);
     display: flex;
     align-items: flex-start;
     justify-content: center;
@@ -44,7 +44,7 @@ const skeletonContentHeight = 760;
     box-sizing: border-box;
     width: calc(100% - 2rem);
     aspect-ratio: 1 / 1.409;
-    margin-top: var(--app-initial-surface-offset);
+    margin-top: var(--app-space-12xl);
     overflow: hidden;
     border-radius: var(--app-pdf-page-radius);
     background: var(--app-pdf-page-bg);

@@ -516,6 +516,11 @@ defineExpose({ focusSearch });
 
 <style scoped>
 .model-picker-content {
+    --app-assistant-picker-rail-width: 2.75rem;
+    --app-assistant-picker-list-width: 22.5rem;
+}
+
+.model-picker-content {
     display: flex;
     width: calc(var(--app-assistant-picker-rail-width) + var(--app-assistant-picker-list-width));
     max-width: 100%;
@@ -731,15 +736,6 @@ defineExpose({ focusSearch });
     .picker-row:not(:hover, [data-highlighted]) .row-star:not(.is-favorite, :focus-visible),
     .picker-row:not(:hover, [data-highlighted]) .row-star.on-hover:not(:focus-visible) {
         opacity: 0;
-    }
-}
-
-@media (forced-colors: active) {
-    .rail-button:focus-visible,
-    .search-input:focus-visible,
-    .row-star:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
     }
 }
 </style>

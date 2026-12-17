@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LOCALE } from './packages/i18n-core/localeCodes';
+import { isNightlyVersion } from './packages/contracts/releaseChannels.mjs';
 import { BROWSER_WASM_IMMUTABLE_CACHE } from './scripts/stage-browser-wasm.mjs';
 import {
     isVercelBuildOutput,
@@ -58,6 +59,7 @@ const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
 // desktop shell (`/electron`). Trimming web-only prerendered routes and Nitro
 // `node-server` bundling avoids unused work on every cut.
 const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
+const isNoIndexBuild = buildEnv.EVB_NOINDEX === '1';
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
 const appShellCacheHeaders = {
@@ -97,6 +99,7 @@ const appSecurityHeaders = {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=()',
+    ...(isNoIndexBuild ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
 } as const;
 const withAppSecurityHeaders = (headers: Record<string, string> = {}) => ({
     ...appSecurityHeaders,
@@ -117,6 +120,17 @@ const workspaceCameraHeaders = isBrowserExtensionBuild
     ? {}
     : { 'Permissions-Policy': appSecurityHeaders['Permissions-Policy'].replace('camera=()', 'camera=(self)') };
 const appDir = fileURLToPath(new URL('./app', import.meta.url));
+const encodeLightningCssVersion = (major: number, minor = 0, patch = 0) => (major << 16) | (minor << 8) | patch;
+// Matches the supported browser floor in README.md and ANDROID_MIN_WEBVIEW_MAJOR:
+// Chrome / Android WebView 124+, Edge 128+, Firefox 115 ESR+, Safari / iOS Safari 17.4+.
+const lightningCssTargets = {
+    android: encodeLightningCssVersion(124),
+    chrome: encodeLightningCssVersion(124),
+    edge: encodeLightningCssVersion(128),
+    firefox: encodeLightningCssVersion(115),
+    ios_saf: encodeLightningCssVersion(17, 4),
+    safari: encodeLightningCssVersion(17, 4),
+} as const;
 const knownSourcemapWarningPlugins = new Set(['nuxt:module-preload-polyfill', 'nuxt:server-devonly:transform']);
 
 interface IRollupLog {
@@ -238,7 +252,6 @@ export default defineNuxtConfig({
     css: [
         // Declares the cascade layers; must load first.
         '~/assets/css/reset.css',
-        '~/assets/css/app-shell-critical.css',
         '~/assets/css/main.css',
         '~/assets/css/toolbar-menu.css',
         '~/assets/css/annotation-fonts.css',
@@ -321,7 +334,9 @@ export default defineNuxtConfig({
             sentry: {
                 dsn: sentryBrowserDsn,
                 release: `evb-viewer-web@${appVersion}`,
-                environment: buildEnv.VERCEL_ENV || 'development',
+                environment:
+                    buildEnv.EVB_SENTRY_ENVIRONMENT?.trim() ||
+                    (isNightlyVersion(appVersion) ? 'nightly' : buildEnv.VERCEL_ENV || 'development'),
             },
             analyticsEnabled,
             analyticsEndpoint,
@@ -346,7 +361,7 @@ export default defineNuxtConfig({
           }
         : {
               '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
-              '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() },
+              ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
               '/electron': {
                   prerender: true,
                   ssr: false,
@@ -557,6 +572,12 @@ export default defineNuxtConfig({
 
     vite: {
         ...(isolatedNuxtViteCacheDir ? { cacheDir: isolatedNuxtViteCacheDir } : {}),
+        css: {
+            transformer: 'lightningcss',
+            lightningcss: {
+                targets: lightningCssTargets,
+            },
+        },
         plugins: [
             {
                 // Vite's preload-helper substitutes __VITE_PRELOAD__ dependency
@@ -706,9 +727,25 @@ export default defineNuxtConfig({
               ? { preset: 'static' }
               : {}),
         prerender: {
-            routes: isDesktopOnlyBuild ? ['/electron'] : ['/', '/electron', '/about', '/privacy', '/robots.txt', '/sitemap.xml'],
+            routes: isDesktopOnlyBuild
+                ? ['/electron']
+                : ['/', '/electron', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
         },
     },
 
     compatibilityDate: '2025-01-01',
+
+    // Single-pass CSS via Lightning CSS: turn off Nuxt's legacy PostCSS
+    // autoprefixer and cssnano plugins so Vite does not minify CSS twice.
+    postcss: {
+        plugins: {
+            autoprefixer: false,
+            cssnano: false,
+        },
+    },
+
+    // All app code uses Composition API / <script setup>; drop the Options API runtime.
+    vue: {
+        optionsApi: false,
+    },
 });

@@ -1354,6 +1354,10 @@ jobs:
     needs: [changed_areas, strict_build]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    env:
+      # Disable bundled Intel IPPICV in PyPI manylinux OpenCV wheels so x86_64
+      # distanceTransform matches non-IPP OpenCV (Ubuntu distro and Apple Silicon).
+      OPENCV_IPP: disabled
 
     steps:
       - name: Checkout
@@ -1370,9 +1374,26 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: scan-cleanup-oracles
+          ubuntu-package-group: pdf
           skip-install-scripts: 'true'
           runtime-data-cache: 'false'
+
+      - name: Restore scan-cleanup Python wheel cache
+        id: pip_oracle_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-scan-cleanup-oracles-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/python-requirements.txt') }}
+
+      - name: Install scan-cleanup Python dependencies
+        run: python3 -m pip install --disable-pip-version-check -r scripts/python-requirements.txt
+
+      - name: Save scan-cleanup Python wheel cache on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.pip_oracle_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.pip_oracle_cache.outputs.cache-primary-key }}
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -1614,7 +1635,17 @@ jobs:
             gradle-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run Android unit tests and assemble APKs
-        run: ./android/gradlew -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+        shell: bash
+        env:
+          GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          gradle_args=(-p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease)
+          if [ "$GRADLE_CACHE_HIT" = 'true' ]; then
+            ./android/gradlew --offline "${gradle_args[@]}" || ./android/gradlew "${gradle_args[@]}"
+          else
+            ./android/gradlew "${gradle_args[@]}"
+          fi
 
       - name: Prepare Gradle cache for save on main
         if: ${{ github.ref == 'refs/heads/main' && steps.gradle_cache.outputs.cache-hit != 'true' }}
@@ -1666,7 +1697,8 @@ jobs:
       # The channel switch regenerates Android resources. Only do it after
       # uploading the Stable artifacts consumed by the AOSP job.
       - name: Test Android Nightly identity and update isolation
-        run: ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
+        shell: bash
+        run: ./android/gradlew --offline -p android -PevbChannel=nightly :app:testReleaseUnitTest || ./android/gradlew -p android -PevbChannel=nightly :app:testReleaseUnitTest
 
       - name: Build the synthetic .606 channel fixture after the ordinary APKs
         if: ${{ env.EVB_ANDROID_CHANNEL_QA == 'true' }}

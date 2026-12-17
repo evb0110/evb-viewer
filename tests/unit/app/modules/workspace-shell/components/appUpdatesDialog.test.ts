@@ -121,7 +121,10 @@ describe('AppUpdateStatusItem', () => {
 
         const source = readFileSync('app/modules/workspace-shell/components/AppUpdateStatusItem.vue', 'utf8');
         expect(source).toMatch(
-            /\.update-status-control:focus-visible \{[^}]*box-shadow: inset 0 0 0 var\(--app-hairline-height\) var\(--app-toolbar-focus-ring\);\s*@media \(forced-colors: active\) \{\s*outline: 2px solid Highlight;/u,
+            /\.update-status-control:focus-visible \{[^}]*box-shadow: inset 0 0 0 var\(--app-hairline-height\) var\(--app-toolbar-focus-ring\);/u,
+        );
+        expect(readFileSync('app/assets/css/main.css', 'utf8')).toMatch(
+            /@media \(forced-colors: active\) \{[\s\S]*:focus-visible:not\([^)]+\) \{[\s\S]*outline: 2px solid Highlight !important;/u,
         );
         expect(source).toMatch(
             /@media \(width <= 640px\) \{[\s\S]*\.update-status-label,\s*\.update-status-version \{[^}]*display: none;/u,

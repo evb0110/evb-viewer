@@ -24,6 +24,7 @@ import {
     openPdfFromChooser,
     readDownloadBytes,
     readPersistedDocumentBytes,
+    setViewportSizeAndSettle,
     settleActiveOpen,
     waitForOpenFileReady,
 } from './documentLifecycleTestHelpers';
@@ -378,7 +379,7 @@ async function exercisePlacementPopover(page: Page) {
     await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
     const centerPixelsUrl = await leftPixels.getAttribute('src');
     expect(centerPixelsUrl, 'Center must present a different base before returning to cached Follow ink').not.toBe(inkPixelsUrl);
-    await page.setViewportSize({ width: 1440, height: 950 });
+    await setViewportSizeAndSettle(page, { width: 1440, height: 950 });
     await expect.poll(fitDensityPercent).toBeGreaterThan(100);
 
     await page.keyboard.press('Enter');
@@ -542,15 +543,14 @@ describe('browser Scan Cleanup workspace', () => {
                     await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                     expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(48);
                 }
-                await page.setViewportSize({ width: 320, height: 720 });
+                await setViewportSizeAndSettle(page, { width: 320, height: 720 });
                 const bar = page.locator('.compact-scan-mode-bar');
                 await expectTouchButtonRows(bar.locator('button'), 2);
                 expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
                 const controlsTrigger = bar.getByRole('button', { name: 'Controls', exact: true });
                 await controlsTrigger.tap();
                 const controls = page.getByRole('dialog', { name: 'Scan cleanup', exact: true });
-                const controlsBounds = await controls.boundingBox();
-                expect(controlsBounds).toMatchObject({ x: 0, y: 0, width: 320, height: 720 });
+                await expect.poll(() => controls.boundingBox()).toMatchObject({ x: 0, y: 0, width: 320, height: 720 });
                 expect(await controls.locator('[data-slot="body"]').evaluate((element) => getComputedStyle(element).overflowY)).toBe(
                     'hidden',
                 );
@@ -607,11 +607,24 @@ describe('browser Scan Cleanup workspace', () => {
                     { width: 360, height: 786 },
                     { width: 412, height: 915 },
                 ]) {
-                    await page.setViewportSize(viewport);
+                    await setViewportSizeAndSettle(page, viewport);
                     await expectTouchButtonRows(rotation.getByRole('radio'), 4);
                 }
                 const rotate270 = rotation.getByRole('radio', { name: '270°', exact: true });
                 await rotate270.scrollIntoViewIfNeeded();
+                await expect
+                    .poll(() =>
+                        rotate270.evaluate(
+                            (element) =>
+                                new Promise<boolean>((resolveStable) => {
+                                    const before = element.getBoundingClientRect().y;
+                                    requestAnimationFrame(() =>
+                                        requestAnimationFrame(() => resolveStable(element.getBoundingClientRect().y === before)),
+                                    );
+                                }),
+                        ),
+                    )
+                    .toBe(true);
                 const rotationBox = await rotate270.boundingBox();
                 if (!rotationBox) {
                     throw new Error('Rotation button has no bounding box');
@@ -658,10 +671,12 @@ describe('browser Scan Cleanup workspace', () => {
                 await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await output.tap();
                 await page.getByRole('option', { name: 'Black and white', exact: true }).tap();
-                expect(await output.innerText()).toContain('Black and white');
+                await expect.poll(() => output.innerText()).toContain('Black and white');
+                await expect.poll(() => output.getAttribute('aria-expanded')).toBe('false');
                 await output.tap();
                 await page.getByRole('option', { name: 'Auto per page', exact: true }).tap();
-                expect(await output.innerText()).toContain('Auto per page');
+                await expect.poll(() => output.innerText()).toContain('Auto per page');
+                await expect.poll(() => output.getAttribute('aria-expanded')).toBe('false');
                 await page.keyboard.press('Escape');
                 await controls.waitFor({ state: 'hidden' });
                 await expect.poll(() => controlsTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
@@ -673,20 +688,22 @@ describe('browser Scan Cleanup workspace', () => {
                 await zoom.tap();
                 await expect.poll(() => surface.getByRole('button', { name: 'Zoom out', exact: true }).isEnabled()).toBe(true);
                 expect(await zoom.evaluate((element) => element.closest('[inert], [aria-hidden="true"]') === null)).toBe(true);
-                await page.setViewportSize({ width: 844, height: 390 });
-                expect((await surface.locator('.preview-surface').boundingBox())?.height).toBeGreaterThanOrEqual(48);
+                await setViewportSizeAndSettle(page, { width: 844, height: 390 });
+                await expect
+                    .poll(async () => (await surface.locator('.preview-surface').boundingBox())?.height ?? 0)
+                    .toBeGreaterThanOrEqual(48);
                 await expectTouchButtonRows(bar.locator('button'), 2);
                 expect(await surface.locator('.scan-cleanup-workspace').evaluate((element) => getComputedStyle(element).overflowY)).toBe(
                     'hidden',
                 );
-                await page.setViewportSize({ width: 360, height: 786 });
+                await setViewportSizeAndSettle(page, { width: 360, height: 786 });
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
                 await page.getByRole('button', { name: 'Hide', exact: true }).waitFor();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Cancel', exact: true }).waitFor();
                 await page.locator('.scan-cleanup-activity-trigger').tap();
                 const timeline = page.getByRole('dialog', { name: 'Scan cleanup progress', exact: true });
                 await timeline.waitFor();
-                expect(await timeline.boundingBox()).toMatchObject({ x: 0, y: 0, width: 360, height: 786 });
+                await expect.poll(() => timeline.boundingBox()).toMatchObject({ x: 0, y: 0, width: 360, height: 786 });
                 expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
                 await timeline.waitFor({ state: 'hidden' });
                 await page.locator('.preview-viewport-caption.is-cleaning').filter({ visible: true }).first().waitFor();
@@ -1423,6 +1440,125 @@ describe('browser Scan Cleanup workspace', () => {
                     tabFocusVisibleChanged,
                     `keyboard Tab focus must show a visible focus indicator around the zone (${summary})`,
                 ).toBeGreaterThan(0.002);
+                expect(problems).toEqual([]);
+            } finally {
+                await context.close();
+            }
+        },
+        scanCleanupUiTimeoutMs,
+    );
+
+    it(
+        'restores an evicted compact Scan Cleanup tab after cleanup without stale finishing notice or opening overlay',
+        async () => {
+            const context = await lifecycle.browser.newContext({
+                hasTouch: true,
+                isMobile: true,
+                viewport: {
+                    width: 390,
+                    height: 844,
+                },
+            });
+            const page = await context.newPage();
+            const problems = collectConsoleProblems(page);
+            try {
+                await openPdfFromChooser(page, await createFixture(0.25));
+                await settleActiveOpen(page);
+                await page.evaluate(() => {
+                    (Reflect.get(window, '__setTabMemoryPolicyForE2E') as ((policy: 'aggressive' | 'conservative') => void) | undefined)?.(
+                        'aggressive',
+                    );
+                });
+                const sourceRef = await documentRef(page);
+                expect(sourceRef).toBeTruthy();
+
+                await page.getByRole('button', { name: 'More tools' }).tap();
+                await page.getByRole('menuitem', { name: 'Scan cleanup', exact: true }).tap();
+                await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
+                await expect
+                    .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 90_000 })
+                    .toBe('completed');
+                await waitForPixels(page, 1);
+
+                // Run cleanup to completion so the generated PDF opens in a new tab and evicts the source tab.
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
+                await expect.poll(() => newDocumentRef(page, sourceRef), { timeout: 120_000 }).toBe(true);
+                await settleActiveOpen(page);
+                await expect.poll(() => page.locator('.workspace-host').count(), { timeout: 15_000 }).toBe(1);
+
+                // Watch for any frame that shows the stale finishing notice or an opening indicator over Scan Cleanup.
+                await page.evaluate(() => {
+                    const seen = {
+                        staleFinishingNotice: false,
+                        openingIndicatorOverCleanup: false,
+                    };
+                    const sample = () => {
+                        const surface = document.querySelector('.scan-cleanup-surface');
+                        if (!surface) {
+                            return;
+                        }
+                        if (document.querySelector('.scan-cleanup-toolbar')?.textContent?.includes('Cleanup is finishing')) {
+                            seen.staleFinishingNotice = true;
+                        }
+                        if (document.querySelector('[data-testid="document-opening-indicator"]')) {
+                            seen.openingIndicatorOverCleanup = true;
+                        }
+                    };
+                    const observer = new MutationObserver(sample);
+                    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+                    Reflect.set(window, '__scanCleanupRestoreWatch', {
+                        read: () => {
+                            sample();
+                            return { ...seen };
+                        },
+                        stop: () => observer.disconnect(),
+                    });
+                });
+
+                // Return to the evicted source tab, which restores directly into Scan Cleanup.
+                await page.getByRole('button', { name: 'Menu' }).tap();
+                await page
+                    .getByRole('menuitem', { name: /sc3b-three-scans\.pdf/u })
+                    .first()
+                    .tap();
+                await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
+                await waitForPixels(page, 1);
+
+                // Trigger re-detection while restored in Scan Cleanup so the activity meter renders.
+                await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Controls', exact: true }).tap();
+                await page.getByRole('button', { name: 'Pages', exact: true }).tap();
+                const redetectButton = page.getByRole('button', { name: 'Detect layout for all pages', exact: true });
+                await redetectButton.waitFor({ state: 'visible' });
+                await redetectButton.tap();
+                await page.getByRole('button', { name: 'Back', exact: true }).tap();
+
+                // The restore open settles without reader paint, and the finished run never leaks its finishing notice.
+                await expect.poll(() => page.locator('.workspace-host__opening-progress').count(), { timeout: 15_000 }).toBe(0);
+                await expect
+                    .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 90_000 })
+                    .toBe('completed');
+                const observed = await page.evaluate(() => {
+                    const watch = Reflect.get(window, '__scanCleanupRestoreWatch') as {
+                        read: () => { staleFinishingNotice: boolean; openingIndicatorOverCleanup: boolean };
+                        stop: () => void;
+                    };
+                    const result = watch.read();
+                    watch.stop();
+                    return result;
+                });
+                expect(observed).toEqual({
+                    staleFinishingNotice: false,
+                    openingIndicatorOverCleanup: false,
+                });
+
+                // Leaving Scan Cleanup returns cleanly to the rendered reader page.
+                await page.locator('.scan-cleanup-toolbar-done').tap();
+                await page.locator('.scan-cleanup-surface').waitFor({ state: 'hidden' });
+                await settleActiveOpen(page);
+                await page
+                    .locator('.page_container[data-page="1"][data-page-raster="current"] canvas')
+                    .first()
+                    .waitFor({ state: 'visible' });
                 expect(problems).toEqual([]);
             } finally {
                 await context.close();

@@ -4,24 +4,32 @@
         :class="`app-progress-bar--${variant}`"
         data-slot="root"
     >
-        <ProgressRoot
-            :model-value="normalizedValue"
-            :max="100"
+        <div
+            role="progressbar"
+            :aria-valuemin="0"
+            :aria-valuemax="100"
+            :aria-valuenow="normalizedValue ?? undefined"
+            :aria-label="valueLabel"
+            :data-state="progressState"
+            :data-value="normalizedValue ?? undefined"
+            data-max="100"
             class="app-progress-bar__track"
             data-slot="base"
         >
-            <ProgressIndicator
+            <div
                 class="app-progress-bar__indicator"
+                :data-state="progressState"
+                :data-value="normalizedValue ?? undefined"
+                data-max="100"
                 :style="indicatorStyle"
                 data-slot="indicator"
             />
-        </ProgressRoot>
+        </div>
     </div>
 </template>
 
 <script setup lang="ts">
 import { clamp } from 'es-toolkit/math';
-import { ProgressIndicator, ProgressRoot } from 'reka-ui';
 
 /**
  * `inline` sits inside a card, dialog or panel. `edge` runs along the top
@@ -41,6 +49,15 @@ const normalizedValue = computed(() => {
     return clamp(Math.round(value), 0, 100);
 });
 
+const progressState = computed<'indeterminate' | 'complete' | 'loading'>(() => {
+    if (normalizedValue.value === null) {
+        return 'indeterminate';
+    }
+    return normalizedValue.value === 100 ? 'complete' : 'loading';
+});
+
+const valueLabel = computed(() => (normalizedValue.value === null ? undefined : `${normalizedValue.value}%`));
+
 // A determinate bar slides its full-width indicator in from the start edge.
 const indicatorStyle = computed(() =>
     normalizedValue.value === null ? undefined : { transform: `translateX(-${100 - normalizedValue.value}%)` },
@@ -48,6 +65,14 @@ const indicatorStyle = computed(() =>
 </script>
 
 <style scoped>
+.app-progress-bar {
+    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 10%, transparent);
+}
+
+html.dark .app-progress-bar {
+    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 14%, transparent);
+}
+
 .app-progress-bar__track {
     position: relative;
     overflow: hidden;

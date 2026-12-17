@@ -37,7 +37,7 @@ interface IProps {
 const {
     style: baseStyle = {},
     variant = 'grid',
-    zIndex = 'var(--app-pdf-context-menu-z-index)',
+    zIndex = 'var(--app-z-menu)',
     minWidth = '',
     accessibleLabel = '',
     visible,
@@ -242,14 +242,22 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .pdf-context-menu-base {
+    --app-pdf-context-menu-grid-shadow: 0 10px 24px rgb(0 0 0 / 15%), 0 3px 8px rgb(0 0 0 / 10%);
+}
+
+html.dark .pdf-context-menu-base {
+    --app-pdf-context-menu-grid-shadow: 0 12px 28px rgb(0 0 0 / 40%), 0 4px 12px rgb(0 0 0 / 28%);
+}
+
+.pdf-context-menu-base {
     position: fixed;
     box-sizing: border-box;
     width: max-content;
     max-width: var(--app-floating-panel-max-inline-size);
     min-inline-size: min(var(--app-context-menu-preferred-width), var(--app-floating-panel-viewport-width));
-    border: 1px solid var(--app-pdf-context-menu-border);
-    border-radius: var(--app-context-menu-radius);
-    background: var(--app-pdf-context-menu-item-bg);
+    border: 1px solid var(--app-border);
+    border-radius: var(--app-radius-2xl);
+    background: var(--app-bg);
     box-shadow: var(--app-pdf-context-menu-grid-shadow);
     color: var(--app-pdf-context-menu-item-fg);
 }
@@ -262,7 +270,7 @@ onBeforeUnmount(() => {
     --pdf-context-menu-inline-padding: var(--app-space-3xl);
 
     display: grid;
-    padding: var(--app-pdf-context-menu-grid-padding);
+    padding: var(--app-space-sm);
 }
 
 .pdf-context-menu-base--panel {
@@ -270,7 +278,7 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: var(--app-space-xs);
     padding: var(--app-space-md);
-    background: var(--app-pdf-context-menu-panel-bg);
+    background: var(--app-bg);
     box-shadow: var(--app-pdf-context-menu-panel-shadow);
 }
 </style>

@@ -8,9 +8,7 @@ export const pdfViewerDomClasses = {
     renderedPageContainer: 'page_container--rendered',
     pageCanvas: 'page_canvas',
     textLayer: 'text-layer',
-    textLayerLegacy: 'textLayer',
     annotationLayer: 'annotation-layer',
-    annotationLayerLegacy: 'annotationLayer',
     pageSkeleton: 'document-page-skeleton',
 } as const;
 
@@ -20,9 +18,7 @@ export const pdfViewerDomSelectors = {
     pageCanvas: `.${pdfViewerDomClasses.pageCanvas}`,
     pageCanvasElement: `.${pdfViewerDomClasses.pageCanvas} canvas`,
     textLayer: `.${pdfViewerDomClasses.textLayer}`,
-    textLayerAny: `.${pdfViewerDomClasses.textLayer}, .${pdfViewerDomClasses.textLayerLegacy}`,
     annotationLayer: `.${pdfViewerDomClasses.annotationLayer}`,
-    annotationLayerAny: `.${pdfViewerDomClasses.annotationLayer}, .${pdfViewerDomClasses.annotationLayerLegacy}`,
     pageSkeleton: `.${pdfViewerDomClasses.pageSkeleton}`,
 } as const;
 

@@ -396,7 +396,7 @@ describe('browser document lifecycle UI', () => {
                         mimeType: 'application/pdf',
                         buffer: signed ? destination : original,
                     });
-                    await expect.poll(() => reopened.locator('.textLayer').first().innerText()).toContain(`Conformance fixture ${kind}`);
+                    await expect.poll(() => reopened.locator('.text-layer').first().innerText()).toContain(`Conformance fixture ${kind}`);
                     await expect
                         .poll(() =>
                             reopened

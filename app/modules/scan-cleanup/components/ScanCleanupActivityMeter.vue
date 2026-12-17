@@ -160,7 +160,7 @@
             <span
                 class="scan-cleanup-activity-fill"
                 :class="{ 'is-indeterminate': activity.fraction === null }"
-                :style="activity.fraction === null ? undefined : { width: fillWidth }"
+                :style="activity.fraction === null ? undefined : { transform: fillTransform }"
             />
         </span>
     </div>
@@ -242,7 +242,7 @@ const countWidestText = computed(() => {
     }
     return count.bound === undefined ? countText.value : formatScanCleanupActivityCount({ completed: count.bound }, t);
 });
-const fillWidth = computed(() => `${String(Math.round((activity.fraction ?? 0) * 1000) / 10)}%`);
+const fillTransform = computed(() => `scaleX(${String(Math.round(Math.min(1, Math.max(0, activity.fraction ?? 0)) * 1000) / 1000)})`);
 function elapsedSince(startedAtMs: number | undefined, endedAtMs?: number) {
     return startedAtMs === undefined ? '' : formatScanCleanupDuration((endedAtMs ?? now.value.getTime()) - startedAtMs);
 }
@@ -290,6 +290,12 @@ const steps = computed(() =>
 
 <style scoped>
 .scan-cleanup-activity {
+    --app-scan-toolbar-indeterminate-opacity: 0.55;
+    --app-scan-activity-details-width: 26rem;
+    --app-scan-activity-time-width: 3rem;
+}
+
+.scan-cleanup-activity {
     display: flex;
     width: 100%;
     min-width: 0;
@@ -327,11 +333,6 @@ const steps = computed(() =>
 .scan-cleanup-activity-trigger:focus-visible {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 /* A part that does not fit wraps onto a hidden second row as a whole, so the
@@ -422,13 +423,15 @@ const steps = computed(() =>
 
 .scan-cleanup-activity-fill {
     position: absolute;
-    inset: 0 auto 0 0;
+    inset: 0;
     display: block;
+    transform-origin: left center;
     background: var(--app-progress-indicator);
-    transition: width var(--app-transition-standard);
+    transition: transform var(--app-transition-standard);
 }
 
 .scan-cleanup-activity-fill.is-indeterminate {
+    inset: 0 auto 0 0;
     width: 40%;
     background: var(--app-progress-edge-sweep);
     animation: scan-cleanup-activity-indeterminate 1.5s ease-in-out infinite;
@@ -494,11 +497,6 @@ const steps = computed(() =>
 .scan-cleanup-activity-details:focus-visible {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .scan-cleanup-activity-details-header {
