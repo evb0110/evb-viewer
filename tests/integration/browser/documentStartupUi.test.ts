@@ -12,6 +12,7 @@ import {
     addNote,
     noteTexts,
     settleActiveOpen,
+    waitForAnimationFrames,
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
@@ -430,13 +431,13 @@ describe('browser document lifecycle UI', () => {
             await blockedLink.waitFor({ state: 'visible' });
             const blockedCountBefore = openedCount;
             await blockedLink.click();
-            await page.waitForTimeout(300);
-            expect(openedCount).toBe(blockedCountBefore);
-            expect(problems).toEqual([
+            await expect.poll(() => problems).toEqual([
                 expect.stringContaining(
                     '[pdf-annotation-layer] Blocked unsupported annotation link {pageNumber: 2, url: ftp://example.com/disallowed}',
                 ),
             ]);
+            await waitForAnimationFrames(page, 2);
+            expect(openedCount).toBe(blockedCountBefore);
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
             await verifyNativePdfLinks();
         } finally {
@@ -751,7 +752,7 @@ describe('browser document lifecycle UI', () => {
             await page.mouse.move(linkedSpanRect.left + 48, linkedSpanRect.midY, { steps: 6 });
             await page.mouse.move(linkedSpanRect.left + 9, linkedSpanRect.midY, { steps: 6 });
             await page.mouse.up();
-            await page.waitForTimeout(200);
+            await waitForAnimationFrames(page, 2);
             expect(await readPageIndicator()).toBe('1');
 
             const chapterTwoBox = await page1
@@ -772,7 +773,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.waitForTimeout(250);
+            await waitForAnimationFrames(page, 2);
             expect(await readPageIndicator()).toBe('2');
             await page2
                 .getByRole('link', {
@@ -780,7 +781,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.waitForTimeout(250);
+            await waitForAnimationFrames(page, 2);
             expect(await readPageIndicator()).toBe('2');
 
             // Inset quad link gets a scoped SVG clipPath and paints a visible interior focus fill on keyboard Tab.

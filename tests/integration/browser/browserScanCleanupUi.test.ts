@@ -24,6 +24,7 @@ import {
     openPdfFromChooser,
     readDownloadBytes,
     readPersistedDocumentBytes,
+    setViewportSizeAndSettle,
     settleActiveOpen,
     waitForOpenFileReady,
 } from './documentLifecycleTestHelpers';
@@ -378,7 +379,7 @@ async function exercisePlacementPopover(page: Page) {
     await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
     const centerPixelsUrl = await leftPixels.getAttribute('src');
     expect(centerPixelsUrl, 'Center must present a different base before returning to cached Follow ink').not.toBe(inkPixelsUrl);
-    await page.setViewportSize({ width: 1440, height: 950 });
+    await setViewportSizeAndSettle(page, { width: 1440, height: 950 });
     await expect.poll(fitDensityPercent).toBeGreaterThan(100);
 
     await page.keyboard.press('Enter');
@@ -542,15 +543,14 @@ describe('browser Scan Cleanup workspace', () => {
                     await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                     expect((await button.boundingBox())?.width).toBeGreaterThanOrEqual(48);
                 }
-                await page.setViewportSize({ width: 320, height: 720 });
+                await setViewportSizeAndSettle(page, { width: 320, height: 720 });
                 const bar = page.locator('.compact-scan-mode-bar');
                 await expectTouchButtonRows(bar.locator('button'), 2);
                 expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
                 const controlsTrigger = bar.getByRole('button', { name: 'Controls', exact: true });
                 await controlsTrigger.tap();
                 const controls = page.getByRole('dialog', { name: 'Scan cleanup', exact: true });
-                const controlsBounds = await controls.boundingBox();
-                expect(controlsBounds).toMatchObject({ x: 0, y: 0, width: 320, height: 720 });
+                await expect.poll(() => controls.boundingBox()).toMatchObject({ x: 0, y: 0, width: 320, height: 720 });
                 expect(await controls.locator('[data-slot="body"]').evaluate((element) => getComputedStyle(element).overflowY)).toBe(
                     'hidden',
                 );
@@ -607,11 +607,24 @@ describe('browser Scan Cleanup workspace', () => {
                     { width: 360, height: 786 },
                     { width: 412, height: 915 },
                 ]) {
-                    await page.setViewportSize(viewport);
+                    await setViewportSizeAndSettle(page, viewport);
                     await expectTouchButtonRows(rotation.getByRole('radio'), 4);
                 }
                 const rotate270 = rotation.getByRole('radio', { name: '270°', exact: true });
                 await rotate270.scrollIntoViewIfNeeded();
+                await expect
+                    .poll(() =>
+                        rotate270.evaluate(
+                            (element) =>
+                                new Promise<boolean>((resolveStable) => {
+                                    const before = element.getBoundingClientRect().y;
+                                    requestAnimationFrame(() =>
+                                        requestAnimationFrame(() => resolveStable(element.getBoundingClientRect().y === before)),
+                                    );
+                                }),
+                        ),
+                    )
+                    .toBe(true);
                 const rotationBox = await rotate270.boundingBox();
                 if (!rotationBox) {
                     throw new Error('Rotation button has no bounding box');
@@ -673,20 +686,20 @@ describe('browser Scan Cleanup workspace', () => {
                 await zoom.tap();
                 await expect.poll(() => surface.getByRole('button', { name: 'Zoom out', exact: true }).isEnabled()).toBe(true);
                 expect(await zoom.evaluate((element) => element.closest('[inert], [aria-hidden="true"]') === null)).toBe(true);
-                await page.setViewportSize({ width: 844, height: 390 });
-                expect((await surface.locator('.preview-surface').boundingBox())?.height).toBeGreaterThanOrEqual(48);
+                await setViewportSizeAndSettle(page, { width: 844, height: 390 });
+                await expect.poll(async () => (await surface.locator('.preview-surface').boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await expectTouchButtonRows(bar.locator('button'), 2);
                 expect(await surface.locator('.scan-cleanup-workspace').evaluate((element) => getComputedStyle(element).overflowY)).toBe(
                     'hidden',
                 );
-                await page.setViewportSize({ width: 360, height: 786 });
+                await setViewportSizeAndSettle(page, { width: 360, height: 786 });
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Clean up', exact: true }).tap();
                 await page.getByRole('button', { name: 'Hide', exact: true }).waitFor();
                 await page.locator('.compact-scan-mode-bar').getByRole('button', { name: 'Cancel', exact: true }).waitFor();
                 await page.locator('.scan-cleanup-activity-trigger').tap();
                 const timeline = page.getByRole('dialog', { name: 'Scan cleanup progress', exact: true });
                 await timeline.waitFor();
-                expect(await timeline.boundingBox()).toMatchObject({ x: 0, y: 0, width: 360, height: 786 });
+                await expect.poll(() => timeline.boundingBox()).toMatchObject({ x: 0, y: 0, width: 360, height: 786 });
                 expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
                 await timeline.waitFor({ state: 'hidden' });
                 await page.locator('.preview-viewport-caption.is-cleaning').filter({ visible: true }).first().waitFor();

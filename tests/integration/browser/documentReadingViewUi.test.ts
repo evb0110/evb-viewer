@@ -1,4 +1,6 @@
-import { resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { PDFDocument, PDFName, type PDFRawStream } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
@@ -13,7 +15,9 @@ import {
     noteTexts,
     openPdfFromChooser,
     readDownloadBytes,
+    setViewportSizeAndSettle,
     settleActiveOpen,
+    waitForAnimationFrames,
 } from './documentLifecycleTestHelpers';
 import { readReadingView, openReadingBook } from './documentReadingTestHelpers';
 
@@ -580,7 +584,7 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
                     break;
                 }
                 await page.mouse.wheel(0, 220);
-                await page.waitForTimeout(80);
+                await waitForAnimationFrames(page, 2);
             }
             await expect.poll(async () => (await readReadingView(page)).indicator, { timeout: 10_000 }).toBe('3');
             // L2: page 3 must have painted ink pixels, not a blank white surface.
@@ -1473,16 +1477,16 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         await dialog.waitFor();
         await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Pages', exact: true }).count()).toBe(1);
         await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Existing text', exact: true }).count()).toBe(1);
-        await page.setViewportSize({ width: 320, height: 786 });
+        await setViewportSizeAndSettle(page, { width: 320, height: 786 });
         await dialog.locator('.language-summary').tap();
         const languageDialog = page.getByRole('dialog', { name: 'Recognition languages', exact: true });
         await languageDialog.waitFor();
         const languageBack = languageDialog.getByRole('button', { name: 'Back', exact: true });
-        expect((await languageBack.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        await expect.poll(async () => (await languageBack.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
         expect(
             await languageDialog.getByRole('textbox', { name: 'Search by name or code' }).evaluate((el) => document.activeElement === el),
         ).toBe(false);
-        await page.setViewportSize({ width: 320, height: 480 });
+        await setViewportSizeAndSettle(page, { width: 320, height: 480 });
         expect(await languageDialog.locator('.language-picker-list').evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto');
         const german = languageDialog.locator('[data-language-code="deu"] .language-chip-toggle');
         await german.tap();
@@ -1490,7 +1494,7 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         expect(await german.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(48);
         expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
         await dialog.waitFor();
-        await page.setViewportSize({ width: 320, height: 786 });
+        await setViewportSizeAndSettle(page, { width: 320, height: 786 });
         await dialog.getByRole('button', { name: /Recognition options/ }).tap();
         const dictionaries = dialog.locator('.ocr-segmented [data-slot="label"]', { hasText: /^Use dictionaries$/u });
         const fragments = await dictionaries.evaluate((element) => {
@@ -1533,14 +1537,15 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         isMobile: true,
         reducedMotion: 'reduce',
     });
+    const screenshotDir = await mkdtemp(join(tmpdir(), 'evb-folded-view-'));
     try {
         const page = await context.newPage();
-        await page.setViewportSize({ width: 412, height: 820 });
+        await setViewportSizeAndSettle(page, { width: 412, height: 820 });
         await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
         await page.getByRole('button', { name: 'Open File', exact: true }).first().waitFor();
         const start = page.locator('.start-shell:visible');
         await start.waitFor();
-        await page.screenshot({ path: '.devkit/folded-start.png' });
+        await page.screenshot({ path: join(screenshotDir, 'folded-start.png') });
         expect(await start.count()).toBe(1);
         await expect.poll(() => page.getByRole('main').count()).toBe(1);
         expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
@@ -1552,7 +1557,7 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         const recentSearch = page.getByRole('searchbox', { name: 'Search recent files' });
         expect((await recentSearch.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.y).toBeGreaterThanOrEqual(48);
-        await page.setViewportSize({ width: 900, height: 1100 });
+        await setViewportSizeAndSettle(page, { width: 900, height: 1100 });
         expect((await page.getByRole('button', { name: 'Open File', exact: true }).first().boundingBox())!.height).toBeGreaterThanOrEqual(
             48,
         );
@@ -1569,12 +1574,12 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await tabs.waitFor();
         expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(48);
         for (const width of [641, 768, 830, 1024, 1280, 900]) {
-            await page.setViewportSize({ width, height: 1100 });
+            await setViewportSizeAndSettle(page, { width, height: 1100 });
             await expect
                 .poll(() => toolbar.evaluate((el) => el.scrollWidth - el.clientWidth), { message: 'toolbar overflow at ' + width })
                 .toBe(0);
         }
-        await page.setViewportSize({ width: 768, height: 1024 });
+        await setViewportSizeAndSettle(page, { width: 768, height: 1024 });
         await page.getByRole('button', { name: 'More tools' }).tap();
         await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).tap();
         const selections = page.locator('.pdf-thumbnail-selection-toggle');
@@ -1598,8 +1603,8 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await selectionBar.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'More tools' }).tap();
         await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).tap();
-        await page.screenshot({ path: '.devkit/tablet-reader.png' });
-        await page.setViewportSize({ width: 390, height: 844 });
+        await page.screenshot({ path: join(screenshotDir, 'tablet-reader.png') });
+        await setViewportSizeAndSettle(page, { width: 390, height: 844 });
         await tabs.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'Jump to page' }).tap();
         const jump = page.getByRole('dialog', { name: 'Jump to page' });
@@ -1667,7 +1672,7 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await pen('mouseReleased', 160, 0);
         await expect.poll(() => strokes.count()).toBe(2);
         expect(await strokes.last().evaluate((el) => parseFloat(getComputedStyle(el).strokeWidth))).toBeLessThan(heavy);
-        await page.screenshot({ path: '.devkit/folded-pen.png' });
+        await page.screenshot({ path: join(screenshotDir, 'folded-pen.png') });
         await page.getByRole('button', { name: 'Style', exact: true }).tap();
         const style = page.getByRole('dialog', { name: 'Style' });
         await style.waitFor();
@@ -1678,11 +1683,12 @@ it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewpo
         await surface.waitFor({ state: 'hidden' });
         expect(await back()).toBe(false);
         expect(page.url()).toBe(url);
-        await page.setViewportSize({ width: 1100, height: 780 });
+        await setViewportSizeAndSettle(page, { width: 1100, height: 780 });
         await tabs.waitFor();
         expect(await strokes.count()).toBe(2);
     } finally {
         await context.close();
+        await rm(screenshotDir, { recursive: true, force: true });
     }
 });
 
