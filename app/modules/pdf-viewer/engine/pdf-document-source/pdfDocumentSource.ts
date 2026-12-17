@@ -5,6 +5,7 @@ import { openPdfEngineDocument } from './createPdfEngineDocument';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { isStaleRevisionError } from '@contracts/documentMutationErrors';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createOpaqueTraceSourceId } from '@contracts/pdfDiagnostics';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { IPdfDocument, IPdfDocumentPageLease, IPdfPage, TPdfDocumentPageLeaseRetention } from '@app/types/pdfDocument';
 
@@ -456,13 +457,36 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
     }
 
     async function open(src: TPdfSource, version: number, pinned?: TDocumentRevisionToken | null): Promise<IPdfDocument | null> {
+        const readMonotonicNow = () => (typeof performance === 'undefined' ? Date.now() : performance.now());
+        const sourceKind = src instanceof Blob ? 'blob' : 'path';
+        const sourceId = createOpaqueTraceSourceId(src);
+        const declaredSizeBytes =
+            src instanceof Blob ? src.size : typeof src.size === 'number' && Number.isSafeInteger(src.size) ? src.size : null;
+        let resolvedRevision: TDocumentRevisionToken | null = pinned ?? null;
         if (version !== options.getRenderVersion()) {
+            logPdfRenderTrace('pdf-document-engine-open-aborted', {
+                version,
+                sourceKind,
+                sourceId,
+                revision: resolvedRevision,
+                declaredSizeBytes,
+                reason: 'superseded',
+                elapsedMs: 0,
+            });
             return null;
         }
         cancelPendingOpen();
         const controller = new AbortController();
         const { signal } = controller;
         pending = controller;
+        const submittedAtMs = readMonotonicNow();
+        logPdfRenderTrace('pdf-document-engine-submit', {
+            version,
+            sourceKind,
+            sourceId,
+            revision: resolvedRevision,
+            declaredSizeBytes,
+        });
 
         async function load() {
             // A snapshot stays readable across saves to its working copy. Only
@@ -477,6 +501,7 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
             const files = getDocumentFilesCapability();
             const { path } = src;
             const revision = pinned ?? (await awaitWithAbort(files.getDocumentRevision(path), signal)).token;
+            resolvedRevision = revision;
             signal.throwIfAborted();
             async function observe<T>(result: Promise<T>, active: AbortSignal) {
                 try {
@@ -516,13 +541,41 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
         try {
             const document = await load();
             if (version !== options.getRenderVersion() || signal.aborted) {
+                logPdfRenderTrace('pdf-document-engine-open-aborted', {
+                    version,
+                    sourceKind,
+                    sourceId,
+                    revision: resolvedRevision,
+                    declaredSizeBytes,
+                    reason: signal.aborted ? 'aborted' : 'superseded',
+                    elapsedMs: readMonotonicNow() - submittedAtMs,
+                });
                 await document.loadingTask.destroy();
                 return null;
             }
-            logPdfRenderTrace('pdf-document-engine-open', { version, numPages: document.numPages });
+            logPdfRenderTrace('pdf-document-engine-open', {
+                version,
+                numPages: document.numPages,
+                sourceKind,
+                sourceId,
+                revision: resolvedRevision,
+                declaredSizeBytes,
+                elapsedMs: readMonotonicNow() - submittedAtMs,
+            });
             return document;
         } catch (error) {
-            if (pending !== controller || version !== options.getRenderVersion()) {
+            const stale = pending !== controller || version !== options.getRenderVersion();
+            logPdfRenderTrace('pdf-document-engine-open-failed', {
+                version,
+                sourceKind,
+                sourceId,
+                revision: resolvedRevision,
+                declaredSizeBytes,
+                stale,
+                aborted: signal.aborted,
+                elapsedMs: readMonotonicNow() - submittedAtMs,
+            });
+            if (stale) {
                 return null;
             }
             controller.abort(error);

@@ -9,6 +9,8 @@ import {
 import { deriveSelectedTextForParsedHighlights } from '@app/modules/pdf-viewer/runtime/sessions/deriveSelectedTextForParsedHighlights';
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { createOpaqueTraceSourceId } from '@contracts/pdfDiagnostics';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { isBrowserFullReadTooLargeError, isBrowserWorkerResetError } from '@app/platform/browser-api/public/errors';
 import type { InjectionKey, Ref } from 'vue';
@@ -264,6 +266,16 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                     store: application.value.store,
                     document,
                 };
+                logPdfRenderTrace('pdf-annotation-projection-settled', {
+                    loadToken: fence.loadToken,
+                    version: fence.documentVersion,
+                    revision: revision ?? null,
+                    sourceId: createOpaqueTraceSourceId(options.source.value),
+                    status: 'skipped',
+                    reason: 'no-path-source',
+                    entityCount: 0,
+                    elapsedMs: 0,
+                });
             }
             return Promise.resolve(false);
         }
@@ -271,6 +283,32 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
             return writerParseTask.promise;
         }
         cancelWriterParse();
+        const parseSourceId = createOpaqueTraceSourceId(options.source.value) ?? createOpaqueTraceSourceId(parsePath);
+        const parseStartedAtMs = typeof performance === 'undefined' ? Date.now() : performance.now();
+        logPdfRenderTrace('pdf-annotation-projection-start', {
+            loadToken: fence.loadToken,
+            version: fence.documentVersion,
+            revision: revision ?? null,
+            sourceId: parseSourceId,
+        });
+        const emitProjectionSettled = (
+            status: 'ready' | 'skipped' | 'stale' | 'aborted' | 'failed',
+            resolvedRevision: string | null,
+            entityCount: number | null,
+            reason?: string,
+        ) => {
+            const nowMs = typeof performance === 'undefined' ? Date.now() : performance.now();
+            logPdfRenderTrace('pdf-annotation-projection-settled', {
+                loadToken: fence.loadToken,
+                version: fence.documentVersion,
+                revision: resolvedRevision,
+                sourceId: parseSourceId,
+                status,
+                ...(reason ? { reason } : {}),
+                entityCount,
+                elapsedMs: nowMs - parseStartedAtMs,
+            });
+        };
         const abortController = new AbortController();
         const targetStore = application.value.store;
         const identity = documentIdentity.value;
@@ -299,6 +337,11 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 !isCurrent() ||
                 (fence.documentRevision !== expectedRevisionToken && !isProvisionalRevisionFence && !savedRevision)
             ) {
+                emitProjectionSettled(
+                    abortController.signal.aborted ? 'aborted' : 'stale',
+                    expectedRevisionToken ?? revision ?? null,
+                    null,
+                );
                 return false;
             }
             try {
@@ -349,8 +392,10 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                     preserveSavedBaseline: options.documentSession !== undefined,
                 });
                 if (!committed) {
+                    emitProjectionSettled(abortController.signal.aborted ? 'aborted' : 'stale', expectedRevisionToken, null);
                     return false;
                 }
+                emitProjectionSettled('ready', expectedRevisionToken, result.entities.length);
                 if (writerParseTask) {
                     writerParseTask.result = result;
                 }
@@ -378,6 +423,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
             } catch (error) {
                 if (isCurrent() && isBrowserFullReadTooLargeError(error)) {
                     fullReadFailed = true;
+                    emitProjectionSettled('skipped', expectedRevisionToken, null, 'browser-full-read-too-large');
                     presentNoticeToast({
                         tone: 'warning',
                         title: t('errors.browser.annotationsUnavailable'),
@@ -387,9 +433,14 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                     // A worker reset means the page is leaving; nothing failed.
                     if (!isBrowserWorkerResetError(error)) {
                         fullReadFailed = true;
+                        emitProjectionSettled('failed', expectedRevisionToken, null);
                         BrowserLogger.warn('annotations', 'Failed to import writer PDF annotations', error);
+                    } else {
+                        emitProjectionSettled('aborted', expectedRevisionToken, null, 'browser-worker-reset');
                     }
                     cancelWriterParse();
+                } else {
+                    emitProjectionSettled(abortController.signal.aborted ? 'aborted' : 'stale', expectedRevisionToken, null);
                 }
                 return false;
             }
