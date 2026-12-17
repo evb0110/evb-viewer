@@ -188,14 +188,10 @@ export interface IRenderablePdfAnnotation extends IPdfAnnotation {
     readonly textContent?: readonly string[] | null | undefined;
 }
 
-export type TAnnotationCanvasMapEntry = HTMLCanvasElement | readonly HTMLCanvasElement[];
-export type TAnnotationCanvasMap = ReadonlyMap<string, TAnnotationCanvasMapEntry>;
-
 export interface IRenderPdfAnnotationLayerOptions {
     div: HTMLElement;
     page: IPdfPage;
     viewport: IPdfViewport;
-    annotationCanvasMap?: TAnnotationCanvasMap | null | undefined;
     linkService: IPdfLinkService;
     annotations: readonly IRenderablePdfAnnotation[];
     renderForms?: boolean | undefined;
@@ -215,7 +211,6 @@ export interface IPdfAnnotationLayer {
 export interface IAnnotationRenderContext {
     readonly doc: Document;
     readonly linkService: IPdfLinkService;
-    readonly annotationCanvasMap: TAnnotationCanvasMap | null;
     readonly renderForms: boolean;
     readonly imageResourcesPath: string | null;
     readonly signal: AbortSignal;

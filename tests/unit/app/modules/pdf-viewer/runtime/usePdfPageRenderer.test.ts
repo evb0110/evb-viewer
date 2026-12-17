@@ -153,19 +153,12 @@ function createHarness() {
         getCommittedRender: () => committedRender,
         onRenderedPageStateChanged,
         onPageLayersCommitted,
-        requestSearchPageRaster: vi.fn(async () => undefined),
     };
     const renderer = usePdfPageRenderer(rendererOptions);
     const renderResult = {
         canvas,
         viewport: page.getViewport({ scale: 1 }),
-        annotationCanvasMap: null,
-        annotationOutput: Object.freeze({
-            annotationMode: 1,
-            requestedSeparateCanvas: false,
-            separateAnnots: false,
-            ownCanvases: Object.freeze([]),
-        }),
+        paintCompleted: true,
         scaleX: 1,
         scaleY: 1,
         rawDims: {
@@ -508,5 +501,75 @@ describe('pdf page resources', () => {
         resources.setJobState(resourcePage, successor, 'failed');
         expect(resources.get(resourcePage).shown).toBe(shown);
         expect(resources.get(resourcePage).job?.rasterState).toBe('failed');
+    });
+
+    it('guards original and native text-box appearance queries on a completed painted raster', () => {
+        const resources = createPdfPageResources();
+        const container = document.createElement('div');
+        const canvas = document.createElement('canvas');
+        container.append(canvas);
+        document.body.append(container);
+        try {
+            const annotationInput = {
+                document: createPdfDocumentProxy(),
+                annotations: [{ id: '12R', subtype: 'FreeText', hasAppearance: true, hasOwnCanvas: false }],
+                semanticInputs: [{ id: 'tb-1', ref: '12R', fingerprint: 'fp-1' }],
+                excludedIds: new Set<string>(),
+                signature: 'sig-1',
+            };
+            const job = createResourceJob();
+            resources.want(resourcePage, job);
+            resources.beginRaster(resourcePage, job, container);
+
+            // Unpainted render fails closed (negative control).
+            resources.publish(
+                resourcePage,
+                job,
+                resourceReceipt(container, {
+                    render: cast<IPdfLayerRenderResult>({ canvas, annotationInput, paintCompleted: false }),
+                }),
+            );
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(false);
+
+            // Completed painted render with connected canvas reports original appearance.
+            resources.publish(
+                resourcePage,
+                job,
+                resourceReceipt(container, {
+                    render: cast<IPdfLayerRenderResult>({ canvas, annotationInput, paintCompleted: true }),
+                }),
+            );
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(true);
+            expect(resources.isNativeTextBoxAppearance(resourcePage, 'tb-1')).toBe(false);
+
+            // Replaced native appearance disables original appearance and enables native appearance.
+            resources.publish(
+                resourcePage,
+                job,
+                resourceReceipt(container, {
+                    render: cast<IPdfLayerRenderResult>({
+                        canvas,
+                        paintCompleted: true,
+                        annotationInput: {
+                            ...annotationInput,
+                            nativeAnnotationAppearance: {
+                                digest: 'digest-1',
+                                pdf: new Uint8Array([1, 2, 3]),
+                                annotations: [{ action: 'replace', id: '12R', appearanceIndex: 0 }],
+                            },
+                        },
+                    }),
+                }),
+            );
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(false);
+            expect(resources.isNativeTextBoxAppearance(resourcePage, 'tb-1')).toBe(true);
+
+            // Detached canvas fails closed even when paintCompleted is true.
+            canvas.remove();
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(false);
+            expect(resources.isNativeTextBoxAppearance(resourcePage, 'tb-1')).toBe(false);
+        } finally {
+            container.remove();
+        }
     });
 });
