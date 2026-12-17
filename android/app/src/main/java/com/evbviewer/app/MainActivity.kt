@@ -175,7 +175,14 @@ class MainActivity : BridgeActivity() {
         super.onConfigurationChanged(newConfig)
         val previous = activeFontScale ?: return
         if (!retired && previous != newConfig.fontScale) {
-            bridge?.webView?.settings?.textZoom = (newConfig.fontScale * 100).roundToInt()
+            val view = bridge?.webView
+            if (view != null) {
+                view.settings.textZoom = (newConfig.fontScale * 100).roundToInt()
+                view.evaluateJavascript(
+                    "window.dispatchEvent(new Event('evb:text-zoom-change'))",
+                    null,
+                )
+            }
             activeFontScale = newConfig.fontScale
         }
     }
