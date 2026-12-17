@@ -678,15 +678,18 @@ describe('createPdfTextLayer', () => {
                 const { container: yieldedContainer } = createTextLayerContainer();
                 const { container: baselineContainer } = createTextLayerContainer();
 
+                const sharedFixtureScope = 'r03-fixture-parity-scope';
                 const yieldedLayer = createPdfTextLayer({
                     textContentSource: coalesced,
                     container: yieldedContainer,
                     viewport,
+                    identityScope: sharedFixtureScope,
                 });
                 const baselineLayer = createPdfTextLayer({
                     textContentSource: coalesced,
                     container: baselineContainer,
                     viewport,
+                    identityScope: sharedFixtureScope,
                     yieldControl: () => {},
                 });
                 await Promise.all([yieldedLayer.render(), baselineLayer.render()]);
