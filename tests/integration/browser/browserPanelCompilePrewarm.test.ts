@@ -114,13 +114,14 @@ async function traceTargets(profile: string) {
                 targetInfo: { type, url },
             } = packet.params;
             targets.set(sessionId, url || type);
+            const isCompilerWorker = type === 'worker' && url.includes(compileWorker);
             void (async () => {
                 try {
-                    const setup: Promise<void>[] = [send('Target.setAutoAttach', autoAttach, sessionId)];
-                    if (type !== 'tab') {
-                        setup.push(send('Network.enable', {}, sessionId));
+                    const setup: Promise<void>[] = [];
+                    if (type === 'page' || type === 'service_worker' || type === 'worker') {
+                        setup.push(send('Target.setAutoAttach', autoAttach, sessionId), send('Network.enable', {}, sessionId));
                     }
-                    if (type === 'worker' && url.includes(compileWorker)) {
+                    if (isCompilerWorker) {
                         liveCompilers.add(sessionId);
                         compileCalls.set(sessionId, []);
                         setup.push(
@@ -145,7 +146,9 @@ async function traceTargets(profile: string) {
                             ),
                         );
                     }
-                    await Promise.all(setup);
+                    if (setup.length > 0) {
+                        await Promise.all(setup);
+                    }
                 } catch (error) {
                     // A panel can terminate its speculative worker before CDP finishes attaching.
                     if (!(error instanceof Error && error.message.endsWith(': Session with given id not found.'))) {
@@ -454,36 +457,16 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
     }
 }
 
-const MAX_CONCURRENT_TRIALS = 2;
-let activeTrials = 0;
-const trialWaiters: Array<() => void> = [];
-
-async function runBoundedTrial(mode: (typeof modes)[number], run: 'unused' | 'cold' | 'warm', expect: ExpectStatic) {
-    while (activeTrials >= MAX_CONCURRENT_TRIALS) {
-        await new Promise<void>((resolveWaiter) => {
-            trialWaiters.push(resolveWaiter);
-        });
-    }
-    activeTrials += 1;
-    try {
-        await runTrial(mode, run, expect);
-    } finally {
-        activeTrials -= 1;
-        trialWaiters.shift()?.();
-    }
-}
-
+// Run trials sequentially inside the Vitest worker: launching multiple persistent
+// Chromium contexts concurrently inside a 2-worker CI shard starves CDP worker
+// resumption against PANEL_PREWARM_WORKER_LIFETIME_MS.
 describe('browser tool panel compile prewarm', () => {
     for (const mode of modes) {
-        it.skipIf(mode.mv3 && !chrome128).concurrent(
-            `opens and closes all panels with empty OCR CacheStorage in ${mode.name}`,
-            ({ expect }) => runBoundedTrial(mode, 'unused', expect),
+        it.skipIf(mode.mv3 && !chrome128)(`opens and closes all panels with empty OCR CacheStorage in ${mode.name}`, ({ expect }) =>
+            runTrial(mode, 'unused', expect),
         );
     }
-    it.concurrent('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', ({ expect }) =>
-        runBoundedTrial(modes[0]!, 'cold', expect),
-    );
-    it.concurrent('uses the worker-produced module with its exact digest on a real OCR run', ({ expect }) =>
-        runBoundedTrial(modes[0]!, 'warm', expect),
-    );
+    it('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', ({ expect }) =>
+        runTrial(modes[0]!, 'cold', expect));
+    it('uses the worker-produced module with its exact digest on a real OCR run', ({ expect }) => runTrial(modes[0]!, 'warm', expect));
 });

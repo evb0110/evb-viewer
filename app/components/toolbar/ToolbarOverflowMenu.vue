@@ -1099,50 +1099,40 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     z-index: var(--app-z-local-raised);
 }
 
-@media (forced-colors: active) {
-    .toolbar-icon-button:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-}
-
 .toolbar-popover-trigger {
     display: inline-flex;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel) {
-        inline-size: min(20rem, var(--app-floating-panel-viewport-width));
-        max-block-size: var(--reka-dropdown-menu-content-available-height);
-        overflow: hidden;
-    }
+:global(html[data-shell-layout='compact'] .overflow-menu.toolbar-menu-panel) {
+    inline-size: min(20rem, var(--app-floating-panel-viewport-width));
+    max-block-size: var(--reka-dropdown-menu-content-available-height);
+    overflow: hidden;
+}
 
-    /* Keep the menu surface separate from its scrolling viewport on Android. */
-    :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel > [data-slot='viewport']) {
-        min-block-size: 0;
-        overscroll-behavior: contain;
-        background: var(--app-toolbar-menu-popover-bg);
-    }
+/* Keep the menu surface separate from its scrolling viewport on Android. */
+:global(html[data-shell-layout='compact'] .overflow-menu.toolbar-menu-panel > [data-slot='viewport']) {
+    min-block-size: 0;
+    overscroll-behavior: contain;
+    background: var(--app-toolbar-menu-popover-bg);
+}
 
-    :global(html[data-shell-runtime='browser'] .overflow-menu [data-slot='itemLabel']) {
-        overflow: visible;
-        hyphens: auto;
-        overflow-wrap: anywhere;
-        white-space: normal;
-        text-overflow: clip;
-        line-height: var(--app-line-height-text);
-    }
+:global(html[data-shell-layout='compact'] .overflow-menu [data-slot='itemLabel']) {
+    overflow: visible;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-overflow: clip;
+    line-height: var(--app-line-height-text);
+}
 
-    :global(html[data-shell-runtime='browser'] .compact-save-primary) {
-        color: var(--app-primary);
-        font-weight: var(--app-font-weight-semibold);
-    }
+:global(html[data-shell-layout='compact'] .compact-save-primary) {
+    color: var(--app-primary);
+    font-weight: var(--app-font-weight-semibold);
+}
 
-    html[data-shell-runtime='browser'] .toolbar-popover-trigger :deep(.toolbar-icon-button) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .toolbar-popover-trigger :deep(.toolbar-icon-button) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
 }
 
 .compact-document-info {

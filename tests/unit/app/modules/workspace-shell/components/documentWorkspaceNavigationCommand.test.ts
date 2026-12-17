@@ -972,4 +972,40 @@ describe('DocumentWorkspace navigation command', () => {
             page: 1,
         });
     });
+
+    it('settles a restored open without waiting for reader paint while Scan Cleanup owns the surface', async () => {
+        const path = requireDocumentRef('/tmp/scan-cleanup-restore.pdf');
+        const { documentContext, documentSession } = await mountDocumentWorkspace();
+        const view = documentSession.getView('tab-1')!;
+        view.applyViewState({
+            ...view.viewState.value,
+            surfaceMode: 'scan-cleanup',
+        });
+        await nextTick();
+
+        await expect(
+            documentContext.views.runDocumentOpen(
+                documentContext.views.soleView.value,
+                {
+                    kind: 'restore',
+                    target: {
+                        fileName: 'scan-cleanup-restore.pdf',
+                        originalPath: path,
+                    },
+                },
+                async () => ({
+                    status: 'opened',
+                    result: {
+                        kind: 'pdf',
+                        originalPath: path,
+                        workingPath: path,
+                    },
+                    presentation: Promise.resolve({ status: 'presented' }),
+                }),
+            ),
+        ).resolves.toBe(true);
+
+        expect(documentSession.snapshot.value.phase).toBe('presented');
+        expect(documentSession.snapshot.value.activeTransaction).toBeNull();
+    });
 });

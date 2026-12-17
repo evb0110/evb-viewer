@@ -408,11 +408,6 @@ function selectCustomZoomInput(event: FocusEvent) {
 .zoom-controls-display:focus-visible {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .zoom-controls-display:hover:not(:disabled) {
@@ -500,11 +495,6 @@ function selectCustomZoomInput(event: FocusEvent) {
 .zoom-toggle-btn:focus-visible {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .zoom-chip-custom {
@@ -525,11 +515,6 @@ function selectCustomZoomInput(event: FocusEvent) {
     border-color: var(--app-toolbar-focus-ring);
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .zoom-chip-custom-input {

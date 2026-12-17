@@ -167,7 +167,7 @@ function onDeselect() {
     gap: var(--app-sidebar-row-gap);
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-content-padding);
     border-top: 1px solid var(--app-sidebar-border);
-    background: var(--app-pdf-page-selection-bar-bg);
+    background: var(--app-sidebar-bg);
     flex-shrink: 0;
 }
 

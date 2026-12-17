@@ -398,11 +398,4 @@ function getThumbnailSelectionLabel(page: number) {
 .pdf-thumbnails :deep([data-document-thumbnail-item]:focus-visible) {
     box-shadow: inset 0 0 0 2px var(--app-toolbar-focus-ring);
 }
-
-@media (forced-colors: active) {
-    .pdf-thumbnails :deep([data-document-thumbnail-item]:focus-visible) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-}
 </style>

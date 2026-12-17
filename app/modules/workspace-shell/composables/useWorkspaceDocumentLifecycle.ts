@@ -35,6 +35,8 @@ interface IUseWorkspaceDocumentLifecycleOptions {
     isShown: () => boolean;
     /** The tab is staged behind its pane's shown tab, which it replaces once its open presents. */
     isStaged: () => boolean;
+    /** False while another surface (such as Scan Cleanup) owns the tab and the reader presentation is unmounted. */
+    isReaderPresentationMounted?: () => boolean;
     /** The fit that shows the whole opening row of pages of this shape here, or null to keep the reader's default. */
     resolveWholePageFit: (shape: IPdfOpeningGeometry | null) => 'fit-width' | 'fit-height' | null;
     /** The same fit for the opening row the renderer measured, null until it is measured. */
@@ -91,6 +93,9 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         }
         if (failure) {
             return { status: 'failed', failure };
+        }
+        if (options.isReaderPresentationMounted?.() === false) {
+            return { status: 'accepted-without-visual' };
         }
         return options.documentOpenSettled.value ? { status: 'presented' } : null;
     }

@@ -65,10 +65,16 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         openSurfaceSnapshot: openSurface.snapshot,
     });
 
+    const isReaderSurface = computed(() => viewContext.scanCleanup.surfaceMode.value === 'reader');
     // Until the first page paints, the document is still opening for every
     // control, even after its source has loaded.
     const initialVisualPending = computed(
-        () => toolbarHasPdf.value && view.isLoading.value && !initialDocumentVisualReady.value && !hasOpenError.value,
+        () =>
+            isReaderSurface.value &&
+            toolbarHasPdf.value &&
+            view.isLoading.value &&
+            !initialDocumentVisualReady.value &&
+            !hasOpenError.value,
     );
     const isOpeningDocumentForDisplay = computed(() => isOpeningForToolbar.value || initialVisualPending.value);
     const toolbarDocumentBusyForDisplay = computed(() => toolbarDocumentBusy.value || initialVisualPending.value);
@@ -144,7 +150,9 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
     );
 
     const { waitForCondition } = useScopedConditionWait();
-    const documentOpenIdle = computed(() => !isOpeningDocument.value && (documentOpenSettled.value || !toolbarHasPdf.value));
+    const documentOpenIdle = computed(
+        () => !isOpeningDocument.value && (documentOpenSettled.value || !toolbarHasPdf.value || !isReaderSurface.value),
+    );
     /** Resolves once no open is in flight and any document shows its first page. */
     async function waitForDocumentOpenSettled() {
         await waitForCondition(() => documentOpenIdle.value);

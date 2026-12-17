@@ -73,7 +73,7 @@ describe('browser document lifecycle UI', () => {
             await hits.first().click();
             await page.locator('.page_container[data-page="5"] .pdf-word-box--current:visible').first().waitFor();
             await page
-                .locator('.page_container[data-page="5"] .textLayer')
+                .locator('.page_container[data-page="5"] .text-layer')
                 .getByText('Fifth readable page')
                 .first()
                 .waitFor({ state: 'attached' });

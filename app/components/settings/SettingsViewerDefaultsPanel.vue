@@ -172,11 +172,6 @@ function handleSwatchKeydown(event: KeyboardEvent, index: number) {
 .settings-swatch:focus-visible {
     outline: 2px solid var(--app-primary);
     outline-offset: 2px;
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: 2px;
-    }
 }
 
 .settings-swatch-track {

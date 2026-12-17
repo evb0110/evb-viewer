@@ -126,11 +126,6 @@ function setValue(value: number | number[] | undefined) {
 .app-slider .app-slider__thumb:focus-visible {
     outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: var(--app-hairline-height);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-hairline-height);
-    }
 }
 
 .app-slider[data-disabled],

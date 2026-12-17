@@ -585,6 +585,48 @@ watch(
 </script>
 
 <style scoped>
+.note-window {
+    --app-pdf-note-title-padding: var(--app-space-xl) var(--app-space-3xl) var(--app-space-md);
+    --app-pdf-note-title-main-gap: 0.12rem;
+    --app-pdf-note-summary-font-size: 0.98rem;
+    --app-pdf-note-meta-font-size: 0.88rem;
+    --app-pdf-note-title-side-gap: 0.18rem;
+    --app-pdf-note-actions-gap: 0.28rem;
+    --app-pdf-note-date-font-size: 0.86rem;
+    --app-pdf-note-action-size: 1.45rem;
+    --app-pdf-note-textarea-font-size: 1.02rem;
+    --app-pdf-note-status-padding: 0 var(--app-pdf-note-textarea-padding) 0.3rem;
+    --app-pdf-note-bg: #fff5a0;
+    --app-pdf-note-text: #2b2206;
+    --app-pdf-note-text-heading: #473b08;
+    --app-pdf-note-text-secondary: rgb(71 59 8 / 88%);
+    --app-pdf-note-text-dim: rgb(71 59 8 / 84%);
+    --app-pdf-note-text-status: rgb(71 59 8 / 82%);
+    --app-pdf-note-button-border: rgb(88 72 7 / 28%);
+    --app-pdf-note-button-bg: rgb(255 255 255 / 70%);
+    --app-pdf-note-button-fg: #3e3307;
+    --app-pdf-note-delete-border: rgb(161 23 23 / 26%);
+    --app-pdf-note-delete-bg: rgb(255 255 255 / 72%);
+    --app-pdf-note-delete-fg: #a61414;
+    --app-pdf-note-shadow: 0 14px 28px rgb(0 0 0 / 16%), 0 4px 10px rgb(0 0 0 / 8%);
+}
+
+html.dark .note-window {
+    --app-pdf-note-bg: #3d3520;
+    --app-pdf-note-text: #e8dfc0;
+    --app-pdf-note-text-heading: #f0e8d0;
+    --app-pdf-note-text-secondary: rgb(232 223 192 / 80%);
+    --app-pdf-note-text-dim: rgb(232 223 192 / 72%);
+    --app-pdf-note-text-status: rgb(232 223 192 / 68%);
+    --app-pdf-note-button-border: rgb(92 80 48 / 50%);
+    --app-pdf-note-button-bg: rgb(0 0 0 / 22%);
+    --app-pdf-note-button-fg: #e8dfc0;
+    --app-pdf-note-delete-border: rgb(220 80 80 / 35%);
+    --app-pdf-note-delete-bg: rgb(0 0 0 / 22%);
+    --app-pdf-note-delete-fg: #f08080;
+    --app-pdf-note-shadow: 0 14px 28px rgb(0 0 0 / 40%), 0 4px 10px rgb(0 0 0 / 25%);
+}
+
 .note-window__action-icon {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
@@ -640,7 +682,7 @@ watch(
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: var(--app-pdf-note-title-gap);
+    gap: var(--app-space-3xl);
     border-bottom: 1px solid var(--note-title-border);
     padding: var(--app-pdf-note-title-padding);
     cursor: move;
@@ -726,7 +768,7 @@ watch(
 
 .note-window__status {
     margin: 0;
-    font-size: var(--app-pdf-note-status-font-size);
+    font-size: var(--app-text-size-compact);
     color: var(--note-text-status);
     padding: var(--app-pdf-note-status-padding);
 }

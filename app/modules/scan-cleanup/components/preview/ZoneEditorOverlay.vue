@@ -583,6 +583,12 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 
 <style scoped>
 .zone-editor-overlay {
+    --app-scan-zone-active-stroke-width: calc(var(--app-hairline-height) * 2);
+    --app-scan-zone-dash-array: var(--app-space-3xl) var(--app-space-sm);
+    --app-scan-zone-overlay-opacity: 14%;
+}
+
+.zone-editor-overlay {
     position: absolute;
     z-index: var(--app-z-local-overlay);
     box-sizing: border-box;
@@ -607,19 +613,19 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 
 .zone-editor-polygon {
     outline: none;
-    stroke-width: var(--app-scan-zone-stroke-width);
+    stroke-width: var(--app-hairline-height);
     cursor: move;
     pointer-events: all;
 }
 
 .zone-editor-polygon.is-picture {
-    fill: color-mix(in srgb, var(--app-scan-zone-picture-color) var(--app-scan-zone-overlay-opacity), transparent);
-    stroke: var(--app-scan-zone-picture-color);
+    fill: color-mix(in srgb, var(--app-primary) var(--app-scan-zone-overlay-opacity), transparent);
+    stroke: var(--app-primary);
 }
 
 .zone-editor-polygon.is-fill {
-    fill: color-mix(in srgb, var(--app-scan-zone-fill-color) var(--app-scan-zone-overlay-opacity), transparent);
-    stroke: var(--app-scan-zone-fill-color);
+    fill: color-mix(in srgb, var(--app-warning) var(--app-scan-zone-overlay-opacity), transparent);
+    stroke: var(--app-warning);
 }
 
 .zone-editor-polygon.is-selected,
@@ -640,8 +646,8 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 .zone-editor-handle {
     position: absolute;
     z-index: var(--app-z-local-overlay);
-    width: var(--app-scan-zone-handle-size);
-    height: var(--app-scan-zone-handle-size);
+    width: var(--app-space-9xl);
+    height: var(--app-space-9xl);
     border: var(--app-hairline-height) solid var(--app-primary);
     border-radius: var(--app-radius-xs);
     background: var(--app-bg);

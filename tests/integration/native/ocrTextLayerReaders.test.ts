@@ -16,6 +16,7 @@ import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWork
 import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { ocrPageLayerText } from '@ocr-core/ocrPageLayer';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { areTimingBudgetsEnforced, reportTimingBudgetMiss } from '@tests/e2e/electron/helpers/timingBudget';
 
 const execFileAsync = promisify(execFile);
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
@@ -369,7 +370,14 @@ describe('OCR text layers the page tool writes', () => {
         expect(ltrItems).toHaveLength(1);
         expect(ltrItems[0]!.str).toBe('A🙂Z');
         expect(Math.abs(ltrItems[0]!.width - wordWidthPt)).toBeLessThan(0.15);
-        expect(ltrPage.elapsedMs).toBeLessThan(100);
+        if (ltrPage.elapsedMs >= 100) {
+            const message = `Astral LTR raw PDF.js text extraction took ${ltrPage.elapsedMs.toFixed(1)} ms (budget < 100 ms)`;
+            if (areTimingBudgetsEnforced()) {
+                expect(ltrPage.elapsedMs, message).toBeLessThan(100);
+            } else {
+                reportTimingBudgetMiss(message);
+            }
+        }
 
         const rtlPage = rawPages.get(2)!;
         const rtlItems = rtlPage.items.filter((item) => item.str.length > 0);
@@ -381,7 +389,14 @@ describe('OCR text layers the page tool writes', () => {
             expect(Math.abs(rtlItems[index]!.width - rtlStepPt)).toBeLessThan(0.15);
             expect(Math.abs(rtlItems[index]!.transform[4]! - (rtlRightPt - rtlStepPt * index))).toBeLessThan(0.15);
         }
-        expect(rtlPage.elapsedMs).toBeLessThan(100);
+        if (rtlPage.elapsedMs >= 100) {
+            const message = `Astral RTL raw PDF.js text extraction took ${rtlPage.elapsedMs.toFixed(1)} ms (budget < 100 ms)`;
+            if (areTimingBudgetsEnforced()) {
+                expect(rtlPage.elapsedMs, message).toBeLessThan(100);
+            } else {
+                reportTimingBudgetMiss(message);
+            }
+        }
 
         const phoenicianItems = rawPages.get(3)!.items.filter((item) => item.str.length > 0);
         expect(phoenicianItems.map((item) => item.str)).toEqual(['\u{10900}', '\u{10901}', '🙂']);

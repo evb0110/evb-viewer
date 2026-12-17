@@ -52,7 +52,7 @@
     }
 }
 
-:is(.text-layer, .textLayer) {
+.text-layer {
     color-scheme: only light;
     position: absolute;
     text-align: initial;
@@ -139,7 +139,7 @@
     }
 }
 
-:is(.annotation-layer, .annotationLayer) {
+.annotation-layer {
     color-scheme: only light;
     position: absolute;
     top: 0;
@@ -421,13 +421,13 @@
     }
 }
 
-:is(.text-layer, .textLayer).selecting ~ :is(.annotation-layer, .annotationLayer) section {
+.text-layer.selecting ~ .annotation-layer section {
     pointer-events: none;
 }
 
 /* Hide native PDF text-note boxes and icons inside the viewer so EVB's Vue
    note marker layer (PdfNoteAnnotation) remains the single visible trigger. */
-.pdfViewer :is(.annotation-layer, .annotationLayer) {
+.pdfViewer .annotation-layer {
     .textAnnotation {
         /* css-important-allow: Inline annotation border styles must stay hidden behind EVB note markers. */
         border: 0 !important;

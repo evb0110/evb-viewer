@@ -197,7 +197,7 @@ export function resolveTextAnchorRect(
     target: Extract<TDocumentNavigationTarget, { kind: 'text-anchor' }>,
 ): IAnnotationMarkerRect | null {
     const page = container.querySelector<HTMLElement>(`.page_container[data-page="${target.page}"]`);
-    const textLayer = page?.querySelector<HTMLElement>('.text-layer, .textLayer');
+    const textLayer = page?.querySelector<HTMLElement>('.text-layer');
     if (!page || !textLayer) {
         return null;
     }
@@ -284,7 +284,7 @@ export function isPdfNavigationReady(
     }
     const pageElement = container.querySelector<HTMLElement>(`.page_container[data-page="${page}"]`);
     if (readiness === 'text-layer') {
-        const textLayer = pageElement?.querySelector<HTMLElement>('.text-layer, .textLayer');
+        const textLayer = pageElement?.querySelector<HTMLElement>('.text-layer');
         return textLayer?.dataset.pdfTextLayerReady === 'true';
     }
     return Boolean(pageElement?.querySelector('.pdf-annotation-editor-layer'));

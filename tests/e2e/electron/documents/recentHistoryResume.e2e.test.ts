@@ -141,7 +141,7 @@ async function readResumeSurface(page: ReturnType<typeof sessionFixture.getSessi
         const activeTab = document.querySelector<HTMLElement>('.tab-list .tab.is-active[data-tab-id]');
         return {
             renderedPages: host?.querySelectorAll('.page_container--rendered').length ?? 0,
-            text: host?.querySelector('.textLayer, .text-layer')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+            text: host?.querySelector('.text-layer')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
             activeTabLabel: activeTab?.getAttribute('aria-label') ?? activeTab?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
         };
     });
@@ -177,7 +177,7 @@ async function runResumeAfterClearingHistory() {
                 const host =
                     document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]') ??
                     document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host');
-                const text = host?.querySelector('.textLayer, .text-layer')?.textContent ?? '';
+                const text = host?.querySelector('.text-layer')?.textContent ?? '';
                 const page = host?.querySelector<HTMLElement>('.page_container--rendered');
                 const rect = page?.getBoundingClientRect();
                 return Boolean(page && rect && rect.width > 100 && rect.height > 100 && text.includes('E2E Multi Page Fixture 1/12'));

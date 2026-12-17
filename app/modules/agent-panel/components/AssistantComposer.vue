@@ -174,6 +174,12 @@ defineExpose({
 
 <style scoped>
 .assistant-composer {
+    --app-assistant-composer-min-height: 2.45rem;
+    --app-assistant-send-button-size: 2rem;
+    --app-assistant-thumbnail-size: 4rem;
+}
+
+.assistant-composer {
     flex: 0 0 auto;
     min-width: 0;
     margin: var(--app-space-3xl) var(--app-space-9xl) var(--app-space-9xl);
