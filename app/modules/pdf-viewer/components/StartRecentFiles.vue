@@ -898,25 +898,22 @@ function confirmClearRecent() {
 
 /* Phones: Android text zoom leaves a handful of characters per line, so show the
    whole name over up to two lines instead of cutting it to one. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .recent-file-details {
-        .recent-file-name {
-            display: -webkit-box;
-            overflow: hidden;
-            overflow-wrap: anywhere;
-            -webkit-box-orient: vertical;
-            -webkit-line-clamp: 2;
-            line-clamp: 2;
-        }
+html[data-shell-layout='compact'] .recent-file-details {
+    .recent-file-name {
+        display: -webkit-box;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+    }
 
-        .recent-file-name-prefix,
-        .recent-file-name-suffix {
-            display: inline;
-            overflow: visible;
-            text-overflow: clip;
-            white-space: normal;
-        }
+    .recent-file-name-prefix,
+    .recent-file-name-suffix {
+        display: inline;
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
     }
 }
 
@@ -1218,21 +1215,18 @@ html.app-low-graphics .recent-skeleton-line::after {
 
 /* A phone shows Recent as a flat section on the page margin, like the open
    actions above it, instead of a card running into the screen edges. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .start-recent {
-        border: 0;
-        border-radius: 0;
-        background: transparent;
+html[data-shell-layout='compact'] .start-recent {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
 
-        .recent-header {
-            padding-inline: var(--app-compact-page-inset);
-        }
+    .recent-header {
+        padding-inline: var(--app-compact-page-inset);
+    }
 
-        .recent-title {
-            font-size: var(--app-compact-title-size);
-            line-height: 1.2;
-        }
+    .recent-title {
+        font-size: var(--app-compact-title-size);
+        line-height: 1.2;
     }
 }
 

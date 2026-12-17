@@ -966,19 +966,16 @@ function getMenuShortcut(item: unknown) {
     min-width: min(var(--app-toolbar-app-menu-min-width), var(--app-floating-panel-viewport-width));
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    :global(html[data-shell-runtime='browser'] .app-menu.toolbar-menu-panel) {
-        inline-size: min(20rem, var(--app-floating-panel-viewport-width));
-        max-block-size: var(--reka-dropdown-menu-content-available-height);
-        overflow-y: auto;
-    }
+:global(html[data-shell-layout='compact'] .app-menu.toolbar-menu-panel) {
+    inline-size: min(20rem, var(--app-floating-panel-viewport-width));
+    max-block-size: var(--reka-dropdown-menu-content-available-height);
+    overflow-y: auto;
+}
 
-    :global(.app-menu [data-slot='itemLabel']) {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
+:global(.app-menu [data-slot='itemLabel']) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 :global(.app-menu-submenu-icon) {
@@ -1103,27 +1100,24 @@ function getMenuShortcut(item: unknown) {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .app-menu-trigger {
-        position: relative;
-        justify-content: center;
-        min-inline-size: var(--app-compact-touch-target);
-        inline-size: var(--app-compact-touch-target);
-        block-size: var(--app-compact-touch-target);
-        padding: 0;
-    }
+html[data-shell-layout='compact'] .app-menu-trigger {
+    position: relative;
+    justify-content: center;
+    min-inline-size: var(--app-compact-touch-target);
+    inline-size: var(--app-compact-touch-target);
+    block-size: var(--app-compact-touch-target);
+    padding: 0;
+}
 
-    html[data-shell-runtime='browser'] .app-menu-trigger-icon {
-        display: inline-block;
-        inline-size: var(--app-compact-topbar-icon-size);
-        block-size: var(--app-compact-topbar-icon-size);
-    }
+html[data-shell-layout='compact'] .app-menu-trigger-icon {
+    display: inline-block;
+    inline-size: var(--app-compact-topbar-icon-size);
+    block-size: var(--app-compact-topbar-icon-size);
+}
 
-    html[data-shell-runtime='browser'] .app-menu-trigger-label,
-    html[data-shell-runtime='browser'] .app-menu-trigger-chevron {
-        display: none;
-    }
+html[data-shell-layout='compact'] .app-menu-trigger-label,
+html[data-shell-layout='compact'] .app-menu-trigger-chevron {
+    display: none;
 }
 
 /* Material's badge: a count on the icon's corner rather than a second item beside

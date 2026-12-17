@@ -141,10 +141,7 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 }
 
 /* On a phone the mode bar below the page carries the hint and Cancel. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .crop-hint {
-        display: none;
-    }
+html[data-shell-layout='compact'] .crop-hint {
+    display: none;
 }
 </style>

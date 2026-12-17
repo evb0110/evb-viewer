@@ -822,13 +822,10 @@ function handleKeydown(event: KeyboardEvent) {
     white-space: nowrap;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .scan-thumbnail-needs-review-text {
-        overflow: visible;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
+html[data-shell-layout='compact'] .scan-thumbnail-needs-review-text {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .scan-thumbnail-needs-review-count {
@@ -1037,34 +1034,31 @@ function handleKeydown(event: KeyboardEvent) {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .scan-thumbnail-rail-header :deep(button),
-    html[data-shell-runtime='browser'] .scan-thumbnail-rail :deep(.scan-thumbnail-exclude-toggle) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        height: auto;
-        white-space: normal;
-        line-height: var(--app-line-height-text);
-    }
+html[data-shell-layout='compact'] .scan-thumbnail-rail-header :deep(button),
+html[data-shell-layout='compact'] .scan-thumbnail-rail :deep(.scan-thumbnail-exclude-toggle) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    height: auto;
+    white-space: normal;
+    line-height: var(--app-line-height-text);
+}
 
-    html[data-shell-runtime='browser'] .scan-thumbnail-rail-header {
-        height: auto;
-        flex: 0 0 auto;
-        flex-wrap: wrap;
-    }
+html[data-shell-layout='compact'] .scan-thumbnail-rail-header {
+    height: auto;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+}
 
-    html[data-shell-runtime='browser'] .scan-thumbnail-attention {
-        position: absolute;
-        inset-block-start: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
-        inset-inline-start: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
-        z-index: var(--app-z-local-raised);
-        display: inline-grid;
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        place-items: center;
-        background: var(--app-bg);
-        color: var(--app-text);
-    }
+html[data-shell-layout='compact'] .scan-thumbnail-attention {
+    position: absolute;
+    inset-block-start: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
+    inset-inline-start: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
+    z-index: var(--app-z-local-raised);
+    display: inline-grid;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    place-items: center;
+    background: var(--app-bg);
+    color: var(--app-text);
 }
 </style>

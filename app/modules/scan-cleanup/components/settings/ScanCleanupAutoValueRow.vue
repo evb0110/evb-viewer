@@ -161,22 +161,19 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     flex: 1 1 var(--app-crop-dialog-input-width);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .scan-cleanup-auto-value-entry {
-        min-width: 100%;
-        max-width: none;
-        flex-basis: 100%;
-    }
+html[data-shell-layout='compact'] .scan-cleanup-auto-value-entry {
+    min-width: 100%;
+    max-width: none;
+    flex-basis: 100%;
+}
 
-    html[data-shell-runtime='browser'] .scan-cleanup-auto-value-state {
-        height: auto;
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .scan-cleanup-auto-value-state {
+    height: auto;
+    min-block-size: var(--app-compact-touch-target);
+}
 
-    html[data-shell-runtime='browser'] .scan-cleanup-auto-value-reset {
-        width: var(--app-compact-touch-target);
-        height: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .scan-cleanup-auto-value-reset {
+    width: var(--app-compact-touch-target);
+    height: var(--app-compact-touch-target);
 }
 </style>

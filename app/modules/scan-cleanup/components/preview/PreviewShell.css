@@ -491,32 +491,31 @@
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .preview-pane {
+html[data-shell-layout='compact'] {
+    .preview-pane {
         --app-scan-content-handle-hit-size: var(--app-compact-touch-target);
     }
 
-    html[data-shell-runtime='browser'] .preview-viewport-layout {
+    .preview-viewport-layout {
         grid-template-rows: minmax(0, 1fr) auto;
     }
 
-    html[data-shell-runtime='browser'] .preview-viewport-caption {
+    .preview-viewport-caption {
         min-block-size: var(--app-control-height-sm);
         overflow: visible;
         line-height: var(--app-line-height-text);
     }
 
-    html[data-shell-runtime='browser'] .preview-viewport-caption.is-cleaning {
+    .preview-viewport-caption.is-cleaning {
         flex-wrap: wrap;
     }
 
-    html[data-shell-runtime='browser'] .preview-viewport-stage-slot {
+    .preview-viewport-stage-slot {
         flex: 1 1 auto;
         overflow: visible;
     }
 
-    html[data-shell-runtime='browser'] .preview-viewport-notice {
+    .preview-viewport-notice {
         flex: 1 0 100%;
         margin-inline-start: 0;
         overflow: visible;
@@ -524,7 +523,7 @@
         white-space: normal;
     }
 
-    html[data-shell-runtime='browser'] .preview-size-review-action {
+    .preview-size-review-action {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         height: auto;
@@ -532,38 +531,38 @@
         line-height: var(--app-line-height-text);
     }
 
-    html[data-shell-runtime='browser'] .preview-zoom-controls {
+    .preview-zoom-controls {
         height: auto;
     }
 
-    html[data-shell-runtime='browser'] .preview-pane[aria-disabled='true'] .preview-inactive-label {
+    .preview-pane[aria-disabled='true'] .preview-inactive-label {
         display: inline;
         color: var(--app-text-muted);
         font-size: var(--app-text-size-body-sm);
         line-height: var(--app-line-height-text);
     }
 
-    html[data-shell-runtime='browser'] .preview-pane[aria-disabled='true'] .preview-header {
+    .preview-pane[aria-disabled='true'] .preview-header {
         min-height: var(--app-control-height-sm);
         flex-wrap: wrap;
         justify-content: center;
     }
 
-    html[data-shell-runtime='browser'] .preview-pane[aria-disabled='true'] .preview-controls {
+    .preview-pane[aria-disabled='true'] .preview-controls {
         display: none;
     }
 
-    html[data-shell-runtime='browser'] .preview-header {
+    .preview-header {
         height: auto;
         flex-basis: auto;
     }
 
     @container (width <= 34rem) {
-        html[data-shell-runtime='browser'] .preview-controls {
+        .preview-controls {
             display: contents;
         }
 
-        html[data-shell-runtime='browser'] .preview-comparison-control {
+        .preview-comparison-control {
             width: 100%;
         }
     }

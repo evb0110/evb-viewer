@@ -169,33 +169,31 @@ function close() {
 
 /* On a phone the header is the page's top app bar: Back where the reader keeps
    its menu icon, a title sized like the other page titles, and the 16px margin. */
-@media (width <= 640px), (pointer: coarse) and (height <= 500px) {
-    .tool-page-header {
-        align-items: center;
-        gap: var(--app-space-sm);
-        min-block-size: var(--app-compact-topbar-height);
-        padding: 0 var(--app-space-sm);
-        background: var(--app-toolbar-bg);
-    }
+html[data-shell-layout='compact'] .tool-page-header {
+    align-items: center;
+    gap: var(--app-space-sm);
+    min-block-size: var(--app-compact-topbar-height);
+    padding: 0 var(--app-space-sm);
+    background: var(--app-toolbar-bg);
+}
 
-    .tool-page-header > .tool-page-heading:first-child {
-        padding-inline-start: calc(var(--app-compact-page-inset) - var(--app-space-sm));
-    }
+html[data-shell-layout='compact'] .tool-page-header > .tool-page-heading:first-child {
+    padding-inline-start: calc(var(--app-compact-page-inset) - var(--app-space-sm));
+}
 
-    .tool-page-header :deep(button) {
-        justify-content: center;
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .tool-page-header :deep(button) {
+    justify-content: center;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+}
 
-    .tool-page-title {
-        margin: 0;
-        font-size: var(--app-compact-title-size);
-        line-height: 1.2;
-    }
+html[data-shell-layout='compact'] .tool-page-title {
+    margin: 0;
+    font-size: var(--app-compact-title-size);
+    line-height: 1.2;
+}
 
-    .tool-page-body {
-        padding-inline: var(--app-compact-page-inset);
-    }
+html[data-shell-layout='compact'] .tool-page-body {
+    padding-inline: var(--app-compact-page-inset);
 }
 </style>

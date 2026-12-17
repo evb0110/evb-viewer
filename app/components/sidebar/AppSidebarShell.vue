@@ -191,19 +191,16 @@ watch(
 /* The phone's tabs are 48px targets with icons the size of the top bar's. The
    rule hangs off the shell, so the scope attribute lands on the trigger and
    not on <html>, where it never matched. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .app-sidebar-shell {
-        & .app-sidebar-shell__tabs-trigger {
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
-        }
+html[data-shell-layout='compact'] .app-sidebar-shell {
+    & .app-sidebar-shell__tabs-trigger {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
     }
+}
 
-    html[data-shell-runtime='browser'] .app-sidebar-shell__tab-icon {
-        inline-size: var(--app-compact-topbar-icon-size);
-        block-size: var(--app-compact-topbar-icon-size);
-    }
+html[data-shell-layout='compact'] .app-sidebar-shell__tab-icon {
+    inline-size: var(--app-compact-topbar-icon-size);
+    block-size: var(--app-compact-topbar-icon-size);
 }
 
 .app-sidebar-shell__tabs-trigger.is-compact {

@@ -924,10 +924,7 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     pointer-events: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .tab-bar {
-        display: none;
-    }
+html[data-shell-layout='compact'] .tab-bar {
+    display: none;
 }
 </style>

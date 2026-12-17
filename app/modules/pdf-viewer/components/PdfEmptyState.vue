@@ -503,11 +503,8 @@ function openFile() {
     container: start-pane / size;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .empty-state {
-        padding: 0;
-    }
+html[data-shell-layout='compact'] .empty-state {
+    padding: 0;
 }
 
 /* Settings and Combine scroll inside their own page. A floor on Start here
@@ -530,13 +527,10 @@ function openFile() {
             min-height: 100%;
         }
 
-        /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-        @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-            html[data-shell-runtime='browser'] & .start-shell {
-                /* Tool pages hide the shell bar, leaving its inset at 0, yet
-                   still need to clear the system status bar. */
-                padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
-            }
+        html[data-shell-layout='compact'] & .start-shell {
+            /* Tool pages hide the shell bar, leaving its inset at 0, yet
+               still need to clear the system status bar. */
+            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
         }
 
         .start-main {
@@ -794,11 +788,8 @@ function openFile() {
         gap: var(--app-space-4xl);
     }
 
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .start-shell {
-            padding-bottom: max(var(--app-space-6xl), var(--app-bottom-lane-inset));
-        }
+    html[data-shell-layout='compact'] .start-shell {
+        padding-bottom: max(var(--app-space-6xl), var(--app-bottom-lane-inset));
     }
 
     .start-rail {
@@ -869,13 +860,10 @@ function openFile() {
         min-height: 100%;
     }
 
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .start-shell {
-            /* Tool pages hide the shell bar, leaving its inset at 0, yet
-               still need to clear the system status bar. */
-            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
-        }
+    html[data-shell-layout='compact'] .start-shell {
+        /* Tool pages hide the shell bar, leaving its inset at 0, yet
+           still need to clear the system status bar. */
+        padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
     }
 
     .start-main {
@@ -984,13 +972,10 @@ function openFile() {
         min-height: 100%;
     }
 
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .start-shell {
-            /* Tool pages hide the shell bar, leaving its inset at 0, yet
-               still need to clear the system status bar. */
-            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
-        }
+    html[data-shell-layout='compact'] .start-shell {
+        /* Tool pages hide the shell bar, leaving its inset at 0, yet
+           still need to clear the system status bar. */
+        padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
     }
 
     .start-main {
@@ -1005,43 +990,40 @@ function openFile() {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .empty-state {
-        /* Flat sections on the 16px page margin, as Android lists are, instead of
-           cards nested in a padded page. Combine and Settings live in the menu. */
-        .start-shell {
-            padding-inline: 0;
-        }
+html[data-shell-layout='compact'] .empty-state {
+    /* Flat sections on the 16px page margin, as Android lists are, instead of
+       cards nested in a padded page. Combine and Settings live in the menu. */
+    .start-shell {
+        padding-inline: 0;
+    }
 
-        .start-open-panel {
-            gap: var(--app-space-3xl);
-            padding: var(--app-space-3xl) var(--app-compact-page-inset);
-            border: 0;
-            border-radius: 0;
-            background: transparent;
-        }
+    .start-open-panel {
+        gap: var(--app-space-3xl);
+        padding: var(--app-space-3xl) var(--app-compact-page-inset);
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
 
-        .open-panel-art,
-        .open-panel-copy {
-            display: none;
-        }
+    .open-panel-art,
+    .open-panel-copy {
+        display: none;
+    }
 
-        &.is-compact-task {
-            overflow: hidden;
-        }
+    &.is-compact-task {
+        overflow: hidden;
+    }
 
-        .start-shell.is-compact-task {
-            height: 100%;
-            min-height: 0;
-            grid-template-rows: minmax(0, 1fr);
-        }
+    .start-shell.is-compact-task {
+        height: 100%;
+        min-height: 0;
+        grid-template-rows: minmax(0, 1fr);
+    }
 
-        .start-shell.is-compact-task .start-main {
-            height: 100%;
-            min-height: 0;
-            overflow: hidden;
-        }
+    .start-shell.is-compact-task .start-main {
+        height: 100%;
+        min-height: 0;
+        overflow: hidden;
     }
 }
 </style>

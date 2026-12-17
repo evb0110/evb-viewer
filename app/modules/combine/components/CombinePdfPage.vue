@@ -754,54 +754,51 @@ onBeforeUnmount(() => {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .combine-page {
-        &.has-files {
-            grid-template-columns: minmax(0, 1fr);
-            grid-template-rows: minmax(0, 1fr);
-        }
+html[data-shell-layout='compact'] .combine-page {
+    &.has-files {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
 
-        &.has-files .combine-dropzone {
-            display: none;
-        }
+    &.has-files .combine-dropzone {
+        display: none;
+    }
 
-        &.is-empty .combine-dropzone {
-            min-height: 0;
-        }
+    &.is-empty .combine-dropzone {
+        min-height: 0;
+    }
 
-        &.is-empty .combine-dropzone-art {
-            display: none;
-        }
+    &.is-empty .combine-dropzone-art {
+        display: none;
+    }
 
-        .combine-workbench {
-            min-height: 0;
-        }
+    .combine-workbench {
+        min-height: 0;
+    }
 
-        .combine-list-header {
-            flex-direction: row;
-        }
+    .combine-list-header {
+        flex-direction: row;
+    }
 
-        .combine-list-actions {
-            flex: 1;
-        }
+    .combine-list-actions {
+        flex: 1;
+    }
 
-        & :deep(button:not([role='switch'])) {
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
-        }
+    & :deep(button:not([role='switch'])) {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
 
-        .combine-actions {
-            position: static;
-        }
+    .combine-actions {
+        position: static;
+    }
 
-        .combine-actions-buttons {
-            width: 100%;
-        }
+    .combine-actions-buttons {
+        width: 100%;
+    }
 
-        .combine-actions-buttons :deep(button) {
-            flex: 1;
-        }
+    .combine-actions-buttons :deep(button) {
+        flex: 1;
     }
 }
 </style>

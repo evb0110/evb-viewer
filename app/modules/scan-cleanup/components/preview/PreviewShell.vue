@@ -2753,24 +2753,22 @@ watch(
 .preview-surface.is-disabled .preview-empty-layer :deep(*) {
     pointer-events: none;
 }
-/* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .preview-viewport-stage-slot :deep(.scan-cleanup-stable-width-value) {
-        overflow: visible;
-        white-space: normal;
-        overflow-wrap: anywhere;
-    }
 
-    html[data-shell-runtime='browser'] .preview-size-review-action :deep([data-slot='label']) {
-        overflow: visible;
-        white-space: normal;
-        text-overflow: clip;
-    }
+html[data-shell-layout='compact'] .preview-viewport-stage-slot :deep(.scan-cleanup-stable-width-value) {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
 
-    html[data-shell-runtime='browser'] .preview-header :deep(button) {
-        min-width: var(--app-compact-touch-target);
-        min-height: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .preview-size-review-action :deep([data-slot='label']) {
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
+}
+
+html[data-shell-layout='compact'] .preview-header :deep(button) {
+    min-width: var(--app-compact-touch-target);
+    min-height: var(--app-compact-touch-target);
 }
 
 @keyframes preview-skeleton-pulse {

@@ -63,13 +63,10 @@ function dismiss() {
     z-index: var(--app-z-document-status);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .djvu-banner-anchor {
-        height: auto;
-        flex: none;
-        margin-block-start: var(--app-compact-topbar-inset);
-    }
+html[data-shell-layout='compact'] .djvu-banner-anchor {
+    height: auto;
+    flex: none;
+    margin-block-start: var(--app-compact-topbar-inset);
 }
 
 .djvu-banner {
@@ -83,14 +80,11 @@ function dismiss() {
     pointer-events: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .djvu-banner {
-        position: static;
-        inset-block-start: auto;
-        transform: none;
-        inline-size: 100%;
-    }
+html[data-shell-layout='compact'] .djvu-banner {
+    position: static;
+    inset-block-start: auto;
+    transform: none;
+    inline-size: 100%;
 }
 
 .djvu-banner-content {
@@ -142,31 +136,25 @@ html.app-low-graphics .djvu-banner-content {
     gap: var(--app-space-sm);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .djvu-banner-actions :deep(button) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        white-space: normal;
-    }
+html[data-shell-layout='compact'] .djvu-banner-actions :deep(button) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    white-space: normal;
+}
 
-    html[data-shell-runtime='browser'] .djvu-banner-convert {
-        grid-column: 2 / -1;
-        grid-row: 2;
-        justify-content: center;
-    }
+html[data-shell-layout='compact'] .djvu-banner-convert {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    justify-content: center;
 }
 
 .djvu-banner-close {
     flex-shrink: 0;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .djvu-banner-close {
-        grid-column: 3;
-        grid-row: 1;
-    }
+html[data-shell-layout='compact'] .djvu-banner-close {
+    grid-column: 3;
+    grid-row: 1;
 }
 
 @container djvu-banner (max-width: 19rem) {
@@ -190,40 +178,34 @@ html.app-low-graphics .djvu-banner-content {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .djvu-banner-content {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
-        gap: var(--app-space-xs) var(--app-space-sm);
-        inline-size: 100%;
-        padding: var(--app-space-xs) var(--app-space-md);
-        border-radius: 0;
-        box-shadow: none;
-        white-space: normal;
-    }
+html[data-shell-layout='compact'] .djvu-banner-content {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--app-space-xs) var(--app-space-sm);
+    inline-size: 100%;
+    padding: var(--app-space-xs) var(--app-space-md);
+    border-radius: 0;
+    box-shadow: none;
+    white-space: normal;
+}
 
-    html[data-shell-runtime='browser'] .djvu-banner-text {
-        overflow: visible;
-        overflow-wrap: anywhere;
-        white-space: normal;
-    }
+html[data-shell-layout='compact'] .djvu-banner-text {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
 
-    html[data-shell-runtime='browser'] .djvu-banner-actions {
-        display: contents;
-    }
+html[data-shell-layout='compact'] .djvu-banner-actions {
+    display: contents;
 }
 
 @container djvu-banner (min-width: 35rem) {
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .djvu-banner-content {
-            display: flex;
-        }
+    html[data-shell-layout='compact'] .djvu-banner-content {
+        display: flex;
+    }
 
-        html[data-shell-runtime='browser'] .djvu-banner-actions {
-            display: flex;
-        }
+    html[data-shell-layout='compact'] .djvu-banner-actions {
+        display: flex;
     }
 }
 </style>

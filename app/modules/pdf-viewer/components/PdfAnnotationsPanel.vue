@@ -189,11 +189,8 @@ function deleteComment(comment: IAnnotationCommentSummary) {
     min-height: var(--app-control-height-xs);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .annotation-tool-options {
-        display: none;
-    }
+html[data-shell-layout='compact'] .annotation-tool-options {
+    display: none;
 }
 
 .annotation-properties-inline {

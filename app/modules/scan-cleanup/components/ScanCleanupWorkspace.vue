@@ -1426,19 +1426,16 @@ whenever(isRunning, () => {
     overflow: hidden;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .scan-cleanup-workspace {
-        grid-template: 'preview' minmax(0, 1fr) / minmax(0, 1fr);
-        overflow: hidden;
-    }
+html[data-shell-layout='compact'] .scan-cleanup-workspace {
+    grid-template: 'preview' minmax(0, 1fr) / minmax(0, 1fr);
+    overflow: hidden;
+}
 
-    html[data-shell-runtime='browser'] .scan-cleanup-settings-host,
-    html[data-shell-runtime='browser'] .scan-cleanup-page-list-host,
-    html[data-shell-runtime='browser'] .scan-cleanup-settings-sash,
-    html[data-shell-runtime='browser'] .scan-cleanup-page-list-sash {
-        display: none;
-    }
+html[data-shell-layout='compact'] .scan-cleanup-settings-host,
+html[data-shell-layout='compact'] .scan-cleanup-page-list-host,
+html[data-shell-layout='compact'] .scan-cleanup-settings-sash,
+html[data-shell-layout='compact'] .scan-cleanup-page-list-sash {
+    display: none;
 }
 
 .scan-cleanup-surface[data-compact-footer-teleported='true'] {
@@ -1449,42 +1446,39 @@ whenever(isRunning, () => {
     display: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .compact-scan-mode-bar {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        align-items: stretch;
-        gap: var(--app-space-3xl);
-        min-block-size: var(--app-compact-modebar-height);
-        padding: var(--app-space-3xl) var(--app-compact-page-inset);
-        background: var(--app-toolbar-bg);
-        border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
-    }
+html[data-shell-layout='compact'] .compact-scan-mode-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: var(--app-space-3xl);
+    min-block-size: var(--app-compact-modebar-height);
+    padding: var(--app-space-3xl) var(--app-compact-page-inset);
+    background: var(--app-toolbar-bg);
+    border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
+}
 
-    html[data-shell-runtime='browser'] .compact-scan-mode-bar :deep(button),
-    html[data-shell-runtime='browser'] .compact-scan-controls-switch :deep(button) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        max-inline-size: var(--app-context-menu-preferred-width);
-        height: auto;
-        flex: 1 1 auto;
-        justify-content: center;
-        white-space: normal;
-        line-height: var(--app-line-height-text);
-    }
+html[data-shell-layout='compact'] .compact-scan-mode-bar :deep(button),
+html[data-shell-layout='compact'] .compact-scan-controls-switch :deep(button) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    max-inline-size: var(--app-context-menu-preferred-width);
+    height: auto;
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: normal;
+    line-height: var(--app-line-height-text);
+}
 
-    html[data-shell-runtime='browser'] .compact-scan-mode-bar :deep(button) {
-        inline-size: 100%;
-        max-inline-size: none;
-    }
+html[data-shell-layout='compact'] .compact-scan-mode-bar :deep(button) {
+    inline-size: 100%;
+    max-inline-size: none;
+}
 
-    html[data-shell-runtime='browser'] .compact-scan-mode-bar :deep(button [data-slot='label']),
-    html[data-shell-runtime='browser'] .compact-scan-controls-switch :deep(button [data-slot='label']) {
-        overflow: visible;
-        white-space: normal;
-        text-overflow: clip;
-    }
+html[data-shell-layout='compact'] .compact-scan-mode-bar :deep(button [data-slot='label']),
+html[data-shell-layout='compact'] .compact-scan-controls-switch :deep(button [data-slot='label']) {
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
 }
 
 .compact-scan-controls-switch {
@@ -1495,11 +1489,8 @@ whenever(isRunning, () => {
     margin-block-end: var(--app-space-md);
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .compact-scan-controls-switch :deep(button) {
-        transition: none;
-    }
+html[data-shell-layout='compact'] .compact-scan-controls-switch :deep(button) {
+    transition: none;
 }
 
 .compact-scan-controls-target {

@@ -45,20 +45,17 @@ onScopeDispose(() => style?.removeProperty(inset));
     display: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .compact-bottom-lane {
-        position: absolute;
-        z-index: var(--app-z-floating-chrome);
-        left: env(safe-area-inset-left, 0);
-        right: env(safe-area-inset-right, 0);
-        inset-block-end: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 0;
-        padding-block-end: env(safe-area-inset-bottom, 0);
-        pointer-events: none;
-    }
+html[data-shell-layout='compact'] .compact-bottom-lane {
+    position: absolute;
+    z-index: var(--app-z-floating-chrome);
+    left: env(safe-area-inset-left, 0);
+    right: env(safe-area-inset-right, 0);
+    inset-block-end: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding-block-end: env(safe-area-inset-bottom, 0);
+    pointer-events: none;
 }
 
 .compact-bottom-lane.is-obscured {

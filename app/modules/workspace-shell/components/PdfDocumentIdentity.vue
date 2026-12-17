@@ -66,18 +66,15 @@ const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clea
     display: none;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .compact-document-identity {
-        display: flex;
-        flex: 1;
-        container: compact-identity / inline-size;
-        align-items: center;
-        min-inline-size: 0;
-        gap: var(--app-compact-modebar-gap);
-        padding-inline: var(--app-compact-topbar-padding-inline);
-        font-weight: var(--app-font-weight-semibold);
-    }
+html[data-shell-layout='compact'] .compact-document-identity {
+    display: flex;
+    flex: 1;
+    container: compact-identity / inline-size;
+    align-items: center;
+    min-inline-size: 0;
+    gap: var(--app-compact-modebar-gap);
+    padding-inline: var(--app-compact-topbar-padding-inline);
+    font-weight: var(--app-font-weight-semibold);
 }
 
 /* A label, not a headline: Android text zoom would double a title-sized name
