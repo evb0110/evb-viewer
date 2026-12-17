@@ -161,7 +161,9 @@ describe('Windows update publisher continuity', () => {
         const stableReturn = step('package', 'Verify signed Stable return path for Windows');
         const candidate = step('package', 'Verify Windows update publisher');
         expect(workflow.env.EVB_WINDOWS_UPDATER_PUBLISHER).toBe('${{ vars.EVB_WINDOWS_UPDATER_PUBLISHER }}');
-        expect(stableReturn?.if).toBe("runner.os == 'Windows' && needs.gate.outputs.channel == 'nightly'");
+        expect(stableReturn?.if).toBe(
+            "runner.os == 'Windows' && needs.gate.outputs.channel == 'nightly' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''",
+        );
         expect(stableReturn?.run).toContain('assert-windows-publisher.mjs stable-return');
         expect(steps.indexOf(stableReturn)).toBeLessThan(steps.findIndex((item) => item.name === 'Configure Windows signing'));
         expect(candidate?.if).toBe("runner.os == 'Windows' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''");
@@ -199,9 +201,11 @@ describe('Windows update publisher continuity', () => {
                     },
                 });
             expect(run('stable', '', false).status).toBe(0);
+            expect(run('stable', '', false, true).status).toBe(0);
+            expect(run('nightly', '', false).status).toBe(0);
             expect(run('stable', publisher, false).stdout).toContain('requires Authenticode');
             expect(run('stable', publisher, true).status).toBe(0);
-            expect(run('stable', '', false, true).stdout).toContain('repository pin');
+            expect(run('stable', '', true, true).stdout).toContain('repository pin');
             expect(run('nightly', '', true).stdout).toContain('repository pin');
             expect(run('nightly', publisher, false).stdout).toContain('requires Authenticode');
             expect(run('nightly', publisher, true).status).toBe(0);

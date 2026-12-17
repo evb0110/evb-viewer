@@ -8,6 +8,7 @@ import {
     resolvePrimaryCheckout,
     runRelease,
 } from '@scripts/release/release.mjs';
+import { parseNightlyReleaseArgs, runNightlyRelease } from '@scripts/release/release-nightly.mjs';
 
 describe('one-command release orchestrator', () => {
     it('parses CLI arguments with default patch level and rejects invalid combinations', () => {
@@ -327,5 +328,106 @@ describe('one-command release orchestrator', () => {
         expect(ensuredWorktree).toBe(false);
         expect(streamedCalls).toEqual([{ command: 'ci-wait', args: ['-r', '999000', '-T', '7200'] }]);
         expect(result.dryRun).toBe(false);
+    });
+});
+
+describe('one-command nightly release orchestrator', () => {
+    it('parses nightly orchestrator flags and rejects unknown arguments', () => {
+        expect(parseNightlyReleaseArgs([])).toEqual({
+            ifChanged: false,
+            skipWeb: false,
+            tempPreview: false,
+            dryRun: false,
+        });
+        expect(parseNightlyReleaseArgs(['--', '--if-changed', '--temp-preview', '--dry-run'])).toEqual({
+            ifChanged: true,
+            skipWeb: false,
+            tempPreview: true,
+            dryRun: true,
+        });
+        expect(() => parseNightlyReleaseArgs(['--unknown'])).toThrow('Usage:');
+    });
+
+    it('dispatches nightly release, waits, verifies status, and deploys viewer-nightly only', async () => {
+        const candidateSha = 'e'.repeat(40);
+        const primaryCheckout = '/repo/primary';
+        const releaseWorktreePath = path.join(primaryCheckout, '.devkit', 'release-worktree');
+        const streamedCalls: Array<{
+            command: string;
+            args: string[];
+            cwd?: string | undefined;
+            env?: NodeJS.ProcessEnv | undefined;
+        }> = [];
+        const stdoutChunks: string[] = [];
+
+        const result = await runNightlyRelease([], {
+            nodeExecPath: '/usr/local/bin/node',
+            env: { PATH: '/usr/bin' },
+            planNightlyFn: () => ({
+                skip: false,
+                candidateSha,
+                candidateCiRunId: 44444,
+                nextVersion: '0.1.618-nightly.20261217.1',
+                tag: 'v0.1.618-nightly.20261217.1',
+            }),
+            resolvePrimaryCheckoutFn: () => primaryCheckout,
+            dispatchReleaseWorkflowFn: async (params) => {
+                expect(params).toEqual({
+                    repo: 'evb0110/evb-viewer',
+                    candidateSha,
+                    version: '0.1.618-nightly.20261217.1',
+                    channel: 'nightly',
+                });
+                return {
+                    workflowRunId: 888999,
+                    runUrl: 'https://github.com/evb0110/evb-viewer/actions/runs/888999',
+                };
+            },
+            ensureReleaseWorktreeFn: () => {},
+            runCommand: (command, args) => {
+                if (command === 'gh' && args[0] === 'repo') {
+                    return 'evb0110/evb-viewer';
+                }
+                return 'state: complete';
+            },
+            runStreamed: (command, args, options) => {
+                streamedCalls.push({ command, args, cwd: options?.cwd ? String(options.cwd) : undefined, env: options?.env });
+            },
+            stdout: {
+                write: (chunk) => {
+                    stdoutChunks.push(chunk);
+                    return true;
+                },
+            },
+        });
+
+        expect(result.dryRun).toBe(false);
+        expect(result.skipped).toBe(false);
+        expect(streamedCalls).toEqual([
+            {
+                command: 'ci-wait',
+                args: ['-r', '888999', '-T', '7200'],
+                cwd: undefined,
+                env: undefined,
+            },
+            {
+                command: 'pnpm',
+                args: ['install', '--frozen-lockfile', '--prefer-offline'],
+                cwd: releaseWorktreePath,
+                env: undefined,
+            },
+            {
+                command: '/usr/local/bin/node',
+                args: ['scripts/deployVercelPrivate.mjs', '--target=viewer-nightly', '--prod', '--logs'],
+                cwd: releaseWorktreePath,
+                env: {
+                    PATH: '/usr/bin',
+                    EVB_APP_VERSION: '0.1.618-nightly.20261217.1',
+                    EVB_NOINDEX: '1',
+                    EVB_SENTRY_ENVIRONMENT: 'nightly',
+                },
+            },
+        ]);
+        expect(stdoutChunks.join('')).toContain('Nightly release summary: v0.1.618-nightly.20261217.1');
     });
 });
