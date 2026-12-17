@@ -95,28 +95,6 @@ function mountSlider(options: ISliderMountOptions = {}) {
     const model = ref(options.modelValue ?? 0);
     const disabled = ref(options.disabled);
     const emitted: number[] = [];
-    let emitUpdate: ((value: number | number[] | undefined) => void) | null = null;
-    const receivedProps: Array<Record<string, unknown>> = [];
-
-    const USliderStub = defineComponent({
-        props: {
-            color: { type: String, default: undefined },
-            disabled: { type: Boolean, default: false },
-            max: { type: Number, default: 100 },
-            min: { type: Number, default: 0 },
-            modelValue: { type: Number, default: 0 },
-            size: { type: String, default: undefined },
-            step: { type: Number, default: 1 },
-        },
-        emits: ['update:modelValue'],
-        setup(props, { emit }) {
-            emitUpdate = (value) => emit('update:modelValue', value);
-            return () => {
-                receivedProps.push({ ...props });
-                return h('div', [h('span', { role: 'slider' })]);
-            };
-        },
-    });
 
     const host = document.createElement('div');
     document.body.append(host);
@@ -137,7 +115,6 @@ function mountSlider(options: ISliderMountOptions = {}) {
                 }),
         }),
     );
-    app.component('USlider', USliderStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();
@@ -146,14 +123,18 @@ function mountSlider(options: ISliderMountOptions = {}) {
     };
     activeUnmounts.add(unmount);
 
+    const thumb = () => host.querySelector<HTMLElement>('[role="slider"]')!;
     return {
         disabled,
-        emitFromSlider: (value: number | number[] | undefined) => emitUpdate?.(value),
         emitted,
         model,
-        receivedProps,
+        press: async (key: string) => {
+            thumb().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+            await nextTick();
+            await nextTick();
+        },
         root: () => host.querySelector<HTMLElement>('.app-slider')!,
-        thumb: () => host.querySelector<HTMLElement>('[role="slider"]')!,
+        thumb,
     };
 }
 
@@ -296,18 +277,13 @@ describe('AppSegmentedControl', () => {
 });
 
 describe('AppSlider', () => {
-    it('forwards default and explicit props, class, and accessibility attributes to USlider', () => {
+    it('exposes its range and value on the thumb, keeps classes on the root and names the thumb', async () => {
         const defaults = mountSlider({ min: -5, max: 5, modelValue: 0 });
-        expect(defaults.receivedProps.at(-1)).toEqual({
-            color: 'neutral',
-            disabled: false,
-            max: 5,
-            min: -5,
-            modelValue: 0,
-            size: 'sm',
-            step: 1,
-        });
+        await nextTick();
         expect(defaults.root().classList.contains('app-slider')).toBe(true);
+        expect(defaults.thumb().getAttribute('aria-valuemin')).toBe('-5');
+        expect(defaults.thumb().getAttribute('aria-valuemax')).toBe('5');
+        expect(defaults.thumb().getAttribute('aria-valuenow')).toBe('0');
 
         const view = mountSlider({
             attrs: {
@@ -322,70 +298,43 @@ describe('AppSlider', () => {
             modelValue: 2,
             step: 0.5,
         });
+        await nextTick();
 
-        expect(view.receivedProps.at(-1)).toEqual({
-            color: 'neutral',
-            disabled: false,
-            max: 5,
-            min: -5,
-            modelValue: 2,
-            size: 'sm',
-            step: 0.5,
-        });
-        expect(view.root().classList.contains('app-slider')).toBe(true);
         expect(view.root().classList.contains('custom-slider')).toBe(true);
-        expect(view.root().getAttribute('aria-label')).toBe('B&W threshold');
-        expect(view.root().getAttribute('aria-describedby')).toBe('threshold-note');
-        expect(view.root().getAttribute('aria-valuetext')).toBe('+2');
         expect(view.root().getAttribute('data-testid')).toBe('bw-slider');
+        // The thumb is the focusable slider, so its accessible name lands there.
+        expect(view.thumb().getAttribute('aria-label')).toBe('B&W threshold');
+        expect(view.thumb().getAttribute('aria-describedby')).toBe('threshold-note');
+        expect(view.thumb().getAttribute('aria-valuetext')).toBe('+2');
+        expect(view.thumb().getAttribute('aria-valuenow')).toBe('2');
     });
 
-    it('normalizes finite number and array updates including zero and negative values while ignoring non-finite payloads', async () => {
+    it('steps by its step, clamps at the ends and emits single numbers', async () => {
         const view = mountSlider({ min: -5, max: 5, modelValue: 1, step: 0.5 });
 
-        view.emitFromSlider(0);
-        view.emitFromSlider(-1);
-        view.emitFromSlider(-5);
-        view.emitFromSlider(2.5);
-        view.emitFromSlider([4]);
-        view.emitFromSlider([0]);
-        view.emitFromSlider([-3.5, 2]);
-        view.emitFromSlider(undefined);
-        view.emitFromSlider([]);
-        view.emitFromSlider(Number.NaN);
-        view.emitFromSlider(Number.POSITIVE_INFINITY);
-        view.emitFromSlider(Number.NEGATIVE_INFINITY);
-        view.emitFromSlider([Number.NaN]);
-        view.emitFromSlider([Number.POSITIVE_INFINITY]);
-        await nextTick();
+        await view.press('ArrowRight');
+        await view.press('Home');
+        await view.press('End');
+        await view.press('End');
 
-        expect(view.emitted).toEqual([0, -1, -5, 2.5, 4, 0, -3.5]);
-        expect(view.model.value).toBe(-3.5);
-        expect(view.receivedProps.at(-1)?.modelValue).toBe(-3.5);
+        expect(view.emitted).toEqual([1.5, -5, 5]);
+        expect(view.model.value).toBe(5);
+        expect(view.thumb().getAttribute('aria-valuenow')).toBe('5');
     });
 
-    it('forwards disabled state and suppresses emitted values while disabled', async () => {
+    it('ignores input while disabled and accepts it again once enabled', async () => {
         const view = mountSlider({ disabled: true, min: -5, max: 100, modelValue: 40 });
 
-        expect(view.receivedProps.at(-1)?.disabled).toBe(true);
-
-        view.emitFromSlider(50);
-        view.emitFromSlider([0]);
-        view.emitFromSlider(-5);
-        await nextTick();
-
+        await view.press('ArrowRight');
+        await view.press('Home');
         expect(view.emitted).toEqual([]);
         expect(view.model.value).toBe(40);
-        expect(view.receivedProps.at(-1)?.modelValue).toBe(40);
 
         view.disabled.value = false;
         await nextTick();
-        expect(view.receivedProps.at(-1)?.disabled).toBe(false);
-
-        view.emitFromSlider(0);
-        await nextTick();
-        expect(view.emitted).toEqual([0]);
-        expect(view.model.value).toBe(0);
+        await view.press('ArrowRight');
+        expect(view.emitted).toEqual([41]);
+        expect(view.model.value).toBe(41);
     });
 
     it('projects aria-disabled onto the slider thumb when initially disabled and across disabled toggles', async () => {

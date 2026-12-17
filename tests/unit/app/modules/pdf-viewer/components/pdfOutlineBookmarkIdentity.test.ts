@@ -159,7 +159,7 @@ async function mountOutline(options: {
                 }),
         }),
     );
-    app.component('UButton', stubComponent('data-button-stub').default);
+    app.component('AppButton', stubComponent('data-button-stub').default);
     app.mount(host);
     await nextTick();
     const unmount = () => {

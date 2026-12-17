@@ -1,6 +1,6 @@
 <template>
     <div
-        class="relative min-h-full w-full"
+        class="pdf-viewer-root"
         data-pdf-viewer-host
         :class="{
             'is-capture-clean': regionSnip.isCleanPaint.value,
@@ -322,6 +322,12 @@ defineExpose(pdfViewerPublicApi);
 </script>
 
 <style scoped>
+.pdf-viewer-root {
+    position: relative;
+    width: 100%;
+    min-height: 100%;
+}
+
 /* css-important-allow: clean capture suppresses inline annotation-tool cursors and editing carets only while reading the composed frame. */
 .is-capture-clean :deep(*) {
     cursor: none !important;

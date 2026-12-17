@@ -13,15 +13,15 @@
     justify-content: center;
     width: var(--app-sidebar-action-size);
     height: var(--app-sidebar-action-size);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg);
+    background: var(--app-bg);
     padding: 0;
     font: inherit;
     line-height: 1;
     appearance: none;
     box-shadow: var(--app-document-page-shadow);
-    color: var(--ui-primary);
+    color: var(--app-primary);
     opacity: 0;
     cursor: pointer;
     transition:
@@ -42,7 +42,7 @@
 }
 
 .pdf-thumbnail-selection-toggle:hover {
-    border-color: var(--ui-primary);
+    border-color: var(--app-primary);
     background: var(--app-sidebar-control-hover-bg);
 }
 
@@ -53,9 +53,9 @@
 }
 
 .pdf-thumbnail-selection-toggle.is-selected {
-    border-color: var(--ui-primary);
-    background: var(--ui-primary);
-    color: var(--ui-bg);
+    border-color: var(--app-primary);
+    background: var(--app-primary);
+    color: var(--app-bg);
 }
 
 .pdf-thumbnail-selection-icon {
@@ -73,10 +73,10 @@
     justify-content: center;
     width: var(--app-sidebar-action-size);
     height: var(--app-sidebar-action-size);
-    border: 1px solid var(--ui-primary);
+    border: 1px solid var(--app-primary);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-primary);
-    color: var(--ui-bg);
+    background: var(--app-primary);
+    color: var(--app-bg);
     box-shadow: var(--app-document-page-shadow);
     pointer-events: auto;
 }
@@ -106,16 +106,16 @@
         left: 0;
         width: var(--app-sidebar-action-size);
         height: var(--app-sidebar-action-size);
-        border: 1px solid var(--ui-text-dimmed);
+        border: 1px solid var(--app-text-dimmed);
         border-radius: var(--app-radius-xs);
-        background: var(--ui-bg);
+        background: var(--app-bg);
         box-shadow: var(--app-document-page-shadow);
         content: '';
     }
 
     html[data-shell-runtime='browser'] .pdf-thumbnail-selection-toggle.is-selected::before {
-        border-color: var(--ui-primary);
-        background: var(--ui-primary);
+        border-color: var(--app-primary);
+        background: var(--app-primary);
     }
 
     html[data-shell-runtime='browser'] .pdf-thumbnail-selection-icon {
@@ -134,7 +134,7 @@
     left: var(--app-thumbnail-drop-inset);
     right: var(--app-thumbnail-drop-inset);
     height: var(--app-drop-indicator-height);
-    background: var(--ui-primary);
+    background: var(--app-primary);
     border-radius: var(--app-thumbnail-drop-radius);
     pointer-events: none;
 }
@@ -148,7 +148,7 @@
 }
 
 .pdf-thumbnails.is-external-drag {
-    outline: 2px dashed var(--ui-primary);
+    outline: 2px dashed var(--app-primary);
     outline-offset: -2px;
     border-radius: var(--app-thumbnail-row-radius);
 }

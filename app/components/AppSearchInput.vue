@@ -1,10 +1,9 @@
 <template>
-    <UInput
+    <AppInput
         ref="inputRef"
         v-model="model"
         class="app-search-input"
         :style="{ '--app-search-input-button-count': String(actionCount + 1) }"
-        :ui="{ trailing: 'app-search-input-trailing' }"
     >
         <template
             v-if="model.length > 0"
@@ -12,7 +11,7 @@
         >
             <div class="app-search-input-actions">
                 <slot name="actions" />
-                <UButton
+                <AppButton
                     icon="i-ph-x"
                     variant="ghost"
                     color="neutral"
@@ -23,7 +22,7 @@
                 />
             </div>
         </template>
-    </UInput>
+    </AppInput>
 </template>
 
 <script setup lang="ts">
@@ -57,7 +56,7 @@ defineExpose<IAppSearchInputExpose>({ focus });
 <style scoped>
 /* Every trailing button is one fixed square, so the input reserves the whole
    cluster (buttons, gaps, inset) whether or not it is showing. The text box
-   keeps one width while typing and text never runs under the buttons. UInput
+   keeps one width while typing and text never runs under the buttons. AppInput
    forwards `style` to the input, which carries the button count. */
 .app-search-input {
     --app-search-input-button-size: var(--app-control-height-xs);
@@ -94,7 +93,7 @@ defineExpose<IAppSearchInputExpose>({ focus });
     padding-inline-end: var(--app-search-input-trailing-inset);
 }
 
-.app-search-input :deep(.app-search-input-trailing) {
+.app-search-input :deep([data-slot='trailing']) {
     padding-inline-end: var(--app-search-input-trailing-inset);
 }
 

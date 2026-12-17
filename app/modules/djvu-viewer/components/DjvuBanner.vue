@@ -2,7 +2,7 @@
     <div class="djvu-banner-anchor">
         <div class="djvu-banner">
             <div class="djvu-banner-content">
-                <UIcon
+                <AppIcon
                     name="i-ph-info"
                     class="djvu-banner-icon"
                 />
@@ -15,7 +15,7 @@
                     </span>
                 </AppTooltip>
                 <div class="djvu-banner-actions">
-                    <UButton
+                    <AppButton
                         :label="t('djvu.convertToPdf')"
                         class="djvu-banner-convert"
                         data-focus-restore="djvu-convert"
@@ -24,7 +24,7 @@
                         size="xs"
                         @click="convert"
                     />
-                    <UButton
+                    <AppButton
                         icon="i-ph-x"
                         variant="ghost"
                         color="neutral"
@@ -102,11 +102,11 @@ function dismiss() {
     margin-inline: auto;
     pointer-events: auto;
     padding: var(--app-space-sm) var(--app-space-lg);
-    background: color-mix(in srgb, var(--ui-bg-elevated) 88%, transparent);
+    background: color-mix(in srgb, var(--app-bg-elevated) 88%, transparent);
     backdrop-filter: blur(var(--app-backdrop-blur-md));
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-full);
-    box-shadow: var(--shadow-popup);
+    box-shadow: var(--app-shadow-popup);
     font-size: var(--app-text-size-body-sm);
     line-height: var(--app-line-height-snug);
     white-space: nowrap;
@@ -119,7 +119,7 @@ html.app-low-graphics .djvu-banner-content {
 .djvu-banner-icon {
     width: var(--app-icon-size-md);
     height: var(--app-icon-size-md);
-    color: var(--ui-primary);
+    color: var(--app-primary);
     flex-shrink: 0;
 }
 
@@ -127,7 +127,7 @@ html.app-low-graphics .djvu-banner-content {
     flex: 1;
     min-width: 0;
     padding-block: var(--app-space-2xs);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-variant-numeric: tabular-nums;
     line-height: var(--app-line-height-body);
     overflow: hidden;

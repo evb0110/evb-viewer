@@ -63,7 +63,7 @@ function mountToolbar(ocrActive: Ref<boolean>) {
         }),
     );
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             props: { disabled: { type: Boolean, default: false } },
             emits: ['click'],
@@ -73,7 +73,7 @@ function mountToolbar(ocrActive: Ref<boolean>) {
                     h('button', { disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
         }),
     );
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
     app.mount(host);
     return { host, onOpen };
 }

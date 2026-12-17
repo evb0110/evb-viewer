@@ -13,6 +13,10 @@ export default {
         },
         github: 'GitHub',
     },
+    colorMode: {
+        switchToDark: 'Passer en mode sombre',
+        switchToLight: 'Passer en mode clair',
+    },
     footer: {
         copyright: 'Copyright © 2026 {author}',
         author: 'Eugene Barsky',

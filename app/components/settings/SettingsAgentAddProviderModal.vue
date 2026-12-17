@@ -1,12 +1,12 @@
 <template>
-    <UModal
+    <AppModal
         :open="open"
         :title="t('assistant.addProvider')"
-        :ui="addProviderModalUi"
+        content-class="add-provider-modal-content"
         @update:open="emit('update:open', $event)"
     >
         <template #description>
-            <span class="sr-only">{{ t('assistant.addProviderDescription') }}</span>
+            <span class="app-visually-hidden">{{ t('assistant.addProviderDescription') }}</span>
         </template>
 
         <template #body>
@@ -43,88 +43,88 @@
                 </div>
 
                 <div class="add-provider-section">
-                    <UFormField :label="t('assistant.displayName')">
+                    <AppFormField :label="t('assistant.displayName')">
                         <div class="display-name-row">
                             <SettingsAgentAccentSwatches
                                 :selected-color="accentColor"
                                 @select="accentColor = accentColor === $event ? '' : $event"
                             />
-                            <UInput
+                            <AppInput
                                 v-model="displayName"
                                 :placeholder="driverLabel"
                                 autocomplete="off"
-                                class="w-full"
+                                class="add-provider-input"
                             />
                         </div>
-                    </UFormField>
+                    </AppFormField>
 
                     <!-- The error line is always laid out, so showing or clearing it never moves the form. -->
-                    <UFormField
+                    <AppFormField
                         :label="t('assistant.instanceId')"
                         :error="showIdError ? idError : ''"
                     >
-                        <UInput
+                        <AppInput
                             :model-value="effectiveId"
                             :placeholder="derivedId || `${driver}_custom`"
                             autocomplete="off"
-                            class="w-full font-mono"
+                            class="add-provider-input font-mono"
                             @update:model-value="customIdOverride = String($event)"
                         />
                         <template #error="{ error }">
                             <span class="add-provider-error-slot">{{ error }}</span>
                         </template>
-                    </UFormField>
+                    </AppFormField>
                 </div>
 
                 <div class="add-provider-section">
                     <span class="settings-section-title">{{ t('assistant.runtime') }}</span>
-                    <UFormField
+                    <AppFormField
                         :label="t('assistant.binaryPath')"
                         :hint="t(driverCopy.binaryPathHint)"
                     >
-                        <UInput
+                        <AppInput
                             v-model="binaryPath"
                             :placeholder="driver"
                             autocomplete="off"
-                            class="w-full font-mono"
+                            class="add-provider-input font-mono"
                         />
-                    </UFormField>
-                    <UFormField
+                    </AppFormField>
+                    <AppFormField
                         :label="t(driverCopy.homePathLabel)"
                         :hint="t(driverCopy.homePathHint)"
                     >
-                        <UInput
+                        <AppInput
                             v-model="homePath"
                             :placeholder="driverCopy.homePathPlaceholder"
                             autocomplete="off"
-                            class="w-full font-mono"
+                            class="add-provider-input font-mono"
                         />
-                    </UFormField>
-                    <UFormField
+                    </AppFormField>
+                    <AppFormField
                         v-if="driver === 'codex'"
                         :label="t('assistant.shadowHomePath')"
                         :hint="t('assistant.shadowHomePathHint')"
                     >
-                        <UInput
+                        <AppInput
                             v-model="shadowHomePath"
                             placeholder="~/.codex-evb/personal"
                             autocomplete="off"
-                            class="w-full font-mono"
+                            class="add-provider-input font-mono"
                         />
-                    </UFormField>
-                    <UFormField
+                    </AppFormField>
+                    <AppFormField
                         :label="t('assistant.launchArgs')"
                         :hint="t(driverCopy.launchArgsHint)"
                     >
                         <div class="launch-args-row">
-                            <UInput
+                            <AppInput
                                 v-model="launchArgs"
                                 :type="launchArgsSecret ? 'password' : 'text'"
                                 autocomplete="off"
-                                class="w-full font-mono"
+                                class="add-provider-input font-mono"
                             />
                             <AppTooltip :text="t(launchArgsSecret ? 'assistant.sensitiveStored' : 'assistant.plainText')">
-                                <UButton
+                                <AppButton
                                     :aria-label="t('assistant.secret')"
                                     :aria-pressed="launchArgsSecret"
                                     :icon="launchArgsSecret ? 'i-ph-lock' : 'i-ph-lock-open'"
@@ -136,26 +136,26 @@
                                 />
                             </AppTooltip>
                         </div>
-                    </UFormField>
+                    </AppFormField>
                 </div>
             </div>
         </template>
 
         <template #footer="{ close }">
-            <UButton
+            <AppButton
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
                 :disabled="disabled"
                 @click="close"
             />
-            <UButton
+            <AppButton
                 :label="t('assistant.addProvider')"
                 :disabled="disabled"
                 @click="submit"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -186,7 +186,6 @@ const { t } = useTypedI18n();
 
 // A fixed shell height capped by the window: switching drivers or showing the
 // Instance ID error scrolls inside the body instead of resizing the centred modal.
-const addProviderModalUi = { content: 'add-provider-modal-content' };
 
 const driverOptions = [
     { value: 'codex' as const, label: ASSISTANT_DRIVER_LABELS.codex },
@@ -381,10 +380,10 @@ function submit() {
     align-items: center;
     gap: var(--app-space-3xl);
     padding: var(--app-space-6xl) var(--app-space-9xl);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-2xl);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
     cursor: pointer;
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-medium);
@@ -392,11 +391,11 @@ function submit() {
 }
 
 .driver-option:hover {
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
 }
 
 .driver-option.is-selected {
-    border-color: var(--ui-primary);
+    border-color: var(--app-primary);
     background: var(--app-choice-selected-bg);
 }
 
@@ -413,6 +412,10 @@ function submit() {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xl);
+}
+
+.add-provider-input {
+    width: 100%;
 }
 
 .font-mono {

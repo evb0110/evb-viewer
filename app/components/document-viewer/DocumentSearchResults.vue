@@ -1,7 +1,7 @@
 <template>
     <div class="document-search-results">
         <span
-            class="sr-only"
+            class="app-visually-hidden"
             role="status"
             >{{ isSearching ? t('searchResults.searching') : '' }}</span
         >
@@ -31,7 +31,7 @@
         />
         <div
             v-else-if="isSearching || results.length > 0"
-            class="document-search-results-list-shell flex flex-1 min-h-0 flex-col"
+            class="document-search-results-list-shell"
         >
             <div class="document-search-results-header">
                 <AppTooltip
@@ -44,7 +44,7 @@
                 </AppTooltip>
                 <AppSpinner
                     v-if="isSearching"
-                    class="document-search-results-spinner document-search-results-header-spinner shrink-0"
+                    class="document-search-results-spinner document-search-results-header-spinner"
                     size="sm"
                 />
                 <span
@@ -90,7 +90,7 @@
                             :aria-expanded="row.expanded"
                             @click="togglePage(row.pageIndex)"
                         >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-caret-right"
                                 class="document-search-results-group-chevron"
                                 :class="{ 'is-open': row.expanded }"
@@ -512,6 +512,17 @@ watch(
 </script>
 
 <style scoped>
+.document-search-results-list-shell {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.document-search-results-header-spinner {
+    flex-shrink: 0;
+}
+
 .document-search-results {
     display: flex;
     flex: 1 1 0;
@@ -534,8 +545,8 @@ watch(
     gap: var(--app-sidebar-row-gap);
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-muted);
-    border-bottom: 1px solid var(--ui-border);
+    color: var(--app-text-muted);
+    border-bottom: 1px solid var(--app-border);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
@@ -551,7 +562,7 @@ watch(
 .document-search-results-header-progress {
     flex: 0 0 auto;
     margin-left: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .document-search-results-progress-bar {
@@ -566,13 +577,13 @@ watch(
 .document-search-results-truncated {
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .document-search-results-coverage {
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .document-search-results-list {
@@ -589,10 +600,10 @@ watch(
     align-items: center;
     gap: var(--app-sidebar-row-gap);
     border: none;
-    background: color-mix(in oklab, var(--ui-bg-muted) 55%, transparent 45%);
+    background: color-mix(in oklab, var(--app-bg-muted) 55%, transparent 45%);
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     text-align: left;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-sidebar-row-font-size);
     font-weight: 600;
     cursor: pointer;

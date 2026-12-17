@@ -1,20 +1,20 @@
 <template>
-    <UModal
+    <AppModal
         v-model:open="open"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :title="t('crop.dialogTitle')"
-        :ui="{ content: 'sm:max-w-lg', footer: 'justify-between' }"
+        footer-class="crop-dialog-footer"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('crop.dialogDescription') }}
             </span>
         </template>
 
         <template #body>
-            <div class="@container flex flex-col gap-4">
-                <div class="flex flex-col gap-4 @min-[20rem]:flex-row">
+            <div class="crop-layout">
+                <div class="crop-main">
                     <div class="crop-preview-container">
                         <div
                             class="crop-preview-page"
@@ -32,39 +32,40 @@
                         </div>
                     </div>
 
-                    <div class="flex min-w-0 flex-1 flex-col gap-2">
-                        <p class="m-0 mb-0.5 text-xs text-muted">
+                    <div class="crop-margins">
+                        <p class="crop-margins-title">
                             {{ t('crop.margins') }}
                         </p>
 
-                        <UFormField
+                        <AppFormField
                             v-for="field in marginFields"
                             :key="field.side"
                             :label="field.label"
                             orientation="horizontal"
-                            :ui="marginFieldUi"
+                            class="crop-margin-field"
                         >
-                            <UInputNumber
+                            <AppInputNumber
                                 :model-value="field.modelValue"
                                 :step="currentStep"
                                 :min="0"
                                 :format-options="displayNumberFormatOptions"
                                 :increment="false"
                                 :decrement="false"
-                                class="w-full"
+                                class="crop-margin-input"
                                 @update:model-value="updateMargin(field.side, $event)"
                             />
-                        </UFormField>
+                        </AppFormField>
                     </div>
                 </div>
 
-                <URadioGroup
+                <AppRadioGroup
                     :model-value="unit"
                     :legend="t('crop.units')"
                     :aria-label="t('crop.units')"
                     :items="unitOptions"
                     orientation="horizontal"
-                    :ui="horizontalRadioGroupUi"
+                    class="crop-unit-radio"
+                    :class="{ 'is-compact': isCompactViewport }"
                     @update:model-value="handleUnitUpdate"
                 />
 
@@ -80,36 +81,32 @@
         </template>
 
         <template #footer>
-            <UButton
-                :class="isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined"
+            <AppButton
+                :class="isCompactViewport ? 'app-compact-action' : undefined"
                 color="neutral"
                 variant="outline"
                 :label="t('crop.removeCrop')"
                 :disabled="pageSelectionCount(cropSelection) === 0"
                 @click="handleRemoveCrop"
             />
-            <div :class="isCompactViewport ? 'w-full' : 'ms-auto flex min-w-0 flex-wrap justify-end gap-2'">
-                <UButton
+            <div :class="['crop-footer-actions', { 'is-compact': isCompactViewport }]">
+                <AppButton
                     v-if="!isCompactViewport"
                     color="neutral"
                     variant="outline"
                     :label="t('common.cancel')"
                     @click="open = false"
                 />
-                <UButton
+                <AppButton
                     color="primary"
-                    :class="
-                        isCompactViewport
-                            ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
-                            : undefined
-                    "
+                    :class="isCompactViewport ? 'app-compact-action' : undefined"
                     :label="t('crop.apply')"
                     :disabled="!isValid"
                     @click="handleApply"
                 />
             </div>
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -166,23 +163,6 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
-
-const marginFieldUi = {
-    root: 'flex items-center justify-start gap-2',
-    wrapper: 'w-14 min-w-0',
-    label: 'wrap-anywhere text-sm font-normal',
-    container: 'w-24 min-w-0',
-} as const;
-
-const horizontalRadioGroupUi = computed(() => ({
-    fieldset: 'items-center gap-x-3',
-    legend: 'm-0 text-xs text-muted font-normal',
-    item: isCompactViewport.value ? 'min-h-[var(--app-compact-touch-target)] items-center' : 'items-center',
-    wrapper: 'ms-1',
-    label: isCompactViewport.value
-        ? 'flex min-h-[var(--app-compact-touch-target)] items-center whitespace-normal font-normal'
-        : 'font-normal',
-}));
 
 const margins = reactive<ICropMargins>({
     top: 0,
@@ -435,6 +415,123 @@ watch(
 </script>
 
 <style scoped>
+:global(.crop-dialog-footer) {
+    justify-content: space-between;
+}
+
+.crop-layout {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+    container-type: inline-size;
+}
+
+.crop-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+}
+
+@container (width >= 20rem) {
+    .crop-main {
+        flex-direction: row;
+    }
+}
+
+.crop-margins {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+}
+
+.crop-margins-title {
+    margin: 0 0 var(--app-space-3xs);
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-xs);
+    line-height: var(--app-line-height-xs);
+}
+
+.crop-margin-field {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--app-space-3xl);
+}
+
+.crop-margin-field :deep([data-slot='wrapper']) {
+    width: var(--app-crop-margin-label-width);
+    min-width: 0;
+}
+
+:where(.crop-margin-field) :deep([data-slot='label']) {
+    font-size: var(--app-font-size-sm);
+    font-weight: 400;
+    line-height: var(--app-line-height-sm);
+    overflow-wrap: anywhere;
+}
+
+.crop-margin-field :deep([data-slot='container']) {
+    width: var(--app-crop-margin-input-width);
+    min-width: 0;
+}
+
+.crop-margin-input {
+    width: 100%;
+}
+
+.crop-unit-radio :deep([data-slot='fieldset']) {
+    align-items: center;
+    column-gap: var(--app-space-9xl);
+}
+
+.crop-unit-radio :deep([data-slot='legend']) {
+    margin: 0;
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-xs);
+    font-weight: 400;
+    line-height: var(--app-line-height-xs);
+}
+
+.crop-unit-radio :deep([data-slot='item']) {
+    align-items: center;
+}
+
+.crop-unit-radio :deep([data-slot='wrapper']) {
+    margin-inline-start: var(--app-space-sm);
+}
+
+:where(.crop-unit-radio) :deep([data-slot='label']) {
+    font-weight: 400;
+}
+
+.crop-unit-radio.is-compact :deep([data-slot='item']) {
+    min-height: var(--app-compact-touch-target);
+}
+
+.crop-unit-radio.is-compact :deep([data-slot='label']) {
+    display: flex;
+    align-items: center;
+    min-height: var(--app-compact-touch-target);
+    white-space: normal;
+}
+
+.crop-footer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+    margin-inline-start: auto;
+}
+
+.crop-footer-actions.is-compact {
+    display: block;
+    width: 100%;
+    margin-inline-start: 0;
+}
+
 .crop-preview-container {
     width: var(--app-crop-dialog-input-width);
     max-width: 100%;
@@ -445,22 +542,22 @@ watch(
     position: relative;
     width: 100%;
     aspect-ratio: 210 / 297;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-sm);
-    background: var(--ui-bg);
+    background: var(--app-bg);
     overflow: hidden;
 }
 
 .crop-preview-area {
     position: absolute;
-    background: var(--ui-primary);
+    background: var(--app-primary);
     opacity: 0.15;
-    border: 1.5px solid var(--ui-primary);
+    border: 1.5px solid var(--app-primary);
 }
 
 .crop-preview-current {
     position: absolute;
-    border: 1px dashed color-mix(in oklab, var(--ui-border) 70%, var(--ui-text-muted) 30%);
-    background: color-mix(in oklab, var(--ui-bg-muted) 65%, transparent);
+    border: 1px dashed color-mix(in oklab, var(--app-border) 70%, var(--app-text-muted) 30%);
+    background: color-mix(in oklab, var(--app-bg-muted) 65%, transparent);
 }
 </style>

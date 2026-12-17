@@ -58,70 +58,6 @@ export function parseStrictBuildScripts(argv = process.argv.slice(2)) {
     }
     return scripts;
 }
-const COLLAPSED_WARNING_PATTERNS = [
-    /\b(?:WARN|\[warn\])\s+\[plugin @tailwindcss\/vite:generate:build\] Sourcemap is likely to be incorrect: a plugin \(@tailwindcss\/vite:generate:build\) was used to transform files, but didn't generate a sourcemap for the transformation\. Consult the plugin documentation for help(?: \(x\d+\))?$/u,
-];
-
-/** @param {string} line @returns {boolean} */
-function isCollapsedWarning(line) {
-    return COLLAPSED_WARNING_PATTERNS.some((pattern) => pattern.test(line.trim()));
-}
-
-/** @param {(chunk: string) => void} write */
-function createLineFilter(write) {
-    let buffered = '';
-    let collapsedWarningCount = 0;
-    let lastCollapsedWarning = false;
-    let pendingBlankLines = '';
-
-    /** @param {string} line */
-    const flushLine = (line) => {
-        if (line.trim().length === 0) {
-            pendingBlankLines += line;
-            return;
-        }
-
-        if (isCollapsedWarning(line)) {
-            collapsedWarningCount += 1;
-            lastCollapsedWarning = true;
-            pendingBlankLines = '';
-            return;
-        }
-
-        if (!lastCollapsedWarning) {
-            write(pendingBlankLines);
-        }
-        pendingBlankLines = '';
-        lastCollapsedWarning = false;
-        write(line);
-    };
-
-    return {
-        /** @param {string} chunk */
-        push(chunk) {
-            buffered += chunk;
-            const lines = buffered.split(/\r?\n/u);
-            buffered = lines.pop() ?? '';
-
-            for (const line of lines) {
-                flushLine(`${line}\n`);
-            }
-        },
-        flush() {
-            if (buffered.length > 0) {
-                flushLine(buffered);
-                buffered = '';
-            }
-            if (!lastCollapsedWarning) {
-                write(pendingBlankLines);
-            }
-            pendingBlankLines = '';
-
-            return collapsedWarningCount;
-        },
-    };
-}
-
 /** @param {string} command @param {string[]} args @param {IBuildSpawnOptions} options @returns {Promise<string>} */
 function run(command, args, options = {}) {
     const { preserveExistingBuildLog = false, ...spawnOptions } = options;
@@ -135,8 +71,6 @@ function run(command, args, options = {}) {
         });
 
         let output = '';
-        const stdoutFilter = createLineFilter((line) => process.stdout.write(line));
-        const stderrFilter = createLineFilter((line) => process.stderr.write(line));
 
         child.stdout?.setEncoding('utf8');
         child.stderr?.setEncoding('utf8');
@@ -144,25 +78,18 @@ function run(command, args, options = {}) {
         /** @param {string} chunk */
         const handleStdout = (chunk) => {
             output += chunk;
-            stdoutFilter.push(chunk);
+            process.stdout.write(chunk);
         };
         /** @param {string} chunk */
         const handleStderr = (chunk) => {
             output += chunk;
-            stderrFilter.push(chunk);
+            process.stderr.write(chunk);
         };
         child.stdout?.on('data', handleStdout);
         child.stderr?.on('data', handleStderr);
 
         child.on('error', reject);
         child.on('close', (code, signal) => {
-            const collapsedWarnings = stdoutFilter.flush() + stderrFilter.flush();
-            if (collapsedWarnings > 0) {
-                process.stderr.write(
-                    `Collapsed ${collapsedWarnings} known Tailwind sourcemap warning(s); see .tmp/build.log for full build output.\n`,
-                );
-            }
-
             if (code === 0) {
                 resolve(output);
                 return;

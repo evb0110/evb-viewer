@@ -69,9 +69,9 @@ function mountPage() {
     document.body.append(host);
     const app = createApp(AboutPage);
     app.component('NuxtLink', NuxtLinkStub);
-    app.component('UIcon', IconStub);
+    app.component('AppIcon', IconStub);
     app.component(
-        'UBadge',
+        'AppBadge',
         defineComponent({
             setup:
                 (_, { slots }) =>

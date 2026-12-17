@@ -90,9 +90,9 @@ describe('DocumentActivityChip', () => {
                 },
             }),
         );
-        app.component('UButton', ButtonStub);
+        app.component('AppButton', ButtonStub);
         app.component('AppTooltip', SlotStub);
-        app.component('UIcon', IconStub);
+        app.component('AppIcon', IconStub);
         host = document.createElement('div');
         document.body.append(host);
         app.mount(host);

@@ -23,7 +23,7 @@
             @mousedown.prevent
             @click="openCompactMenu"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-list"
                 class="app-menu-trigger-icon"
             />
@@ -34,19 +34,19 @@
                 >{{ compactTabCount }}</span
             >
             <span class="app-menu-trigger-label">{{ t('toolbar.appMenu') }}</span>
-            <UIcon
+            <AppIcon
                 name="i-ph-caret-down"
                 class="app-menu-trigger-chevron"
             />
         </button>
-        <UDropdownMenu
+        <AppDropdownMenu
             v-else
             v-model:open="menuOpen"
             :modal="false"
             :items="appMenuItems"
             :content="menuContentOptions"
             :portal="isPortalMounted ? menuPortalSelector : 'body'"
-            :ui="appMenuUi"
+            content-class="app-menu toolbar-menu-panel toolbar-menu-panel--sectioned"
         >
             <button
                 type="button"
@@ -60,7 +60,7 @@
                 @pointerdown.capture="captureTextEditSource()"
                 @mousedown.prevent
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-list"
                     class="app-menu-trigger-icon"
                 />
@@ -71,7 +71,7 @@
                     >{{ compactTabCount }}</span
                 >
                 <span class="app-menu-trigger-label">{{ t('toolbar.appMenu') }}</span>
-                <UIcon
+                <AppIcon
                     name="i-ph-caret-down"
                     class="app-menu-trigger-chevron"
                 />
@@ -83,9 +83,9 @@
 
             <template #facing-first-single-leading>
                 <span class="app-menu-icon toolbar-menu-icon toolbar-menu-icon--facing-first-single">
-                    <UIcon
+                    <AppIcon
                         name="i-ph-book-open"
-                        class="size-[var(--app-toolbar-icon-size)]"
+                        class="toolbar-menu-icon"
                     />
                     <span
                         class="toolbar-menu-icon-badge"
@@ -106,9 +106,9 @@
                     @keydown.enter.stop
                     @keydown.space.stop
                     @click.stop.prevent="closeCompactTab(item)"
-                    ><UIcon name="i-ph-x"
+                    ><AppIcon name="i-ph-x"
                 /></button>
-                <UIcon
+                <AppIcon
                     v-else-if="hasMenuChildren(item)"
                     name="i-ph-caret-right"
                     class="app-menu-submenu-icon"
@@ -120,7 +120,7 @@
                     {{ getMenuShortcut(item) }}
                 </span>
             </template>
-        </UDropdownMenu>
+        </AppDropdownMenu>
         <CompactTaskMenu
             v-if="isCompactViewport"
             v-model:open="menuOpen"
@@ -135,6 +135,7 @@
 </template>
 
 <script setup lang="ts">
+import * as v from 'valibot';
 import CompactTaskMenu from '@app/components/toolbar/CompactTaskMenu.vue';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { useEventListener } from '@vueuse/core';
@@ -493,18 +494,6 @@ function selectAllText() {
     takeTextEditSource();
     dispatchBrowserMenuEvent('onMenuSelectAll');
 }
-const appMenuUi = {
-    content: 'app-menu toolbar-menu-panel',
-    viewport: 'divide-y-0 p-1',
-    group: 'app-menu-section toolbar-menu-section p-0',
-    label: 'app-menu-section-header toolbar-menu-section-header',
-    separator: 'app-menu-divider toolbar-menu-divider',
-    item: 'app-menu-item toolbar-menu-item',
-    itemLeadingIcon: 'app-menu-icon toolbar-menu-icon',
-    itemLabel: 'app-menu-label toolbar-menu-label',
-    itemTrailing: 'app-menu-trailing',
-};
-
 const menuOpen = computed({
     get: () => open,
     set: (open: boolean) => emit('update:open', open),
@@ -941,11 +930,18 @@ function createSubmenu(label: string, icon: string, children: TToolbarAppMenuIte
     };
 }
 
-function getCompactTab(item: TToolbarAppMenuItem) {
-    return 'compactTab' in item && item.compactTab ? { ...item.compactTab, label: item.label } : undefined;
+const COMPACT_TAB_MENU_ITEM_SCHEMA = v.object({
+    label: v.string(),
+    compactTab: v.object({ paneId: v.string(), tabId: v.string() }),
+});
+
+// The menu hands its slots the item it renders; read the tab back from it.
+function getCompactTab(item: unknown) {
+    const parsed = v.safeParse(COMPACT_TAB_MENU_ITEM_SCHEMA, item);
+    return parsed.success ? { ...parsed.output.compactTab, label: parsed.output.label } : undefined;
 }
 
-function closeCompactTab(item: TToolbarAppMenuItem) {
+function closeCompactTab(item: unknown) {
     const target = getCompactTab(item);
     if (target) {
         emit('close-tab', target.paneId, target.tabId);
@@ -978,7 +974,7 @@ function getMenuShortcut(item: unknown) {
         overflow-y: auto;
     }
 
-    :global(.app-menu .app-menu-label) {
+    :global(.app-menu [data-slot='itemLabel']) {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -989,7 +985,7 @@ function getMenuShortcut(item: unknown) {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 /* A version's build suffix is a commit hash, which uppercase would misquote. */
@@ -1044,14 +1040,14 @@ function getMenuShortcut(item: unknown) {
     .app-menu-trigger:hover {
         background: var(--app-toolbar-control-hover-bg);
         border-color: var(--app-toolbar-control-hover-border);
-        color: var(--ui-text);
+        color: var(--app-text);
     }
 }
 
 .app-menu-trigger.is-open {
     background: var(--app-toolbar-control-hover-bg);
     border-color: var(--app-toolbar-control-hover-border);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .app-menu-trigger.is-open {
@@ -1080,7 +1076,7 @@ function getMenuShortcut(item: unknown) {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     transition: transform var(--app-transition-standard);
 }
 
@@ -1144,8 +1140,8 @@ function getMenuShortcut(item: unknown) {
     block-size: calc(var(--app-compact-badge-size) * var(--app-chrome-zoom));
     border-radius: var(--app-radius-full);
     padding-inline: var(--app-space-xs);
-    background: var(--ui-primary);
-    color: var(--ui-bg);
+    background: var(--app-primary);
+    color: var(--app-bg);
     font-size: max(8px, calc(var(--app-text-size-micro) / var(--app-text-zoom, 1)));
     font-weight: var(--app-font-weight-semibold);
     line-height: 1;

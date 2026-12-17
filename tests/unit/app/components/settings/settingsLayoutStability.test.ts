@@ -62,7 +62,7 @@ const Input = defineComponent({
                 onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
             }),
 });
-// Nuxt UI's FormField contract: the error container renders whenever `error` is not
+// AppFormField's contract: the error container renders whenever `error` is not
 // `false` and there is an error string or an `error` slot.
 const FormField = defineComponent({
     props: { label: String, help: String, error: { type: [String, Boolean], default: undefined } },
@@ -79,12 +79,12 @@ const FormField = defineComponent({
             ]),
 });
 const Modal = defineComponent({
-    props: { open: Boolean, ui: Object },
+    props: { open: Boolean, contentClass: String },
     setup:
         (props, { slots }) =>
         () =>
             props.open
-                ? h('div', { role: 'dialog', 'data-content-class': (props.ui as { content?: string } | undefined)?.content }, [
+                ? h('div', { role: 'dialog', 'data-content-class': props.contentClass }, [
                       slots.body?.(),
                       slots.footer?.({ close: () => {} }),
                   ])
@@ -148,18 +148,17 @@ function mount(component: Component, props: Record<string, unknown>) {
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(component, props);
-    app.component('UButton', Button);
-    app.component('UInput', Input);
-    app.component('UFormField', FormField);
-    app.component('UModal', Modal);
-    app.component('USelectMenu', SelectMenu);
-    app.component('URadioGroup', RadioGroup);
-    app.component('UBadge', Passthrough);
-    app.component('UCheckbox', Passthrough);
-    app.component('USwitch', Passthrough);
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
-    app.component('UProgress', defineComponent({ setup: () => () => h('div', { role: 'progressbar' }) }));
-    app.component('UPopover', Passthrough);
+    app.component('AppButton', Button);
+    app.component('AppInput', Input);
+    app.component('AppFormField', FormField);
+    app.component('AppModal', Modal);
+    app.component('AppSelect', SelectMenu);
+    app.component('AppRadioGroup', RadioGroup);
+    app.component('AppBadge', Passthrough);
+    app.component('AppCheckbox', Passthrough);
+    app.component('AppSwitch', Passthrough);
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppPopover', Passthrough);
     app.component('AppTooltip', Passthrough);
     app.mount(host);
     unmounts.push(() => {

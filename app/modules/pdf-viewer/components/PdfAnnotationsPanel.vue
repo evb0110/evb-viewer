@@ -6,7 +6,7 @@
                 @set-tool="setTool"
             />
             <div class="annotation-tool-options">
-                <UCheckbox
+                <AppCheckbox
                     :model-value="keepActive"
                     color="neutral"
                     size="xs"
@@ -180,7 +180,7 @@ function deleteComment(comment: IAnnotationCommentSummary) {
     flex-direction: column;
     gap: var(--app-sidebar-row-gap);
     padding-bottom: var(--app-sidebar-content-padding);
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
 }
 
 .annotation-tool-options {
@@ -211,7 +211,7 @@ function deleteComment(comment: IAnnotationCommentSummary) {
     background: var(--app-sidebar-bg);
     gap: var(--app-sidebar-row-gap);
     padding-top: var(--app-sidebar-content-padding);
-    border-top: 1px solid var(--ui-border);
+    border-top: 1px solid var(--app-border);
     overflow: hidden;
 }
 
@@ -225,7 +225,7 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 .annotation-properties-title {
     flex: 0 0 auto;
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-sidebar-caption-font-size);
     font-weight: 600;
 }

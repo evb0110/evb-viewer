@@ -1,7 +1,7 @@
 <template>
     <button
         type="button"
-        class="document-search-result flex flex-col gap-1"
+        class="document-search-result"
         :class="{ 'is-active': isActive }"
         :aria-current="isActive ? 'true' : undefined"
         @click="activate"
@@ -69,6 +69,9 @@ function activate() {
 
 <style scoped>
 .document-search-result {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-sm);
     width: 100%;
     border: 1px solid transparent;
     border-radius: var(--app-radius-md);
@@ -118,13 +121,13 @@ function activate() {
 
 .document-search-result-match {
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .document-search-result-snippet {
     font-size: var(--app-sidebar-caption-font-size);
     line-height: 1.45;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 3;
@@ -135,7 +138,7 @@ function activate() {
     padding: 0;
     border-radius: var(--app-radius-xs);
     background: var(--app-document-search-result-highlight-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-weight: 700;
 }
 

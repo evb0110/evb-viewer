@@ -13,7 +13,6 @@ let cachedProductionCsp: { staticRoot: string | undefined; promise: Promise<stri
 const logger = createLogger('content-security-policy');
 const PRODUCTION_CSP_HTML_ENTRYPOINTS = ['electron/index.html'];
 const CSP_SHA256_SOURCE_PATTERN = /^'sha256-[A-Za-z0-9+/]+={0,2}'$/u;
-const NUXT_UI_SPA_COLOR_CLEANUP_SCRIPT = "document.head.removeChild(document.querySelector('[data-nuxt-ui-colors]'))";
 const CLIPBOARD_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write']);
 
 interface IBuildContentSecurityPolicyOptions {
@@ -137,7 +136,7 @@ export function resolveProductionContentSecurityPolicy(
 
     const promise = collectProductionInlineScriptCspHashesAsync(staticRoot)
         .then((collectedHashes) => {
-            const inlineScriptHashes = [...collectedHashes, createInlineScriptCspHash(NUXT_UI_SPA_COLOR_CLEANUP_SCRIPT)];
+            const inlineScriptHashes = collectedHashes;
             if (collectedHashes.length === 0) {
                 if (cachedProductionCsp?.promise === promise) {
                     cachedProductionCsp = null;

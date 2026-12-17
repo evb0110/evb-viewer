@@ -4,12 +4,10 @@
         data-testid="optimize-pdf-preview"
     >
         <div class="optimize-preview-toolbar">
-            <USelectMenu
+            <AppSelect
                 v-if="!draft && pageItems.length > 1"
                 :model-value="pageNumber"
                 :items="pageItems"
-                value-key="value"
-                :search-input="false"
                 size="xs"
                 class="optimize-preview-page-select"
                 :aria-label="t('optimizePdf.preview.page')"
@@ -102,9 +100,9 @@
                 :class="['optimize-preview-state', { 'optimize-preview-state-over-image': images }]"
                 data-testid="optimize-pdf-preview-loading"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-circle-notch"
-                    class="optimize-preview-spinner animate-spin motion-reduce:animate-none"
+                    class="optimize-preview-spinner app-spin"
                     aria-hidden="true"
                 />
                 <span>{{ t('optimizePdf.preview.loading') }}</span>
@@ -114,7 +112,7 @@
                 class="optimize-preview-state"
                 data-testid="optimize-pdf-preview-unavailable"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-image"
                     class="optimize-preview-spinner"
                     aria-hidden="true"
@@ -358,7 +356,7 @@ onBeforeUnmount(() => {
 .optimize-preview-page-label {
     font-size: var(--app-text-size-kicker);
     font-variant-numeric: tabular-nums;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .optimize-preview-controls {
@@ -384,7 +382,7 @@ onBeforeUnmount(() => {
 .optimize-preview-note {
     margin: 0;
     font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .optimize-preview-state {
@@ -395,12 +393,12 @@ onBeforeUnmount(() => {
     justify-content: center;
     gap: var(--app-space-md);
     font-size: var(--app-text-size-body-sm);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .optimize-preview-state-over-image {
-    background: color-mix(in srgb, var(--ui-bg) 60%, transparent);
-    color: var(--ui-text);
+    background: color-mix(in srgb, var(--app-bg) 60%, transparent);
+    color: var(--app-text);
 }
 
 .optimize-preview-spinner {
@@ -418,7 +416,7 @@ onBeforeUnmount(() => {
     block-size: clamp(12rem, 45vh, 28rem);
     padding: var(--app-space-9xl);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg-muted);
+    background: var(--app-bg-muted);
 }
 
 .optimize-preview-figure {
@@ -434,7 +432,7 @@ onBeforeUnmount(() => {
     text-align: center;
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .optimize-preview-viewport {

@@ -101,7 +101,7 @@
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .pdf-context-menu-base .pdf-context-menu__action--danger .pdf-context-menu__icon {

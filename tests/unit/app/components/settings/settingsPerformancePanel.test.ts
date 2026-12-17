@@ -85,9 +85,9 @@ function mount(performanceMode: TPerformanceMode) {
                 }),
         }),
     );
-    app.component('UFormField', FormFieldStub);
-    app.component('USelectMenu', SelectMenuStub);
-    app.component('UIcon', IconStub);
+    app.component('AppFormField', FormFieldStub);
+    app.component('AppSelect', SelectMenuStub);
+    app.component('AppIcon', IconStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();

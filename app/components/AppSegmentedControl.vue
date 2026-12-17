@@ -104,7 +104,7 @@ function handleKeydown(event: KeyboardEvent, index: number) {
 }
 
 .app-segmented--tabs .app-segmented-option.is-selected {
-    border-block-end-color: var(--ui-primary);
+    border-block-end-color: var(--app-primary);
     background: transparent;
 }
 

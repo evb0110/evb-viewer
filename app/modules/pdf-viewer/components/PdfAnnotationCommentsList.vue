@@ -1,9 +1,9 @@
 <template>
-    <div class="notes-list-section flex flex-col gap-2">
+    <div class="notes-list-section">
         <div class="notes-list-header">
             <span class="notes-list-title">{{ t('annotations.annotations') }}</span>
             <span class="notes-count">({{ filteredComments.length }})</span>
-            <UButton
+            <AppButton
                 type="button"
                 class="notes-header-btn"
                 color="neutral"
@@ -37,7 +37,7 @@
             role="status"
             aria-live="polite"
         >
-            <UIcon
+            <AppIcon
                 class="notes-inventory-notice-icon"
                 name="i-ph-warning-circle"
                 aria-hidden="true"
@@ -90,7 +90,7 @@
                                 </template>
                             </span>
                             <span class="note-item-type">
-                                <UIcon
+                                <AppIcon
                                     v-if="row.isStamp"
                                     name="i-ph-image"
                                     aria-hidden="true"
@@ -243,7 +243,7 @@
                         @click="emit('delete-comment', row.comment)"
                         @dblclick.stop.prevent
                     >
-                        <UIcon name="i-ph-trash" />
+                        <AppIcon name="i-ph-trash" />
                     </button>
                 </div>
             </div>
@@ -258,7 +258,7 @@
                     v-if="normalizedQuery"
                     #action
                 >
-                    <UButton
+                    <AppButton
                         type="button"
                         class="notes-empty-clear-search"
                         color="neutral"
@@ -267,7 +267,7 @@
                         @click="clearSearch"
                     >
                         {{ t('search.clearSearchLabel') }}
-                    </UButton>
+                    </AppButton>
                 </template>
             </DocumentPanelEmptyState>
             <div
@@ -795,6 +795,9 @@ function openComment(comment: IAnnotationCommentSummary) {
 
 <style scoped>
 .notes-list-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
     flex: 1 1 0;
     min-height: auto;
 }
@@ -808,12 +811,12 @@ function openComment(comment: IAnnotationCommentSummary) {
 .notes-list-title {
     font-size: var(--app-sidebar-row-font-size);
     font-weight: 700;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .notes-count {
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .notes-header-btn {
@@ -849,8 +852,8 @@ function openComment(comment: IAnnotationCommentSummary) {
     position: relative;
     border: 1px solid var(--app-sidebar-border);
     border-radius: var(--app-radius-2xl);
-    background: color-mix(in oklab, var(--ui-bg) 70%, var(--ui-bg-muted) 30%);
-    color: var(--ui-text-highlighted);
+    background: color-mix(in oklab, var(--app-bg) 70%, var(--app-bg-muted) 30%);
+    color: var(--app-text-highlighted);
     text-align: left;
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     gap: var(--app-sidebar-row-gap);
@@ -892,16 +895,16 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 
 .note-item:hover {
-    border-color: var(--ui-border);
-    background: color-mix(in oklab, var(--ui-bg) 82%, var(--ui-bg-muted) 18%);
+    border-color: var(--app-border);
+    background: color-mix(in oklab, var(--app-bg) 82%, var(--app-bg-muted) 18%);
 }
 
 .note-item.is-active {
-    border-color: var(--ui-primary);
-    background: color-mix(in oklab, var(--ui-primary) 10%, var(--ui-bg) 90%);
+    border-color: var(--app-primary);
+    background: color-mix(in oklab, var(--app-primary) 10%, var(--app-bg) 90%);
     box-shadow:
-        inset 3px 0 0 var(--ui-primary),
-        0 0 0 1px color-mix(in oklab, var(--ui-primary) 35%, transparent);
+        inset 3px 0 0 var(--app-primary),
+        0 0 0 1px color-mix(in oklab, var(--app-primary) 35%, transparent);
 }
 
 .note-item-top {
@@ -917,12 +920,12 @@ function openComment(comment: IAnnotationCommentSummary) {
 .note-item-page {
     flex-shrink: 0;
     font-weight: 700;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .note-item-type {
     min-width: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -942,7 +945,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     border: none;
     border-radius: var(--app-radius-xs);
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-sidebar-caption-font-size);
     cursor: pointer;
     opacity: 0;
@@ -950,8 +953,8 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 
 .note-item-delete:hover {
-    background: color-mix(in srgb, var(--ui-error) 15%, transparent);
-    color: var(--ui-error);
+    background: color-mix(in srgb, var(--app-error) 15%, transparent);
+    color: var(--app-error);
 }
 
 .note-item-delete:focus-visible {
@@ -978,7 +981,7 @@ function openComment(comment: IAnnotationCommentSummary) {
        next line's glyphs beneath the ellipsis. */
     font-size: var(--app-sidebar-row-font-size);
     line-height: 1.55;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     overflow: hidden;
     text-overflow: ellipsis;
     display: -webkit-box;
@@ -996,7 +999,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     font-size: var(--app-sidebar-row-font-size);
     line-height: 1.35;
     gap: var(--app-sidebar-row-gap);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .note-item-shape-stroke {
@@ -1009,7 +1012,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 
 .note-item-shape-style-text {
     min-width: 0;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-size: var(--app-sidebar-row-font-size);
     line-height: 1.35;
     overflow: hidden;
@@ -1020,7 +1023,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 .note-item-shape-fill {
     flex: 0 0 var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-sm);
 }
 
@@ -1037,7 +1040,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     height: var(--app-icon-size-xs);
     border-radius: var(--app-radius-xs);
     background: var(--note-item-chip-color);
-    box-shadow: inset 0 0 0 1px var(--ui-border);
+    box-shadow: inset 0 0 0 1px var(--app-border);
 }
 
 .note-item-text-mark {
@@ -1080,7 +1083,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     justify-content: space-between;
     gap: var(--app-sidebar-row-gap);
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     white-space: nowrap;
 }
 
@@ -1105,7 +1108,7 @@ function openComment(comment: IAnnotationCommentSummary) {
     gap: var(--app-space-2xs);
     min-width: 0;
     padding-left: var(--app-space-md);
-    border-left: 2px solid var(--ui-border);
+    border-left: 2px solid var(--app-border);
 }
 
 .note-item-reply {
@@ -1116,13 +1119,13 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 
 .note-item-reply-author {
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-sidebar-caption-font-size);
     font-weight: 600;
 }
 
 .note-item-reply-text {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-size: var(--app-sidebar-row-font-size);
     line-height: 1.25;
     overflow-wrap: anywhere;
@@ -1141,16 +1144,16 @@ function openComment(comment: IAnnotationCommentSummary) {
     align-items: flex-start;
     gap: var(--app-sidebar-row-gap);
     padding: var(--app-sidebar-row-padding-block) var(--app-space-xs);
-    border: 1px solid color-mix(in oklab, var(--ui-warning) 45%, var(--ui-border) 55%);
+    border: 1px solid color-mix(in oklab, var(--app-warning) 45%, var(--app-border) 55%);
     border-radius: var(--app-radius-xl);
-    background: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-warning) 12%);
-    color: var(--ui-text-toned);
+    background: color-mix(in oklab, var(--app-bg) 88%, var(--app-warning) 12%);
+    color: var(--app-text-toned);
     font-size: var(--app-sidebar-caption-font-size);
 }
 
 .notes-inventory-notice-icon {
     flex: 0 0 auto;
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .notes-inventory-notice-body {
@@ -1161,7 +1164,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 
 .notes-inventory-notice-title {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-weight: 600;
 }
 
@@ -1179,8 +1182,8 @@ function openComment(comment: IAnnotationCommentSummary) {
 .notes-loading-state span {
     display: block;
     height: var(--app-annotation-preview-height);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-xl);
-    background: color-mix(in srgb, var(--ui-bg-muted) 70%, transparent);
+    background: color-mix(in srgb, var(--app-bg-muted) 70%, transparent);
 }
 </style>

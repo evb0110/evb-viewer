@@ -36,10 +36,12 @@ function collectRelativeFiles(rootDir, baseDir, results) {
 /** @param {{workspaceDir: string, target?: 'root' | 'landing'}} options @returns {string} */
 export function computeNuxtPrepareKey({ workspaceDir, target = 'root' }) {
     const hash = createHash('sha256');
+    // Both apps generate their icon bundle module and its types from packages/icons.
+    const sharedModuleFiles = ['packages/icons/nuxtModule.ts', 'packages/icons/iconBundle.ts'];
     const configFiles =
         target === 'landing'
-            ? ['landing/nuxt.config.ts', 'pnpm-lock.yaml', 'package.json']
-            : ['nuxt.config.ts', 'pnpm-lock.yaml', 'package.json'];
+            ? ['landing/nuxt.config.ts', 'pnpm-lock.yaml', 'package.json', ...sharedModuleFiles]
+            : ['nuxt.config.ts', 'pnpm-lock.yaml', 'package.json', ...sharedModuleFiles];
     const autoImportDirs = target === 'landing' ? LANDING_AUTO_IMPORT_DIRS : ROOT_AUTO_IMPORT_DIRS;
 
     for (const relativeFile of configFiles) {

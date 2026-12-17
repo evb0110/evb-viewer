@@ -10,7 +10,7 @@
                     class="app-toast-dismiss-all-button"
                     @click="handleDismissAll"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-x"
                         class="app-toast-dismiss-all-icon"
                         aria-hidden="true"
@@ -53,11 +53,11 @@ function handleDismissAll() {
     gap: var(--app-space-sm);
     height: var(--app-toast-dismiss-all-height);
     padding: 0 var(--app-space-9xl);
-    border: var(--app-hairline-height) solid var(--ui-border);
+    border: var(--app-hairline-height) solid var(--app-border);
     border-radius: var(--app-radius-full);
-    background: var(--ui-bg);
-    color: var(--ui-text-toned);
-    box-shadow: var(--shadow-popup);
+    background: var(--app-bg);
+    color: var(--app-text-toned);
+    box-shadow: var(--app-shadow-popup);
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-tight);
@@ -70,7 +70,7 @@ function handleDismissAll() {
 
 .app-toast-dismiss-all-button:hover {
     background: var(--app-toolbar-control-hover-bg);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .app-toast-dismiss-all-button:active {
@@ -78,7 +78,7 @@ function handleDismissAll() {
 }
 
 .app-toast-dismiss-all-button:focus-visible {
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 }
 

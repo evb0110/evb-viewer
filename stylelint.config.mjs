@@ -10,50 +10,19 @@ const CHROME_VALUE_RULE = 'evb/chrome-values';
 const IMPORTANT_ALLOWANCE_WINDOW_LINES = 8;
 const STYLE_ASSET_FILE_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*\.css$/u;
 const CUSTOM_PROPERTY_DECLARATION_PATTERN = /(?:^|[^A-Za-z0-9_-])['"]?(--[A-Za-z0-9_-]+)['"]?\s*:/gu;
-const VALIDATED_CUSTOM_PROPERTY_PATTERN = /^(?:--app-|--ui-|--radius-|--toolbar-control-height$)/u;
-// Nuxt UI's base stylesheet and runtime color plugin supply these tokens.
-const KNOWN_EXTERNAL_UI_TOKENS = new Set(
-    `
---ui-bg
---ui-bg-accented
---ui-bg-elevated
---ui-bg-inverted
---ui-bg-muted
---ui-border
---ui-color-error-50
---ui-color-error-400
---ui-color-error-600
---ui-color-neutral-50
---ui-color-neutral-100
---ui-color-neutral-200
---ui-color-neutral-300
---ui-color-neutral-400
---ui-color-neutral-500
---ui-color-neutral-600
---ui-color-neutral-700
---ui-color-neutral-800
---ui-color-neutral-900
---ui-color-neutral-950
---ui-color-primary-700
---ui-error
---ui-primary
---ui-radius
---ui-text
---ui-text-dimmed
---ui-text-highlighted
---ui-text-muted
---ui-text-toned
---ui-warning
-`
-        .trim()
-        .split('\n'),
-);
+const VALIDATED_CUSTOM_PROPERTY_PATTERN = /^(?:--app-|--radius-|--toolbar-control-height$)/u;
 
 function collectDeclaredCustomProperties(source) {
     return new Set(Array.from(source.matchAll(CUSTOM_PROPERTY_DECLARATION_PATTERN), (match) => match[1]).filter(Boolean));
 }
 
-const CANONICAL_APP_TOKENS = collectDeclaredCustomProperties(readFileSync(new URL('./app/assets/css/main.css', import.meta.url), 'utf8'));
+// main.css declares the app tokens; app-shell-critical.css owns the core
+// surface, text and border roles the first paint needs.
+const CANONICAL_APP_TOKENS = collectDeclaredCustomProperties(
+    ['./app/assets/css/main.css', './app/assets/css/app-shell-critical.css']
+        .map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'))
+        .join('\n'),
+);
 
 function collectVarReferences(value) {
     const references = [];
@@ -106,13 +75,12 @@ const knownCustomPropertiesRule = () => (root, result) => {
                 !VALIDATED_CUSTOM_PROPERTY_PATTERN.test(reference.name) ||
                 reference.hasFallback ||
                 CANONICAL_APP_TOKENS.has(reference.name) ||
-                localTokens.has(reference.name) ||
-                KNOWN_EXTERNAL_UI_TOKENS.has(reference.name)
+                localTokens.has(reference.name)
             ) {
                 continue;
             }
             stylelint.utils.report({
-                message: `${reference.name} is not a known app/UI token, local declaration, or var() with fallback.`,
+                message: `${reference.name} is not a known app token, local declaration, or var() with fallback.`,
                 node: declaration,
                 result,
                 ruleName: CUSTOM_PROPERTY_RULE,
@@ -301,15 +269,16 @@ export default {
             },
         },
         {
-            files: ['app/assets/css/main.css'],
+            // The token sheet and the base reset own raw values for everything else.
+            files: ['app/assets/css/main.css', 'app/assets/css/reset.css', 'landing/app/assets/css/reset.css'],
             rules: {
                 [CHROME_VALUE_RULE]: null,
                 'declaration-property-value-disallowed-list': null,
             },
         },
         {
-            // Both entry stylesheets are hand-written Tailwind 4 token sheets
-            // (`@theme`, `#__nuxt`), so they share one exception list.
+            // Both entry stylesheets are hand-written token sheets (`#__nuxt`,
+            // vendor-prefixed resets), so they share one exception list.
             files: ['app/assets/css/**/*.css', 'landing/app/assets/css/**/*.css'],
             rules: {
                 'at-rule-no-unknown': null,

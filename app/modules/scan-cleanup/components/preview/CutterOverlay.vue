@@ -29,15 +29,15 @@
             :class="{ 'is-horizontal': horizontal }"
             aria-hidden="true"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-dots-six-vertical"
-                class="size-4"
+                class="cutter-grab-icon"
             />
         </span>
     </button>
     <span
         :id="cutterHintId"
-        class="sr-only"
+        class="app-visually-hidden"
         >{{ hint }}</span
     >
 </template>
@@ -67,3 +67,10 @@ const emit = defineEmits<{
     start: [event: PointerEvent];
 }>();
 </script>
+
+<style scoped>
+.cutter-grab-icon {
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+}
+</style>

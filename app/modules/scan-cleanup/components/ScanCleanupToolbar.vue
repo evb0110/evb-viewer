@@ -11,14 +11,14 @@
                 :text="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
                 usefulness="no-text"
             >
-                <UButton
+                <AppButton
                     class="scan-cleanup-toolbar-done"
                     type="button"
                     color="neutral"
                     variant="ghost"
                     size="sm"
                     :icon="compact ? 'i-ph-x' : 'i-ph-caret-left'"
-                    :ui="{ leadingIcon: 'compact-topbar-icon' }"
+                    icon-class="compact-topbar-icon"
                     :label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
                     :aria-label="compact ? (isRunning ? t('common.hide') : t('mobile.modeDone')) : t('common.back')"
                     @click="emit('done')"
@@ -58,7 +58,7 @@
                                     {{ runError }}
                                 </span>
                             </AppTooltip>
-                            <UButton
+                            <AppButton
                                 class="scan-cleanup-toolbar-dismiss-error"
                                 type="button"
                                 color="neutral"
@@ -85,7 +85,7 @@
                             >
                                 <span class="scan-cleanup-toolbar-estimate">{{ otherDocumentRunLabel }}</span>
                             </AppTooltip>
-                            <UButton
+                            <AppButton
                                 v-if="otherDocumentRun.showable"
                                 type="button"
                                 color="primary"
@@ -96,7 +96,7 @@
                                 data-other-document-run-show
                                 @click="emit('show-other-document-run')"
                             />
-                            <UButton
+                            <AppButton
                                 type="button"
                                 color="neutral"
                                 variant="link"
@@ -167,7 +167,7 @@
                     :text="detectionCancelLabel"
                     usefulness="always"
                 >
-                    <UButton
+                    <AppButton
                         :class="SCAN_CLEANUP_TOOLBAR_CANCEL_DETECTION_CLASS"
                         type="button"
                         color="neutral"
@@ -190,7 +190,7 @@
                     :text="cancelLabel"
                     usefulness="no-text"
                 >
-                    <UButton
+                    <AppButton
                         :class="[
                             SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_CLASS,
                             'scan-cleanup-toolbar-cancel-run',
@@ -212,7 +212,7 @@
                     :text="runDisabledReason || runLabel"
                     :usefulness="runDisabledReason ? 'always' : 'auto'"
                 >
-                    <UButton
+                    <AppButton
                         :class="SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_CLASS"
                         type="button"
                         color="primary"
@@ -385,7 +385,7 @@ const detectionCancelLabel = computed(() =>
 }
 
 .scan-cleanup-toolbar-cancel-detection:disabled {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 /* The title adds nothing to the side's minimum, so it is the first text
@@ -394,7 +394,7 @@ const detectionCancelLabel = computed(() =>
     width: 0;
     min-width: 0;
     flex-grow: 1;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
     overflow: hidden;
@@ -503,12 +503,12 @@ const detectionCancelLabel = computed(() =>
 
 .scan-cleanup-toolbar-estimate,
 .scan-cleanup-toolbar-status-placeholder {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .scan-cleanup-toolbar-error {
     border-radius: var(--app-radius-xs);
-    color: var(--ui-error);
+    color: var(--app-error);
 }
 
 .scan-cleanup-toolbar-dismiss-error {

@@ -21,7 +21,7 @@
       <TutorialsLink />
 
       <div class="home-actions">
-        <UButton
+        <LandingButton
           :label="t('home.hero.openInBrowser')"
           :aria-label="t('home.hero.openInBrowser')"
           to="/app"
@@ -31,10 +31,10 @@
           variant="ghost"
           size="md"
           icon="i-ph-globe"
-          :ui="{ label: 'max-[50rem]:hidden' }"
+          class="home-action-browser"
         />
 
-        <UButton
+        <LandingButton
           :label="t('home.hero.chromeExtension')"
           :aria-label="t('home.hero.chromeExtension')"
           :to="CHROME_WEB_STORE_URL"
@@ -44,17 +44,14 @@
           variant="ghost"
           size="md"
           icon="i-ph-google-chrome-logo"
-          :ui="{ label: 'max-lg:hidden' }"
+          class="home-action-chrome"
         />
 
-        <UColorModeButton
-          color="neutral"
-          variant="ghost"
-        />
+        <LandingColorModeButton />
 
         <LanguageSwitcher />
 
-        <UButton
+        <LandingButton
           :to="GITHUB_REPOSITORY_URL"
           target="_blank"
           rel="noreferrer"
@@ -128,7 +125,7 @@
             class="installer-state"
           >
             <p>{{ t('home.installers.error') }}</p>
-            <UButton
+            <LandingButton
               :label="t('home.installers.retry')"
               color="neutral"
               variant="outline"
@@ -141,7 +138,7 @@
             class="installer-content"
           >
             <div class="installer-platforms">
-              <UButton
+              <LandingButton
                 v-for="tab in installerTabs"
                 :key="tab"
                 :label="installerPlatformLabel(tab)"
@@ -193,7 +190,7 @@
                     </span>
                   </div>
                   <span class="installer-item-chip">
-                    <UIcon
+                    <AppIcon
                       name="i-ph-download"
                       class="installer-item-icon"
                     />
@@ -240,7 +237,7 @@
                     </span>
                   </div>
                   <span class="installer-item-chip">
-                    <UIcon
+                    <AppIcon
                       name="i-ph-google-chrome-logo"
                       class="installer-item-icon"
                     />
@@ -271,7 +268,7 @@
                     </span>
                   </div>
                   <span class="installer-item-chip">
-                    <UIcon
+                    <AppIcon
                       name="i-simple-icons-microsoft"
                       class="installer-item-icon"
                     />
@@ -311,7 +308,7 @@
             rel="noreferrer"
           >
             {{ t('home.hero.browseInstallers') }}
-            <UIcon
+            <AppIcon
               name="i-ph-arrow-right"
               class="installer-browse-icon"
             />
@@ -335,7 +332,7 @@
             :key="feature.key"
             class="home-card"
           >
-            <UIcon
+            <AppIcon
               class="home-card-icon"
               :name="feature.icon"
             />
@@ -361,7 +358,7 @@
             :key="audience.key"
             class="home-card"
           >
-            <UIcon
+            <AppIcon
               class="home-card-icon"
               :name="audience.icon"
             />
@@ -386,7 +383,7 @@
             class="home-tutorial"
             :to="localePath('/tutorials/extract-pages')"
           >
-            <UIcon
+            <AppIcon
               name="i-ph-play-fill"
               aria-hidden="true"
             />
@@ -466,15 +463,15 @@ const { t, locale } = useTypedI18n();
 const localePath = useLocalePath();
 const nuxtApp = useNuxtApp();
 const runtimeConfig = useRuntimeConfig();
-const colorMode = useColorMode();
+const colorMode = useLandingColorMode();
 const requestUrl = useRequestURL();
 const browserEntryUrl = new URL('/app', requestUrl).href;
 const requestHeaders = useRequestHeaders(['user-agent', 'sec-ch-ua-platform', 'sec-ch-ua-arch', 'sec-ch-prefers-color-scheme']);
 // Hold SSR theme until initial hydration finishes, then follow live colorMode immediately across client navigations.
 const isMounted = ref(import.meta.client && !nuxtApp.isHydrating);
 const ssrColorSchemeHint = useState<'dark' | 'light' | null>('landing-ssr-color-scheme', () => {
-  if (colorMode.preference === 'dark' || colorMode.preference === 'light') {
-    return colorMode.preference;
+  if (colorMode.preference.value === 'dark' || colorMode.preference.value === 'light') {
+    return colorMode.preference.value;
   }
   const chScheme = requestHeaders['sec-ch-prefers-color-scheme']
     ?.trim()
@@ -486,8 +483,8 @@ const ssrColorSchemeHint = useState<'dark' | 'light' | null>('landing-ssr-color-
   return null;
 });
 const filmTheme = computed<'dark' | 'light' | 'system'>(() => {
-  if (isMounted.value && (colorMode.value === 'dark' || colorMode.value === 'light')) {
-    return colorMode.value;
+  if (isMounted.value && (colorMode.value.value === 'dark' || colorMode.value.value === 'light')) {
+    return colorMode.value.value;
   }
   return ssrColorSchemeHint.value ?? 'system';
 });
@@ -891,6 +888,19 @@ async function refreshReleaseData() {
 </script>
 
 <style scoped>
+/* Narrow windows keep the browser and Chrome actions as icons. */
+@media (width < 50rem) {
+  .home-action-browser :deep([data-slot='label']) {
+    display: none;
+  }
+}
+
+@media (width < 64rem) {
+  .home-action-chrome :deep([data-slot='label']) {
+    display: none;
+  }
+}
+
 .home-page {
   display: flex;
   flex-direction: column;

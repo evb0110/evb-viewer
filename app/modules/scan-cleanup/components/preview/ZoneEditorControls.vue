@@ -21,7 +21,7 @@
             :inert="selectedLayer === null"
             data-testid="scan-cleanup-zone-layer-slot"
         >
-            <USelect
+            <AppSelect
                 size="sm"
                 :model-value="selectedLayer ?? 'painter2'"
                 :items="layerItems"
@@ -34,7 +34,7 @@
             class="zone-editor-message"
         >
             {{ t('scanCleanup.zones.mixedNote') }}
-            <UButton
+            <AppButton
                 type="button"
                 color="primary"
                 variant="link"
@@ -110,8 +110,8 @@ function updateLayer(value: string | number) {
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--app-space-sm) var(--app-space-7xl);
-    border-block-end: var(--app-hairline-height) solid var(--ui-border);
-    background: var(--ui-bg);
+    border-block-end: var(--app-hairline-height) solid var(--app-border);
+    background: var(--app-bg);
     padding: var(--app-space-sm) var(--app-space-12xl);
 }
 
@@ -127,7 +127,7 @@ function updateLayer(value: string | number) {
     align-items: center;
     gap: var(--app-space-sm);
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
 }
 

@@ -1,19 +1,19 @@
 <template>
-    <UModal
+    <AppModal
         v-model:open="open"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :title="t('print.title')"
-        :ui="dialogUi"
+        content-class="print-dialog"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('print.dialogDescription') }}
             </span>
         </template>
 
         <template #body>
-            <div class="@container flex flex-col gap-4">
+            <div class="print-layout">
                 <PdfPageScopeRadioGroup
                     v-model:scope="scope"
                     v-model:range-input="rangeInput"
@@ -28,7 +28,7 @@
 
                 <div
                     v-if="supportsAdvancedPrintOptions !== false"
-                    class="grid gap-4 sm:grid-cols-3"
+                    class="print-options"
                 >
                     <!--
                         Two of the three tracks go to the layout column: its
@@ -38,13 +38,13 @@
                     <div
                         v-for="group in advancedOptionGroups"
                         :key="group.id"
-                        class="flex min-w-0 flex-col gap-2"
+                        class="print-option-group"
                         :class="group.columnClass"
                     >
-                        <p class="m-0 text-xs text-muted">
+                        <p class="print-caption">
                             {{ group.label }}
                         </p>
-                        <div class="grid gap-2">
+                        <div class="print-option-list">
                             <!--
                                 The option text goes in the default slot, not `label`: the
                                 button theme's label slot is `truncate`, whose `nowrap` makes
@@ -52,7 +52,7 @@
                                 item that wide escapes its `1fr` column and paints over the
                                 next one, which is what the longer non-English option names do.
                             -->
-                            <UButton
+                            <AppButton
                                 v-for="option in group.options"
                                 :key="option.value"
                                 color="neutral"
@@ -62,59 +62,55 @@
                                 @click="option.select"
                             >
                                 {{ option.label }}
-                            </UButton>
+                            </AppButton>
                         </div>
                     </div>
                 </div>
 
                 <p
                     :id="summaryId"
-                    class="m-0 text-xs @max-[27rem]:[min-block-size:2lh]"
-                    :class="rangeError ? 'text-error' : 'text-muted'"
+                    class="print-caption print-summary"
+                    :class="{ 'is-error': rangeError }"
                 >
                     {{ rangeError ?? printSummary }}
                 </p>
 
-                <p class="m-0 text-xs text-muted">
+                <p class="print-caption">
                     {{ t('print.systemDialogHint') }}
                 </p>
 
-                <p class="m-0 min-h-5 text-xs text-muted">
+                <p class="print-caption print-status">
                     {{ status || '\u00A0' }}
                 </p>
             </div>
         </template>
 
         <template #footer>
-            <UButton
+            <AppButton
                 v-if="!isCompactViewport"
                 color="neutral"
                 variant="outline"
                 :label="t('common.cancel')"
                 @click="open = false"
             />
-            <UButton
+            <AppButton
                 color="primary"
-                :class="
-                    isCompactViewport
-                        ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
-                        : undefined
-                "
-                class="justify-center"
+                :class="isCompactViewport ? 'app-compact-action' : undefined"
+                class="print-submit"
                 :disabled="!canSubmit"
                 @click="handleSubmit"
             >
-                <span class="inline-flex items-center justify-center gap-2">
-                    <UIcon
+                <span class="print-submit-content">
+                    <AppIcon
                         :name="isPreparing ? 'i-ph-circle-notch' : 'i-ph-printer'"
-                        :class="['size-4 shrink-0', { 'animate-spin motion-reduce:animate-none': isPreparing }]"
+                        :class="['print-submit-icon', { 'app-spin': isPreparing }]"
                         aria-hidden="true"
                     />
                     <span>{{ t('print.action') }}</span>
                 </span>
-            </UButton>
+            </AppButton>
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -171,22 +167,10 @@ const { t } = useTypedI18n();
 
 const summaryId = useId();
 
-// The default modal is `max-w-lg`, which leaves each option column ~209px and
-// wraps the longest layout names. `max-w-xl` plus the 2:1 column split gives the
-// layout column ~327px, enough for every locale's option names on one line.
-const dialogUi = {
-    content: 'max-w-xl',
-} as const;
-
-// `min-w-0` lets the button shrink to its column and `text-start` overrides the
-// centring a `<button>` applies to the extra lines a wrapped name produces.
-// `wrap-anywhere` rather than `break-words`: only `overflow-wrap: anywhere`
-// shrinks the text's min-content width, so a locale that names an option with
-// one unbreakable compound word wraps it instead of spilling past the button.
-const optionButtonClass = computed(() => [
-    'app-choice-toggle min-w-0 justify-start wrap-anywhere text-start',
-    isCompactViewport.value ? 'min-h-[var(--app-compact-touch-target)]' : '',
-]);
+// Option buttons shrink to their column and wrap a long name (some locales
+// name an option with one unbreakable compound word, which only
+// `overflow-wrap: anywhere` breaks) left-aligned, not centred.
+const optionButtonClass = computed(() => ['app-choice-toggle print-option', { 'is-compact': isCompactViewport.value }]);
 
 const viewMode = ref<TPdfViewMode>('single');
 const orientation = ref<TPrintOrientation>('auto');
@@ -313,7 +297,7 @@ const advancedOptionGroups = computed<IPrintOptionGroup[]>(() => [
     {
         id: 'layout',
         label: t('print.layoutLabel'),
-        columnClass: 'sm:col-span-2',
+        columnClass: 'print-option-group--wide',
         options: layoutOptions.value.map((option) => ({
             value: option.value,
             label: option.label,
@@ -371,3 +355,95 @@ whenever(open, () => {
     orientation.value = 'auto';
 });
 </script>
+
+<style scoped>
+/* The default dialog leaves each option column ~209px and wraps the longest
+   layout names; this width with the 2:1 column split gives the layout column
+   ~327px, enough for every locale's option names on one line. */
+:global(.print-dialog) {
+    max-width: var(--app-print-dialog-max-width);
+}
+
+.print-layout {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+    container-type: inline-size;
+}
+
+.print-options {
+    display: grid;
+    gap: var(--app-space-12xl);
+}
+
+@media (width >= 40rem) {
+    .print-options {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .print-option-group--wide {
+        grid-column: span 2 / span 2;
+    }
+}
+
+.print-option-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+}
+
+.print-option-list {
+    display: grid;
+    gap: var(--app-space-3xl);
+}
+
+.print-option {
+    justify-content: flex-start;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
+
+.print-option.is-compact {
+    min-height: var(--app-compact-touch-target);
+}
+
+.print-caption {
+    margin: 0;
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-xs);
+    line-height: var(--app-line-height-xs);
+}
+
+.print-caption.is-error {
+    color: var(--app-error);
+}
+
+@container (width < 27rem) {
+    .print-summary {
+        min-block-size: 2lh;
+    }
+}
+
+.print-status {
+    min-height: var(--app-control-icon-md);
+}
+
+.print-submit {
+    justify-content: center;
+}
+
+.print-submit-content {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--app-space-3xl);
+}
+
+.print-submit-icon {
+    flex-shrink: 0;
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+}
+</style>

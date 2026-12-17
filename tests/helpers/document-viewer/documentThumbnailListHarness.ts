@@ -374,7 +374,7 @@ export function mountDocumentThumbnailList(
                 },
             }),
     });
-    app.component('UIcon', ICON_STUB);
+    app.component('AppIcon', ICON_STUB);
     app.mount(host);
     const unmount = () => {
         app.unmount();

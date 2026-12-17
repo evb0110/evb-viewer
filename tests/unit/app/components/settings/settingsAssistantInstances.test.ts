@@ -153,13 +153,13 @@ function mount() {
         status: null,
         isBusy: false,
     });
-    app.component('UButton', Button);
-    app.component('UInput', Input);
-    app.component('USwitch', Switch);
-    app.component('UFormField', Field);
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
-    app.component('UModal', Modal);
-    app.component('UPopover', PassThrough);
+    app.component('AppButton', Button);
+    app.component('AppInput', Input);
+    app.component('AppSwitch', Switch);
+    app.component('AppFormField', Field);
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppModal', Modal);
+    app.component('AppPopover', PassThrough);
     app.component('AppTooltip', PassThrough);
     app.mount(host);
     unmounts.push(() => {

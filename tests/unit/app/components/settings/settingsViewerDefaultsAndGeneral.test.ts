@@ -8,6 +8,7 @@ import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
+import AppInput from '@app/components/ui/AppInput.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -119,9 +120,9 @@ function mountViewerDefaults(initialColor: string, dir?: 'ltr' | 'rtl') {
                 }),
         }),
     );
-    app.component('UFormField', FormFieldStub);
-    app.component('USelectMenu', SelectMenuStub);
-    app.component('USwitch', SwitchStub);
+    app.component('AppFormField', FormFieldStub);
+    app.component('AppSelect', SelectMenuStub);
+    app.component('AppSwitch', SwitchStub);
     app.mount(host);
     unmounts.push(() => {
         app.unmount();
@@ -232,6 +233,42 @@ describe('SettingsViewerDefaultsPanel default annotation color radiogroup', () =
     });
 });
 
+describe('SettingsGeneralPanel author field', () => {
+    it('names and describes the author input that keeps its own id with the visible label and help', async () => {
+        const host = document.createElement('div');
+        document.body.append(host);
+        const app = createApp(
+            defineComponent({
+                setup: () => () =>
+                    h(SettingsGeneralPanel, {
+                        settings: reactive({ ...DEFAULT_SETTINGS }),
+                        localeItems: [{ value: 'en', label: 'English', icon: 'i-circle-flags-gb' }],
+                        selectedFlagIcon: 'i-circle-flags-gb',
+                    }),
+            }),
+        );
+        app.component('AppInput', AppInput);
+        app.component('AppIcon', defineComponent({ setup: () => () => null }));
+        app.component('AppRadioGroup', RadioGroupStub);
+        app.component('AppSelect', SelectMenuStub);
+        app.component('AppSwitch', SwitchStub);
+        app.component('AppCheckbox', CheckboxStub);
+        app.mount(host);
+        unmounts.push(() => {
+            app.unmount();
+            host.remove();
+        });
+
+        await nextTick();
+
+        const label = Array.from(host.querySelectorAll('label')).find((element) => element.textContent === 'settings.author');
+        const input = host.querySelector<HTMLInputElement>('#settings-author');
+        expect(input?.tagName).toBe('INPUT');
+        expect(label?.htmlFor).toBe('settings-author');
+        expect(host.querySelector(`#${input?.getAttribute('aria-describedby')}`)?.textContent?.trim()).toBe('settings.authorDescription');
+    });
+});
+
 describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
     it('renders as a sm switch with the retained id, label, help text, and update handler', async () => {
         const host = document.createElement('div');
@@ -255,12 +292,12 @@ describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
                     }),
             }),
         );
-        app.component('UFormField', FormFieldStub);
-        app.component('UInput', InputStub);
-        app.component('URadioGroup', RadioGroupStub);
-        app.component('USelectMenu', SelectMenuStub);
-        app.component('USwitch', SwitchStub);
-        app.component('UCheckbox', CheckboxStub);
+        app.component('AppFormField', FormFieldStub);
+        app.component('AppInput', InputStub);
+        app.component('AppRadioGroup', RadioGroupStub);
+        app.component('AppSelect', SelectMenuStub);
+        app.component('AppSwitch', SwitchStub);
+        app.component('AppCheckbox', CheckboxStub);
         app.mount(host);
         unmounts.push(() => {
             app.unmount();
@@ -273,7 +310,9 @@ describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
         expect(switchButton?.dataset.size).toBe('sm');
         expect(switchButton?.getAttribute('aria-checked')).toBe('false');
         expect(switchButton?.parentElement?.textContent).toContain('settings.suppressUnencryptedSaveNotice');
-        expect(host.querySelector('.settings-field-hint')?.textContent).toBe('settings.suppressUnencryptedSaveNoticeDescription');
+        expect(switchButton?.closest('.settings-field-control-col')?.querySelector('.settings-field-hint')?.textContent).toBe(
+            'settings.suppressUnencryptedSaveNoticeDescription',
+        );
 
         switchButton!.click();
         await nextTick();

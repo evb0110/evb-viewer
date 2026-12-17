@@ -22,7 +22,7 @@
         role="alert"
     >
         <span>{{ errorPresentation ? formatFailurePresentationDescription(errorPresentation, t) : errorMessage }}</span>
-        <UButton
+        <AppButton
             color="neutral"
             variant="outline"
             :label="t('common.retry')"
@@ -135,7 +135,7 @@ const { t } = useTypedI18n();
     display: grid;
     place-items: center;
     padding: var(--app-document-page-error-padding);
-    color: var(--ui-error);
+    color: var(--app-error);
     text-align: center;
 }
 </style>

@@ -91,7 +91,7 @@ async function mountTree(state: IBookmarkTreeHarnessState) {
                 }),
         }),
     );
-    app.component('UIcon', IconStub);
+    app.component('AppIcon', IconStub);
     app.component(
         'AppTooltip',
         defineComponent({

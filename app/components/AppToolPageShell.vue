@@ -7,12 +7,12 @@
             v-if="showHeader"
             class="tool-page-header"
         >
-            <UButton
+            <AppButton
                 v-if="showBack"
                 color="neutral"
                 variant="ghost"
                 icon="i-ph-arrow-left"
-                :ui="{ leadingIcon: 'compact-topbar-icon' }"
+                icon-class="compact-topbar-icon"
                 :aria-label="t('common.back')"
                 :disabled="backDisabled"
                 @click="close"
@@ -22,7 +22,7 @@
                     v-if="showEyebrow"
                     class="tool-page-kicker"
                 >
-                    <UIcon
+                    <AppIcon
                         :name="icon"
                         class="tool-page-kicker-icon"
                     />
@@ -45,7 +45,7 @@
         <h1
             v-else
             :id="titleId"
-            class="sr-only"
+            class="app-visually-hidden"
         >
             {{ title }}
         </h1>
@@ -108,15 +108,15 @@ function close() {
     flex-direction: column;
     overflow: hidden;
     background: var(--app-start-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .tool-page-header {
     display: flex;
     align-items: flex-start;
     gap: var(--app-tool-page-header-gap);
-    border-bottom: 1px solid var(--ui-border);
-    background: color-mix(in oklab, var(--ui-bg) 86%, var(--app-start-bg) 14%);
+    border-bottom: 1px solid var(--app-border);
+    background: color-mix(in oklab, var(--app-bg) 86%, var(--app-start-bg) 14%);
     padding: var(--app-tool-page-padding);
 }
 
@@ -128,7 +128,7 @@ function close() {
     display: flex;
     align-items: center;
     gap: var(--app-tool-page-kicker-gap);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-tool-page-kicker-font-size);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -140,7 +140,7 @@ function close() {
 
 .tool-page-title {
     margin: var(--app-tool-page-title-margin-top) 0 0;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-size: var(--app-tool-page-title-font-size);
     font-weight: var(--app-font-weight-heading);
     letter-spacing: 0;
@@ -150,7 +150,7 @@ function close() {
 .tool-page-description {
     max-width: var(--app-measure-readable);
     margin: var(--app-tool-page-description-margin-top) 0 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-tool-page-description-font-size);
     line-height: var(--app-line-height-body);
 }

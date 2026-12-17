@@ -124,11 +124,11 @@ function mount(component: Component) {
     document.body.append(host);
     const app = createApp(component);
     app.component('AppTooltip', TooltipStub);
-    app.component('UButton', ButtonStub);
-    app.component('UIcon', IconStub);
-    app.component('UPopover', SlotStub);
-    app.component('UModal', SlotStub);
-    app.component('USelect', SelectStub);
+    app.component('AppButton', ButtonStub);
+    app.component('AppIcon', IconStub);
+    app.component('AppPopover', SlotStub);
+    app.component('AppModal', SlotStub);
+    app.component('AppSelect', SelectStub);
     app.mount(host);
     unmounts.add(() => {
         app.unmount();

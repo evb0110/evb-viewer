@@ -107,7 +107,7 @@ describe('document workspace failure presentation (C4)', () => {
     it('presents exactly one error toast when one workspace render fails in multiple descendants', async () => {
         type TToast = Parameters<IFailureToastTarget['add']>[0];
         const toasts = shallowRef(new Map<string, TToast>());
-        // Nuxt UI identifies toasts by id: another add with the same id updates
+        // useToast identifies toasts by id: another add with the same id updates
         // the existing toast. Count rendered presentations, not add calls.
         vi.stubGlobal('useToast', (): IFailureToastTarget => ({
             add: (toast) => {
@@ -179,7 +179,7 @@ describe('document workspace failure presentation (C4)', () => {
             }),
         );
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 props: ['label'],
                 setup: (props) => () => h('button', props.label),
@@ -301,7 +301,6 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
                     slots.default?.(),
         }),
     );
-    app.component('UProgress', defineComponent({ setup: () => () => h('div') }));
     app.mount(host);
     try {
         recentOpen.followed = null;
@@ -361,7 +360,6 @@ describe('Start-page hold during file open', () => {
                             slots.default?.(),
                 }),
             );
-            app.component('UProgress', defineComponent({ setup: () => () => h('div', { role: 'progressbar' }) }));
             app.mount(host);
             const readStart = () => host!.querySelector<HTMLElement>('.workspace-host__start')!;
             const readStartContent = () => readStart().firstElementChild as HTMLElement;

@@ -59,7 +59,7 @@
                         :aria-label="styleSummary.bold === 'on' ? t('bookmarks.disableBold') : t('bookmarks.enableBold')"
                         @click="toggleBold(bookmark.id)"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-text-b-bold"
                             class="bookmarks-style-toggle-icon"
                         />
@@ -72,7 +72,7 @@
                         :aria-label="styleSummary.italic === 'on' ? t('bookmarks.disableItalic') : t('bookmarks.enableItalic')"
                         @click="toggleItalic(bookmark.id)"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-text-italic"
                             class="bookmarks-style-toggle-icon"
                         />
@@ -225,10 +225,10 @@ function removeBookmark(id: string) {
     align-items: center;
     justify-content: center;
     padding: 0;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-sm);
-    background: var(--ui-bg);
-    color: var(--ui-text-muted);
+    background: var(--app-bg);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-weight: 700;
     cursor: pointer;
@@ -241,18 +241,18 @@ function removeBookmark(id: string) {
 
 .bookmarks-style-toggle.is-active {
     border-color: var(--app-control-active-border);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     background: var(--app-control-active-bg);
 }
 
 .bookmarks-style-toggle.is-mixed {
     border-style: dashed;
     border-color: var(--app-control-active-border);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .bookmarks-context-menu-style-scope {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
 }
 
@@ -265,7 +265,7 @@ function removeBookmark(id: string) {
     width: var(--app-outline-loading-icon-height);
     height: var(--app-outline-loading-icon-height);
     border-radius: var(--app-radius-full);
-    border: 1px solid color-mix(in srgb, var(--ui-bg-inverted) 16%, transparent 84%);
+    border: 1px solid color-mix(in srgb, var(--app-bg-inverted) 16%, transparent 84%);
     cursor: pointer;
 }
 
@@ -277,17 +277,17 @@ function removeBookmark(id: string) {
         linear-gradient(
             to top right,
             transparent calc(50% - 0.5px),
-            var(--ui-text-muted) calc(50% - 0.5px),
-            var(--ui-text-muted) calc(50% + 0.5px),
+            var(--app-text-muted) calc(50% - 0.5px),
+            var(--app-text-muted) calc(50% + 0.5px),
             transparent calc(50% + 0.5px)
         ),
-        var(--ui-bg);
+        var(--app-bg);
 }
 
 .bookmarks-color-swatch.is-active {
     border-color: var(--app-sidebar-bg);
     box-shadow:
         0 0 0 1px var(--app-sidebar-bg),
-        0 0 0 3px var(--ui-text);
+        0 0 0 3px var(--app-text);
 }
 </style>

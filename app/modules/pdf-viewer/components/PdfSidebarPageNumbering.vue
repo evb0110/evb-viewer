@@ -1,6 +1,6 @@
 <template>
     <div class="pdf-sidebar-pages-panel app-panel-scroll app-scrollbar">
-        <UCollapsible
+        <AppCollapsible
             v-model:open="isExpanded"
             :default-open="false"
             :unmount-on-hide="false"
@@ -13,13 +13,13 @@
                     :aria-expanded="open ? 'true' : 'false'"
                 >
                     <span class="pdf-sidebar-pages-disclosure-main">
-                        <UIcon
+                        <AppIcon
                             :name="open ? 'i-ph-caret-down' : 'i-ph-caret-right'"
-                            class="pdf-sidebar-pages-disclosure-icon size-4"
+                            class="pdf-sidebar-pages-disclosure-icon"
                         />
-                        <UIcon
+                        <AppIcon
                             name="i-ph-hash"
-                            class="pdf-sidebar-pages-disclosure-type-icon size-3.5"
+                            class="pdf-sidebar-pages-disclosure-type-icon"
                         />
                         <span class="pdf-sidebar-pages-title">{{ t('pageNumbering.numberPages') }}</span>
                     </span>
@@ -27,20 +27,20 @@
             </template>
 
             <template #content>
-                <div class="pdf-sidebar-pages-editor flex flex-col">
-                    <div class="flex flex-col gap-1.5">
-                        <div class="pdf-sidebar-pages-field flex flex-col gap-1">
-                            <URadioGroup
+                <div class="pdf-sidebar-pages-editor">
+                    <div class="pdf-sidebar-pages-fields">
+                        <div class="pdf-sidebar-pages-field">
+                            <AppRadioGroup
                                 v-model="numberingScope"
                                 :name="scopeRadioName"
                                 :legend="t('pageNumbering.applyTo')"
                                 :aria-label="t('pageNumbering.applyTo')"
                                 :items="numberingScopeOptions"
-                                value-key="value"
                                 variant="card"
                                 indicator="hidden"
                                 size="xs"
-                                :ui="scopeRadioGroupUi"
+                                class="pdf-sidebar-pages-scope"
+                                legend-class="pdf-sidebar-pages-label"
                             />
                         </div>
 
@@ -49,15 +49,15 @@
                             to it, and hiding the field for the other scopes moved
                             every control below it when the scope changed.
                         -->
-                        <div class="pdf-sidebar-pages-field flex flex-col gap-1">
-                            <UFormField
+                        <div class="pdf-sidebar-pages-field">
+                            <AppFormField
                                 :label="t('pageNumbering.pageRange')"
-                                :ui="formFieldUi"
+                                class="pdf-sidebar-pages-form-field"
                             >
-                                <UInput
+                                <AppInput
                                     id="page-label-range-input"
                                     :model-value="pageRangeText"
-                                    class="w-full"
+                                    class="pdf-sidebar-pages-control"
                                     size="xs"
                                     inputmode="numeric"
                                     :placeholder="t('pageNumbering.rangePlaceholder')"
@@ -67,56 +67,55 @@
                                     aria-describedby="page-label-target-summary"
                                     @update:model-value="updateRangeText"
                                 />
-                            </UFormField>
+                            </AppFormField>
                         </div>
 
-                        <div class="pdf-sidebar-pages-field flex flex-col gap-1">
-                            <UFormField
+                        <div class="pdf-sidebar-pages-field">
+                            <AppFormField
                                 :label="t('pageNumbering.style')"
-                                :ui="formFieldUi"
+                                class="pdf-sidebar-pages-form-field"
                             >
-                                <USelect
+                                <AppSelect
                                     id="page-label-style-input"
                                     v-model="pageLabelStyleSelectValue"
                                     :items="pageLabelStyleOptions"
-                                    value-key="value"
-                                    class="w-full"
+                                    class="pdf-sidebar-pages-control"
                                     size="xs"
                                 />
-                            </UFormField>
+                            </AppFormField>
                         </div>
 
-                        <div class="pdf-sidebar-pages-field flex flex-col gap-1">
-                            <UFormField
+                        <div class="pdf-sidebar-pages-field">
+                            <AppFormField
                                 :label="t('pageNumbering.prefix')"
-                                :ui="formFieldUi"
+                                class="pdf-sidebar-pages-form-field"
                             >
-                                <UInput
+                                <AppInput
                                     id="page-label-prefix-input"
                                     v-model="pageLabelPrefix"
-                                    class="w-full"
+                                    class="pdf-sidebar-pages-control"
                                     size="xs"
                                     :placeholder="t('pageNumbering.prefixPlaceholder')"
                                 />
-                            </UFormField>
+                            </AppFormField>
                         </div>
 
-                        <div class="pdf-sidebar-pages-field flex flex-col gap-1">
-                            <UFormField
+                        <div class="pdf-sidebar-pages-field">
+                            <AppFormField
                                 :label="t('pageNumbering.startAt')"
-                                :ui="formFieldUi"
+                                class="pdf-sidebar-pages-form-field"
                             >
-                                <UInputNumber
+                                <AppInputNumber
                                     id="page-label-start-input"
                                     :model-value="pageLabelStartNumber"
-                                    class="pdf-sidebar-pages-stepper w-full"
+                                    class="pdf-sidebar-pages-stepper pdf-sidebar-pages-control"
                                     size="xs"
                                     :min="1"
                                     :step="1"
                                     :disabled="pageLabelStyle.length === 0"
                                     @update:model-value="handleStartNumberModelUpdate"
                                 />
-                            </UFormField>
+                            </AppFormField>
                         </div>
                     </div>
 
@@ -126,7 +125,7 @@
                             :class="['pdf-sidebar-pages-selection-text', { 'pdf-sidebar-pages-selection-text--error': rangeErrorMessage }]"
                             >{{ rangeErrorMessage || targetSummary }}</span
                         >
-                        <UButton
+                        <AppButton
                             size="xs"
                             variant="link"
                             color="neutral"
@@ -135,28 +134,27 @@
                             @click="clearAll"
                         >
                             {{ t('pageNumbering.clear') }}
-                        </UButton>
+                        </AppButton>
                     </div>
 
-                    <UButton
+                    <AppButton
                         size="xs"
                         variant="soft"
                         color="primary"
                         class="pdf-sidebar-pages-primary-button"
-                        :ui="{ base: 'justify-center text-center whitespace-nowrap' }"
                         :disabled="applyTargetRange === null"
                         @click="applyToTargetRange"
                     >
                         <span class="pdf-sidebar-pages-button-label">{{ t('pageNumbering.applyNumbering') }}</span>
-                    </UButton>
+                    </AppButton>
 
                     <div
                         v-if="!isDjvuMode && totalPages > 0"
-                        class="pdf-sidebar-opening-page flex flex-col gap-1"
+                        class="pdf-sidebar-opening-page"
                     >
                         <div class="pdf-sidebar-opening-page-header">
                             <span class="pdf-sidebar-pages-label">{{ t('pageNumbering.openingPage') }}</span>
-                            <UButton
+                            <AppButton
                                 v-if="openingPage !== null"
                                 size="xs"
                                 variant="link"
@@ -166,12 +164,12 @@
                                 @click="resetOpeningPage"
                             >
                                 {{ t('pageNumbering.resetOpeningPage') }}
-                            </UButton>
+                            </AppButton>
                         </div>
-                        <UInputNumber
+                        <AppInputNumber
                             id="pdf-opening-page-input"
                             :model-value="openingPage ?? 1"
-                            class="pdf-sidebar-pages-stepper w-full"
+                            class="pdf-sidebar-pages-stepper pdf-sidebar-pages-control"
                             size="xs"
                             :min="1"
                             :max="Math.max(1, totalPages)"
@@ -182,7 +180,7 @@
                     </div>
                 </div>
             </template>
-        </UCollapsible>
+        </AppCollapsible>
     </div>
 </template>
 
@@ -260,14 +258,6 @@ const pageLabelStyle = ref<'' | Exclude<TPdfPageLabelStyle, null>>('D');
 const pageLabelPrefix = ref('');
 const pageLabelStartNumber = ref(1);
 const PAGE_LABEL_STYLE_PREFIX_ONLY_VALUE = '__prefix_only__';
-const formFieldUi = { label: 'pdf-sidebar-pages-label' } as const;
-const scopeRadioGroupUi = {
-    fieldset: 'gap-y-1',
-    legend: 'pdf-sidebar-pages-label',
-    item: 'min-w-0 cursor-pointer rounded-[var(--app-radius-xs)] bg-elevated px-1.5 py-1',
-    label: 'min-w-0 whitespace-normal break-words text-xs font-normal',
-} as const;
-
 const numberingScopeOptions = computed<
     Array<{
         value: TNumberingScope;
@@ -595,7 +585,7 @@ function resetOpeningPage() {
    minimum height, and scrolls so Apply numbering stays in reach. */
 .pdf-sidebar-pages-panel {
     flex: 0 1 auto;
-    border-top: 1px solid var(--ui-border);
+    border-top: 1px solid var(--app-border);
     padding: var(--app-sidebar-content-padding);
     background: inherit;
     display: flex;
@@ -621,10 +611,10 @@ function resetOpeningPage() {
     align-items: center;
     justify-content: center;
     gap: var(--app-sidebar-row-gap);
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-md);
     background: transparent;
-    color: var(--ui-text);
+    color: var(--app-text);
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     font-size: var(--app-sidebar-caption-font-size);
     font-weight: 600;
@@ -640,20 +630,26 @@ function resetOpeningPage() {
 }
 
 .pdf-sidebar-pages-disclosure:hover {
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
 }
 
 .pdf-sidebar-pages-disclosure-icon {
-    color: var(--ui-text-muted);
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+    color: var(--app-text-muted);
     flex-shrink: 0;
 }
 
 .pdf-sidebar-pages-disclosure-type-icon {
-    color: var(--ui-text-muted);
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+    color: var(--app-text-muted);
     flex-shrink: 0;
 }
 
 .pdf-sidebar-pages-editor {
+    display: flex;
+    flex-direction: column;
     gap: var(--app-sidebar-row-gap);
     padding-top: var(--app-space-lg);
 }
@@ -665,14 +661,49 @@ function resetOpeningPage() {
     color: inherit;
 }
 
+.pdf-sidebar-pages-fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-lg);
+}
+
 .pdf-sidebar-pages-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-sm);
     min-width: 0;
 }
 
+.pdf-sidebar-pages-control {
+    width: 100%;
+}
+
+.pdf-sidebar-pages-scope :deep([data-slot='fieldset']) {
+    row-gap: var(--app-space-sm);
+}
+
+.pdf-sidebar-pages-scope :deep([data-slot='item']) {
+    min-width: 0;
+    padding: var(--app-space-sm) var(--app-space-lg);
+    border-radius: var(--app-radius-xs);
+    background: var(--app-bg-elevated);
+    cursor: pointer;
+}
+
+:where(.pdf-sidebar-pages-scope) :deep([data-slot='label']) {
+    min-width: 0;
+    font-size: var(--app-font-size-xs);
+    font-weight: 400;
+    line-height: var(--app-line-height-xs);
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
 .pdf-sidebar-pages-label,
-:deep(.pdf-sidebar-pages-label) {
+:deep(.pdf-sidebar-pages-label),
+.pdf-sidebar-pages-form-field :deep([data-slot='label']) {
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     text-transform: uppercase;
     letter-spacing: 0.04em;
 }
@@ -692,7 +723,7 @@ function resetOpeningPage() {
     block-size: 2lh;
     overflow: hidden;
     font-size: var(--app-sidebar-caption-font-size);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     line-height: 1.3;
     overflow-wrap: anywhere;
     -webkit-box-orient: vertical;
@@ -709,6 +740,8 @@ function resetOpeningPage() {
 .pdf-sidebar-pages-primary-button {
     width: 100%;
     justify-content: center;
+    text-align: center;
+    white-space: nowrap;
 }
 
 .pdf-sidebar-pages-button-label {
@@ -721,11 +754,14 @@ function resetOpeningPage() {
 }
 
 .pdf-sidebar-pages-selection-text--error {
-    color: var(--ui-error);
+    color: var(--app-error);
 }
 
 .pdf-sidebar-opening-page {
-    border-top: 1px solid var(--ui-border);
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-sm);
+    border-top: 1px solid var(--app-border);
     padding-top: var(--app-space-md);
 }
 

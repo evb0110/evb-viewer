@@ -45,7 +45,7 @@
             v-if="primaryActionLabel || secondaryActionLabel"
             class="batch-progress-actions"
         >
-            <UButton
+            <AppButton
                 v-if="primaryActionLabel"
                 color="primary"
                 variant="soft"
@@ -56,7 +56,7 @@
                 :label="primaryActionLabel"
                 @click="emit('primary-action')"
             />
-            <UButton
+            <AppButton
                 v-if="secondaryActionLabel"
                 color="neutral"
                 variant="ghost"
@@ -103,9 +103,9 @@ const emit = defineEmits<{
 .batch-progress {
     width: min(100%, var(--app-content-width-md));
     margin: var(--app-empty-state-margin) auto;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-2xl);
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
     padding: var(--app-space-9xl) var(--app-space-12xl);
 }
 
@@ -113,7 +113,7 @@ const emit = defineEmits<{
     display: flex;
     align-items: center;
     gap: var(--app-space-3xl);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
 }
 
@@ -133,14 +133,14 @@ const emit = defineEmits<{
 }
 
 .batch-progress-subtitle {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .batch-progress-detail {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .batch-progress-bar {
@@ -148,7 +148,7 @@ const emit = defineEmits<{
 }
 
 .batch-progress-eta {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .batch-progress-actions {

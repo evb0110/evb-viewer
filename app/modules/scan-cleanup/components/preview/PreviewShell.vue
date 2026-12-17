@@ -24,7 +24,7 @@
                     :text="t('scanCleanup.zones.toggleHint')"
                     usefulness="always"
                 >
-                    <UButton
+                    <AppButton
                         class="preview-zone-editor-toggle"
                         type="button"
                         color="neutral"
@@ -55,7 +55,7 @@
                             :disabled="zoomControlsDisabled || !canZoomOut"
                             @click="stepPreviewZoom(-1)"
                         >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-minus"
                                 class="preview-zoom-icon"
                             />
@@ -73,7 +73,7 @@
                             :disabled="zoomControlsDisabled"
                             @click="toggleFitAndActualSize"
                         >
-                            <UIcon
+                            <AppIcon
                                 v-if="isCompactViewport"
                                 name="i-ph-corners-out"
                                 aria-hidden="true"
@@ -93,7 +93,7 @@
                             :disabled="zoomControlsDisabled || !canZoomIn"
                             @click="stepPreviewZoom(1)"
                         >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-plus"
                                 class="preview-zoom-icon"
                             />
@@ -121,7 +121,7 @@
                          description. -->
                     <span
                         :id="comparisonHintId"
-                        class="sr-only"
+                        class="app-visually-hidden"
                         >{{ t('scanCleanup.preview.comparisonHint') }}</span
                     >
                 </template>
@@ -138,7 +138,7 @@
             data-size-review-action
             @click="emit('reviewSize', sizeReviewNotice.page)"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-warning"
                 class="preview-size-review-icon"
                 aria-hidden="true"
@@ -152,13 +152,13 @@
             role="status"
             data-size-review-notice
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-warning"
                 class="preview-size-review-icon"
                 aria-hidden="true"
             />
             <span class="preview-size-review-text">{{ sizeReviewNotice.message }}</span>
-            <UButton
+            <AppButton
                 type="button"
                 class="preview-size-review-action"
                 color="neutral"
@@ -302,7 +302,7 @@
                     >
                         <template v-if="liveStageStatus !== null">
                             <span class="preview-viewport-status">
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-circle-notch"
                                     class="preview-viewport-spinner is-spinning"
                                     aria-hidden="true"
@@ -347,9 +347,9 @@
                     class="page-loading-overlay"
                     role="status"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-circle-notch"
-                        class="size-6 is-spinning"
+                        class="preview-status-icon is-spinning"
                     />
                     <span>{{ t('scanCleanup.preview.loadingPage', { page: pageNumber }) }}</span>
                 </div>
@@ -362,7 +362,7 @@
                         variant="edge"
                         aria-hidden="true"
                     />
-                    <span class="sr-only">{{ t('scanCleanup.preview.refreshing') }}</span>
+                    <span class="app-visually-hidden">{{ t('scanCleanup.preview.refreshing') }}</span>
                 </div>
                 <div
                     v-if="refreshErrorVisible"
@@ -370,7 +370,7 @@
                     role="alert"
                 >
                     <span>{{ t('scanCleanup.preview.unavailable') }}</span>
-                    <UButton
+                    <AppButton
                         type="button"
                         color="neutral"
                         variant="outline"
@@ -418,7 +418,10 @@
                                         :data-frame-width="output.width"
                                         :data-frame-height="output.height"
                                     >
-                                        <USkeleton class="preview-skeleton-fill" />
+                                        <div
+                                            class="preview-skeleton-fill"
+                                            aria-hidden="true"
+                                        />
                                     </div>
                                 </div>
                             </div>
@@ -431,7 +434,7 @@
                     >
                         <template v-if="skeletonLiveStageStatus !== null">
                             <span class="preview-viewport-status">
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-circle-notch"
                                     class="preview-viewport-spinner is-spinning"
                                     aria-hidden="true"
@@ -464,12 +467,12 @@
                     class="preview-message is-error"
                     role="alert"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-warning-circle"
-                        class="size-6"
+                        class="preview-status-icon"
                     />
                     <span>{{ t('scanCleanup.preview.unavailable') }}</span>
-                    <UButton
+                    <AppButton
                         type="button"
                         color="neutral"
                         variant="outline"
@@ -2327,8 +2330,25 @@ watch(
 );
 </script>
 
-<style scoped src="./PreviewShell.css"></style>
+<style scoped src="./PreviewShell.css">
+@keyframes preview-skeleton-pulse {
+    50% {
+        opacity: 0.5;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .preview-skeleton-page .preview-skeleton-fill {
+        animation: none;
+    }
+}
+</style>
 <style scoped>
+.preview-status-icon {
+    width: var(--app-control-icon-lg);
+    height: var(--app-control-icon-lg);
+}
+
 :deep(.raw-preview),
 :deep(.cutter-grab-handle) {
     display: flex;
@@ -2347,8 +2367,8 @@ watch(
     position: absolute;
     z-index: var(--app-z-local-raised);
     box-sizing: border-box;
-    border: var(--app-hairline-height) solid var(--ui-primary);
-    background: color-mix(in srgb, var(--ui-primary) 8%, transparent);
+    border: var(--app-hairline-height) solid var(--app-primary);
+    background: color-mix(in srgb, var(--app-primary) 8%, transparent);
     pointer-events: none;
 }
 
@@ -2400,8 +2420,8 @@ watch(
     inset-block: 0;
     inset-inline-start: 50%;
     width: var(--app-space-xs);
-    background: var(--ui-primary);
-    box-shadow: 0 0 0 var(--app-hairline-height) var(--ui-bg);
+    background: var(--app-primary);
+    box-shadow: 0 0 0 var(--app-hairline-height) var(--app-bg);
     transform: translateX(-50%);
     transition:
         background-color var(--app-transition-fast),
@@ -2411,7 +2431,7 @@ watch(
 :deep(.cutter-control:hover .cutter-line),
 :deep(.cutter-control:focus-visible .cutter-line) {
     width: var(--app-space-sm);
-    background: var(--ui-primary-hover);
+    background: var(--app-primary-hover);
 }
 
 :deep(.cutter-control.is-horizontal:hover .cutter-line),
@@ -2427,16 +2447,16 @@ watch(
     width: var(--app-scan-cutter-handle-width);
     height: var(--app-scan-cutter-handle-height);
     justify-content: center;
-    border: var(--app-hairline-height) solid var(--ui-primary);
+    border: var(--app-hairline-height) solid var(--app-primary);
     border-radius: var(--app-radius-md);
-    background: var(--ui-bg);
-    color: var(--ui-primary);
-    box-shadow: var(--shadow-sm);
+    background: var(--app-bg);
+    color: var(--app-primary);
+    box-shadow: var(--app-shadow-sm);
     transform: translate(-50%, -50%);
 }
 
 :deep(.cutter-control:focus-visible) {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 }
 
@@ -2488,14 +2508,14 @@ watch(
    mode. Keep the dark-on-white editor ink with the paper, not the chrome.
    The loading skeleton below uses the themed page surface. */
 :deep(.uniform-canvas) {
-    --paper-ink: var(--color-brand-700);
+    --paper-ink: var(--app-color-brand-700);
 
     position: relative;
     min-height: 0;
     flex: none;
     border: 0;
     border-radius: var(--app-document-page-radius);
-    background: var(--color-white);
+    background: var(--app-color-white);
     box-shadow: var(--app-document-page-shadow);
     overflow: hidden;
 }
@@ -2505,11 +2525,12 @@ watch(
 }
 
 .preview-skeleton-page .preview-skeleton-fill {
+    animation: preview-skeleton-pulse 2s var(--app-ease-standard) infinite;
     position: absolute;
     inset: 0;
     width: auto;
     height: auto;
-    background: var(--ui-bg-accented);
+    background: var(--app-bg-accented);
     border-radius: inherit;
 }
 
@@ -2560,15 +2581,15 @@ watch(
     position: absolute;
     width: var(--app-space-sm);
     height: var(--app-space-sm);
-    border: var(--app-hairline-height) solid var(--ui-primary);
+    border: var(--app-hairline-height) solid var(--app-primary);
     border-radius: var(--app-radius-full);
-    background: var(--ui-bg);
+    background: var(--app-bg);
     opacity: var(--app-scan-preview-stale-opacity);
     transform: translate(-50%, -50%);
 }
 
 :deep(.placement-snap-anchor.is-nearest) {
-    background: var(--ui-primary);
+    background: var(--app-primary);
     opacity: 1;
 }
 
@@ -2608,7 +2629,7 @@ watch(
 :deep(.margin-boundary-overlay) {
     position: absolute;
     box-sizing: border-box;
-    border: var(--app-hairline-height) solid var(--ui-warning);
+    border: var(--app-hairline-height) solid var(--app-warning);
     pointer-events: none;
 }
 
@@ -2661,7 +2682,7 @@ watch(
     height: var(--app-scan-content-handle-size);
     border: var(--app-hairline-height) solid var(--paper-ink);
     border-radius: var(--app-radius-xs);
-    background: var(--color-white);
+    background: var(--app-color-white);
     content: '';
     opacity: 0;
     transform: translate(-50%, -50%);
@@ -2749,6 +2770,18 @@ watch(
     html[data-shell-runtime='browser'] .preview-header :deep(button) {
         min-width: var(--app-compact-touch-target);
         min-height: var(--app-compact-touch-target);
+    }
+}
+
+@keyframes preview-skeleton-pulse {
+    50% {
+        opacity: 0.5;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .preview-skeleton-page .preview-skeleton-fill {
+        animation: none;
     }
 }
 </style>

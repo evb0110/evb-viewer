@@ -1,6 +1,6 @@
 <template>
     <div class="combine-option">
-        <USwitch
+        <AppSwitch
             :model-value="modelValue"
             size="sm"
             :label="t('combinePdf.matchImagePageWidths')"
@@ -32,7 +32,7 @@ const { t } = useTypedI18n();
 
 .combine-actions-note {
     margin: var(--app-space-3xl) 0 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-body);
 }

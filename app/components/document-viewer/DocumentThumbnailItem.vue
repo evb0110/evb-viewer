@@ -81,7 +81,7 @@ const {
 }
 
 .document-thumbnail-item.is-current {
-    --document-thumbnail-page-shadow: 0 0 0 2px var(--ui-text), var(--app-document-page-shadow);
+    --document-thumbnail-page-shadow: 0 0 0 2px var(--app-text), var(--app-document-page-shadow);
 }
 
 .document-thumbnail-item.is-disabled {
@@ -95,9 +95,9 @@ const {
 
 .document-thumbnail-item.is-selected {
     --document-thumbnail-action-opacity: 1;
-    --document-thumbnail-page-shadow: 0 0 0 2px var(--ui-primary), var(--app-document-page-shadow);
+    --document-thumbnail-page-shadow: 0 0 0 2px var(--app-primary), var(--app-document-page-shadow);
 
-    background: color-mix(in oklab, var(--ui-bg) 65%, var(--ui-primary) 12%);
+    background: color-mix(in oklab, var(--app-bg) 65%, var(--app-primary) 12%);
 }
 
 .document-thumbnail-item.is-disabled:hover {
@@ -121,7 +121,7 @@ const {
     display: block;
     min-height: var(--app-thumbnail-min-label-height);
     flex: 0 0 auto;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     white-space: nowrap;
     font-size: var(--app-sidebar-caption-font-size);
     line-height: var(--app-thumbnail-min-label-height);
@@ -130,7 +130,7 @@ const {
 
 .document-thumbnail-item.is-current .document-thumbnail-item__label,
 .document-thumbnail-item.is-selected .document-thumbnail-item__label {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .document-thumbnail-item.is-current .document-thumbnail-item__label {

@@ -97,8 +97,8 @@ function mount(
                 }),
         }),
     );
-    app.component('UFormField', FormFieldStub);
-    app.component('USwitch', SwitchStub);
+    app.component('AppFormField', FormFieldStub);
+    app.component('AppSwitch', SwitchStub);
     app.component('NuxtLink', LinkStub);
     app.mount(host);
     const unmount = () => {
@@ -326,7 +326,7 @@ function mountSettingsRoot(retained = false) {
                 slots.default?.(),
     });
     app.component(
-        'UApp',
+        'AppToaster',
         defineComponent({
             setup:
                 (_props, { slots }) =>
@@ -337,7 +337,7 @@ function mountSettingsRoot(retained = false) {
                             h(
                                 'article',
                                 {
-                                    class: entry.ui?.root,
+                                    class: entry.class,
                                     'data-id': entry.id,
                                 },
                                 [
@@ -354,11 +354,11 @@ function mountSettingsRoot(retained = false) {
     for (const name of ['DevOnly', 'ClientOnly']) {
         app.component(name, passthrough);
     }
-    for (const name of ['UIcon', 'UButton', 'NuxtLink', 'UAlert', 'UBadge']) {
+    for (const name of ['AppIcon', 'AppButton', 'NuxtLink', 'AppAlert', 'AppBadge']) {
         app.component(name, { render: () => h('span') });
     }
-    app.component('UFormField', FormFieldStub);
-    app.component('USwitch', SwitchStub);
+    app.component('AppFormField', FormFieldStub);
+    app.component('AppSwitch', SwitchStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();

@@ -110,10 +110,10 @@ export function mountAnnotationCommentsList({
                     slots.default?.(),
         }),
     );
-    app.component('UButton', defineComponent({ setup: () => () => h('button') }));
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppButton', defineComponent({ setup: () => () => h('button') }));
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
     app.component(
-        'UInput',
+        'AppInput',
         defineComponent({
             props: {
                 modelValue: {

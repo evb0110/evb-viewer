@@ -280,7 +280,7 @@ async function mountDocumentWorkspace(
             },
             async () => ({ presentation: pendingPresentation.promise }),
         );
-    // Nuxt UI registers its primitives globally in the app; unit mounts resolve
+    // Nuxt registers the control primitives globally in the app; unit mounts resolve
     // them to an inert passthrough so the workspace tree itself stays real.
     const designSystemStub = defineComponent({
         name: 'DesignSystemStub',

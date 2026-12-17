@@ -19,7 +19,7 @@
                 :aria-label="presentation.tooltip"
                 @click="handleClick"
             >
-                <UIcon
+                <AppIcon
                     :name="presentation.icon"
                     class="update-status-icon"
                     aria-hidden="true"
@@ -32,9 +32,9 @@
                 class="update-status-control"
                 tabindex="-1"
             >
-                <UIcon
+                <AppIcon
                     :name="presentation.icon"
-                    class="update-status-icon update-status-spinner animate-spin motion-reduce:animate-none"
+                    class="update-status-icon update-status-spinner app-spin"
                     aria-hidden="true"
                 />
                 <span class="update-status-label">{{ presentation.label }}</span>
@@ -66,7 +66,7 @@
                     class="update-status-version"
                     >{{ versionLabel }}</span
                 >
-                <UIcon
+                <AppIcon
                     name="i-ph-arrows-clockwise"
                     class="update-status-icon"
                     aria-hidden="true"
@@ -75,7 +75,7 @@
         </AppTooltip>
         <!-- Announces stage changes, never each progress tick. -->
         <span
-            class="sr-only"
+            class="app-visually-hidden"
             role="status"
             >{{ presentation.announcement }}</span
         >
@@ -150,7 +150,7 @@ watch(
     inline-size: 29ch;
     justify-content: flex-end;
     padding-inline-end: var(--app-statusbar-gap);
-    border-top: 1px solid var(--ui-border);
+    border-top: 1px solid var(--app-border);
     background: var(--app-status-bar-bg);
     font-size: var(--app-statusbar-font-size);
 }
@@ -166,7 +166,7 @@ watch(
     border: 1px solid transparent;
     border-radius: var(--app-radius-sm);
     background: transparent;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-statusbar-font-size);
     line-height: var(--app-line-height-snug);
     white-space: nowrap;
@@ -198,18 +198,18 @@ watch(
 }
 
 .update-status-control.is-actionable:hover {
-    color: var(--ui-text);
+    color: var(--app-text);
     background: var(--app-status-folder-hover-bg);
     border-color: var(--app-status-folder-hover-border);
 }
 
 .update-status--available .update-status-control,
 .update-status--ready .update-status-control {
-    color: var(--ui-primary);
+    color: var(--app-primary);
 }
 
 .update-status--failed .update-status-control {
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .update-status-icon {

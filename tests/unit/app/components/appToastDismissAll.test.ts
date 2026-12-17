@@ -18,7 +18,7 @@ function createToastStub() {
 }
 
 const IconStub = defineComponent({
-    name: 'UIcon',
+    name: 'AppIcon',
     setup: () => () => h('span', { class: 'icon-stub' }),
 });
 
@@ -43,7 +43,7 @@ describe('AppToastDismissAll', () => {
         const host = document.createElement('div');
         document.body.append(host);
         const app = createApp(AppToastDismissAll);
-        app.component('UIcon', IconStub);
+        app.component('AppIcon', IconStub);
         app.mount(host);
         cleanup = () => {
             app.unmount();

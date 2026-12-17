@@ -1,5 +1,5 @@
 <template>
-    <UModal
+    <AppModal
         :open="open"
         :title="t('errors.file.passwordPromptTitle')"
         :dismissible="!checking"
@@ -7,44 +7,44 @@
         @update:open="handleOpenUpdate"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('errors.file.passwordPromptDescription', { name: fileName }) }}
             </span>
         </template>
 
         <template #body>
             <form
-                class="space-y-4"
+                class="password-form"
                 @submit.prevent="handleSubmit"
             >
-                <p class="wrap-anywhere text-sm text-muted">
+                <p class="password-text">
                     {{ t('errors.file.passwordPromptDescription', { name: fileName }) }}
                 </p>
                 <!--
                     The blank help line holds the error's place, so a wrong
                     password does not grow the dialog and move its buttons.
                 -->
-                <UFormField
+                <AppFormField
                     :label="t('errors.file.passwordPromptLabel')"
                     :error="errorMessage || false"
                     :help="'\u00A0'"
                 >
-                    <UInput
+                    <AppInput
                         ref="passwordInput"
                         v-model="password"
                         type="password"
                         autocomplete="current-password"
                         autofocus
                         :disabled="checking"
-                        class="w-full"
+                        class="password-input"
                         @keydown.enter.prevent="handleSubmit"
                     />
-                </UFormField>
+                </AppFormField>
             </form>
         </template>
 
         <template #footer>
-            <UButton
+            <AppButton
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
@@ -52,7 +52,7 @@
                 :disabled="checking"
                 @click="handleCancel"
             />
-            <UButton
+            <AppButton
                 :label="t('errors.file.passwordPromptOpen')"
                 color="primary"
                 type="submit"
@@ -60,7 +60,7 @@
                 @click="handleSubmit"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -114,3 +114,20 @@ function handleCancel() {
     cancelPasswordPrompt();
 }
 </script>
+
+<style scoped>
+.password-input {
+    width: 100%;
+}
+
+.password-text {
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+    overflow-wrap: anywhere;
+}
+
+.password-form > * + * {
+    margin-top: var(--app-space-12xl);
+}
+</style>

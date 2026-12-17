@@ -1,41 +1,41 @@
 <template>
     <section
         ref="reviewSection"
-        class="review flex min-h-0 min-w-0 flex-col"
+        class="review"
         :aria-label="t('textReview.title')"
         data-testid="text-review"
         @pointerdown="handlePanelPointerDown"
         @keydown="handlePanelKeydown"
     >
-        <header class="review-header flex flex-col gap-2 border-b border-default p-2">
-            <div class="flex items-start gap-2">
-                <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
-                    <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                        <div class="flex min-w-0 items-center gap-1">
+        <header class="review-header">
+            <div class="review-header-row">
+                <div class="review-header-main">
+                    <div class="review-title-group">
+                        <div class="review-cluster">
                             <AppTooltip
                                 :text="t('textReview.title')"
                                 usefulness="overflow"
                             >
-                                <strong class="truncate text-sm">{{ t('textReview.title') }}</strong>
+                                <strong class="review-title">{{ t('textReview.title') }}</strong>
                             </AppTooltip>
-                            <UPopover>
-                                <UButton
+                            <AppPopover>
+                                <AppButton
                                     size="xs"
-                                    class="shrink-0"
+                                    class="review-fixed"
                                     color="neutral"
                                     variant="ghost"
                                     icon="i-ph-info"
                                     :aria-label="t('textReview.draft')"
                                 />
                                 <template #content>
-                                    <p class="m-0 max-w-64 p-3 text-sm">{{ t('textReview.draft') }}</p>
+                                    <p class="review-popover-text">{{ t('textReview.draft') }}</p>
                                 </template>
-                            </UPopover>
+                            </AppPopover>
                         </div>
-                        <div class="flex min-w-0 items-center gap-1">
-                            <UButton
+                        <div class="review-cluster">
+                            <AppButton
                                 size="xs"
-                                class="shrink-0"
+                                class="review-fixed"
                                 color="neutral"
                                 variant="ghost"
                                 icon="i-ph-caret-left"
@@ -47,11 +47,11 @@
                                 :text="pageCaption"
                                 usefulness="overflow"
                             >
-                                <span class="min-w-0 truncate text-xs tabular-nums">{{ pageCaption }}</span>
+                                <span class="review-page-caption">{{ pageCaption }}</span>
                             </AppTooltip>
-                            <UButton
+                            <AppButton
                                 size="xs"
-                                class="shrink-0"
+                                class="review-fixed"
                                 color="neutral"
                                 variant="ghost"
                                 icon="i-ph-caret-right"
@@ -63,11 +63,11 @@
                     </div>
                     <div
                         v-if="draft && draft.paragraphs.length && page"
-                        class="flex min-w-0 flex-auto flex-wrap items-center gap-2"
+                        class="review-tools"
                     >
-                        <div class="flex min-w-0 flex-wrap items-center gap-1">
-                            <USelect
-                                class="min-w-0"
+                        <div class="review-tool-group">
+                            <AppSelect
+                                class="review-direction"
                                 size="xs"
                                 :aria-label="t('textReview.direction')"
                                 :items="directions"
@@ -75,7 +75,7 @@
                                 :disabled="!active"
                                 @update:model-value="active && draft.edit(active, active.text, $event)"
                             />
-                            <UButton
+                            <AppButton
                                 size="xs"
                                 variant="ghost"
                                 color="neutral"
@@ -85,7 +85,7 @@
                                 :disabled="!draft.undo.length"
                                 @click="draft.move(true)"
                             />
-                            <UButton
+                            <AppButton
                                 size="xs"
                                 variant="ghost"
                                 color="neutral"
@@ -95,7 +95,7 @@
                                 :disabled="!draft.redo.length"
                                 @click="draft.move(false)"
                             />
-                            <UButton
+                            <AppButton
                                 size="xs"
                                 variant="ghost"
                                 color="neutral"
@@ -104,17 +104,17 @@
                                 @click="active && draft.edit(active, active.source, 'auto')"
                             />
                         </div>
-                        <div class="ms-auto flex min-w-0 flex-wrap items-center gap-2">
-                            <UDropdownMenu :items="copyItems">
-                                <UButton
+                        <div class="review-actions">
+                            <AppDropdownMenu :items="copyItems">
+                                <AppButton
                                     size="xs"
                                     variant="outline"
                                     color="neutral"
                                     trailing-icon="i-ph-caret-down"
                                     :label="t('menu.copy')"
                                 />
-                            </UDropdownMenu>
-                            <UButton
+                            </AppDropdownMenu>
+                            <AppButton
                                 size="xs"
                                 color="primary"
                                 :disabled="locked"
@@ -124,9 +124,9 @@
                         </div>
                     </div>
                 </div>
-                <UButton
+                <AppButton
                     size="xs"
-                    class="shrink-0"
+                    class="review-fixed"
                     color="neutral"
                     variant="ghost"
                     icon="i-ph-x"
@@ -136,10 +136,10 @@
                 />
             </div>
             <template v-if="draft && draft.paragraphs.length && page">
-                <UButton
+                <AppButton
                     v-if="correction"
                     size="xs"
-                    class="self-end"
+                    class="review-apply"
                     variant="outline"
                     color="neutral"
                     :label="t('textReview.apply')"
@@ -149,7 +149,7 @@
                 />
                 <p
                     v-else-if="edited"
-                    class="m-0 text-xs text-muted"
+                    class="review-note"
                     role="status"
                     >{{ t('textReview.exportOnly') }}</p
                 >
@@ -158,7 +158,7 @@
         <template v-if="draft && draft.paragraphs.length && page">
             <div
                 :key="page.contentDigest"
-                class="review-scroll min-h-0 grow overflow-auto"
+                class="review-scroll"
             >
                 <div class="review-page">
                     <div
@@ -208,7 +208,7 @@
         </template>
         <p
             v-else
-            class="m-0 p-3 text-sm text-muted"
+            class="review-empty"
             >{{ loading ? t('common.loading') : failed ? t('textReview.unavailable') : t('errors.ocr.noText') }}</p
         >
     </section>
@@ -420,31 +420,152 @@ async function apply() {
 }
 </script>
 <style scoped>
+.review-empty {
+    margin: 0;
+    padding: var(--app-space-9xl);
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+.review-note {
+    margin: 0;
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-xs);
+    line-height: var(--app-line-height-xs);
+}
+
+.review-apply {
+    align-self: flex-end;
+}
+
+.review-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+    margin-inline-start: auto;
+}
+
+.review-direction {
+    min-width: 0;
+}
+
+.review-tool-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-sm);
+    min-width: 0;
+}
+
+.review-tools {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    min-width: 0;
+}
+
+.review-page-caption {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--app-font-size-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--app-line-height-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.review-popover-text {
+    max-width: var(--app-review-popover-max-width);
+    margin: 0;
+    padding: var(--app-space-9xl);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+.review-fixed {
+    flex-shrink: 0;
+}
+
+.review-title {
+    overflow: hidden;
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.review-cluster {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+    min-width: 0;
+}
+
+.review-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-sm) var(--app-space-3xl);
+    min-width: 0;
+}
+
+.review-header-main {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-3xl) var(--app-space-9xl);
+    min-width: 0;
+}
+
+.review-header-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--app-space-3xl);
+}
+
 :global(::highlight(review-paragraph)) {
-    background-color: color-mix(in srgb, var(--ui-primary) 24%, transparent);
+    background-color: color-mix(in srgb, var(--app-primary) 24%, transparent);
 }
 
 .review {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
     flex: 0 1 auto;
     max-height: 100%;
     overflow: auto;
     background: var(--app-sidebar-bg);
-    border-top: var(--app-hairline-height) solid var(--ui-border);
+    border-top: var(--app-hairline-height) solid var(--app-border);
 }
 
 .review-header {
-    background: var(--ui-bg);
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+    padding: var(--app-space-3xl);
+    border-bottom: var(--app-hairline-height) solid var(--app-border);
+    background: var(--app-bg);
 }
 
 .review-scroll {
+    flex-grow: 1;
+    min-height: 0;
+    overflow: auto;
     padding: var(--app-space-3xl) var(--app-space-9xl) var(--app-space-9xl);
 }
 
 .review-page {
     min-height: 100%;
-    background: var(--ui-bg);
+    background: var(--app-bg);
     padding: var(--app-space-9xl);
-    border: var(--app-hairline-height) solid var(--ui-border);
+    border: var(--app-hairline-height) solid var(--app-border);
     border-radius: var(--app-radius-md);
 }
 
@@ -460,8 +581,8 @@ async function apply() {
 
 .review-region[data-kind='table'] {
     gap: var(--app-hairline-height);
-    background: var(--ui-border);
-    border: var(--app-hairline-height) solid var(--ui-border);
+    background: var(--app-border);
+    border: var(--app-hairline-height) solid var(--app-border);
     overflow-x: auto;
 }
 
@@ -470,16 +591,16 @@ async function apply() {
 }
 
 .review-column.is-cell {
-    background: var(--ui-bg);
+    background: var(--app-bg);
 }
 
 .review-region:is([data-kind='note'], [data-kind='footer']) {
-    border-top: var(--app-hairline-height) solid var(--ui-border);
+    border-top: var(--app-hairline-height) solid var(--app-border);
     padding-top: var(--app-space-3xl);
 }
 
 .review-region:is([data-kind='note'], [data-kind='footer'], [data-kind='header'], [data-kind='caption']) .paragraph {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -499,15 +620,15 @@ async function apply() {
 }
 
 .paragraph:hover {
-    border-color: var(--ui-border);
+    border-color: var(--app-border);
 }
 
 .paragraph.is-active {
-    background: var(--ui-bg-elevated);
+    background: var(--app-bg-elevated);
 }
 
 .paragraph:focus {
-    border-color: var(--ui-primary);
+    border-color: var(--app-primary);
 }
 
 .review-region[data-kind='header'] .paragraph {

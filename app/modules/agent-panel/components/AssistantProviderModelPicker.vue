@@ -4,7 +4,7 @@
         :content="{ side: 'top' }"
         :disabled="open"
     >
-        <UPopover
+        <AppPopover
             v-model:open="open"
             :content="{ side: 'top', align: 'start', sideOffset: 6, collisionPadding: 12 }"
         >
@@ -33,7 +33,7 @@
                         class="trigger-effort"
                         >{{ effortLabel }}</span
                     >
-                    <UIcon
+                    <AppIcon
                         v-if="isFast"
                         name="i-ph-lightning-fill"
                         class="trigger-fast"
@@ -87,7 +87,7 @@
                                 :tabindex="currentSpeed === speed.id ? 0 : -1"
                                 @click="pickSpeed(speed.id)"
                             >
-                                <UIcon
+                                <AppIcon
                                     v-if="speed.id === 'fast'"
                                     name="i-ph-lightning-fill"
                                     class="speed-icon"
@@ -98,7 +98,7 @@
                     </div>
                 </div>
             </template>
-        </UPopover>
+        </AppPopover>
     </AppTooltip>
 </template>
 
@@ -236,13 +236,13 @@ defineExpose({
     gap: var(--app-space-lg);
     padding: var(--app-space-sm) var(--app-space-3xl);
     border-radius: var(--app-radius-2xl);
-    color: var(--ui-text);
+    color: var(--app-text);
     cursor: pointer;
     font-size: var(--app-text-size-body);
 }
 
 .picker-trigger[data-state='open'] {
-    background: color-mix(in oklab, var(--ui-text) 8%, transparent);
+    background: color-mix(in oklab, var(--app-text) 8%, transparent);
 }
 
 .trigger-icon {
@@ -261,11 +261,11 @@ defineExpose({
     flex: 0 0 auto;
     align-items: center;
     gap: var(--app-space-lg);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .picker-trigger[data-state='open'] .trigger-traits {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .trigger-fast {
@@ -305,15 +305,15 @@ defineExpose({
     align-items: center;
     gap: var(--app-space-3xl);
     padding: var(--app-space-3xl) var(--app-space-9xl);
-    border-top: 1px solid var(--ui-border);
-    background: color-mix(in oklab, var(--ui-bg-muted) 40%, transparent);
+    border-top: 1px solid var(--app-border);
+    background: color-mix(in oklab, var(--app-bg-muted) 40%, transparent);
 }
 
 .speed-control {
     display: flex;
     padding: var(--app-space-3xs);
     border-radius: var(--app-radius-2xl);
-    background: color-mix(in oklab, var(--ui-bg-accented) 40%, transparent);
+    background: color-mix(in oklab, var(--app-bg-accented) 40%, transparent);
 }
 
 .speed-segment {
@@ -322,7 +322,7 @@ defineExpose({
     align-items: center;
     gap: var(--app-space-sm);
     padding: 0 var(--app-space-3xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: pointer;
     font-size: var(--app-text-size-caption);
 }
@@ -336,8 +336,8 @@ defineExpose({
 }
 
 .speed-segment[aria-checked='true'] {
-    background: color-mix(in oklab, var(--ui-bg-accented) 72%, transparent);
-    color: var(--ui-text);
+    background: color-mix(in oklab, var(--app-bg-accented) 72%, transparent);
+    color: var(--app-text);
 }
 
 .speed-icon {
@@ -353,12 +353,12 @@ defineExpose({
 
 @media (hover: hover) {
     .picker-trigger:hover {
-        background: color-mix(in oklab, var(--ui-text) 8%, transparent);
+        background: color-mix(in oklab, var(--app-text) 8%, transparent);
     }
 
     .picker-trigger:hover .trigger-traits,
     .speed-segment:hover {
-        color: var(--ui-text);
+        color: var(--app-text);
     }
 }
 
@@ -393,7 +393,7 @@ defineExpose({
         height: var(--app-assistant-picker-stacked-effort-height);
         min-height: 0;
         flex: 0 1 auto;
-        border-top: 1px solid var(--ui-border);
+        border-top: 1px solid var(--app-border);
         border-left: 0;
     }
 }

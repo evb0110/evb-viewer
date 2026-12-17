@@ -1,18 +1,22 @@
 <template>
-    <UModal
+    <AppModal
         v-if="props.workingCopyPath"
         :open="isOpen"
         :title="languagePage && isCompactViewport ? t('ocr.languages') : t('ocr.runTitle')"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
-        :ui="ocrModalUi"
+        :content-class="ocrDialogClasses.content"
+        :body-class="ocrDialogClasses.body"
+        header-class="ocr-dialog-header"
+        close-class="ocr-dialog-close"
+        footer-class="ocr-dialog-footer"
         @update:open="updateDialogOpen"
     >
         <template
             v-if="isCompactViewport && languagePage"
             #close
         >
-            <UButton
+            <AppButton
                 data-slot="close"
                 class="app-task-back"
                 color="neutral"
@@ -22,21 +26,21 @@
             />
         </template>
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('ocr.dialogDescription') }}
             </span>
         </template>
 
         <template #body>
             <div
-                class="ocr-body flex min-h-0 flex-1 flex-col gap-4"
+                class="ocr-body"
                 :class="{ 'is-configuring': isConfiguring }"
             >
                 <!-- Configuration stays editable after an OCR error so errors remain recoverable -->
                 <template v-if="isConfiguring">
                     <div
                         v-show="!isCompactViewport || !languagePage"
-                        class="ocr-settings app-scrollbar app-scroll-region--balanced flex flex-col gap-4"
+                        class="ocr-settings app-scrollbar app-scroll-region--balanced"
                     >
                         <div
                             v-if="viewState === 'error'"
@@ -44,11 +48,11 @@
                             role="alert"
                             aria-live="assertive"
                         >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-warning-circle"
-                                class="mt-0.5 size-4 shrink-0"
+                                class="error-icon"
                             />
-                            <div class="error-content flex flex-1 flex-col gap-2">
+                            <div class="error-content">
                                 <span class="error-text">{{ effectiveError }}</span>
                                 <span
                                     v-if="hasLanguageDownloadFailure"
@@ -60,14 +64,13 @@
                                     :text="copyLogsTooltip"
                                     :delay-duration="1200"
                                 >
-                                    <UButton
+                                    <AppButton
                                         icon="i-ph-copy"
                                         variant="ghost"
                                         color="neutral"
                                         size="xs"
                                         class="copy-logs"
                                         :loading="isCopyingLogs"
-                                        :ui="{ leadingIcon: 'motion-reduce:animate-none' }"
                                         :aria-label="t('ocr.copyLogs')"
                                         @click="handleCopyLogs"
                                     />
@@ -86,31 +89,31 @@
                                 ><strong>{{ t('ocr.languages') }}</strong
                                 ><span>{{ selectedLanguageSummary }}</span></span
                             >
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-caret-right"
-                                class="compact-topbar-icon shrink-0"
+                                class="compact-topbar-icon ocr-summary-chevron"
                             />
                         </button>
 
                         <div class="section">
-                            <URadioGroup
+                            <AppRadioGroup
                                 v-model="pageRangeModel"
                                 :name="pageRangeRadioName"
                                 :legend="t('ocr.pages')"
                                 :aria-label="t('ocr.pages')"
                                 :items="pageRangeOptions"
-                                value-key="value"
                                 variant="table"
                                 :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                                 indicator="hidden"
-                                :ui="segmentedRadioGroupUi"
+                                class="ocr-segmented"
+                                legend-class="app-inspector-title ocr-setting-legend"
                             />
                             <div
                                 class="custom-range-reveal"
                                 :class="{ 'is-open': showCustomRange }"
                             >
                                 <div class="custom-range-reveal-inner">
-                                    <UInput
+                                    <AppInput
                                         v-model="customRangeModel"
                                         :placeholder="t('ocr.customRangePlaceholder')"
                                         :aria-label="t('ocr.customRange')"
@@ -124,14 +127,14 @@
                         </div>
 
                         <div class="section">
-                            <URadioGroup
+                            <AppRadioGroup
                                 v-model="supersessionChoiceModel"
                                 :name="supersessionRadioName"
                                 :aria-label="t('ocr.supersession.label')"
                                 :items="supersessionChoiceItems"
-                                value-key="value"
                                 :variant="isTouchControls ? 'card' : 'list'"
-                                :ui="listRadioGroupUi"
+                                class="ocr-list-radio"
+                                legend-class="app-inspector-title ocr-setting-legend"
                             >
                                 <template #legend>
                                     {{ t('ocr.supersession.label') }}
@@ -144,8 +147,8 @@
                                 <template #description="{ item }">
                                     <span class="app-inspector-note policy-option-description">{{ item.description }}</span>
                                 </template>
-                            </URadioGroup>
-                            <UCollapsible
+                            </AppRadioGroup>
+                            <AppCollapsible
                                 v-if="supersessionChoiceModel === 'repeat'"
                                 v-model:open="repeatAdvancedOpen"
                                 :unmount-on-hide="false"
@@ -157,9 +160,9 @@
                                         class="app-disclosure supersession-advanced-toggle"
                                         :aria-expanded="isAdvancedOpen ? 'true' : 'false'"
                                     >
-                                        <UIcon
+                                        <AppIcon
                                             :name="isAdvancedOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
-                                            class="size-3.5 shrink-0"
+                                            class="ocr-disclosure-icon"
                                             aria-hidden="true"
                                         />
                                         <span>{{ t('ocr.supersession.advanced') }}</span>
@@ -167,16 +170,16 @@
                                 </template>
                                 <template #content>
                                     <div class="supersession-advanced-content">
-                                        <UCheckbox
+                                        <AppCheckbox
                                             :model-value="replaceOnlyEvbModel"
                                             :label="t('ocr.supersession.onlyEvb')"
                                             :variant="isTouchControls ? 'card' : 'list'"
-                                            :ui="checkboxUi"
+                                            class="ocr-checkbox"
                                             @update:model-value="replaceOnlyEvbModel = $event === true"
                                         />
                                     </div>
                                 </template>
-                            </UCollapsible>
+                            </AppCollapsible>
                         </div>
 
                         <button
@@ -186,22 +189,22 @@
                             :aria-expanded="recognitionOpen"
                             @click="recognitionOpen = !recognitionOpen"
                         >
-                            <UIcon :name="recognitionOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'" />
+                            <AppIcon :name="recognitionOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'" />
                             <span>{{ t('ocr.recognitionOptions') }}: {{ recognitionSummary }}</span>
                         </button>
                         <template v-if="!isCompactViewport || recognitionOpen">
                             <div class="section">
-                                <URadioGroup
+                                <AppRadioGroup
                                     v-model="qualityProfileModel"
                                     :name="qualityProfileRadioName"
                                     :legend="t('ocr.qualityProfile.label')"
                                     :aria-label="t('ocr.qualityProfile.label')"
                                     :items="qualityProfileItems"
-                                    value-key="value"
                                     variant="table"
                                     :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                                     indicator="hidden"
-                                    :ui="segmentedRadioGroupUi"
+                                    class="ocr-segmented"
+                                    legend-class="app-inspector-title ocr-setting-legend"
                                 >
                                     <template #legend>
                                         {{ t('ocr.qualityProfile.label') }}
@@ -210,22 +213,22 @@
                                             :options="qualityProfileHelpItems"
                                         />
                                     </template>
-                                </URadioGroup>
+                                </AppRadioGroup>
                             </div>
 
                             <div class="section-row">
                                 <div class="section">
-                                    <URadioGroup
+                                    <AppRadioGroup
                                         v-model="preprocessingModeModel"
                                         :name="preprocessingRadioName"
                                         :legend="t('ocr.preprocessing.label')"
                                         :aria-label="t('ocr.preprocessing.label')"
                                         :items="preprocessingModeItems"
-                                        value-key="value"
                                         variant="table"
                                         orientation="horizontal"
                                         indicator="hidden"
-                                        :ui="segmentedRadioGroupUi"
+                                        class="ocr-segmented"
+                                        legend-class="app-inspector-title ocr-setting-legend"
                                     >
                                         <template #legend>
                                             {{ t('ocr.preprocessing.label') }}
@@ -234,7 +237,7 @@
                                                 :options="preprocessingModeHelpItems"
                                             />
                                         </template>
-                                    </URadioGroup>
+                                    </AppRadioGroup>
                                 </div>
 
                                 <div class="section">
@@ -245,13 +248,12 @@
                                             :options="pageSegmentationHelpItems"
                                         />
                                     </div>
-                                    <USelect
+                                    <AppSelect
                                         :id="pageSegmentationModeId"
                                         v-model="pageSegmentationModeSelectValue"
                                         :aria-label="t('ocr.pageSegmentation.label')"
                                         :items="pageSegmentationItems"
-                                        value-key="value"
-                                        class="ocr-layout-select w-full"
+                                        class="ocr-layout-select"
                                     />
                                 </div>
                             </div>
@@ -361,15 +363,15 @@
                                                     class="chip-state"
                                                     :class="{ 'is-error': item.modelState === 'error' }"
                                                 >
-                                                    <UIcon
+                                                    <AppIcon
                                                         :name="getLanguageModelStateIcon(item.modelState)"
-                                                        class="size-3 motion-reduce:animate-none"
-                                                        :class="{ 'animate-spin': item.modelState === 'downloading' }"
+                                                        class="chip-state-icon"
+                                                        :class="{ 'app-spin': item.modelState === 'downloading' }"
                                                         aria-hidden="true"
                                                     />
                                                     <span
                                                         :class="{
-                                                            'sr-only':
+                                                            'app-visually-hidden':
                                                                 isTouchControls && group.key === 'missing' && item.modelState === 'missing',
                                                         }"
                                                     >
@@ -384,9 +386,9 @@
                                                 :aria-label="t('ocr.languagePicker.makePrimaryAria', { language: item.label })"
                                                 @click="handlePromotePrimaryLanguage(item.value)"
                                             >
-                                                <UIcon
+                                                <AppIcon
                                                     name="i-ph-arrow-up"
-                                                    class="size-3 shrink-0"
+                                                    class="chip-state-icon"
                                                     aria-hidden="true"
                                                 />
                                                 <span>{{ t('ocr.languagePicker.makePrimary') }}</span>
@@ -406,9 +408,9 @@
                                 class="app-inspector-note language-multilingual-note"
                                 role="note"
                             >
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-info"
-                                    class="language-multilingual-note-icon size-3.5"
+                                    class="language-multilingual-note-icon"
                                     aria-hidden="true"
                                 />
                                 <span>{{ t('ocr.languagePicker.multiLanguageNote') }}</span>
@@ -419,14 +421,14 @@
 
                 <div
                     v-else-if="viewState === 'running' || viewState === 'applying'"
-                    class="ocr-progress-panel flex flex-col gap-3"
+                    class="ocr-progress-panel"
                     role="status"
                     aria-live="polite"
                 >
                     <AppProgressBar :value="progressPercent" />
                     <span
                         v-if="isCompactViewport"
-                        class="sr-only"
+                        class="app-visually-hidden"
                         >{{
                             viewState === 'applying'
                                 ? applyingStatusText
@@ -469,13 +471,13 @@
 
                 <div
                     v-else
-                    class="ocr-results-panel flex flex-col items-center gap-3"
+                    class="ocr-results-panel"
                     role="status"
                     aria-live="polite"
                 >
-                    <UIcon
+                    <AppIcon
                         :name="hasResultWarning ? 'i-ph-warning-circle' : 'i-ph-check-circle'"
-                        :class="['results-icon size-8', { 'is-warning': hasResultWarning }]"
+                        :class="['results-icon', { 'is-warning': hasResultWarning }]"
                     />
                     <span class="results-text">{{ resultStatusText }}</span>
                     <div
@@ -489,14 +491,13 @@
                             :text="copyLogsTooltip"
                             :delay-duration="1200"
                         >
-                            <UButton
+                            <AppButton
                                 icon="i-ph-copy"
                                 variant="ghost"
                                 color="neutral"
                                 size="xs"
                                 class="copy-logs"
                                 :loading="isCopyingLogs"
-                                :ui="{ leadingIcon: 'motion-reduce:animate-none' }"
                                 :aria-label="t('ocr.copyLogs')"
                                 @click="handleCopyLogs"
                             />
@@ -518,7 +519,7 @@
             #footer
         >
             <template v-if="viewState === 'running' || viewState === 'applying'">
-                <UButton
+                <AppButton
                     v-if="viewState === 'running'"
                     color="neutral"
                     variant="outline"
@@ -527,7 +528,7 @@
                     :disabled="progress.status === 'cancel-requested' && !effectiveError"
                     @click="handleCancel"
                 />
-                <UButton
+                <AppButton
                     color="neutral"
                     variant="outline"
                     :label="t('common.hide')"
@@ -535,13 +536,13 @@
                 />
             </template>
             <template v-else-if="viewState === 'results'">
-                <UButton
+                <AppButton
                     color="neutral"
                     variant="outline"
                     :label="t('common.close')"
                     @click="isOpen = false"
                 />
-                <UButton
+                <AppButton
                     color="primary"
                     icon="i-ph-file-text"
                     :label="t('ocr.exportDocx')"
@@ -550,14 +551,14 @@
                 />
             </template>
             <template v-else>
-                <UButton
+                <AppButton
                     v-if="!isCompactViewport"
                     color="neutral"
                     variant="outline"
                     :label="t('common.cancel')"
                     @click="isOpen = false"
                 />
-                <UButton
+                <AppButton
                     color="primary"
                     class="ocr-start ocr-run-button"
                     :class="{ 'has-download': hasSelectedLanguageDownload }"
@@ -566,7 +567,7 @@
                     @click="handleRunOcr"
                 >
                     <span class="ocr-start-content">
-                        <UIcon
+                        <AppIcon
                             name="i-ph-play"
                             class="ocr-start-icon"
                         />
@@ -576,10 +577,10 @@
                                 : t('ocr.languagePicker.startWithoutDownload')
                         }}</span>
                     </span>
-                </UButton>
+                </AppButton>
             </template>
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -636,21 +637,6 @@ const ocrPageSegmentationOptions = [
     labelKey: TOcrPageSegmentationLabelKey;
     helpKey: TOcrPageSegmentationHelpKey;
 }>;
-const checkboxUi = { label: 'font-normal' } as const;
-const listRadioGroupUi = {
-    fieldset: 'gap-y-2',
-    legend: 'app-inspector-title ocr-setting-legend',
-    item: 'items-start',
-    container: 'mt-0.5',
-    label: 'font-normal',
-} as const;
-const segmentedRadioGroupUi = {
-    fieldset: 'w-full',
-    legend: 'app-inspector-title ocr-setting-legend',
-    item: 'ocr-segmented-item min-w-0 flex-1 items-center justify-center',
-    label: 'ocr-segmented-label w-full text-center',
-} as const;
-
 interface IProps {
     /** The document's OCR run: it outlives this popup and the view showing it. */
     presenter: TOcrPopupPresenter;
@@ -729,12 +715,9 @@ function handleExportDocx() {
 }
 
 const isConfiguring = computed(() => viewState.value === 'configure' || viewState.value === 'error');
-const ocrModalUi = computed(() => ({
-    content: `ocr-dialog-content${isConfiguring.value ? ' is-configuring' : ''}${isCompactViewport.value ? ' is-compact' : ''}`,
-    body: `ocr-dialog-body${isCompactViewport.value ? ' app-task-page-panel' : ''}`,
-    header: 'ocr-dialog-header',
-    close: 'ocr-dialog-close',
-    footer: 'ocr-dialog-footer',
+const ocrDialogClasses = computed(() => ({
+    content: ['ocr-dialog-content', { 'is-configuring': isConfiguring.value, 'is-compact': isCompactViewport.value }],
+    body: ['ocr-dialog-body', { 'app-task-page-panel': isCompactViewport.value }],
 }));
 
 const languagePage = ref(false);
@@ -900,6 +883,56 @@ function getLanguageModelStateIcon(state: string) {
 </script>
 
 <style scoped>
+.ocr-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+    min-height: 0;
+}
+
+.ocr-settings {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+}
+
+.error-icon {
+    flex-shrink: 0;
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+    margin-top: var(--app-space-3xs);
+}
+
+.ocr-summary-chevron,
+.ocr-disclosure-icon {
+    flex-shrink: 0;
+}
+
+.ocr-disclosure-icon {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+}
+
+.chip-state-icon {
+    flex-shrink: 0;
+    width: var(--app-control-icon-xs);
+    height: var(--app-control-icon-xs);
+}
+
+:where(.ocr-checkbox) :deep([data-slot='label']),
+:where(.ocr-list-radio) :deep([data-slot='label']) {
+    font-weight: 400;
+}
+
+.ocr-list-radio :deep([data-slot='fieldset']) {
+    row-gap: var(--app-space-3xl);
+}
+
+.ocr-list-radio :deep([data-slot='container']) {
+    margin-top: var(--app-space-3xs);
+}
+
 /* Configure owns a bounded frame from the first paint. The language list
    loads and filters inside it; progress and results still size to content. */
 :global(.ocr-dialog-content) {
@@ -985,12 +1018,26 @@ function getLanguageModelStateIcon(state: string) {
     margin-block-end: var(--app-space-3xl);
 }
 
-:deep(.ocr-segmented-item) {
+.ocr-layout-select {
+    width: 100%;
+}
+
+.ocr-segmented :deep([data-slot='fieldset']) {
+    width: 100%;
+}
+
+.ocr-segmented :deep([data-slot='item']) {
+    flex: 1 1 0%;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
     min-block-size: var(--app-control-height-sm);
     padding: var(--app-space-sm) var(--app-space-3xl);
 }
 
-:deep(.ocr-segmented-label) {
+:where(.ocr-segmented) :deep([data-slot='label']) {
+    width: 100%;
+    text-align: center;
     white-space: normal;
     overflow-wrap: anywhere;
     font-size: var(--app-text-size-body-sm);
@@ -1045,12 +1092,12 @@ function getLanguageModelStateIcon(state: string) {
     }
 
     /* Share the row according to the longest word in each option. */
-    :deep(.ocr-segmented-item) {
+    .ocr-segmented :deep([data-slot='item']) {
         flex-basis: min-content;
         padding-inline: var(--app-space-sm);
     }
 
-    :deep(.ocr-segmented-label) {
+    :where(.ocr-segmented) :deep([data-slot='label']) {
         overflow-wrap: break-word;
     }
 }
@@ -1086,13 +1133,15 @@ function getLanguageModelStateIcon(state: string) {
     gap: var(--app-space-sm);
     margin: var(--app-space-3xl) 0 0;
     padding-block-start: var(--app-space-3xl);
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .language-multilingual-note-icon {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
     flex: none;
     margin-block-start: var(--app-space-3xs);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .language-search {
@@ -1122,7 +1171,7 @@ function getLanguageModelStateIcon(state: string) {
         display: flex;
         flex-direction: column;
         min-height: 0;
-        border-inline-start: var(--app-hairline-height) solid var(--ui-border);
+        border-inline-start: var(--app-hairline-height) solid var(--app-border);
         padding-inline-start: var(--app-space-16xl);
     }
 
@@ -1145,7 +1194,7 @@ function getLanguageModelStateIcon(state: string) {
 
 .language-group-heading {
     margin: var(--app-space-9xl) 0 var(--app-space-sm);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-snug);
@@ -1170,9 +1219,9 @@ function getLanguageModelStateIcon(state: string) {
     min-block-size: var(--app-control-height-sm);
     width: auto;
     max-width: 100%;
-    border: var(--app-hairline-height) solid var(--ui-border);
+    border: var(--app-hairline-height) solid var(--app-border);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg);
+    background: var(--app-bg);
     overflow: hidden;
     transition:
         border-color var(--app-transition-quick),
@@ -1180,7 +1229,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .language-chip:hover:not(.is-disabled, .is-selected) {
-    border-color: color-mix(in oklab, var(--ui-border) 60%, var(--ui-text-muted));
+    border-color: color-mix(in oklab, var(--app-border) 60%, var(--app-text-muted));
     background: var(--app-sidebar-control-hover-bg);
 }
 
@@ -1205,7 +1254,7 @@ function getLanguageModelStateIcon(state: string) {
     padding: var(--app-space-sm) var(--app-space-6xl);
     border: 0;
     background: transparent;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-weight: normal;
     line-height: var(--app-line-height-text);
@@ -1220,7 +1269,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .language-chip.is-selected .language-chip-toggle {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .language-chip.is-selected .chip-name {
@@ -1236,7 +1285,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .language-chip-toggle:focus-visible {
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
 
     @media (forced-colors: active) {
@@ -1246,7 +1295,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .chip-primary-badge {
-    color: var(--ui-primary);
+    color: var(--app-primary);
     font-size: var(--app-text-size-micro);
     font-weight: var(--app-font-weight-semibold);
     line-height: var(--app-line-height-tight);
@@ -1267,7 +1316,7 @@ function getLanguageModelStateIcon(state: string) {
     border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-choice-selected-border) 65%, transparent);
     border-inline-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-choice-selected-border) 65%, transparent);
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-snug);
@@ -1282,11 +1331,11 @@ function getLanguageModelStateIcon(state: string) {
 
 .chip-promote-button:hover {
     background: var(--app-chrome-subtle-hover);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .chip-promote-button:focus-visible {
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
 
     @media (forced-colors: active) {
@@ -1296,7 +1345,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .chip-code {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-micro);
     font-variant-numeric: tabular-nums;
@@ -1304,20 +1353,20 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .chip-code.is-selected {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .chip-state {
     display: inline-flex;
     align-items: center;
     gap: var(--app-space-3xs);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-micro);
     line-height: var(--app-line-height-tight);
 }
 
 .chip-state.is-error {
-    color: var(--ui-error);
+    color: var(--app-error);
 }
 
 .language-empty {
@@ -1326,6 +1375,9 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .ocr-progress-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-9xl);
     width: min(var(--app-content-width-sm), 100%);
     margin-inline: auto;
     padding: var(--app-space-6xl) 0;
@@ -1342,21 +1394,27 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .ocr-results-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--app-space-9xl);
     padding: var(--app-space-6xl) 0;
     text-align: center;
 }
 
 .results-icon {
-    color: var(--ui-success);
+    width: var(--app-space-18xl);
+    height: var(--app-space-18xl);
+    color: var(--app-success);
 }
 
 .results-icon.is-warning {
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .results-text {
     font-size: var(--app-text-size-body);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 /* One warning per line in a bounded box; a run with many affected pages
@@ -1369,10 +1427,10 @@ function getLanguageModelStateIcon(state: string) {
     margin-block-start: var(--app-space-3xl);
     padding-block: var(--app-space-3xl);
     padding-inline: var(--app-space-6xl) var(--app-space-3xl);
-    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-warning) 35%, transparent);
+    border: var(--app-hairline-height) solid color-mix(in oklab, var(--app-warning) 35%, transparent);
     border-radius: var(--app-radius-md);
-    background: color-mix(in oklab, var(--ui-warning) 8%, transparent);
-    color: var(--ui-text);
+    background: color-mix(in oklab, var(--app-warning) 8%, transparent);
+    color: var(--app-text);
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-body);
     text-align: start;
@@ -1391,11 +1449,15 @@ function getLanguageModelStateIcon(state: string) {
     display: flex;
     align-items: flex-start;
     gap: var(--app-space-3xl);
-    color: var(--ui-error);
+    color: var(--app-error);
     font-size: var(--app-text-size-kicker);
 }
 
 .error-content {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
     min-width: 0;
     align-items: flex-start;
 }
@@ -1421,7 +1483,7 @@ function getLanguageModelStateIcon(state: string) {
         .chip-promote-button,
         & :deep(.custom-input input),
         & :deep(.ocr-layout-select),
-        & :deep(.ocr-segmented-item) {
+        & .ocr-segmented :deep([data-slot='item']) {
             min-block-size: var(--app-compact-touch-target);
         }
 
@@ -1441,7 +1503,7 @@ function getLanguageModelStateIcon(state: string) {
     html[data-shell-runtime='browser'] .ocr-body {
         .language-picker-header {
             padding-block: var(--app-space-sm);
-            background: var(--ui-bg);
+            background: var(--app-bg);
         }
 
         .ocr-settings,
@@ -1481,7 +1543,7 @@ function getLanguageModelStateIcon(state: string) {
         .language-summary {
             justify-content: space-between;
             padding: var(--app-space-3xl);
-            border: 1px solid var(--ui-border);
+            border: 1px solid var(--app-border);
             border-radius: var(--app-radius-md);
         }
 

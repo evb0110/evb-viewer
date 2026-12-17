@@ -17,7 +17,7 @@
             alt=""
             draggable="false"
         />
-        <UIcon
+        <AppIcon
             v-else
             name="i-ph-image"
             class="pdf-annotation-editor-stamp__fallback"

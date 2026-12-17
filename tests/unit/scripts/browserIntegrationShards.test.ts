@@ -9,7 +9,7 @@ import {
     LANDING_BROWSER_ENTRY_TEST,
     listBrowserSpecs,
     listEsbuildOnlyBrowserSpecs,
-    listNuxtUiBrowserSpecs,
+    listNuxtAppBrowserSpecs,
     planBrowserIntegrationShards,
     selectBrowserShardSpecs,
     TESSDATA_BROWSER_SPECS,
@@ -91,7 +91,7 @@ describe('browser integration shards', () => {
     it('partitions the 13 esbuild-only specs from the 28 Nuxt UI specs with accurate shard flags', () => {
         const allSpecs = listBrowserSpecs();
         const esbuildSpecs = listEsbuildOnlyBrowserSpecs();
-        const nuxtSpecs = listNuxtUiBrowserSpecs();
+        const nuxtSpecs = listNuxtAppBrowserSpecs();
 
         expect(esbuildSpecs).toEqual([...ESBUILD_ONLY_BROWSER_SPECS]);
         expect(esbuildSpecs).toHaveLength(13);

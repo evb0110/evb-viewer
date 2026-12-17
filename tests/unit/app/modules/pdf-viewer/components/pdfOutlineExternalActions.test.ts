@@ -129,7 +129,7 @@ async function mountOutline(entries: IPdfBookmarkEntry[]) {
                 onGoToPage: goToPage,
             }),
     });
-    app.component('UButton', stubComponent('data-u-button-stub').default);
+    app.component('AppButton', stubComponent('data-u-button-stub').default);
     app.mount(container);
     const unmount = () => {
         app.unmount();

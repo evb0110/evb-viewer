@@ -1,18 +1,18 @@
 <template>
-    <UModal
+    <AppModal
         v-model:open="open"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :title="dialogTitle"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('export.dialogDescription') }}
             </span>
         </template>
 
         <template #body>
-            <div class="@container flex flex-col gap-4">
+            <div class="export-scope-layout">
                 <PdfPageScopeRadioGroup
                     v-model:scope="scope"
                     v-model:range-input="rangeInput"
@@ -27,8 +27,8 @@
 
                 <p
                     :id="summaryId"
-                    class="m-0 mt-1 text-xs @max-[27rem]:[min-block-size:2lh]"
-                    :class="rangeError ? 'text-error' : 'text-muted'"
+                    class="export-scope-summary"
+                    :class="{ 'is-error': rangeError }"
                 >
                     {{ rangeError ?? exportSummary }}
                 </p>
@@ -36,26 +36,22 @@
         </template>
 
         <template #footer>
-            <UButton
+            <AppButton
                 v-if="!isCompactViewport"
                 color="neutral"
                 variant="outline"
                 :label="t('common.cancel')"
                 @click="open = false"
             />
-            <UButton
+            <AppButton
                 color="primary"
-                :class="
-                    isCompactViewport
-                        ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
-                        : undefined
-                "
+                :class="isCompactViewport ? 'app-compact-action' : undefined"
                 :label="dialogActionLabel"
                 :disabled="totalPages <= 0"
                 @click="handleSubmit"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -202,3 +198,29 @@ whenever(open, () => {
     resetScopeForOpen();
 });
 </script>
+
+<style scoped>
+.export-scope-layout {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+    container-type: inline-size;
+}
+
+.export-scope-summary {
+    margin: var(--app-space-sm) 0 0;
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-xs);
+    line-height: var(--app-line-height-xs);
+}
+
+.export-scope-summary.is-error {
+    color: var(--app-error);
+}
+
+@container (width < 27rem) {
+    .export-scope-summary {
+        min-block-size: 2lh;
+    }
+}
+</style>

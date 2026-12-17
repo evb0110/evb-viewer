@@ -222,7 +222,7 @@ async function mountSidebar(tab: TDocumentSidebarTab) {
             }),
         (app) => {
             app.component(
-                'UIcon',
+                'AppIcon',
                 defineComponent({
                     props: {
                         name: {

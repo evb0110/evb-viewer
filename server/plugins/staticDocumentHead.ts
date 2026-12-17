@@ -19,8 +19,8 @@ export default defineNitroPlugin((nitroApp) => {
         );
         html.head.splice(0, html.head.length, ...nextHead);
 
-        // Prepend the boot script before @nuxtjs/color-mode's inline script so
-        // sessionStorage is shimmed and seeded from localStorage before first paint.
+        // Prepend the boot script so sessionStorage is shimmed and the saved
+        // theme class is on <html> before first paint.
         html.head.unshift(buildStaticBootScriptTag(pathname));
 
         const routeHeadTags = buildStaticRouteHeadTags({

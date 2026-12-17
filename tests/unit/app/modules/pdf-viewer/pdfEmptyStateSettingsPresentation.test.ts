@@ -49,22 +49,22 @@ describe('Start tab Settings presentation', () => {
         for (const name of [
             'AppTooltip',
             'NuxtLink',
-            'UBadge',
-            'UCheckbox',
-            'UFormField',
-            'UIcon',
-            'UInput',
-            'UKbd',
-            'UModal',
-            'URadioGroup',
-            'USelectMenu',
-            'USwitch',
+            'AppBadge',
+            'AppCheckbox',
+            'AppFormField',
+            'AppIcon',
+            'AppInput',
+            'AppKbd',
+            'AppModal',
+            'AppRadioGroup',
+            'AppSelect',
+            'AppSwitch',
         ]) {
             app.component(name, passthrough);
         }
-        app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
+        app.component('AppButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
         app.component(
-            'UCollapsible',
+            'AppCollapsible',
             defineComponent({
                 props: { open: Boolean },
                 emits: ['update:open'],
@@ -189,22 +189,22 @@ describe('Start tab Settings presentation', () => {
         for (const name of [
             'AppTooltip',
             'NuxtLink',
-            'UBadge',
-            'UCheckbox',
-            'UFormField',
-            'UIcon',
-            'UInput',
-            'UKbd',
-            'UModal',
-            'URadioGroup',
-            'USelectMenu',
-            'USwitch',
+            'AppBadge',
+            'AppCheckbox',
+            'AppFormField',
+            'AppIcon',
+            'AppInput',
+            'AppKbd',
+            'AppModal',
+            'AppRadioGroup',
+            'AppSelect',
+            'AppSwitch',
         ]) {
             app.component(name, passthrough);
         }
-        app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
+        app.component('AppButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
         app.component(
-            'UCollapsible',
+            'AppCollapsible',
             defineComponent({
                 props: { open: Boolean },
                 emits: ['update:open'],
@@ -276,22 +276,22 @@ describe('Start tab Settings presentation', () => {
         for (const name of [
             'AppTooltip',
             'NuxtLink',
-            'UBadge',
-            'UCheckbox',
-            'UFormField',
-            'UIcon',
-            'UInput',
-            'UKbd',
-            'UModal',
-            'URadioGroup',
-            'USelectMenu',
-            'USwitch',
+            'AppBadge',
+            'AppCheckbox',
+            'AppFormField',
+            'AppIcon',
+            'AppInput',
+            'AppKbd',
+            'AppModal',
+            'AppRadioGroup',
+            'AppSelect',
+            'AppSwitch',
         ]) {
             app.component(name, passthrough);
         }
-        app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
+        app.component('AppButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
         app.component(
-            'UCollapsible',
+            'AppCollapsible',
             defineComponent({
                 props: { open: Boolean },
                 setup:

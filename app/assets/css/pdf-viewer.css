@@ -120,7 +120,7 @@
     box-sizing: border-box;
     border-radius: inherit;
     background: var(--app-pdf-page-bg);
-    color: var(--ui-color-error-600);
+    color: var(--app-color-error-600);
     text-align: center;
 }
 
@@ -250,10 +250,10 @@
         }
 
         &:focus-visible {
-            outline: 2px solid var(--ui-primary);
+            outline: 2px solid var(--app-primary);
             outline-offset: -2px;
             background: var(--app-document-search-result-focus-ring);
-            box-shadow: inset 0 0 0 2px var(--ui-primary);
+            box-shadow: inset 0 0 0 2px var(--app-primary);
         }
     }
 }
@@ -487,10 +487,10 @@
     width: var(--app-note-anchor-size);
     height: var(--app-note-anchor-size);
     padding: 0;
-    border: 1px solid color-mix(in srgb, var(--annotation-note-color) 62%, var(--ui-border) 38%);
+    border: 1px solid color-mix(in srgb, var(--annotation-note-color) 62%, var(--app-border) 38%);
     border-radius: var(--app-radius-full);
-    background: color-mix(in srgb, var(--annotation-note-color) 20%, var(--ui-bg) 80%);
-    color: color-mix(in srgb, var(--annotation-note-color) 58%, var(--ui-text) 42%);
+    background: color-mix(in srgb, var(--annotation-note-color) 20%, var(--app-bg) 80%);
+    color: color-mix(in srgb, var(--annotation-note-color) 58%, var(--app-text) 42%);
     cursor: pointer;
     opacity: 0.82;
     transform: translate(-50%, -50%);
@@ -505,8 +505,8 @@
 
 .pdfViewer .pdf-annotation-editor-note:hover,
 .pdfViewer .pdf-annotation-editor-note.is-selected {
-    background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--ui-bg) 70%);
-    border-color: color-mix(in srgb, var(--annotation-note-color) 75%, var(--ui-border) 25%);
+    background: color-mix(in srgb, var(--annotation-note-color) 30%, var(--app-bg) 70%);
+    border-color: color-mix(in srgb, var(--annotation-note-color) 75%, var(--app-border) 25%);
     opacity: 0.92;
 }
 
@@ -517,7 +517,7 @@
 
 .pdfViewer .pdf-annotation-editor-note:focus-visible,
 .pdfViewer .pdf-annotation-move-handle:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 2px;
 }
 
@@ -567,8 +567,8 @@
     padding: 0;
     border: 1px solid var(--app-toolbar-focus-ring);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
     font-size: var(--app-space-12xl);
     transform: translateX(-50%);
     pointer-events: auto;
@@ -582,7 +582,7 @@
     height: var(--app-space-6xl);
     border: 1px solid var(--app-toolbar-focus-ring);
     border-radius: var(--app-pdf-annotation-handle-radius);
-    background: var(--ui-bg);
+    background: var(--app-bg);
     transform: translate(-50%, -50%);
     pointer-events: auto;
 }
@@ -643,8 +643,8 @@
 }
 
 [data-pdf-viewer-host].is-capture-clean .pdf-annotation-editor-note.is-selected {
-    border-color: color-mix(in srgb, var(--annotation-note-color) 62%, var(--ui-border) 38%);
-    background: color-mix(in srgb, var(--annotation-note-color) 20%, var(--ui-bg) 80%);
+    border-color: color-mix(in srgb, var(--annotation-note-color) 62%, var(--app-border) 38%);
+    background: color-mix(in srgb, var(--annotation-note-color) 20%, var(--app-bg) 80%);
     opacity: 0.82;
 }
 

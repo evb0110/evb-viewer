@@ -82,8 +82,7 @@ async function mountResults(state: ISearchResultsHarnessState) {
                     slots.default?.(),
         }),
     );
-    app.component('UIcon', Stub);
-    app.component('UProgress', Stub);
+    app.component('AppIcon', Stub);
     app.mount(host);
     await nextTick();
     const unmount = () => {

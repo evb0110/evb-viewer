@@ -4,10 +4,10 @@
         :class="`is-${summary.state}`"
     >
         <summary class="work-summary">
-            <UIcon
+            <AppIcon
                 :name="ASSISTANT_WORK_ICONS[summary.state]"
                 class="work-icon"
-                :class="{ 'animate-spin motion-reduce:animate-none': summary.state === 'running' }"
+                :class="{ 'app-spin': summary.state === 'running' }"
             />
             <AppTooltip
                 :text="t(summary.labelKey)"
@@ -25,7 +25,7 @@
                 class="work-steps"
                 >{{ t('assistant.work.steps', { count: items.length }) }}</span
             >
-            <UIcon
+            <AppIcon
                 name="i-ph-caret-right"
                 class="work-caret"
             />
@@ -37,10 +37,10 @@
             >
                 <details class="work-entry">
                     <summary>
-                        <UIcon
+                        <AppIcon
                             :name="ASSISTANT_WORK_ICONS[entry.state]"
                             class="work-icon"
-                            :class="{ 'animate-spin motion-reduce:animate-none': entry.state === 'running' }"
+                            :class="{ 'app-spin': entry.state === 'running' }"
                         />
                         <AppTooltip
                             :text="t(entry.labelKey)"
@@ -103,7 +103,7 @@ const entries = computed(() =>
 .work-group {
     min-width: 0;
     padding-bottom: var(--app-space-3xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -125,12 +125,12 @@ const entries = computed(() =>
 
 .work-summary:hover,
 .work-entry summary:hover {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .work-summary:focus-visible,
 .work-entry summary:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 1px;
 }
 
@@ -140,7 +140,7 @@ const entries = computed(() =>
 
 .is-failed > .work-summary .work-icon,
 .is-failed > .work-summary .work-status {
-    color: var(--ui-error);
+    color: var(--app-error);
 }
 
 .work-label {
@@ -153,12 +153,12 @@ const entries = computed(() =>
 .work-status,
 .work-steps {
     flex: 0 0 auto;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .work-caret {
     flex: 0 0 auto;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     transition: transform var(--app-transition-standard);
 }
 
@@ -176,7 +176,7 @@ const entries = computed(() =>
 .work-tool-name {
     display: block;
     margin-top: var(--app-space-sm);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-family: var(--app-font-mono);
     font-size: var(--app-text-size-micro);
     overflow-wrap: anywhere;

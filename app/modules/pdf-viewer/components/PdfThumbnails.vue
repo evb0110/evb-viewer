@@ -60,7 +60,7 @@
                         @mousedown.stop
                         @click.stop="toggleSinglePageSelection(pageNumber)"
                     >
-                        <UIcon
+                        <AppIcon
                             v-if="isSelected(pageNumber)"
                             name="i-ph-check"
                             class="pdf-thumbnail-selection-icon"
@@ -78,7 +78,7 @@
                     data-opening-page="true"
                     :aria-label="t('pageNumbering.openingPageBadge')"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-book-open"
                         class="pdf-thumbnail-opening-icon"
                     />

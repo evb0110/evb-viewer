@@ -67,17 +67,19 @@ const ModalStub = defineComponent({
     props: {
         open: { type: Boolean, default: false },
         dismissible: { type: Boolean, default: true },
-        ui: { type: Object, required: true },
+        contentClass: { type: [String, Array, Object], default: undefined },
+        bodyClass: { type: [String, Array, Object], default: undefined },
+        footerClass: { type: [String, Array, Object], default: undefined },
     },
     setup:
         (props, { slots }) =>
         () =>
             props.open
-                ? h('div', { role: 'dialog', class: props.ui.content, 'data-dismissible': String(props.dismissible) }, [
+                ? h('div', { role: 'dialog', class: props.contentClass, 'data-dismissible': String(props.dismissible) }, [
                       slots.description?.(),
                       slots.default?.(),
-                      h('div', { class: props.ui.body }, slots.body?.()),
-                      h('div', { class: props.ui.footer }, slots.footer?.()),
+                      h('div', { class: props.bodyClass }, slots.body?.()),
+                      h('div', { class: props.footerClass }, slots.footer?.()),
                   ])
                 : null,
 });
@@ -96,7 +98,7 @@ const RadioGroupStub = defineComponent({
         legend: { type: String, default: undefined },
         variant: { type: String, default: undefined },
         items: { type: Array<{ label: string }>, required: true },
-        ui: { type: Object, required: true },
+        legendClass: { type: String, default: undefined },
     },
     setup:
         (props, { slots }) =>
@@ -106,11 +108,10 @@ const RadioGroupStub = defineComponent({
                 {
                     'data-name': props.name,
                     'data-variant': props.variant,
-                    class: props.ui.fieldset,
                 },
                 [
-                    props.legend || slots.legend ? h('legend', { class: props.ui.legend }, slots.legend?.() ?? props.legend) : null,
-                    ...props.items.map((item) => h('label', { class: props.ui.label }, item.label)),
+                    props.legend || slots.legend ? h('legend', { class: props.legendClass }, slots.legend?.() ?? props.legend) : null,
+                    ...props.items.map((item) => h('label', { 'data-slot': 'label' }, item.label)),
                 ],
             ),
 });
@@ -218,18 +219,17 @@ function mountPopup(options: { isExportingDocx?: boolean } = {}) {
             messages: { en: { ocr: { processingPages: LOCALE_MESSAGES.en.ocr.processingPages } } },
         }),
     );
-    app.component('UModal', ModalStub);
-    app.component('UButton', ButtonStub);
-    app.component('UIcon', SlotPassthroughStub);
-    app.component('URadioGroup', RadioGroupStub);
-    app.component('UInput', SlotPassthroughStub);
-    app.component('UCollapsible', SlotPassthroughStub);
-    app.component('UCheckbox', SlotPassthroughStub);
-    app.component('UFormField', SlotPassthroughStub);
-    app.component('USelect', SlotPassthroughStub);
+    app.component('AppModal', ModalStub);
+    app.component('AppButton', ButtonStub);
+    app.component('AppIcon', SlotPassthroughStub);
+    app.component('AppRadioGroup', RadioGroupStub);
+    app.component('AppInput', SlotPassthroughStub);
+    app.component('AppCollapsible', SlotPassthroughStub);
+    app.component('AppCheckbox', SlotPassthroughStub);
+    app.component('AppFormField', SlotPassthroughStub);
+    app.component('AppSelect', SlotPassthroughStub);
     app.component('AppTooltip', SlotPassthroughStub);
-    app.component('UPopover', SlotPassthroughStub);
-    app.component('UProgress', SlotPassthroughStub);
+    app.component('AppPopover', SlotPassthroughStub);
     app.component('AppSearchInput', SlotPassthroughStub);
     app.mount(host);
 
@@ -395,12 +395,14 @@ describe('OcrPopup layout', () => {
         expect(row.querySelector('[data-name^="ocrPreprocessingMode-"]')).not.toBeNull();
         expect(row.querySelectorAll('.section')).toHaveLength(2);
 
-        const labels = host.querySelectorAll('[data-name^="ocrQualityProfile-"] .ocr-segmented-label');
+        const labels = host.querySelectorAll('[data-name^="ocrQualityProfile-"] [data-slot="label"]');
         expect(Array.from(labels, (label) => label.textContent)).toEqual(Object.values(LOCALE_MESSAGES.en.ocr.qualityProfile.options));
         expect(popupSource).toMatch(
             /@container ocr-dialog \(width <= 28rem\) \{\s*\.section-row \{\s*grid-template-columns: minmax\(0, 1fr\)/u,
         );
-        expect(popupSource).toMatch(/:deep\(\.ocr-segmented-label\) \{\s*white-space: normal;\s*overflow-wrap: anywhere;/u);
+        expect(popupSource).toMatch(
+            /:where\(\.ocr-segmented\) :deep\(\[data-slot='label'\]\) \{[^}]*white-space: normal;\s*overflow-wrap: anywhere;/u,
+        );
         expect(popupSource).toMatch(
             /@media \(width <= 30rem\) \{\s*:global\(\.ocr-dialog-content\) \{\s*width: var\(--app-overlay-viewport-width\)/u,
         );
@@ -416,7 +418,7 @@ describe('OcrPopup layout', () => {
             expect(fieldset.classList.contains('gap-x-1')).toBe(false);
             const legend = fieldset.querySelector('legend');
             expect(legend?.classList.contains('app-inspector-title')).toBe(true);
-            for (const label of fieldset.querySelectorAll('.ocr-segmented-label')) {
+            for (const label of fieldset.querySelectorAll('[data-slot="label"]')) {
                 expect(label.classList.contains('truncate')).toBe(false);
             }
         }

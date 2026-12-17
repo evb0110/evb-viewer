@@ -11,7 +11,7 @@
     >
       <div class="digest-heading">
         <strong>{{ digest.label }}</strong>
-        <UButton
+        <LandingButton
           v-if="isSupported"
           color="neutral"
           variant="outline"

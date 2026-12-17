@@ -1,13 +1,13 @@
 <template>
     <div
-        class="app-shell-root h-dvh min-w-0 flex flex-col bg-[var(--app-window-bg)]"
+        class="app-shell-root"
         :class="{ 'is-zen-mode': isFullscreen }"
     >
         <div
             v-if="showBrowserInstallHint"
             class="browser-install-hint"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-download-simple"
                 class="browser-install-icon"
             />
@@ -19,7 +19,7 @@
                 @click="handleBrowserInstallHintClick"
             >
                 {{ t('webApp.installDesktop') }}
-                <UIcon
+                <AppIcon
                     name="i-ph-arrow-up-right"
                     class="browser-install-link-icon"
                 />
@@ -31,7 +31,7 @@
                 :aria-label="t('webApp.dismissInstallDesktop')"
                 @click="dismissBrowserInstallHint('manual')"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-x"
                     class="browser-install-dismiss-icon"
                 />
@@ -97,7 +97,7 @@
                 :aria-label="t('menu.find')"
                 :disabled="!activeWorkspace || shellToolbarDocumentBusy"
                 @click="openCompactSearch"
-                ><UIcon name="i-ph-magnifying-glass"
+                ><AppIcon name="i-ph-magnifying-glass"
             /></button>
             <div
                 id="editor-global-search-host"

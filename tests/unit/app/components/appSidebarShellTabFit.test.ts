@@ -4,15 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick } from 'vue';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 
-const TabsStub = defineComponent({
-    props: {
-        ui: {
-            type: Object,
-            required: true,
-        },
-    },
-    setup: (props) => () => h('div', { 'data-tabs-trigger': (props.ui as { trigger: string }).trigger }),
-});
 const ClassOnlyStub = defineComponent({
     inheritAttrs: false,
     setup:
@@ -57,8 +48,7 @@ async function mountShell(shellWidth: number, probeWidth: number) {
             })),
         }),
     );
-    app.component('UTabs', TabsStub);
-    app.component('UIcon', ClassOnlyStub);
+    app.component('AppIcon', ClassOnlyStub);
     app.component('AppTooltip', ClassOnlyStub);
     app.mount(host);
     await nextTick();
@@ -71,7 +61,7 @@ async function mountShell(shellWidth: number, probeWidth: number) {
 }
 
 function isCompact(host: HTMLElement) {
-    return host.querySelector('[data-tabs-trigger]')?.getAttribute('data-tabs-trigger')?.includes('is-compact') ?? false;
+    return host.querySelector('[role="tab"]')?.classList.contains('is-compact') ?? false;
 }
 
 describe('AppSidebarShell tab fit', () => {

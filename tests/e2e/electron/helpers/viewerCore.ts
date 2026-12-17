@@ -631,15 +631,16 @@ interface IToolbarMenuSelectors {
     label: string;
 }
 
+// AppDropdownMenu marks every row and its label with data-slot.
 const TOOLBAR_OVERFLOW_MENU: IToolbarMenuSelectors = {
     menu: '.overflow-menu',
-    item: '.overflow-menu-item',
-    label: '.overflow-menu-label',
+    item: '[data-slot="item"]',
+    label: '[data-slot="itemLabel"]',
 };
 const TOOLBAR_APP_MENU: IToolbarMenuSelectors = {
     menu: '.app-menu',
-    item: '.app-menu-item',
-    label: '.app-menu-label',
+    item: '[data-slot="item"]',
+    label: '[data-slot="itemLabel"]',
 };
 
 /**

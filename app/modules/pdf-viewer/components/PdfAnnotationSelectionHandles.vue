@@ -31,7 +31,7 @@
                 @click.stop
                 @dblclick.stop
             >
-                <UIcon name="i-ph-arrows-out-cardinal" />
+                <AppIcon name="i-ph-arrows-out-cardinal" />
             </button>
         </AppTooltip>
         <span
@@ -236,8 +236,8 @@ function handlePointerDown(handle: TAnnotationResizeHandle, event: PointerEvent)
     padding: var(--app-space-2xs) var(--app-space-sm);
     border: 1px solid var(--app-toolbar-focus-ring);
     border-radius: var(--app-radius-xs);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
     font-size: var(--app-text-size-caption);
     white-space: nowrap;
     pointer-events: none;

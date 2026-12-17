@@ -1,42 +1,42 @@
 <template>
-    <UModal
+    <AppModal
         :open="open"
         :title="dialogTitle"
         @update:open="handleOpenUpdate"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ dialogDescription }}
             </span>
         </template>
 
         <template #body>
-            <p class="text-sm text-muted">
+            <p class="dirty-tab-text">
                 {{ dialogDescription }}
             </p>
         </template>
 
         <template #footer="{ close }">
-            <UButton
+            <AppButton
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
                 @click="close"
             />
-            <UButton
+            <AppButton
                 :label="t('tabs.discardChanges')"
                 color="error"
                 :disabled="isResolving"
                 @click="handleDiscard"
             />
-            <UButton
+            <AppButton
                 :label="t('status.saveChanges')"
                 color="primary"
                 :disabled="isResolving"
                 @click="handleSave"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -93,3 +93,11 @@ function handleSave() {
     emit('save');
 }
 </script>
+
+<style scoped>
+.dirty-tab-text {
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+</style>

@@ -1,7 +1,7 @@
 <template>
     <div
         data-fatal-runtime-workspace
-        class="contents"
+        class="fatal-runtime-workspace"
         :inert="open"
     >
         <slot />
@@ -18,9 +18,8 @@
         @keydown="handleDialogKeydown"
     >
         <div class="fatal-runtime-card app-scrollbar app-scroll-region--balanced">
-            <UAlert
+            <AppAlert
                 color="error"
-                variant="soft"
                 icon="i-ph-warning"
             >
                 <template #[alertTitleSlot]>
@@ -37,39 +36,39 @@
                         {{ description }}
                     </p>
                 </template>
-            </UAlert>
+            </AppAlert>
             <p
                 v-if="shortFailureId"
                 id="fatal-runtime-error-id"
-                class="mt-4 text-sm text-dimmed"
+                class="fatal-runtime-meta"
             >
-                <span class="font-medium text-default">{{ errorIdLabel }}</span>
-                <code class="ml-2 break-all">{{ shortFailureId }}</code>
+                <span class="fatal-runtime-meta-label">{{ errorIdLabel }}</span>
+                <code class="fatal-runtime-error-code">{{ shortFailureId }}</code>
             </p>
             <div
                 v-if="detail"
-                class="mt-4 rounded-xl border border-default bg-elevated p-4 text-sm text-dimmed"
+                class="fatal-runtime-meta fatal-runtime-detail"
             >
-                <p class="font-medium text-default">
+                <p class="fatal-runtime-meta-label">
                     {{ detailLabel }}
                 </p>
                 <p
                     id="fatal-runtime-detail"
-                    class="mt-2 break-words"
+                    class="fatal-runtime-detail-text"
                 >
                     {{ detail }}
                 </p>
             </div>
-            <div class="mt-5 flex flex-wrap gap-3">
-                <UButton
+            <div class="fatal-runtime-actions">
+                <AppButton
                     data-fatal-runtime-action="reload"
                     color="error"
                     icon="i-ph-arrows-clockwise"
                     @click="emit('reload')"
                 >
                     {{ reloadLabel }}
-                </UButton>
-                <UButton
+                </AppButton>
+                <AppButton
                     v-if="detail || failure"
                     data-fatal-runtime-action="copy"
                     color="neutral"
@@ -78,7 +77,7 @@
                     @click="handleCopy"
                 >
                     {{ copyLabel }}
-                </UButton>
+                </AppButton>
             </div>
         </div>
     </dialog>
@@ -233,6 +232,46 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.fatal-runtime-workspace {
+    display: contents;
+}
+
+.fatal-runtime-meta {
+    margin-top: var(--app-space-12xl);
+    color: var(--app-text-dimmed);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+.fatal-runtime-meta-label {
+    color: var(--app-text);
+    font-weight: var(--app-font-weight-medium);
+}
+
+.fatal-runtime-error-code {
+    margin-inline-start: var(--app-space-3xl);
+    word-break: break-all;
+}
+
+.fatal-runtime-detail {
+    border: var(--app-hairline-height) solid var(--app-border);
+    border-radius: var(--app-radius-3xl);
+    background: var(--app-bg-elevated);
+    padding: var(--app-space-12xl);
+}
+
+.fatal-runtime-detail-text {
+    margin-top: var(--app-space-3xl);
+    overflow-wrap: break-word;
+}
+
+.fatal-runtime-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--app-space-9xl);
+    margin-top: var(--app-space-15xl);
+}
+
 .fatal-runtime-dialog {
     position: fixed;
     inset: 0;
@@ -261,9 +300,9 @@ onBeforeUnmount(() => {
     max-width: var(--app-fatal-runtime-card-max-width);
     overflow-y: auto;
     border-radius: var(--app-fatal-runtime-card-radius);
-    border: 1px solid var(--ui-border);
-    background: var(--ui-bg);
+    border: 1px solid var(--app-border);
+    background: var(--app-bg);
     padding: var(--app-space-16xl);
-    box-shadow: var(--shadow-popup);
+    box-shadow: var(--app-shadow-popup);
 }
 </style>

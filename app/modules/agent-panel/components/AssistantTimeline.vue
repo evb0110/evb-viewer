@@ -47,12 +47,12 @@
                         class="timeline-error"
                         role="alert"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-warning-circle"
                             class="timeline-error-icon"
                         />
                         <p>{{ row.item.errorEnvelope?.message ?? row.item.text }}</p>
-                        <UButton
+                        <AppButton
                             v-if="row.item.errorEnvelope?.retryable"
                             class="timeline-error-action"
                             :label="t('assistant.turnRetry')"
@@ -62,7 +62,7 @@
                             size="xs"
                             @click="emit('retry', row.item.turnId)"
                         />
-                        <UButton
+                        <AppButton
                             v-else-if="needsAnotherModel(row.item)"
                             class="timeline-error-action"
                             :label="t('assistant.changeModel')"
@@ -103,7 +103,7 @@
                 :style="{ height: `${anchorSpace}px` }"
             />
         </div>
-        <UButton
+        <AppButton
             v-if="follow === 'released'"
             class="scroll-to-end"
             :label="t('assistant.scrollToEnd')"
@@ -430,13 +430,13 @@ onBeforeUnmount(() => {
     justify-content: center;
     gap: var(--app-space-3xl);
     padding-block: var(--app-space-16xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     text-align: center;
     font-size: var(--app-text-size-body);
 }
 
 .timeline-empty h2 {
-    color: var(--ui-text);
+    color: var(--app-text);
     font-weight: var(--app-font-weight-semibold);
 }
 
@@ -454,7 +454,7 @@ onBeforeUnmount(() => {
     border: 1px solid var(--app-assistant-error-border);
     border-radius: var(--app-radius-2xl);
     background: var(--app-assistant-error-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -467,7 +467,7 @@ onBeforeUnmount(() => {
 
 .timeline-error-icon {
     margin-top: var(--app-space-xs);
-    color: var(--ui-error);
+    color: var(--app-error);
 }
 
 .timeline-error-action {
@@ -477,7 +477,7 @@ onBeforeUnmount(() => {
 
 .timeline-working {
     padding-block: var(--app-space-lg);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-variant-numeric: tabular-nums;
 }
@@ -492,7 +492,7 @@ onBeforeUnmount(() => {
 
 .timeline-notice {
     padding-block: var(--app-space-3xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     white-space: pre-wrap;
     overflow-wrap: anywhere;

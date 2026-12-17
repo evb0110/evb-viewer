@@ -28,6 +28,11 @@ import {
     setScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import AppTooltip from '@app/components/AppTooltip.vue';
+
+vi.mock('reka-ui', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('reka-ui')>()),
+    ...(await import('@tests/helpers/rekaTooltipStubs')).rekaTooltipStubs,
+}));
 import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanCleanupThumbnailRail.vue';
 
 vi.mock('@app/components/document-viewer/DocumentThumbnailList.vue', async () => {
@@ -309,56 +314,6 @@ const IconStub = defineComponent({
                 'data-icon': props.name,
             }),
 });
-const TooltipStub = defineComponent({
-    inheritAttrs: false,
-    props: {
-        disabled: Boolean,
-        text: {
-            type: String,
-            default: '',
-        },
-    },
-    setup(props, { attrs, slots }) {
-        const open = ref(false);
-        return () =>
-            h(
-                'span',
-                {
-                    ...attrs,
-                    'data-tooltip-root': '',
-                    onFocusin: () => {
-                        open.value = !props.disabled;
-                    },
-                    onFocusout: () => {
-                        open.value = false;
-                    },
-                    onPointerenter: () => {
-                        open.value = !props.disabled;
-                    },
-                    onPointerleave: () => {
-                        open.value = false;
-                    },
-                },
-                [
-                    slots.default?.(),
-                    open.value && !props.disabled
-                        ? h(
-                              Teleport,
-                              { to: 'body' },
-                              h(
-                                  'div',
-                                  {
-                                      'data-tooltip-content': '',
-                                      role: 'tooltip',
-                                  },
-                                  props.text,
-                              ),
-                          )
-                        : null,
-                ],
-            );
-    },
-});
 const mountedApps = new Set<() => void>();
 
 function createSource(pageCount = 5): IDocumentPageSource {
@@ -482,11 +437,10 @@ function mountRail(
         }),
     );
     app.component('AppTooltip', AppTooltip);
-    app.component('UBadge', BadgeStub);
-    app.component('UButton', ButtonStub);
-    app.component('UIcon', IconStub);
-    app.component('USelect', SelectStub);
-    app.component('UTooltip', TooltipStub);
+    app.component('AppBadge', BadgeStub);
+    app.component('AppButton', ButtonStub);
+    app.component('AppIcon', IconStub);
+    app.component('AppSelect', SelectStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();

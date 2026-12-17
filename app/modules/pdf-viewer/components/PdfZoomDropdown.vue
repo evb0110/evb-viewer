@@ -31,10 +31,9 @@
                 >
             </button>
 
-            <UPopover
+            <AppPopover
                 v-else
                 v-model:open="isOpen"
-                mode="click"
                 :content="{ collisionPadding: 8 }"
             >
                 <button class="zoom-controls-display">
@@ -76,7 +75,7 @@
                                 :aria-pressed="isFitModeActive('width')"
                                 @click="handleSetFitMode('width')"
                             >
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-arrows-out-line-horizontal"
                                     class="zoom-toggle-icon"
                                 />
@@ -87,7 +86,7 @@
                                 :aria-pressed="isFitModeActive('height')"
                                 @click="handleSetFitMode('height')"
                             >
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-arrows-out-line-vertical"
                                     class="zoom-toggle-icon"
                                 />
@@ -105,7 +104,7 @@
                                 :aria-pressed="equalizePageWidths"
                                 @click="handleToggleEqualizePageWidths"
                             >
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-arrows-out-line-horizontal"
                                     class="zoom-toggle-icon"
                                 />
@@ -128,7 +127,7 @@
                                 :aria-label="t('zoom.singlePage')"
                                 @click="handleSetViewMode('single')"
                             >
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-file"
                                     class="zoom-toggle-icon"
                                 />
@@ -140,7 +139,7 @@
                                 :aria-label="t('zoom.facingPages')"
                                 @click="handleSetViewMode('facing')"
                             >
-                                <UIcon
+                                <AppIcon
                                     name="i-ph-book-open"
                                     class="zoom-toggle-icon"
                                 />
@@ -153,7 +152,7 @@
                                 @click="handleSetViewMode('facing-first-single')"
                             >
                                 <span class="zoom-toggle-icon-badge">
-                                    <UIcon
+                                    <AppIcon
                                         name="i-ph-book-open"
                                         class="zoom-toggle-icon"
                                     />
@@ -164,7 +163,7 @@
                         </div>
                     </div>
                 </template>
-            </UPopover>
+            </AppPopover>
         </div>
 
         <div class="zoom-controls-item zoom-controls-item--step">
@@ -391,7 +390,7 @@ function selectCustomZoomInput(event: FocusEvent) {
     border: 1px solid transparent;
     border-radius: var(--pdf-toolbar-zoom-display-radius, 0);
     cursor: pointer;
-    color: var(--ui-text);
+    color: var(--app-text);
     transition:
         background-color var(--app-transition-fast),
         border-color var(--app-transition-fast),
@@ -430,7 +429,7 @@ function selectCustomZoomInput(event: FocusEvent) {
     line-height: 1;
     font-family: var(--app-font-mono);
     font-variant-numeric: tabular-nums;
-    color: var(--ui-text);
+    color: var(--app-text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -487,7 +486,7 @@ function selectCustomZoomInput(event: FocusEvent) {
 .zoom-toggle-btn.is-active {
     background-color: var(--app-control-active-bg);
     border-color: var(--app-control-active-border);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-weight: var(--app-font-weight-semibold);
 }
 
@@ -542,7 +541,7 @@ function selectCustomZoomInput(event: FocusEvent) {
     text-align: center;
     font-size: var(--app-text-size-body-sm);
     font-variant-numeric: tabular-nums;
-    color: var(--ui-text);
+    color: var(--app-text);
     padding: 0 calc(var(--app-space-9xl) + var(--app-space-3xs)) 0 0;
     outline: none;
 }
@@ -553,7 +552,7 @@ function selectCustomZoomInput(event: FocusEvent) {
     top: 50%;
     transform: translateY(-50%);
     font-size: var(--app-text-size-micro);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     pointer-events: none;
 }
 
@@ -622,16 +621,16 @@ function selectCustomZoomInput(event: FocusEvent) {
     height: var(--app-space-9xl);
     padding: 0 var(--app-space-3xs);
     border-radius: var(--app-radius-full);
-    border: 1px solid var(--ui-border);
-    background: var(--ui-bg);
-    color: var(--ui-text-muted);
+    border: 1px solid var(--app-border);
+    background: var(--app-bg);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-tiny);
     line-height: 1;
     font-weight: var(--app-font-weight-bold);
 }
 
 .zoom-toggle-btn.is-active .zoom-badge {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .zoom-controls-display.is-loading {
@@ -643,6 +642,6 @@ function selectCustomZoomInput(event: FocusEvent) {
     max-width: 100%;
     height: var(--app-space-lg);
     border-radius: var(--app-radius-xs);
-    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
+    background: color-mix(in oklab, var(--app-text-muted) 14%, var(--app-bg-muted) 86%);
 }
 </style>

@@ -3,6 +3,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
 import AppTooltip from '@app/components/AppTooltip.vue';
+import { rekaTooltipStubState } from '@tests/helpers/rekaTooltipStubs';
+
+vi.mock('reka-ui', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('reka-ui')>()),
+    ...(await import('@tests/helpers/rekaTooltipStubs')).rekaTooltipStubs,
+}));
 
 describe('AppTooltip', () => {
     let cleanup: (() => void) | null = null;
@@ -20,25 +26,8 @@ describe('AppTooltip', () => {
         } = {},
     ) {
         const usefulness = ref<'auto' | 'always' | 'overflow' | 'no-text'>(options.usefulness ?? 'auto');
-        const observedDisabled: boolean[] = [];
-        let latestDisabled = false;
-
-        const UTooltipStub = defineComponent({
-            name: 'UTooltip',
-            props: {
-                disabled: {
-                    type: Boolean,
-                    default: false,
-                },
-            },
-            setup(props, { slots }) {
-                return () => {
-                    latestDisabled = props.disabled;
-                    observedDisabled.push(props.disabled);
-                    return h('div', { class: 'utooltip-stub', 'data-disabled': String(props.disabled) }, slots.default?.());
-                };
-            },
-        });
+        rekaTooltipStubState.observedDisabled = [];
+        const observedDisabled = rekaTooltipStubState.observedDisabled;
 
         const Host = defineComponent({
             setup() {
@@ -56,7 +45,6 @@ describe('AppTooltip', () => {
         const host = document.createElement('div');
         document.body.append(host);
         const app = createApp(Host);
-        app.component('UTooltip', UTooltipStub);
         app.mount(host);
 
         cleanup = () => {
@@ -71,7 +59,7 @@ describe('AppTooltip', () => {
             usefulness,
             triggerWrapper,
             button,
-            getLatestDisabled: () => latestDisabled,
+            getLatestDisabled: () => observedDisabled.at(-1),
             observedDisabled,
         };
     }

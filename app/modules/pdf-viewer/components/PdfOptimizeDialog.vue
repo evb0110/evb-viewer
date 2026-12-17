@@ -1,15 +1,15 @@
 <template>
-    <UModal
+    <AppModal
         v-model:open="open"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :title="t('optimizePdf.title')"
-        :ui="MODAL_UI"
+        content-class="optimize-dialog"
         :dismissible="!isSaving"
         :close="!isSaving"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('optimizePdf.dialogDescription') }}
             </span>
         </template>
@@ -20,7 +20,7 @@
                 data-testid="optimize-pdf-dialog"
             >
                 <span
-                    class="sr-only"
+                    class="app-visually-hidden"
                     role="status"
                     aria-live="polite"
                     aria-atomic="true"
@@ -44,14 +44,14 @@
                         class="app-inspector-note optimize-summary-composition"
                         data-testid="optimize-pdf-composition"
                     >
-                        <UIcon
+                        <AppIcon
                             v-if="inspection.status === 'loading'"
                             name="i-ph-circle-notch"
-                            class="optimize-summary-icon animate-spin motion-reduce:animate-none"
+                            class="optimize-summary-icon app-spin"
                             aria-hidden="true"
                         />
                         {{ compositionSummary }}
-                        <UBadge
+                        <AppBadge
                             v-if="inspection.data?.isPartial"
                             size="xs"
                             color="neutral"
@@ -59,24 +59,22 @@
                             :title="t('optimizePdf.summary.partialHint')"
                         >
                             {{ t('optimizePdf.summary.partial') }}
-                        </UBadge>
+                        </AppBadge>
                     </span>
                 </div>
 
-                <UAlert
+                <AppAlert
                     v-if="inspection.status === 'ineligible'"
                     color="warning"
-                    variant="soft"
                     icon="i-ph-warning-circle"
                     :title="t('optimizePdf.ineligible.title')"
                     :description="ineligibleMessage"
                     data-testid="optimize-pdf-ineligible"
                 />
 
-                <UAlert
+                <AppAlert
                     v-else-if="pdfaLevel && !candidate"
                     color="warning"
-                    variant="soft"
                     icon="i-ph-warning-circle"
                     :title="t('optimizePdf.pdfa.title', { level: pdfaLevel })"
                     data-testid="optimize-pdf-pdfa-warning"
@@ -86,7 +84,7 @@
                             <p class="optimize-pdfa-copy">
                                 {{ t('optimizePdf.pdfa.description', { level: pdfaLevel }) }}
                             </p>
-                            <UCheckbox
+                            <AppCheckbox
                                 :model-value="allowRemovePdfa"
                                 size="sm"
                                 :label="t('optimizePdf.pdfa.acceptLabel')"
@@ -96,14 +94,14 @@
                             />
                         </div>
                     </template>
-                </UAlert>
+                </AppAlert>
 
                 <p
                     v-if="hasUnsavedChanges && !candidate && !isIneligible"
                     class="app-inspector-note optimize-dirty-note"
                     data-testid="optimize-pdf-dirty-note"
                 >
-                    <UIcon
+                    <AppIcon
                         name="i-ph-info"
                         class="optimize-summary-icon"
                         aria-hidden="true"
@@ -118,7 +116,7 @@
                 >
                     <div class="optimize-ready-summary">
                         <div class="app-inspector-title optimize-ready-heading">
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-check-circle"
                                 class="optimize-ready-icon"
                                 aria-hidden="true"
@@ -133,19 +131,19 @@
                             <span class="optimize-ready-size-values">
                                 {{ t('optimizePdf.ready.sizes', readySizes) }}
                             </span>
-                            <UBadge
+                            <AppBadge
                                 color="success"
                                 variant="subtle"
                             >
                                 {{ t('optimizePdf.ready.reduction', { percent: readySizes.percent }) }}
-                            </UBadge>
+                            </AppBadge>
                         </div>
                         <div
                             v-if="diagnosticChips.length > 0"
                             class="optimize-ready-chips"
                             data-testid="optimize-pdf-diagnostics"
                         >
-                            <UBadge
+                            <AppBadge
                                 v-for="chip in diagnosticChips"
                                 :key="chip.id"
                                 size="xs"
@@ -153,17 +151,16 @@
                                 variant="subtle"
                             >
                                 {{ chip.label }}
-                            </UBadge>
+                            </AppBadge>
                         </div>
                         <p class="app-inspector-note optimize-ready-note">
                             {{ t('optimizePdf.ready.switchNote') }}
                         </p>
                     </div>
 
-                    <UAlert
+                    <AppAlert
                         v-if="minimalLossySavings"
                         color="info"
-                        variant="soft"
                         icon="i-ph-info"
                         :title="t('optimizePdf.ready.minimalLossyTitle')"
                         :description="t('optimizePdf.ready.minimalLossyMessage')"
@@ -173,7 +170,7 @@
                             v-if="nextStrongerPreset"
                             #actions
                         >
-                            <UButton
+                            <AppButton
                                 size="xs"
                                 color="neutral"
                                 variant="outline"
@@ -183,7 +180,7 @@
                                 @click="switchAndRunPreset(nextStrongerPreset)"
                             />
                         </template>
-                    </UAlert>
+                    </AppAlert>
 
                     <div
                         class="optimize-compare-bar"
@@ -217,10 +214,10 @@
                         </div>
                     </div>
 
-                    <UCollapsible
+                    <AppCollapsible
                         v-if="previewPageNumbers.length > 0"
                         v-model:open="inspectSampleOpen"
-                        class="flex flex-col"
+                        class="optimize-collapsible"
                     >
                         <template #default="{ open: isInspectOpen }">
                             <button
@@ -229,7 +226,7 @@
                                 :aria-expanded="isInspectOpen ? 'true' : 'false'"
                                 data-testid="optimize-pdf-inspect-toggle"
                             >
-                                <UIcon
+                                <AppIcon
                                     :name="isInspectOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
                                     class="optimize-toggle-icon"
                                     aria-hidden="true"
@@ -246,26 +243,25 @@
                                 />
                             </div>
                         </template>
-                    </UCollapsible>
+                    </AppCollapsible>
                 </div>
 
                 <template v-else-if="!isIneligible">
-                    <URadioGroup
+                    <AppRadioGroup
                         v-model="presetSelection"
                         class="optimize-presets"
                         :legend="t('optimizePdf.presetLabel')"
                         :items="presetOptions"
-                        value-key="value"
                         variant="table"
                         size="sm"
-                        :ui="radioGroupUi"
+                        legend-class="app-inspector-note optimize-presets-legend"
                         :disabled="isRunning"
                         data-testid="optimize-pdf-presets"
                     >
                         <template #label="{ item }">
                             <span class="optimize-preset-label">
                                 {{ item.label }}
-                                <UBadge
+                                <AppBadge
                                     v-if="item.value === recommendedPreset"
                                     size="xs"
                                     color="primary"
@@ -274,16 +270,16 @@
                                     data-testid="optimize-pdf-recommended"
                                 >
                                     {{ t('optimizePdf.recommended') }}
-                                </UBadge>
+                                </AppBadge>
                             </span>
                         </template>
                         <template #description="{ item }">
                             <span class="optimize-preset-description">{{ item.description }}</span>
                         </template>
-                    </URadioGroup>
+                    </AppRadioGroup>
 
                     <p class="app-inspector-note optimize-guarantee">
-                        <UIcon
+                        <AppIcon
                             name="i-ph-check"
                             class="optimize-summary-icon"
                             aria-hidden="true"
@@ -291,10 +287,10 @@
                         {{ t('optimizePdf.guarantee') }}
                     </p>
 
-                    <UCollapsible
+                    <AppCollapsible
                         v-model:open="customOpen"
                         :unmount-on-hide="false"
-                        class="flex flex-col"
+                        class="optimize-collapsible"
                     >
                         <template #default="{ open: isCustomOpen }">
                             <button
@@ -304,13 +300,13 @@
                                 :disabled="isRunning"
                                 data-testid="optimize-pdf-custom-toggle"
                             >
-                                <UIcon
+                                <AppIcon
                                     :name="isCustomOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
                                     class="optimize-toggle-icon"
                                     aria-hidden="true"
                                 />
                                 <span>{{ t('optimizePdf.custom.toggle') }}</span>
-                                <UBadge
+                                <AppBadge
                                     v-if="preset === 'custom'"
                                     size="xs"
                                     color="neutral"
@@ -318,7 +314,7 @@
                                     data-testid="optimize-pdf-custom-badge"
                                 >
                                     {{ t('optimizePdf.custom.badge') }}
-                                </UBadge>
+                                </AppBadge>
                             </button>
                         </template>
 
@@ -343,7 +339,7 @@
                                             :disabled="isRunning || group.disabled"
                                             @update:model-value="group.onSelect"
                                         />
-                                        <UInputNumber
+                                        <AppInputNumber
                                             v-if="group.id === 'dpi' && dpiChoice === 'custom'"
                                             :model-value="settings.maxDpi ?? DEFAULT_CUSTOM_DPI"
                                             :min="PDF_OPTIMIZE_DPI_BOUNDS.min"
@@ -399,7 +395,7 @@
                                 <div class="app-inspector-row optimize-inspector-row">
                                     <span class="optimize-row-label">{{ t('optimizePdf.custom.advanced') }}</span>
                                     <div class="optimize-advanced-list">
-                                        <UCheckbox
+                                        <AppCheckbox
                                             v-for="option in advancedOptions"
                                             :key="option.key"
                                             size="sm"
@@ -413,7 +409,7 @@
                                 </div>
                             </div>
                         </template>
-                    </UCollapsible>
+                    </AppCollapsible>
 
                     <div
                         v-if="isRunning"
@@ -428,11 +424,11 @@
                                 {{ progressStatus }}
                                 <span
                                     v-if="phaseClock"
-                                    class="tabular-nums"
+                                    class="optimize-numeric"
                                     >{{ phaseClock }}</span
                                 >
                             </span>
-                            <span class="tabular-nums">{{ progressPercentLabel }}</span>
+                            <span class="optimize-numeric">{{ progressPercentLabel }}</span>
                         </div>
                         <AppProgressBar
                             :value="progressPercent"
@@ -447,10 +443,9 @@
                     </div>
                 </template>
 
-                <UAlert
+                <AppAlert
                     v-if="visibleNotice"
                     :color="visibleNotice.kind === 'notSmaller' ? 'info' : 'warning'"
-                    variant="soft"
                     :icon="visibleNotice.kind === 'notSmaller' ? 'i-ph-info' : 'i-ph-warning-circle'"
                     :title="visibleNotice.title"
                     :description="visibleNotice.message"
@@ -460,7 +455,7 @@
                         v-if="noticeAction"
                         #actions
                     >
-                        <UButton
+                        <AppButton
                             size="xs"
                             color="neutral"
                             variant="outline"
@@ -470,16 +465,14 @@
                             @click="applySuggestion(noticeAction.suggestion)"
                         />
                     </template>
-                </UAlert>
+                </AppAlert>
             </div>
         </template>
 
         <template #footer>
             <template v-if="candidate">
-                <UButton
-                    :class="
-                        isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined
-                    "
+                <AppButton
+                    :class="isCompactViewport ? 'app-compact-action' : undefined"
                     color="neutral"
                     variant="outline"
                     icon="i-ph-sliders-horizontal"
@@ -488,27 +481,20 @@
                     data-testid="optimize-pdf-adjust"
                     @click="emit('adjust')"
                 />
-                <UButton
+                <AppButton
                     color="primary"
-                    :class="
-                        isCompactViewport
-                            ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
-                            : undefined
-                    "
+                    :class="isCompactViewport ? 'app-compact-action' : undefined"
                     icon="i-ph-floppy-disk"
                     :label="t('optimizePdf.saveCopyAction')"
                     :loading="isSaving"
                     :disabled="isSaving"
-                    :ui="{ leadingIcon: 'motion-reduce:animate-none' }"
                     data-testid="optimize-pdf-save-copy"
                     @click="handleSaveCopy"
                 />
             </template>
             <template v-else-if="isRunning">
-                <UButton
-                    :class="
-                        isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined
-                    "
+                <AppButton
+                    :class="isCompactViewport ? 'app-compact-action' : undefined"
                     color="neutral"
                     variant="outline"
                     :label="isCancelling ? t('optimizePdf.cancelling') : t('common.cancel')"
@@ -516,10 +502,8 @@
                     data-testid="optimize-pdf-cancel"
                     @click="emit('cancel')"
                 />
-                <UButton
-                    :class="
-                        isCompactViewport ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal' : undefined
-                    "
+                <AppButton
+                    :class="isCompactViewport ? 'app-compact-action' : undefined"
                     color="neutral"
                     variant="outline"
                     :label="t('common.hide')"
@@ -528,7 +512,7 @@
                 />
             </template>
             <template v-else>
-                <UButton
+                <AppButton
                     color="neutral"
                     variant="outline"
                     :label="t('common.close')"
@@ -536,30 +520,26 @@
                     data-testid="optimize-pdf-close"
                     @click="open = false"
                 />
-                <UButton
+                <AppButton
                     color="primary"
-                    :class="
-                        isCompactViewport
-                            ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
-                            : undefined
-                    "
-                    class="justify-center"
+                    :class="isCompactViewport ? 'app-compact-action' : undefined"
+                    class="optimize-submit"
                     :disabled="isIneligible || needsPdfaConsent || inspection.status === 'loading'"
                     data-testid="optimize-pdf-submit"
                     @click="handleSubmit"
                 >
-                    <span class="inline-flex items-center justify-center gap-2">
-                        <UIcon
+                    <span class="optimize-submit-content">
+                        <AppIcon
                             name="i-ph-gauge"
-                            class="size-4 shrink-0"
+                            class="optimize-submit-icon"
                             aria-hidden="true"
                         />
                         <span>{{ t('optimizePdf.optimizeAction') }}</span>
                     </span>
-                </UButton>
+                </AppButton>
             </template>
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -709,17 +689,9 @@ const inspectSampleOpen = ref(false);
 const allowRemovePdfa = ref(false);
 const presetResults = shallowRef<Partial<Record<TNamedPreset, string>>>({});
 
-const radioGroupUi = {
-    legend: 'app-inspector-note mb-1.5',
-    item: 'items-start px-3 py-2.5',
-    label: 'font-normal',
-    description: 'text-xs',
-} as const;
-// One width for the whole session, clamped to the viewport by the theme's
-// `w-[calc(100vw-2rem)]`, so neither edge moves when a candidate arrives or a
-// section opens; the comparison columns share it inside the scrolling body.
-const MODAL_UI = { content: 'sm:max-w-3xl' } as const;
-
+// One width for the whole session, clamped to the viewport, so neither edge
+// moves when a candidate arrives or a section opens; the comparison columns
+// share it inside the scrolling body (see `.optimize-dialog`).
 // Custom settings match no card, so none is selected.
 const presetSelection = computed({
     get: () => preset.value,
@@ -1346,6 +1318,56 @@ function handleSaveCopy() {
 </script>
 
 <style scoped>
+@media (width >= 40rem) {
+    :global(.optimize-dialog) {
+        max-width: var(--app-optimize-dialog-max-width);
+    }
+}
+
+.optimize-collapsible {
+    display: flex;
+    flex-direction: column;
+}
+
+.optimize-presets :deep([data-slot='legend']) {
+    margin-bottom: var(--app-space-lg);
+}
+
+.optimize-presets :deep([data-slot='item']) {
+    align-items: flex-start;
+    padding: var(--app-space-6xl) var(--app-space-9xl);
+}
+
+:where(.optimize-presets) :deep([data-slot='label']) {
+    font-weight: 400;
+}
+
+.optimize-presets :deep([data-slot='description']) {
+    font-size: var(--app-font-size-xs);
+    line-height: var(--app-line-height-xs);
+}
+
+.optimize-numeric {
+    font-variant-numeric: tabular-nums;
+}
+
+.optimize-submit {
+    justify-content: center;
+}
+
+.optimize-submit-content {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--app-space-3xl);
+}
+
+.optimize-submit-icon {
+    flex-shrink: 0;
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+}
+
 .optimize-dialog-body {
     display: flex;
     flex-direction: column;
@@ -1358,7 +1380,7 @@ function handleSaveCopy() {
     flex-direction: column;
     gap: var(--app-space-xs);
     padding-block-end: var(--app-space-9xl);
-    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    border-block-end: var(--app-hairline-height) solid var(--app-border);
 }
 
 .optimize-summary-header {
@@ -1392,7 +1414,7 @@ function handleSaveCopy() {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .optimize-dirty-note {
@@ -1413,7 +1435,7 @@ function handleSaveCopy() {
 }
 
 .optimize-presets :deep(.app-choice:has([data-state='checked'])) .optimize-preset-label {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }
 
@@ -1426,7 +1448,7 @@ function handleSaveCopy() {
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-text);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .optimize-preset-badge {
@@ -1437,7 +1459,7 @@ function handleSaveCopy() {
     display: block;
     font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-text);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .optimize-guarantee {
@@ -1460,7 +1482,7 @@ function handleSaveCopy() {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .optimize-section-content {
@@ -1472,7 +1494,7 @@ function handleSaveCopy() {
 
 .optimize-custom-settings {
     container-type: inline-size;
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .optimize-inspector-row {
@@ -1487,7 +1509,7 @@ function handleSaveCopy() {
 .optimize-row-label {
     min-inline-size: 0;
     padding-block-start: var(--app-space-sm);
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-text);
@@ -1547,11 +1569,11 @@ function handleSaveCopy() {
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     font-variant-numeric: tabular-nums;
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .optimize-quality-value.is-disabled {
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
 }
 
 .optimize-advanced-list {
@@ -1598,7 +1620,7 @@ function handleSaveCopy() {
     width: var(--app-icon-size-sm);
     height: var(--app-icon-size-sm);
     flex-shrink: 0;
-    color: var(--ui-success);
+    color: var(--app-success);
 }
 
 .optimize-ready-sizes {
@@ -1612,7 +1634,7 @@ function handleSaveCopy() {
     font-size: var(--app-text-size-title-sm);
     font-weight: var(--app-font-weight-semibold);
     font-variant-numeric: tabular-nums;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .optimize-ready-chips {
@@ -1656,7 +1678,7 @@ function handleSaveCopy() {
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
     font-variant-numeric: tabular-nums;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .optimize-compare-action.is-current .optimize-preset-result-tag {

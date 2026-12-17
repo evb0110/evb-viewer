@@ -72,8 +72,8 @@ function mountDialog(
                 ),
         }),
     );
-    app.component('UAlert', AlertStub);
-    app.component('UButton', ButtonStub);
+    app.component('AppAlert', AlertStub);
+    app.component('AppButton', ButtonStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();

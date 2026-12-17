@@ -3,7 +3,7 @@
         class="document-panel-empty-state"
         :class="{ 'has-action': Boolean(slots.action) }"
     >
-        <UIcon
+        <AppIcon
             :name="icon"
             class="document-panel-empty-state__icon"
         />
@@ -45,20 +45,20 @@ const slots = useSlots();
     gap: var(--app-space-3xl);
     padding: var(--app-panel-empty-padding);
     text-align: center;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .document-panel-empty-state__icon {
     width: var(--app-panel-empty-icon-size);
     height: var(--app-panel-empty-icon-size);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .document-panel-empty-state__title {
     margin: 0;
     font-size: var(--app-text-size-panel-title);
     font-weight: 600;
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .document-panel-empty-state__description {

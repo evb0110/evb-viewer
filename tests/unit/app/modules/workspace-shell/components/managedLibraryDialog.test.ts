@@ -32,7 +32,7 @@ function mountLibrary(overrides: Partial<IManagedDocuments>) {
         }),
     );
     app.component(
-        'UModal',
+        'AppModal',
         defineComponent({
             props: { open: Boolean, title: String },
             setup:
@@ -42,7 +42,7 @@ function mountLibrary(overrides: Partial<IManagedDocuments>) {
         }),
     );
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             props: { label: String },
             setup: (props) => () => h('button', props.label),
@@ -50,7 +50,7 @@ function mountLibrary(overrides: Partial<IManagedDocuments>) {
     );
     type TMenu = { label: string; onSelect: () => void }[][];
     app.component(
-        'UDropdownMenu',
+        'AppDropdownMenu',
         defineComponent({
             props: { items: { type: Array as PropType<TMenu>, required: true } },
             setup: (props) => () =>

@@ -2,32 +2,42 @@
     <fieldset class="settings-section">
         <legend class="settings-section-title app-inspector-title">{{ t('settings.privacy') }}</legend>
 
-        <UFormField
-            :help="t('settings.clientDiagnosticsDescription')"
-            :ui="settingsFormFieldUi"
-        >
-            <USwitch
+        <div class="settings-privacy-field">
+            <AppSwitch
+                class="settings-control settings-privacy-control"
                 :model-value="settings.clientDiagnosticsPreference === 'granted'"
                 :label="t('settings.clientDiagnostics')"
                 size="sm"
-                :ui="settingsControlUi"
+                :aria-describedby="diagnosticsHelpId"
                 @update:model-value="emit('update:client-diagnostics-preference', $event ? 'granted' : 'denied')"
             />
-        </UFormField>
+            <p
+                :id="diagnosticsHelpId"
+                class="settings-field-hint app-inspector-note settings-privacy-help"
+            >
+                {{ t('settings.clientDiagnosticsDescription') }}
+            </p>
+        </div>
 
-        <UFormField
+        <div
             v-if="showUsageCount"
-            :help="t('settings.usageCountDescription')"
-            :ui="settingsFormFieldUi"
+            class="settings-privacy-field"
         >
-            <USwitch
+            <AppSwitch
+                class="settings-control settings-privacy-control"
                 :model-value="settings.usageCountEnabled"
                 :label="t('settings.usageCount')"
                 size="sm"
-                :ui="settingsControlUi"
+                :aria-describedby="usageCountHelpId"
                 @update:model-value="emit('update:usage-count-enabled', Boolean($event))"
             />
-        </UFormField>
+            <p
+                :id="usageCountHelpId"
+                class="settings-field-hint app-inspector-note settings-privacy-help"
+            >
+                {{ t('settings.usageCountDescription') }}
+            </p>
+        </div>
 
         <NuxtLink
             class="settings-privacy-link"
@@ -53,17 +63,27 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
-const settingsControlUi = { label: 'settings-control-label' } as const;
-const settingsFormFieldUi = { help: 'settings-field-hint app-inspector-note mt-1' } as const;
+const diagnosticsHelpId = useId();
+const usageCountHelpId = useId();
 </script>
 
 <style scoped>
+.settings-privacy-field {
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
+.settings-privacy-control,
+.settings-privacy-help {
+    margin-top: var(--app-space-sm);
+}
+
 .settings-privacy-link {
     width: fit-content;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-kicker);
     text-decoration: underline;
-    text-decoration-color: var(--ui-border);
+    text-decoration-color: var(--app-border);
     text-underline-offset: 0.2em;
     transition:
         color var(--app-transition-fast),
@@ -71,12 +91,12 @@ const settingsFormFieldUi = { help: 'settings-field-hint app-inspector-note mt-1
 }
 
 .settings-privacy-link:hover {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     text-decoration-color: currentcolor;
 }
 
 .settings-privacy-link:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 2px;
 
     @media (forced-colors: active) {

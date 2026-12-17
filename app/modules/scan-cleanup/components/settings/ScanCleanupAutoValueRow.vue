@@ -36,7 +36,7 @@
                         :aria-label="t('scanCleanup.settings.returnToAutomatic')"
                         @click="emit('reset')"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-x"
                             aria-hidden="true"
                         />
@@ -82,7 +82,7 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
 
 .scan-cleanup-auto-value-label {
     min-width: 0;
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-secondary);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-text);
@@ -111,7 +111,7 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     border-radius: var(--app-radius-full);
     background: var(--app-accent-soft-bg);
     padding-inline: var(--app-space-3xl);
-    color: var(--ui-primary);
+    color: var(--app-primary);
     font-size: var(--app-text-size-caption);
     font-weight: var(--app-font-weight-semibold);
     font-variant-numeric: tabular-nums;
@@ -121,13 +121,13 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
 .scan-cleanup-auto-value-state.is-auto {
     background: transparent;
     padding-inline: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-weight: var(--app-font-weight-medium);
 }
 
 .scan-cleanup-auto-value-state.is-mixed {
-    background: var(--ui-bg-elevated);
-    color: var(--ui-text-muted);
+    background: var(--app-bg-elevated);
+    color: var(--app-text-muted);
 }
 
 .scan-cleanup-auto-value-reset {
@@ -144,7 +144,7 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
 
 .scan-cleanup-auto-value-reset:focus-visible {
     border-radius: var(--app-radius-full);
-    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 
     @media (forced-colors: active) {

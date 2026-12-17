@@ -52,7 +52,7 @@ async function mountToolbar() {
         }),
     );
     app.component('AppTooltip', PassThrough);
-    app.component('UButton', ButtonStub);
+    app.component('AppButton', ButtonStub);
     app.mount(host);
     await nextTick();
     activeUnmounts.add(() => {

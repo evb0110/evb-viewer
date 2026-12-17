@@ -1,18 +1,18 @@
 <template>
-    <UModal
+    <AppModal
         v-model:open="open"
         :fullscreen="isCompactViewport"
         :transition="!isCompactViewport"
         :title="t('djvu.convertDialog.title')"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('djvu.convertDialog.description') }}
             </span>
         </template>
 
         <template #body>
-            <div class="flex flex-col gap-4">
+            <div class="convert-body">
                 <dl class="convert-info">
                     <div class="convert-info-row convert-file-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.file') }}</dt>
@@ -21,7 +21,7 @@
                     <div class="convert-info-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</dt>
                         <dd class="convert-info-value">
-                            <span class="inline-flex items-center gap-1">
+                            <span class="convert-page-count">
                                 <span>{{ pageCountLabel }}</span>
                                 <AppSpinner
                                     v-if="infoLoading"
@@ -42,7 +42,7 @@
                     class="convert-info-error"
                 >
                     <p class="convert-info-error-text">{{ infoError }}</p>
-                    <UButton
+                    <AppButton
                         :label="t('common.retry')"
                         color="neutral"
                         variant="outline"
@@ -51,20 +51,19 @@
                     />
                 </div>
 
-                <div class="convert-presets flex flex-col gap-2">
-                    <URadioGroup
+                <div class="convert-presets">
+                    <AppRadioGroup
                         v-model="presetSelection"
                         :legend="t('djvu.convertDialog.method')"
                         :aria-label="t('djvu.convertDialog.method')"
                         :items="recommendedPresets"
-                        value-key="value"
                         variant="card"
-                        :ui="recommendedRadioGroupUi"
+                        class="convert-preset-group"
                     >
                         <template #label="{ item }">
                             <span class="convert-preset-label">
                                 {{ item.label }}
-                                <UBadge
+                                <AppBadge
                                     v-if="item.isRecommended"
                                     size="xs"
                                     color="primary"
@@ -72,7 +71,7 @@
                                     class="convert-preset-badge"
                                 >
                                     {{ t('djvu.convertDialog.recommended') }}
-                                </UBadge>
+                                </AppBadge>
                             </span>
                         </template>
                         <template #description="{ item }">
@@ -83,12 +82,12 @@
                                 </span>
                             </span>
                         </template>
-                    </URadioGroup>
+                    </AppRadioGroup>
 
-                    <UCollapsible
+                    <AppCollapsible
                         :open="advancedRasterOpen"
                         :unmount-on-hide="false"
-                        class="convert-advanced flex flex-col"
+                        class="convert-advanced"
                         @update:open="setAdvancedRasterOpen"
                     >
                         <template #default="{ open: isAdvancedOpen }">
@@ -97,7 +96,7 @@
                                 class="convert-advanced-toggle"
                                 :aria-expanded="isAdvancedOpen ? 'true' : 'false'"
                             >
-                                <UIcon
+                                <AppIcon
                                     :name="isAdvancedOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
                                     class="convert-advanced-icon"
                                 />
@@ -110,14 +109,13 @@
                                 <p class="convert-advanced-hint">
                                     {{ t('djvu.convertDialog.advancedRasterHint') }}
                                 </p>
-                                <URadioGroup
+                                <AppRadioGroup
                                     v-model="presetSelection"
                                     :legend="t('djvu.convertDialog.advancedRaster')"
                                     :aria-label="t('djvu.convertDialog.advancedRaster')"
                                     :items="advancedDirectPresets"
-                                    value-key="value"
                                     variant="card"
-                                    :ui="advancedRadioGroupUi"
+                                    class="convert-preset-group convert-preset-group--unlabelled"
                                 >
                                     <template #label="{ item }">
                                         <span class="convert-preset-label">
@@ -128,7 +126,7 @@
                                             >
                                                 {{ item.resultingDpi }} {{ t('common.unitDpi') }}
                                             </span>
-                                            <UBadge
+                                            <AppBadge
                                                 v-if="item.isRecommended"
                                                 size="xs"
                                                 color="neutral"
@@ -136,7 +134,7 @@
                                                 class="convert-preset-badge"
                                             >
                                                 {{ t('djvu.convertDialog.recommended') }}
-                                            </UBadge>
+                                            </AppBadge>
                                         </span>
                                     </template>
                                     <template #description="{ item }">
@@ -153,17 +151,17 @@
                                             </span>
                                         </span>
                                     </template>
-                                </URadioGroup>
+                                </AppRadioGroup>
                             </div>
                         </template>
-                    </UCollapsible>
+                    </AppCollapsible>
                 </div>
 
                 <div
                     class="convert-option"
-                    :class="{ invisible: !info?.hasBookmarks }"
+                    :class="{ 'is-unavailable': !info?.hasBookmarks }"
                 >
-                    <UCheckbox
+                    <AppCheckbox
                         :model-value="preserveBookmarks"
                         :label="t('djvu.convertDialog.preserveBookmarks')"
                         :disabled="!info?.hasBookmarks"
@@ -174,27 +172,23 @@
         </template>
 
         <template #footer="{ close }">
-            <UButton
+            <AppButton
                 v-if="!isCompactViewport"
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
                 @click="close"
             />
-            <UButton
+            <AppButton
                 :label="t('common.convert')"
                 color="primary"
-                :class="
-                    isCompactViewport
-                        ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
-                        : undefined
-                "
+                :class="isCompactViewport ? 'app-compact-action' : undefined"
                 :aria-busy="infoLoading"
                 :disabled="infoLoading || info === null"
                 @click="handleConvert"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -278,21 +272,6 @@ let dialogGeneration = 0;
 const selectedPresetValue = ref<TDjvuConvertDialogPresetValue>(DJVU_COMPACT_BALANCED_PRESET_VALUE);
 const preserveBookmarks = ref(true);
 const advancedRasterOpen = ref(false);
-const recommendedRadioGroupUi = {
-    fieldset: 'gap-y-2',
-    legend: 'convert-presets-title',
-    item: 'cursor-pointer',
-    label: 'font-normal',
-    description: 'text-xs',
-} as const;
-const advancedRadioGroupUi = {
-    fieldset: 'gap-y-2',
-    legend: 'sr-only',
-    item: 'cursor-pointer',
-    label: 'font-normal',
-    description: 'text-xs',
-} as const;
-
 const selectedConversion = computed(() => resolveDjvuConvertDialogSelection(selectedPresetValue.value));
 // Both preset groups choose through this: switching into direct raster opens
 // its options once, and later choices leave a manual collapse alone.
@@ -543,6 +522,55 @@ function handleConvert() {
 </script>
 
 <style scoped>
+.convert-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+}
+
+.convert-page-count {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+}
+
+.convert-presets {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+}
+
+.convert-preset-group :deep([data-slot='fieldset']) {
+    row-gap: var(--app-space-3xl);
+}
+
+.convert-preset-group--unlabelled :deep([data-slot='legend']) {
+    position: absolute;
+    width: var(--app-hairline-height);
+    height: var(--app-hairline-height);
+    margin: calc(-1 * var(--app-hairline-height));
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.convert-preset-group :deep([data-slot='item']) {
+    cursor: pointer;
+}
+
+:where(.convert-preset-group) :deep([data-slot='label']) {
+    font-weight: 400;
+}
+
+.convert-preset-group :deep([data-slot='description']) {
+    font-size: var(--app-font-size-xs);
+    line-height: var(--app-line-height-xs);
+}
+
+.convert-option.is-unavailable {
+    visibility: hidden;
+}
+
 .convert-info {
     display: grid;
     grid-template-columns: fit-content(50%) minmax(0, 1fr);
@@ -564,7 +592,7 @@ function handleConvert() {
 
 .convert-info-label {
     min-width: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
@@ -577,15 +605,15 @@ function handleConvert() {
 
 .convert-info-value {
     min-width: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-weight: var(--app-font-weight-medium);
     overflow-wrap: anywhere;
 }
 
-:deep(.convert-presets-title) {
+.convert-preset-group :deep([data-slot='legend']) {
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
@@ -606,7 +634,7 @@ function handleConvert() {
     gap: var(--app-space-lg);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
@@ -618,7 +646,7 @@ function handleConvert() {
 }
 
 .convert-preset-dpi {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-weight: normal;
     font-size: var(--app-text-size-kicker);
 }
@@ -639,11 +667,13 @@ function handleConvert() {
     flex-direction: column;
     gap: var(--app-space-2xs);
     font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     margin-top: var(--app-space-3xs);
 }
 
 .convert-advanced {
+    display: flex;
+    flex-direction: column;
     padding-top: var(--app-space-md);
 }
 
@@ -654,7 +684,7 @@ function handleConvert() {
     border: none;
     background: transparent;
     padding: var(--app-space-sm) 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
@@ -675,7 +705,7 @@ function handleConvert() {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .convert-advanced-content {
@@ -688,7 +718,7 @@ function handleConvert() {
 .convert-advanced-hint {
     margin: 0;
     font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .convert-option {
@@ -701,10 +731,10 @@ function handleConvert() {
     justify-content: space-between;
     gap: var(--app-space-md);
     padding: var(--app-space-sm) var(--app-space-md);
-    border: 1px solid var(--ui-error);
-    border-radius: var(--ui-radius);
+    border: 1px solid var(--app-error);
+    border-radius: var(--app-radius);
     font-size: var(--app-text-size-kicker);
-    color: var(--ui-error);
+    color: var(--app-error);
 }
 
 .convert-info-error-text {

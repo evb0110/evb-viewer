@@ -373,12 +373,12 @@ function pasteImageFromClipboard() {
     max-width: var(--app-context-menu-preferred-width);
     margin: var(--app-space-sm) 0;
     padding: 0 var(--pdf-context-menu-inline-padding);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 
 .annotation-context-menu-color-label {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .annotation-context-menu-color-swatches {
@@ -400,7 +400,7 @@ function pasteImageFromClipboard() {
     border-color: var(--app-sidebar-bg);
     box-shadow:
         0 0 0 1px var(--app-sidebar-bg),
-        0 0 0 3px var(--ui-text);
+        0 0 0 3px var(--app-text);
 }
 
 @media (pointer: coarse) {

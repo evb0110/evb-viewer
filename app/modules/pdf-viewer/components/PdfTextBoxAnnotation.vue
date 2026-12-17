@@ -411,8 +411,8 @@ const rectStyle = computed(() => ({
     width: `${(displayRect ?? draftRect.value ?? recoveredDraftRect ?? entity.rect).width * 100}%`,
     height: `${(displayRect ?? draftRect.value ?? recoveredDraftRect ?? entity.rect).height * 100}%`,
     // Resting text stays selectable and accessible; only the real editor paints DOM glyphs.
-    color: !editing.value || paintsOriginal.value || nativeAppearance ? 'transparent' : (entity.color ?? 'var(--ui-text)'),
-    caretColor: entity.color ?? 'var(--ui-text)',
+    color: !editing.value || paintsOriginal.value || nativeAppearance ? 'transparent' : (entity.color ?? 'var(--app-text)'),
+    caretColor: entity.color ?? 'var(--app-text)',
     cursor: entity.readOnly ? 'default' : undefined,
     fontSize: toPdfScaledCssLength(displayFontSize ?? entity.fontSize),
     transform: `rotate(${entity.rotation}deg)`,

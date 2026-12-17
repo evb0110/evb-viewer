@@ -1,11 +1,12 @@
 <template>
-    <div class="flex flex-col gap-2">
-        <URadioGroup
+    <div class="page-scope">
+        <AppRadioGroup
             v-model="scope"
             :legend="legend"
             :aria-label="legend"
             :items="items"
-            :ui="radioGroupUi"
+            class="page-scope-radio"
+            :class="{ 'is-compact': isCompactViewport }"
         />
 
         <!--
@@ -16,10 +17,10 @@
             Callers report an invalid range in their summary line rather than in
             a line of its own that would appear under the field.
         -->
-        <UInput
+        <AppInput
             v-model="rangeInput"
-            class="ms-6 w-[min(18rem,calc(100%-1.5rem))] self-start"
-            :ui="isCompactViewport ? { base: 'min-h-[var(--app-compact-touch-target)]' } : {}"
+            class="page-scope-range"
+            :class="{ 'is-compact': isCompactViewport }"
             :placeholder="placeholder"
             :aria-label="rangeLabel"
             :aria-invalid="invalid || undefined"
@@ -53,13 +54,60 @@ const { describedBy = undefined, invalid = false } = defineProps<{
 const emit = defineEmits<{ rangeBlur: [] }>();
 
 const { isCompactViewport } = useCompactViewport();
-
-const radioGroupUi = computed(() => ({
-    fieldset: 'gap-y-2',
-    legend: 'mb-0.5 text-xs text-muted font-normal',
-    item: isCompactViewport.value ? 'min-h-[var(--app-compact-touch-target)] items-center' : 'items-center',
-    label: isCompactViewport.value
-        ? 'flex min-h-[var(--app-compact-touch-target)] flex-1 items-center whitespace-normal font-normal'
-        : 'font-normal',
-}));
 </script>
+
+<style scoped>
+.page-scope {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+}
+
+.page-scope-radio :deep([data-slot='fieldset']) {
+    row-gap: var(--app-space-3xl);
+}
+
+.page-scope-radio :deep([data-slot='legend']) {
+    margin-bottom: var(--app-space-3xs);
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-xs);
+    font-weight: 400;
+    line-height: var(--app-line-height-xs);
+}
+
+.page-scope-radio :deep([data-slot='item']) {
+    align-items: center;
+}
+
+:where(.page-scope-radio) :deep([data-slot='label']) {
+    font-weight: 400;
+}
+
+.page-scope-radio.is-compact :deep([data-slot='item']) {
+    min-height: var(--app-compact-touch-target);
+}
+
+.page-scope-radio.is-compact :deep([data-slot='wrapper']) {
+    display: flex;
+    flex: 1;
+}
+
+.page-scope-radio.is-compact :deep([data-slot='label']) {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-height: var(--app-compact-touch-target);
+    white-space: normal;
+}
+
+/* Indented to the option labels, under the last option where callers put the range. */
+.page-scope-range {
+    align-self: flex-start;
+    width: min(var(--app-page-range-input-max-width), calc(100% - var(--app-page-range-input-indent)));
+    margin-inline-start: var(--app-page-range-input-indent);
+}
+
+.page-scope-range.is-compact :deep([data-slot='base']) {
+    min-height: var(--app-compact-touch-target);
+}
+</style>

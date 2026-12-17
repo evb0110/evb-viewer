@@ -1,7 +1,7 @@
 <template>
     <div
         ref="hostRef"
-        class="editor-panes-host flex-1 min-h-0 min-w-0"
+        class="editor-panes-host"
     >
         <div
             ref="parkingTarget"
@@ -268,6 +268,9 @@ function handlePaneSlot(paneId: string, element: HTMLElement | null) {
 
 <style scoped>
 .editor-panes-host {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
     position: relative;
 }
 

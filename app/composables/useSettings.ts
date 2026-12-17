@@ -241,7 +241,6 @@ export function selectAdoptedSettings(
 export const useSettings = () => {
     const owner = getSettingsRuntimeOwner();
     const { locale, setLocale } = useTypedI18n();
-    const colorMode = useColorMode();
     const isDesktopStartup =
         hasElectronPlatformBridge() ||
         (typeof window !== 'undefined' && typeof window.location?.pathname === 'string' && isElectronRoutePath(window.location.pathname));
@@ -302,9 +301,6 @@ export const useSettings = () => {
                 setRendererDiagnosticsPreference(adopted.clientDiagnosticsPreference);
             }
             Object.assign(settings.value, adopted);
-            if (adopted.theme !== undefined) {
-                colorMode.preference = adopted.theme;
-            }
             if (adopted.locale !== undefined && adopted.locale !== locale.value) {
                 void setLocale(adopted.locale).catch((error: unknown) => {
                     BrowserLogger.warn('settings', 'Failed to apply the language saved in another window', error);

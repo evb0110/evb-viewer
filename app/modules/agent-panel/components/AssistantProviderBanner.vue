@@ -6,14 +6,14 @@
         :role="instance.state === 'checking' ? 'status' : 'alert'"
     >
         <template v-if="instance.state === 'checking'">
-            <UIcon name="i-ph-circle-notch" />
+            <AppIcon name="i-ph-circle-notch" />
             <span>{{ t('assistant.checkingInstance', { label: instance.label }) }}</span>
             <span
                 v-if="instance.message"
                 class="provider-progress"
                 >{{ instance.message }}</span
             >
-            <UButton
+            <AppButton
                 :aria-label="t('assistant.refresh')"
                 icon="i-ph-arrows-clockwise"
                 size="xs"
@@ -26,7 +26,7 @@
         <template v-else>
             <header class="provider-header">
                 <strong>{{ instance.label }}</strong>
-                <UButton
+                <AppButton
                     :aria-label="t('assistant.dismissStatus')"
                     icon="i-ph-x"
                     size="xs"
@@ -42,7 +42,7 @@
                 >{{ instance.message }}</p
             >
             <div class="provider-actions">
-                <UButton
+                <AppButton
                     :label="t('assistant.refresh')"
                     icon="i-ph-arrows-clockwise"
                     size="xs"
@@ -81,10 +81,10 @@ const statusKey = computed(() => (instance ? `${instance.id}:${instance.state}:$
     margin: var(--app-space-9xl) var(--app-space-9xl) 0;
     padding: var(--app-space-9xl);
     overflow: auto;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-3xl);
-    background: var(--ui-bg-elevated);
-    color: var(--ui-text);
+    background: var(--app-bg-elevated);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     user-select: text;
 }
@@ -97,7 +97,7 @@ const statusKey = computed(() => (instance ? `${instance.id}:${instance.state}:$
     padding: var(--app-space-sm) 0;
     border: 0;
     background: none;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .provider-header {
@@ -124,7 +124,7 @@ const statusKey = computed(() => (instance ? `${instance.id}:${instance.state}:$
 }
 
 .provider-banner a {
-    color: var(--ui-primary);
+    color: var(--app-primary);
     overflow-wrap: anywhere;
 }
 </style>

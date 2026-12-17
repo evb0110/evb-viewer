@@ -4,35 +4,49 @@
         class="app-sidebar-shell"
         :style="shellStyle"
     >
-        <UTabs
+        <TabsRoot
             :model-value="modelValue"
-            :items="displayTabs"
-            :content="false"
-            variant="link"
-            color="primary"
-            size="sm"
-            :ui="tabsUi"
-            class="shrink-0"
+            class="app-sidebar-shell__tabs"
+            data-slot="root"
             @update:model-value="handleTabUpdate"
         >
-            <template #leading="{ item }">
-                <AppTooltip
-                    v-if="isCompact"
-                    :text="item.title"
-                    :delay-duration="300"
+            <TabsList
+                class="app-sidebar-shell__tabs-list"
+                data-slot="list"
+            >
+                <TabsTrigger
+                    v-for="item in tabs"
+                    :key="item.value"
+                    :value="item.value"
+                    class="app-sidebar-shell__tabs-trigger"
+                    :class="{ 'is-compact': isCompact }"
+                    data-slot="trigger"
                 >
-                    <UIcon
+                    <AppTooltip
+                        v-if="isCompact"
+                        :text="item.title"
+                        :delay-duration="300"
+                    >
+                        <AppIcon
+                            :name="item.icon"
+                            class="app-sidebar-shell__tabs-icon app-sidebar-shell__tab-icon"
+                        />
+                    </AppTooltip>
+                    <AppIcon
+                        v-else
                         :name="item.icon"
-                        class="app-sidebar-shell__tab-icon size-[var(--app-icon-size-xs)] shrink-0"
+                        class="app-sidebar-shell__tabs-icon"
                     />
-                </AppTooltip>
-                <UIcon
-                    v-else
-                    :name="item.icon"
-                    class="size-[var(--app-icon-size-xs)] shrink-0"
-                />
-            </template>
-        </UTabs>
+                    <!-- The localized label stays in the DOM when the compact
+                         layout hides it: it is the tab's accessible name. -->
+                    <span
+                        :class="isCompact ? 'app-visually-hidden' : 'app-sidebar-shell__tabs-label'"
+                        data-slot="label"
+                        >{{ item.label }}</span
+                    >
+                </TabsTrigger>
+            </TabsList>
+        </TabsRoot>
         <div
             ref="tabFitProbeRef"
             class="app-sidebar-shell__tab-fit-probe"
@@ -43,7 +57,7 @@
                 :key="item.value"
                 class="app-sidebar-shell__tab-fit-probe-tab"
             >
-                <UIcon
+                <AppIcon
                     :name="item.icon"
                     class="app-sidebar-shell__tabs-icon"
                 />{{ item.title }}
@@ -60,6 +74,7 @@
 
 <script setup lang="ts">
 import { useResizeObserver } from '@vueuse/core';
+import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
 
 interface IAppSidebarShellTab {
     value: string;
@@ -84,23 +99,6 @@ const shellRef = useTemplateRef<HTMLElement>('shellRef');
 const tabFitProbeRef = useTemplateRef<HTMLElement>('tabFitProbeRef');
 const isCompact = ref(true);
 const shellStyle = computed(() => (widthPx === undefined ? undefined : { width: `${widthPx}px` }));
-const displayTabs = computed(() =>
-    tabs.map((item) => ({
-        ...item,
-        // Keep the localized label in the DOM when the compact layout hides it
-        // visually. UTabs derives the tab's accessible name from this slot.
-        label: item.label,
-    })),
-);
-const tabsUi = computed(() => ({
-    root: 'app-sidebar-shell__tabs',
-    list: 'app-sidebar-shell__tabs-list',
-    indicator: 'hidden',
-    trigger: isCompact.value ? 'app-sidebar-shell__tabs-trigger is-compact' : 'app-sidebar-shell__tabs-trigger',
-    label: isCompact.value ? 'sr-only' : 'app-sidebar-shell__tabs-label',
-    leadingIcon: 'app-sidebar-shell__tabs-icon',
-}));
-
 function updateTabFitMode() {
     const shell = shellRef.value;
     const probe = tabFitProbeRef.value;
@@ -111,7 +109,7 @@ function updateTabFitMode() {
     isCompact.value = probe.getBoundingClientRect().width > shell.getBoundingClientRect().width;
 }
 
-function handleTabUpdate(value: string | number) {
+function handleTabUpdate(value: string | number | bigint | Record<string, unknown> | null) {
     emit('update:model-value', String(value));
 }
 
@@ -140,20 +138,22 @@ watch(
     background: var(--app-sidebar-bg);
 }
 
-:deep(.app-sidebar-shell__tabs) {
-    gap: 0;
+.app-sidebar-shell__tabs {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
 }
 
 /* The live tab list and its inert width probe share every inline measurement
    (list padding and gap, trigger padding, border and gap, icon size), so the
    probe overflows exactly when a full-label tab would clip. */
-:deep(.app-sidebar-shell__tabs-list),
+.app-sidebar-shell__tabs-list,
 .app-sidebar-shell__tab-fit-probe {
     gap: var(--app-space-sm);
     padding-inline: var(--app-sidebar-content-padding);
 }
 
-:deep(.app-sidebar-shell__tabs-trigger),
+.app-sidebar-shell__tabs-trigger,
 .app-sidebar-shell__tab-fit-probe-tab {
     gap: var(--app-sidebar-row-gap);
     padding-inline: var(--app-sidebar-row-padding-inline);
@@ -163,7 +163,10 @@ watch(
     white-space: nowrap;
 }
 
-:deep(.app-sidebar-shell__tabs-list) {
+.app-sidebar-shell__tabs-list {
+    position: relative;
+    display: flex;
+    width: 100%;
     padding-block: var(--app-sidebar-row-padding-block);
     margin-bottom: 0;
     border-radius: 0;
@@ -171,7 +174,12 @@ watch(
     border-bottom: var(--app-hairline-height) solid var(--app-sidebar-border);
 }
 
-:deep(.app-sidebar-shell__tabs-trigger) {
+.app-sidebar-shell__tabs-trigger {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    outline-color: color-mix(in oklab, var(--app-primary) 25%, transparent);
+    transition: color var(--app-duration-standard) var(--app-ease-standard);
     flex: 0 1 auto;
     min-width: fit-content;
     justify-content: center;
@@ -181,12 +189,12 @@ watch(
 }
 
 /* The phone's tabs are 48px targets with icons the size of the top bar's. The
-   :deep() rule hangs off the shell, so the scope attribute lands on the shell
-   and not on <html>, where it never matched. */
+   rule hangs off the shell, so the scope attribute lands on the trigger and
+   not on <html>, where it never matched. */
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
     html[data-shell-runtime='browser'] .app-sidebar-shell {
-        & :deep(.app-sidebar-shell__tabs-trigger) {
+        & .app-sidebar-shell__tabs-trigger {
             min-inline-size: var(--app-compact-touch-target);
             min-block-size: var(--app-compact-touch-target);
         }
@@ -198,21 +206,26 @@ watch(
     }
 }
 
-:deep(.app-sidebar-shell__tabs-trigger.is-compact) {
+.app-sidebar-shell__tabs-trigger.is-compact {
     flex: 1 1 0%;
     min-width: 0;
 }
 
-:deep(.app-sidebar-shell__tabs-trigger[data-state='active']) {
+.app-sidebar-shell__tabs-trigger[data-state='active'] {
     background: var(--app-control-active-bg);
     border-color: var(--app-control-active-border);
-    color: var(--ui-text);
+    color: var(--app-text);
+}
+
+.app-sidebar-shell__tabs-trigger:focus-visible {
+    outline-style: solid;
+    outline-width: var(--app-focus-ring-width);
 }
 
 /* Forced colors flatten the active fill. Underline even an icon-only tab
    without shifting its contents or reusing the keyboard focus outline. */
 @media (forced-colors: active) {
-    :deep(.app-sidebar-shell__tabs-trigger[data-state='active']::before) {
+    .app-sidebar-shell__tabs-trigger[data-state='active']::before {
         position: absolute;
         inset-inline: var(--app-space-sm);
         bottom: var(--app-space-xs);
@@ -221,21 +234,21 @@ watch(
     }
 }
 
-:deep(.app-sidebar-shell__tabs-trigger[data-state='inactive']) {
-    color: var(--ui-text-muted);
+.app-sidebar-shell__tabs-trigger[data-state='inactive'] {
+    color: var(--app-text-muted);
 }
 
-:deep(.app-sidebar-shell__tabs-trigger[data-state='inactive']:hover) {
+.app-sidebar-shell__tabs-trigger[data-state='inactive']:hover {
     background: var(--app-sidebar-control-hover-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
-:deep(.app-sidebar-shell__tabs-label) {
+.app-sidebar-shell__tabs-label {
     overflow: visible;
     white-space: nowrap;
 }
 
-:deep(.app-sidebar-shell__tabs-icon) {
+.app-sidebar-shell__tabs-icon {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;

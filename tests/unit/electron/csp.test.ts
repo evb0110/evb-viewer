@@ -169,12 +169,9 @@ describe('buildContentSecurityPolicy', () => {
         expect(deniedMediaCallback).toHaveBeenCalledWith(false);
     });
 
-    it('authorizes the Nuxt UI SPA color cleanup without allowing arbitrary inline scripts', async () => {
-        const policy = await resolveProductionContentSecurityPolicy();
-        const directives = parseCsp(policy);
-        const cleanupHash = createInlineScriptCspHash("document.head.removeChild(document.querySelector('[data-nuxt-ui-colors]'))");
+    it('allows no inline script beyond the hashed static entry scripts', async () => {
+        const directives = parseCsp(await resolveProductionContentSecurityPolicy());
 
-        expect(directives['script-src']).toContain(cleanupHash);
         expect(directives['script-src']).not.toContain("'unsafe-inline'");
     });
 

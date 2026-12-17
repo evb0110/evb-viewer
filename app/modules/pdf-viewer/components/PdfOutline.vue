@@ -1,5 +1,5 @@
 <template>
-    <div class="pdf-bookmarks flex flex-col gap-3">
+    <div class="pdf-bookmarks">
         <DocumentBookmarkToolbar
             v-if="isBookmarkToolbarVisible"
             :display-mode="displayMode"
@@ -40,7 +40,7 @@
                 v-if="isEditMode"
                 #action
             >
-                <UButton
+                <AppButton
                     type="button"
                     icon="i-ph-plus"
                     size="xs"
@@ -944,6 +944,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .pdf-bookmarks {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-9xl);
     height: 100%;
     min-height: 0;
     padding: var(--app-sidebar-content-padding);
@@ -956,12 +959,12 @@ onBeforeUnmount(() => {
     justify-content: center;
     gap: var(--app-space-3xl);
     padding: var(--app-space-16xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     text-align: center;
 }
 
 .pdf-bookmarks-persistence-refusal {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-sidebar-caption-font-size);
     line-height: 1.3;
     padding: 0 var(--app-space-3xl);
@@ -974,7 +977,7 @@ onBeforeUnmount(() => {
 }
 
 .pdf-bookmarks-drop-end.is-active {
-    background: color-mix(in srgb, var(--ui-primary) 12%, transparent 88%);
-    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--ui-primary) 72%, transparent 28%);
+    background: color-mix(in srgb, var(--app-primary) 12%, transparent 88%);
+    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--app-primary) 72%, transparent 28%);
 }
 </style>

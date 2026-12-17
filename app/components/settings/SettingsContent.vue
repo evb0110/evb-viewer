@@ -24,12 +24,12 @@
         :role="settingsLoadFailed ? 'alert' : 'status'"
         aria-live="polite"
     >
-        <UIcon
+        <AppIcon
             :name="settingsLoadFailed ? 'i-ph-warning-circle' : 'i-ph-circle-notch'"
-            :class="['settings-state-icon', { 'animate-spin motion-reduce:animate-none': !settingsLoadFailed }]"
+            :class="['settings-state-icon', { 'app-spin': !settingsLoadFailed }]"
         />
         <p>{{ settingsLoadFailed ? t('errors.settings.load') : t('common.loading') }}</p>
-        <UButton
+        <AppButton
             v-if="settingsLoadFailed"
             color="neutral"
             variant="outline"
@@ -129,11 +129,11 @@
                     <h2 class="settings-section-title app-inspector-title">{{ t('settings.aboutTitle') }}</h2>
                     <p class="settings-about-version">
                         {{ t('about.version', { version: appVersion }) }}
-                        <UBadge
+                        <AppBadge
                             v-if="channelState?.buildChannel === 'nightly'"
                             size="xs"
                             variant="subtle"
-                            >{{ t('updates.nightly') }}</UBadge
+                            >{{ t('updates.nightly') }}</AppBadge
                         >
                     </p>
                     <p class="settings-field-hint app-inspector-note">{{ t('settings.aboutDescription') }}</p>
@@ -143,7 +143,7 @@
                     to="/about"
                 >
                     <span>{{ t('settings.openAbout') }}</span>
-                    <UIcon
+                    <AppIcon
                         name="i-ph-arrow-right"
                         aria-hidden="true"
                     />
@@ -184,8 +184,9 @@ import { useShortcutHelpItems } from '@app/constants/shortcuts';
 import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import type { TSettingsDisclosure } from '@app/types/startSection';
-// The panels hand these classes to Nuxt UI slots through `:ui`. Slot
-// elements do not carry a panel's scope attribute, so the classes are global.
+// The panels style parts of shared controls (labels, select values) by
+// data-slot. Those elements do not carry a panel's scope attribute, so the
+// rules are global.
 import '@app/assets/css/settings-panel-shared.css';
 
 const [DefineUpdates, ReuseUpdates] = createReusableTemplate();
@@ -290,7 +291,6 @@ const TAB_MEMORY_POLICIES: ReadonlySet<string> = new Set<TTabMemoryPolicy>(
 const PERFORMANCE_MODES: ReadonlySet<string> = new Set<TPerformanceMode>(['auto', 'low', 'medium', 'high']);
 
 const { t, setLocale } = useTypedI18n();
-const colorMode = useColorMode();
 const toast = useToast();
 const { presentFailureToast } = useFailureToast();
 const { settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure, save, updateSetting } = useSettings();
@@ -372,13 +372,14 @@ const viewModeItems = computed(() =>
     })),
 );
 
+// Select values are strings; the setting is whether scrolling is continuous.
 const scrollModeItems = computed(() => [
     {
-        value: true,
+        value: 'continuous' as const,
         label: t('settings.scrollContinuous'),
     },
     {
-        value: false,
+        value: 'paged' as const,
         label: t('settings.scrollPageByPage'),
     },
 ]);
@@ -467,7 +468,6 @@ function applyTheme(theme: TAppTheme) {
     if (!isLoaded.value) {
         return;
     }
-    colorMode.preference = theme;
     updateSetting('theme', theme);
 }
 
@@ -515,8 +515,8 @@ function applyViewMode(mode: string | { value: string }) {
     }
 }
 
-function applyScrollMode(mode: boolean | { value: boolean }) {
-    updateSettingSafely('defaultContinuousScroll', typeof mode === 'boolean' ? mode : mode.value);
+function applyScrollMode(continuous: boolean) {
+    updateSettingSafely('defaultContinuousScroll', continuous);
 }
 
 function applyTabMemoryPolicy(policy: string | { value: string }) {
@@ -717,7 +717,7 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: var(--app-space-3xl);
     margin-block-end: var(--app-space-12xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     text-align: center;
 }
 
@@ -728,7 +728,7 @@ onBeforeUnmount(() => {
 .settings-state-icon {
     width: var(--app-space-16xl);
     height: var(--app-space-16xl);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .settings-grid {
@@ -757,7 +757,7 @@ onBeforeUnmount(() => {
 
 .settings-about-version {
     margin: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-variant-numeric: tabular-nums;
     font-weight: var(--app-font-weight-medium);
@@ -770,10 +770,10 @@ onBeforeUnmount(() => {
     gap: var(--app-space-lg);
     min-block-size: var(--app-control-height-sm);
     padding: var(--app-space-xs) var(--app-space-9xl);
-    border: var(--app-hairline-height) solid var(--ui-border);
+    border: var(--app-hairline-height) solid var(--app-border);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg);
-    color: var(--ui-text);
+    background: var(--app-bg);
+    color: var(--app-text);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     text-decoration: none;
@@ -788,7 +788,7 @@ onBeforeUnmount(() => {
 }
 
 .settings-about-link:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 2px;
 
     @media (forced-colors: active) {

@@ -22,7 +22,7 @@
                     :placeholder="t('search.placeholder')"
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
-                <UButton
+                <AppButton
                     class="recent-clear"
                     color="neutral"
                     variant="ghost"
@@ -30,7 +30,6 @@
                     :disabled="recentFiles.length === 0"
                     :aria-label="t('emptyState.clearRecentFiles')"
                     :label="t('emptyState.clearHistory')"
-                    :ui="{ label: 'recent-clear-label' }"
                     @click="requestClearRecent"
                 />
             </div>
@@ -157,7 +156,7 @@
                                     v-if="row.file.unavailable"
                                     class="recent-unavailable"
                                 >
-                                    <UIcon
+                                    <AppIcon
                                         name="i-ph-warning"
                                         class="recent-unavailable-icon"
                                         aria-hidden="true"
@@ -181,7 +180,7 @@
                         :title="row.source"
                         @click.stop="revealRecent(row.file)"
                     >
-                        <UIcon
+                        <AppIcon
                             name="i-ph-folder"
                             class="recent-location-icon"
                             aria-hidden="true"
@@ -196,7 +195,7 @@
                         usefulness="overflow"
                     >
                         <span class="recent-location recent-location--static">
-                            <UIcon
+                            <AppIcon
                                 name="i-ph-globe"
                                 class="recent-location-icon"
                                 aria-hidden="true"
@@ -227,7 +226,7 @@
                         :title="t('emptyState.removeFromRecent')"
                         @click.stop="removeRecent(row.file)"
                     >
-                        <UIcon name="i-ph-x" />
+                        <AppIcon name="i-ph-x" />
                     </button>
                 </span>
             </div>
@@ -239,12 +238,12 @@
             class="recent-empty"
             data-testid="recent-load-error"
         >
-            <UIcon
+            <AppIcon
                 name="i-ph-warning-circle"
                 class="recent-empty-icon"
             />
             <p>{{ t('errors.recent.load') }}</p>
-            <UButton
+            <AppButton
                 color="neutral"
                 variant="outline"
                 size="sm"
@@ -256,7 +255,7 @@
             v-else
             class="recent-empty"
         >
-            <UIcon
+            <AppIcon
                 :name="recentFiles.length === 0 ? 'i-ph-folder-open' : 'i-ph-magnifying-glass'"
                 class="recent-empty-icon"
             />
@@ -274,12 +273,12 @@
                 class="recent-refresh-failed"
                 data-testid="recent-refresh-error"
             >
-                <UIcon
+                <AppIcon
                     name="i-ph-warning-circle"
                     class="recent-refresh-failed-icon"
                 />
                 <span>{{ t('errors.recent.load') }}</span>
-                <UButton
+                <AppButton
                     color="neutral"
                     variant="link"
                     size="xs"
@@ -290,13 +289,13 @@
         </footer>
     </section>
 
-    <UModal
+    <AppModal
         :open="clearHistoryDialogOpen"
         :title="t('emptyState.clearHistoryConfirmTitle')"
         @update:open="clearHistoryDialogOpen = $event"
     >
         <template #description>
-            <span class="sr-only">
+            <span class="app-visually-hidden">
                 {{ t('emptyState.clearHistoryConfirmDescription') }}
             </span>
         </template>
@@ -307,28 +306,28 @@
                     class="clear-history-confirm-icon"
                     aria-hidden="true"
                 >
-                    <UIcon name="i-ph-warning" />
+                    <AppIcon name="i-ph-warning" />
                 </span>
-                <p class="text-sm text-muted">
+                <p class="recent-dialog-text">
                     {{ t('emptyState.clearHistoryConfirmDescription') }}
                 </p>
             </div>
         </template>
 
         <template #footer="{ close }">
-            <UButton
+            <AppButton
                 :label="t('common.cancel')"
                 color="neutral"
                 variant="outline"
                 @click="close"
             />
-            <UButton
+            <AppButton
                 :label="t('emptyState.clearHistoryConfirmAction')"
                 color="error"
                 @click="confirmClearRecent"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">
@@ -568,6 +567,12 @@ function confirmClearRecent() {
 </script>
 
 <style scoped>
+.recent-dialog-text {
+    color: var(--app-text-muted);
+    font-size: var(--app-font-size-sm);
+    line-height: var(--app-line-height-sm);
+}
+
 .clear-history-confirm {
     display: flex;
     align-items: flex-start;
@@ -582,13 +587,13 @@ function confirmClearRecent() {
     align-items: center;
     justify-content: center;
     border-radius: var(--app-radius-2xl);
-    background: var(--ui-color-error-50);
-    color: var(--ui-color-error-600);
+    background: var(--app-color-error-50);
+    color: var(--app-color-error-600);
 }
 
 .dark .clear-history-confirm-icon {
-    background: color-mix(in oklab, var(--ui-error) 18%, transparent);
-    color: var(--ui-color-error-400);
+    background: color-mix(in oklab, var(--app-error) 18%, transparent);
+    color: var(--app-color-error-400);
 }
 
 .start-recent {
@@ -615,7 +620,7 @@ function confirmClearRecent() {
 .recent-title {
     margin: 0;
     flex: 0 0 auto;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-size: var(--app-text-size-title-sm);
     font-weight: var(--app-font-weight-heading);
     white-space: nowrap;
@@ -675,11 +680,11 @@ function confirmClearRecent() {
     top: 0;
     z-index: var(--app-z-local-raised);
     padding-block: var(--app-start-row-head-padding-block);
-    background: color-mix(in oklab, var(--ui-bg) 92%, var(--ui-bg-muted) 8%);
+    background: color-mix(in oklab, var(--app-bg) 92%, var(--app-bg-muted) 8%);
 }
 
 .recent-row--head .recent-col {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-caption);
     font-weight: var(--app-font-weight-semibold);
     letter-spacing: 0;
@@ -693,7 +698,7 @@ function confirmClearRecent() {
     border: 0;
     box-shadow: inset 0 -1px var(--app-start-row-divider);
     cursor: default;
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .recent-row--data:last-child {
@@ -707,7 +712,7 @@ function confirmClearRecent() {
 }
 
 .recent-open:focus-visible {
-    outline: 2px solid color-mix(in oklab, var(--ui-primary) 55%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--app-primary) 55%, transparent);
     outline-offset: 1px;
 }
 
@@ -757,7 +762,7 @@ function confirmClearRecent() {
 }
 
 .recent-row--data .recent-col--location {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-secondary);
 }
 
@@ -772,7 +777,7 @@ function confirmClearRecent() {
     border: 0;
     border-radius: var(--app-control-radius);
     background: transparent;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .recent-location--reveal {
@@ -785,7 +790,7 @@ function confirmClearRecent() {
 @media (hover: hover) {
     .recent-location--reveal:hover {
         background: var(--app-start-row-action-hover-bg);
-        color: var(--ui-text);
+        color: var(--app-text);
     }
 }
 
@@ -830,7 +835,7 @@ function confirmClearRecent() {
 }
 
 .recent-row--data .recent-col--time {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-meta);
 }
 
@@ -861,20 +866,20 @@ function confirmClearRecent() {
     display: inline-flex;
     align-items: center;
     gap: var(--app-space-xs);
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-meta);
     line-height: var(--app-line-height-text);
 }
 
 .recent-unavailable-icon {
     flex: none;
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .recent-file-name {
     display: flex;
     min-width: 0;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -921,7 +926,7 @@ function confirmClearRecent() {
     display: block;
     overflow: hidden;
     border-radius: var(--app-action-radius);
-    background: color-mix(in oklab, var(--ui-bg-muted) 86%, var(--ui-border) 14%);
+    background: color-mix(in oklab, var(--app-bg-muted) 86%, var(--app-border) 14%);
 }
 
 .recent-skeleton-icon::after,
@@ -929,7 +934,7 @@ function confirmClearRecent() {
     position: absolute;
     inset: 0;
     content: '';
-    background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--ui-bg) 54%, transparent), transparent);
+    background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--app-bg) 54%, transparent), transparent);
     animation: recent-skeleton-shimmer 1.2s ease-in-out infinite;
     transform: translateX(-100%);
 }
@@ -967,7 +972,7 @@ function confirmClearRecent() {
     border: 0;
     border-radius: var(--app-action-radius);
     background: transparent;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     cursor: pointer;
     transition:
         background-color var(--app-transition-quick),
@@ -1011,7 +1016,7 @@ function confirmClearRecent() {
     flex: 1 1 auto;
     min-height: var(--app-start-empty-min-height);
     border-top: 1px solid var(--app-start-row-divider);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     text-align: center;
 }
 
@@ -1023,7 +1028,7 @@ function confirmClearRecent() {
 .recent-empty-icon {
     width: var(--app-start-empty-icon-size);
     height: var(--app-start-empty-icon-size);
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     opacity: var(--app-opacity-faint);
 }
 
@@ -1035,11 +1040,11 @@ function confirmClearRecent() {
     flex: 0 0 auto;
     padding: var(--app-start-footer-padding);
     border-top: 1px solid var(--app-start-row-divider);
-    background: color-mix(in oklab, var(--ui-bg) 96%, var(--ui-bg-muted) 4%);
+    background: color-mix(in oklab, var(--app-bg) 96%, var(--app-bg-muted) 4%);
 }
 
 .recent-count {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-secondary);
 }
 
@@ -1048,13 +1053,13 @@ function confirmClearRecent() {
     align-items: center;
     gap: var(--app-space-sm);
     min-width: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-secondary);
 }
 
 .recent-refresh-failed-icon {
     flex: none;
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 @keyframes recent-skeleton-shimmer {
@@ -1165,7 +1170,7 @@ html.app-low-graphics .recent-skeleton-line::after {
 
 @container (max-width: 520px) {
     /* The trash icon alone; its accessible name stays. */
-    .recent-clear :deep(.recent-clear-label) {
+    .recent-clear :deep([data-slot='label']) {
         display: none;
     }
 
@@ -1261,7 +1266,7 @@ html.app-low-graphics .recent-skeleton-line::after {
             justify-content: center;
         }
 
-        & :deep(button .truncate) {
+        & :deep(button [data-slot='label']) {
             white-space: normal;
             overflow: visible;
             overflow-wrap: break-word;

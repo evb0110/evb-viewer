@@ -1,5 +1,5 @@
 <template>
-    <UModal
+    <AppModal
         :open="visible"
         :title="t('combinePdf.scanPages')"
         :fullscreen="isCompactViewport"
@@ -12,7 +12,7 @@
             v-if="isCompactViewport && !isCombining"
             #close
         >
-            <UButton
+            <AppButton
                 data-slot="close"
                 class="app-task-back"
                 icon="i-ph-arrow-left"
@@ -22,7 +22,7 @@
             />
         </template>
         <template #description>
-            <span class="sr-only">{{ t('combinePdf.previewScan') }}</span>
+            <span class="app-visually-hidden">{{ t('combinePdf.previewScan') }}</span>
         </template>
         <template #body>
             <div class="camera-body">
@@ -43,7 +43,7 @@
                     v-if="!queueMutationLocked"
                     class="camera-actions"
                 >
-                    <UButton
+                    <AppButton
                         v-if="canUseCamera"
                         data-camera-start
                         :loading="busy"
@@ -51,7 +51,7 @@
                         :label="stream ? t('combinePdf.takePhoto') : t('combinePdf.startCamera')"
                         @click="stream ? capture() : start()"
                     />
-                    <UButton
+                    <AppButton
                         v-if="hasTorch"
                         color="neutral"
                         :variant="torch ? 'solid' : 'outline'"
@@ -68,7 +68,7 @@
                         data-camera-input
                         @change="onFile"
                     />
-                    <UButton
+                    <AppButton
                         color="neutral"
                         variant="outline"
                         icon="i-ph-image"
@@ -91,7 +91,7 @@
                             loading="lazy"
                         />
                         <span>{{ index + 1 }}</span>
-                        <UButton
+                        <AppButton
                             color="neutral"
                             variant="ghost"
                             icon="i-ph-x"
@@ -109,21 +109,21 @@
             </div>
         </template>
         <template #footer>
-            <UButton
+            <AppButton
                 v-if="phase === 'combining'"
                 color="neutral"
                 variant="outline"
                 :label="t('common.cancel')"
                 @click="cancel"
             />
-            <UButton
+            <AppButton
                 v-if="pendingCombinedResult && !isCombining"
                 color="neutral"
                 variant="ghost"
                 :label="t('combinePdf.discardPending')"
                 @click="discardPendingResult"
             />
-            <UButton
+            <AppButton
                 data-camera-preview
                 :disabled="!files.length || busy"
                 :loading="isCombining"
@@ -131,7 +131,7 @@
                 @click="preview"
             />
         </template>
-    </UModal>
+    </AppModal>
 </template>
 
 <script setup lang="ts">

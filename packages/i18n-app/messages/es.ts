@@ -1313,6 +1313,8 @@ export default {
         hide: 'Ocultar',
         dismiss: 'Descartar',
         dismissAll: 'Descartar todo',
+        increment: 'Incrementar',
+        decrement: 'Decrementar',
         back: 'Atrás',
         convert: 'Convertir',
         unitDpi: 'DPI',

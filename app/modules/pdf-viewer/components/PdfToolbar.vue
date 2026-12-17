@@ -528,7 +528,7 @@ function handleToolbarCommand(command: TToolbarCommand) {
  * All interactive controls share --toolbar-control-height (2rem / 32px).
  *
  * Two button types:
- *   1. ToolbarButton — wraps UButton and handles sizing, hover, focus,
+ *   1. ToolbarButton — wraps AppButton and handles sizing, hover, focus,
  *      disabled, active, loading and segmented styles.
  *   2. Zoom/Page controls — composite widgets in their own components, using
  *      ToolbarButton for icon buttons and native elements for displays/inputs.

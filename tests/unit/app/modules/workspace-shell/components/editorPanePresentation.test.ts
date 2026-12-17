@@ -326,8 +326,8 @@ describe('#1608 desktop window transfer target feedback', () => {
                     slots.default?.(),
         });
         app.component('AppTooltip', slot);
-        app.component('UDropdownMenu', slot);
-        app.component('Icon', slot);
+        app.component('AppDropdownMenu', slot);
+        app.component('AppIcon', slot);
         const host = document.createElement('div');
         document.body.append(host);
         app.mount(host);

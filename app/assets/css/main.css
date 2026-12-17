@@ -1,12 +1,3 @@
-@import 'tailwindcss';
-@import '@nuxt/ui';
-
-/* Nuxt UI themes for User and ChangelogVersion, which the app does not use,
-   emit `:where(.group):has(:focus-visible) *` rules. Chromium cannot scope a
-   `:has()` ancestor over a universal subject, so every DOM text change restyled
-   the whole document (seconds per search on Android). */
-@source not inline('group-has-focus-visible/user:scale-115 group-has-focus-visible/changelog-version-image:scale-105');
-
 /* normal extended */
 @font-face {
     font-family: 'EVB Noto Sans';
@@ -190,22 +181,115 @@
         U+2000-2064, U+2066-206F, U+20AC, U+2122, U+2212, U+FEFF, U+FFFD;
 }
 
-@theme {
-    --font-sans: var(--app-font-ui);
+/* Palette. Neutral is Tailwind's zinc scale and the status hues are its red,
+   yellow and blue scales, as the app has always drawn them; brand is ours. */
+:root {
+    --app-color-neutral-50: oklch(98.5% 0 none);
+    --app-color-neutral-100: oklch(96.7% 0.001 286.375);
+    --app-color-neutral-200: oklch(92% 0.004 286.32);
+    --app-color-neutral-300: oklch(87.1% 0.006 286.286);
+    --app-color-neutral-400: oklch(70.5% 0.015 286.067);
+    --app-color-neutral-500: oklch(55.2% 0.016 285.938);
+    --app-color-neutral-600: oklch(44.2% 0.017 285.786);
+    --app-color-neutral-700: oklch(37% 0.013 285.805);
+    --app-color-neutral-800: oklch(27.4% 0.006 286.033);
+    --app-color-neutral-900: oklch(21% 0.006 285.885);
+    --app-color-neutral-950: oklch(14.1% 0.005 285.823);
+    --app-color-brand-50: oklch(97% 0.014 235);
+    --app-color-brand-100: oklch(93% 0.035 235);
+    --app-color-brand-200: oklch(87% 0.07 235);
+    --app-color-brand-300: oklch(78% 0.11 235);
+    --app-color-brand-400: oklch(66% 0.14 235);
+    --app-color-brand-500: oklch(54% 0.15 235);
+    --app-color-brand-600: oklch(46% 0.14 235);
+    --app-color-brand-700: oklch(39% 0.13 235);
+    --app-color-brand-800: oklch(33% 0.1 235);
+    --app-color-brand-900: oklch(27% 0.07 235);
+    --app-color-brand-950: oklch(21% 0.05 235);
+    --app-color-error-50: oklch(97.1% 0.013 17.38);
+    --app-color-error-400: oklch(70.4% 0.191 22.216);
+    --app-color-error-500: oklch(63.7% 0.237 25.331);
+    --app-color-error-600: oklch(57.7% 0.245 27.325);
+    --app-color-warning-400: oklch(85.2% 0.199 91.936);
+    --app-color-warning-500: oklch(79.5% 0.184 86.047);
+    --app-color-info-400: oklch(70.7% 0.165 254.624);
+    --app-color-info-500: oklch(62.3% 0.214 259.815);
 
-    --color-brand-50: oklch(97% 0.014 235);
-    --color-brand-100: oklch(93% 0.035 235);
-    --color-brand-200: oklch(87% 0.07 235);
-    --color-brand-300: oklch(78% 0.11 235);
-    --color-brand-400: oklch(66% 0.14 235);
-    --color-brand-500: oklch(54% 0.15 235);
-    --color-brand-600: oklch(46% 0.14 235);
-    --color-brand-700: oklch(39% 0.13 235);
-    --color-brand-800: oklch(33% 0.1 235);
-    --color-brand-900: oklch(27% 0.07 235);
-    --color-brand-950: oklch(21% 0.05 235);
+    --app-shadow-popup: 0 6px 18px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.06);
+    --app-shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+    --app-shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+    --app-color-white: #ffffff;
+    --app-radius: 0.25rem;
 
-    --shadow-popup: 0 6px 18px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.06);
+    /* Control primitives (app/components/ui). Sizes follow one 0.25rem grid:
+       xs and sm controls read at 12px, md at 14px, and dialogs at 16px. */
+    --app-font-size-3xs: 0.5rem;
+    --app-font-size-2xs: 0.625rem;
+    --app-font-size-kbd-md: 0.6875rem;
+
+    /* Unitless, so smaller text inside a row (a shortcut hint, a badge)
+       takes a proportionally shorter line instead of the row's full one. */
+    --app-font-size-xs: 0.75rem;
+    --app-line-height-xs: calc(1 / 0.75);
+    --app-font-size-sm: 0.875rem;
+    --app-line-height-sm: calc(1.25 / 0.875);
+    --app-font-size-base: 1rem;
+    --app-line-height-base: 1.5;
+
+    /* Fixed line boxes for compact field text. */
+    --app-control-line-height-xs: 1rem;
+    --app-control-line-height-sm: 1.25rem;
+    --app-space-17xl: 1.75rem;
+    --app-space-18xl: 2rem;
+    --app-space-19xl: 2.25rem;
+    --app-control-icon-2xs: 0.625rem;
+    --app-control-icon-xs: 0.75rem;
+    --app-control-icon-sm: 1rem;
+    --app-control-icon-md: 1.25rem;
+    --app-control-icon-lg: 1.5rem;
+    --app-focus-ring-width: 3px;
+    --app-ease-out: cubic-bezier(0, 0, 0.2, 1);
+    --app-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+    --app-duration-menu: 100ms;
+    --app-duration-standard: 150ms;
+    --app-duration-overlay: 200ms;
+    --app-overlay-header-height: 4rem;
+    --app-modal-max-width: 32rem;
+    --app-menu-min-width: 8rem;
+    --app-select-content-max-height: 15rem;
+    --app-toaster-width: 24rem;
+    --app-switch-width-xs: 1.75rem;
+    --app-switch-width-sm: 2rem;
+    --app-switch-width-md: 2.25rem;
+    --app-kbd-min-width-sm: 16px;
+    --app-kbd-min-width-md: 20px;
+
+    /* Semantic roles beyond the core set app-shell-critical.css owns
+       (text, text-muted, text-dimmed, bg, bg-muted, bg-elevated,
+       bg-inverted, border). */
+    --app-text-toned: var(--app-color-neutral-600);
+    --app-text-highlighted: var(--app-color-neutral-900);
+    --app-text-inverted: #ffffff;
+    --app-bg-accented: var(--app-color-neutral-200);
+    --app-border-muted: var(--app-color-neutral-200);
+    --app-border-accented: var(--app-color-neutral-300);
+    --app-border-inverted: var(--app-color-neutral-900);
+    --app-warning: var(--app-color-warning-500);
+    --app-error: var(--app-color-error-500);
+    --app-info: var(--app-color-info-500);
+}
+
+.dark {
+    --app-text-toned: var(--app-color-neutral-300);
+    --app-text-highlighted: #ffffff;
+    --app-text-inverted: var(--app-color-neutral-900);
+    --app-bg-accented: var(--app-color-neutral-700);
+    --app-border-muted: var(--app-color-neutral-700);
+    --app-border-accented: var(--app-color-neutral-700);
+    --app-border-inverted: #ffffff;
+    --app-warning: var(--app-color-warning-400);
+    --app-error: var(--app-color-error-400);
+    --app-info: var(--app-color-info-400);
 }
 
 :root {
@@ -275,6 +359,7 @@
     --app-toolbar-section-gap: 0.5rem;
     --app-tabbar-height: 2.375rem;
     --app-tab-close-size: 1.25rem;
+    --app-tab-action-icon-size: 14px;
     --app-tab-dirty-dot-size: 0.4375rem;
     --app-tab-new-width: 3rem;
     --app-tab-new-block-inset: 0.125rem;
@@ -311,6 +396,7 @@
 
     /* Component-local slots. These values are meaningful only inside an
        isolated/positioned component stacking context. */
+    --app-z-local-behind: -1;
     --app-z-local-base: 0;
     --app-z-local-raised: 1;
     --app-z-local-overlay: 2;
@@ -353,28 +439,28 @@
     --app-scan-zone-active-stroke-width: calc(var(--app-hairline-height) * 2);
     --app-scan-zone-dash-array: var(--app-space-3xl) var(--app-space-sm);
     --app-scan-zone-overlay-opacity: 14%;
-    --app-scan-zone-picture-color: var(--ui-primary);
-    --app-scan-zone-fill-color: var(--ui-warning);
+    --app-scan-zone-picture-color: var(--app-primary);
+    --app-scan-zone-fill-color: var(--app-warning);
     --app-progress-bar-width: 15rem;
 
     /* Progress reads as activity, not as another heavy control: a quiet
        neutral track, the accent for the work done, and a hairline with a
        soft sweep along the top edge of a surface that is loading. */
-    --app-progress-track: color-mix(in oklab, var(--ui-border) 80%, var(--ui-bg-muted) 20%);
-    --app-progress-indicator: var(--ui-primary);
-    --app-progress-edge-track: color-mix(in oklab, var(--ui-primary) 10%, transparent);
+    --app-progress-track: color-mix(in oklab, var(--app-border) 80%, var(--app-bg-muted) 20%);
+    --app-progress-indicator: var(--app-primary);
+    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 10%, transparent);
     --app-progress-edge-sweep: linear-gradient(
         90deg,
         transparent 0%,
-        color-mix(in oklab, var(--ui-primary) 55%, transparent) 30%,
+        color-mix(in oklab, var(--app-primary) 55%, transparent) 30%,
         var(--app-progress-edge-accent) 70%,
         transparent 100%
     );
-    --app-progress-edge-accent: var(--color-brand-500);
-    --app-field-border: var(--ui-color-neutral-300);
-    --app-choice-selected-bg: color-mix(in oklab, var(--ui-bg-elevated) 25%, var(--ui-bg-accented) 75%);
-    --app-choice-selected-border: color-mix(in oklab, var(--ui-border) 55%, var(--ui-text-dimmed) 45%);
-    --app-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 12%, var(--ui-bg));
+    --app-progress-edge-accent: var(--app-color-brand-500);
+    --app-field-border: var(--app-color-neutral-300);
+    --app-choice-selected-bg: color-mix(in oklab, var(--app-bg-elevated) 25%, var(--app-bg-accented) 75%);
+    --app-choice-selected-border: color-mix(in oklab, var(--app-border) 55%, var(--app-text-dimmed) 45%);
+    --app-accent-soft-bg: color-mix(in oklab, var(--app-primary) 12%, var(--app-bg));
     --app-activity-chip-gutter: var(--app-space-9xl);
     --app-activity-chip-max-inline-size: 24rem;
     --app-activity-row-block-size: 2.75rem;
@@ -563,6 +649,13 @@
     --app-fatal-runtime-card-max-width: 36rem;
     --app-fatal-runtime-card-radius: 1rem;
     --app-crop-dialog-input-width: 7.5rem;
+    --app-crop-margin-label-width: 3.5rem;
+    --app-print-dialog-max-width: 36rem;
+    --app-optimize-dialog-max-width: 48rem;
+    --app-review-popover-max-width: 16rem;
+    --app-crop-margin-input-width: 6rem;
+    --app-page-range-input-max-width: 18rem;
+    --app-page-range-input-indent: 1.5rem;
     --app-zoom-menu-separator-height: var(--app-hairline-height);
     --app-zoom-control-min-height: 1.875rem;
     --app-zoom-icon-size: var(--app-space-12xl);
@@ -578,24 +671,24 @@
     --app-privacy-title-size: 2rem;
     --app-privacy-title-size-wide: 3.25rem;
 
-    --ui-primary: var(--color-brand-700);
-    --ui-primary-hover: var(--color-brand-800);
-    --ui-primary-fg: #ffffff;
-    --ui-success: oklch(45% 0.13 147);
-    --app-window-bg: var(--ui-bg, #ffffff);
+    --app-primary: var(--app-color-brand-700);
+    --app-primary-hover: var(--app-color-brand-800);
+    --app-primary-fg: #ffffff;
+    --app-success: oklch(45% 0.13 147);
+    --app-window-bg: var(--app-bg, #ffffff);
     --app-font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
 
     /* Chrome surfaces (tab bar, toolbar) */
-    --app-chrome: color-mix(in oklab, var(--ui-bg) 74%, var(--ui-bg-muted) 26%);
-    --app-chrome-hover: color-mix(in oklab, var(--ui-bg) 72%, var(--ui-border) 28%);
-    --app-chrome-subtle-hover: color-mix(in oklab, var(--ui-border) 45%, transparent);
-    --app-tabbar-bg: color-mix(in oklab, var(--ui-bg) 65%, var(--ui-border) 35%);
-    --app-toolbar-bg-top: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-bg-muted) 12%);
-    --app-toolbar-bg-bottom: color-mix(in oklab, var(--ui-bg) 76%, var(--ui-bg-muted) 24%);
+    --app-chrome: color-mix(in oklab, var(--app-bg) 74%, var(--app-bg-muted) 26%);
+    --app-chrome-hover: color-mix(in oklab, var(--app-bg) 72%, var(--app-border) 28%);
+    --app-chrome-subtle-hover: color-mix(in oklab, var(--app-border) 45%, transparent);
+    --app-tabbar-bg: color-mix(in oklab, var(--app-bg) 65%, var(--app-border) 35%);
+    --app-toolbar-bg-top: color-mix(in oklab, var(--app-bg) 88%, var(--app-bg-muted) 12%);
+    --app-toolbar-bg-bottom: color-mix(in oklab, var(--app-bg) 76%, var(--app-bg-muted) 24%);
     --app-toolbar-bg: linear-gradient(180deg, var(--app-toolbar-bg-top) 0%, var(--app-toolbar-bg-bottom) 100%);
-    --app-toolbar-border: color-mix(in oklab, var(--ui-border) 84%, transparent);
-    --app-toolbar-separator: color-mix(in oklab, var(--ui-border) 74%, transparent);
-    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--ui-bg) 80%, var(--ui-border) 20%);
+    --app-toolbar-border: color-mix(in oklab, var(--app-border) 84%, transparent);
+    --app-toolbar-separator: color-mix(in oklab, var(--app-border) 74%, transparent);
+    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--app-bg) 80%, var(--app-border) 20%);
     --app-toolbar-control-hover-border: transparent;
     --app-toolbar-control-active-bg: #ffffff;
     --app-toolbar-control-active-hover-bg: #ffffff;
@@ -606,20 +699,20 @@
     --app-control-active-hover-bg: var(--app-toolbar-control-active-hover-bg);
     --app-control-active-border: var(--app-toolbar-control-active-border);
     --app-control-active-hover-border: var(--app-toolbar-control-active-hover-border);
-    --app-sidebar-bg: color-mix(in oklab, var(--ui-bg) 92%, var(--ui-bg-muted) 8%);
+    --app-sidebar-bg: color-mix(in oklab, var(--app-bg) 92%, var(--app-bg-muted) 8%);
     --app-sidebar-scrim-bg: rgb(0 0 0 / 0.24);
-    --app-sidebar-border: color-mix(in oklab, var(--ui-border) 72%, transparent);
-    --app-sidebar-control-hover-bg: color-mix(in oklab, var(--app-sidebar-bg) 55%, var(--ui-bg) 45%);
-    --app-toolbar-control-inactive-fg: color-mix(in oklab, var(--ui-text) 82%, var(--ui-text-muted) 18%);
-    --app-toolbar-control-hover-fg: var(--ui-text);
-    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--ui-text-muted) 88%, var(--ui-border) 12%);
+    --app-sidebar-border: color-mix(in oklab, var(--app-border) 72%, transparent);
+    --app-sidebar-control-hover-bg: color-mix(in oklab, var(--app-sidebar-bg) 55%, var(--app-bg) 45%);
+    --app-toolbar-control-inactive-fg: color-mix(in oklab, var(--app-text) 82%, var(--app-text-muted) 18%);
+    --app-toolbar-control-hover-fg: var(--app-text);
+    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--app-text-muted) 88%, var(--app-border) 12%);
     --app-toolbar-control-disabled-opacity: 0.4;
-    --app-toolbar-group-bg: color-mix(in oklab, var(--ui-bg) 66%, var(--app-chrome) 34%);
-    --app-toolbar-group-border: color-mix(in oklab, var(--ui-border) 82%, transparent);
-    --app-toolbar-focus-ring: color-mix(in oklab, var(--ui-border) 68%, var(--ui-text) 32%);
-    --app-toolbar-menu-trigger-fg: color-mix(in oklab, var(--ui-text) 88%, var(--ui-text-muted) 12%);
-    --app-toolbar-menu-popover-bg: var(--ui-bg);
-    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--ui-bg) 82%, var(--ui-border) 18%);
+    --app-toolbar-group-bg: color-mix(in oklab, var(--app-bg) 66%, var(--app-chrome) 34%);
+    --app-toolbar-group-border: color-mix(in oklab, var(--app-border) 82%, transparent);
+    --app-toolbar-focus-ring: color-mix(in oklab, var(--app-border) 68%, var(--app-text) 32%);
+    --app-toolbar-menu-trigger-fg: color-mix(in oklab, var(--app-text) 88%, var(--app-text-muted) 12%);
+    --app-toolbar-menu-popover-bg: var(--app-bg);
+    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 82%, var(--app-border) 18%);
     --app-toolbar-menu-item-active-bg: var(--app-toolbar-control-active-bg);
     --app-toolbar-menu-item-active-hover-bg: var(--app-toolbar-control-active-hover-bg);
     --app-toolbar-menu-item-active-border: var(--app-toolbar-control-active-border);
@@ -629,23 +722,23 @@
     --app-nav-bg-active-hover: #ececef;
     --app-nav-border-active: #d9d9de;
     --app-tab-list-start-padding: 0.25rem;
-    --app-tab-divider: color-mix(in oklab, var(--ui-border) 55%, transparent);
-    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 55%, var(--ui-bg) 45%);
-    --app-tab-active-bg: var(--ui-bg);
+    --app-tab-divider: color-mix(in oklab, var(--app-border) 55%, transparent);
+    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 55%, var(--app-bg) 45%);
+    --app-tab-active-bg: var(--app-bg);
     --app-tab-active-radius: 0.5rem;
     --app-editor-pane-grid-bg: var(--app-window-bg);
-    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 86%, var(--ui-text-muted) 14%);
-    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--ui-border) 60%, var(--ui-text-muted) 40%);
+    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 86%, var(--app-text-muted) 14%);
+    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 60%, var(--app-text-muted) 40%);
     --app-editor-pane-active-tabbar-glow: transparent;
     --app-editor-sash-size: 6px;
-    --app-editor-sash-bg: color-mix(in oklab, var(--ui-border) 68%, transparent);
-    --app-editor-sash-bg-hover: color-mix(in oklab, var(--ui-primary) 45%, var(--ui-border) 55%);
-    --app-status-bar-bg: color-mix(in oklab, var(--ui-bg) 95%, var(--ui-bg-elevated) 5%);
-    --app-status-bar-divider: color-mix(in oklab, var(--ui-border) 86%, transparent 14%);
-    --app-status-folder-hover-bg: color-mix(in oklab, var(--ui-bg) 72%, var(--ui-border) 28%);
-    --app-status-folder-hover-border: color-mix(in oklab, var(--ui-border) 78%, transparent 22%);
-    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--ui-text-dimmed) 72%, var(--ui-bg) 28%);
-    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--ui-bg) 36%, var(--ui-border) 64%);
+    --app-editor-sash-bg: color-mix(in oklab, var(--app-border) 68%, transparent);
+    --app-editor-sash-bg-hover: color-mix(in oklab, var(--app-primary) 45%, var(--app-border) 55%);
+    --app-status-bar-bg: color-mix(in oklab, var(--app-bg) 95%, var(--app-bg-elevated) 5%);
+    --app-status-bar-divider: color-mix(in oklab, var(--app-border) 86%, transparent 14%);
+    --app-status-folder-hover-bg: color-mix(in oklab, var(--app-bg) 72%, var(--app-border) 28%);
+    --app-status-folder-hover-border: color-mix(in oklab, var(--app-border) 78%, transparent 22%);
+    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 72%, var(--app-bg) 28%);
+    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-bg) 36%, var(--app-border) 64%);
     --app-status-save-dot-dirty-bg: oklch(76% 0.16 74);
     --app-status-save-dot-dirty-ring: oklch(52% 0.09 64);
     --app-status-save-dot-clean-bg: oklch(64% 0.16 147);
@@ -654,32 +747,32 @@
     --app-status-save-dot-saving-ring: oklch(43% 0.1 259);
     --app-status-save-dot-failed-bg: oklch(58% 0.2 27);
     --app-status-save-dot-failed-ring: oklch(41% 0.13 27);
-    --app-document-viewer-bg: var(--ui-bg-muted);
-    --app-document-page-bg: var(--ui-bg);
-    --app-document-thumbnails-background: var(--ui-bg-muted);
-    --app-document-page-shadow: 0 1px 4px color-mix(in srgb, var(--ui-bg-inverted) 18%, transparent);
+    --app-document-viewer-bg: var(--app-bg-muted);
+    --app-document-page-bg: var(--app-bg);
+    --app-document-thumbnails-background: var(--app-bg-muted);
+    --app-document-page-shadow: 0 1px 4px color-mix(in srgb, var(--app-bg-inverted) 18%, transparent);
     --app-pdf-viewer-bg: var(--app-document-viewer-bg);
     --app-pdf-page-bg: var(--app-document-page-bg);
     --app-pdf-page-shadow: var(--app-document-page-shadow);
 
     /* Start / landing screen */
-    --app-start-bg: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-bg-muted) 12%);
+    --app-start-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-bg-muted) 12%);
     --app-start-rail-item-active-bg: var(--app-nav-bg-active);
-    --app-start-rail-item-active-fg: var(--ui-text);
+    --app-start-rail-item-active-fg: var(--app-text);
     --app-start-rail-item-active-border: var(--app-nav-border-active);
     --app-start-rail-item-active-hover-bg: var(--app-nav-bg-active-hover);
     --app-start-rail-item-hover-bg: var(--app-nav-bg-hover);
-    --app-start-rail-item-fg: color-mix(in oklab, var(--ui-text) 78%, var(--ui-text-muted) 22%);
-    --app-start-card-bg: var(--ui-bg);
-    --app-start-card-border: color-mix(in oklab, var(--ui-border) 88%, transparent);
-    --app-start-dropzone-border: color-mix(in oklab, var(--ui-border) 78%, var(--ui-primary) 22%);
-    --app-start-dropzone-bg: color-mix(in oklab, var(--ui-bg) 96%, var(--ui-primary) 4%);
-    --app-start-row-divider: color-mix(in oklab, var(--ui-border) 60%, transparent);
-    --app-start-row-hover-bg: color-mix(in oklab, var(--ui-bg) 93%, var(--ui-text) 7%);
-    --app-start-row-action-hover-bg: color-mix(in oklab, var(--ui-bg) 86%, var(--ui-text) 14%);
-    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--ui-bg) 78%, var(--ui-text) 22%);
-    --app-start-row-remove-fg: var(--ui-text-dimmed);
-    --app-start-row-remove-hover-fg: var(--ui-text);
+    --app-start-rail-item-fg: color-mix(in oklab, var(--app-text) 78%, var(--app-text-muted) 22%);
+    --app-start-card-bg: var(--app-bg);
+    --app-start-card-border: color-mix(in oklab, var(--app-border) 88%, transparent);
+    --app-start-dropzone-border: color-mix(in oklab, var(--app-border) 78%, var(--app-primary) 22%);
+    --app-start-dropzone-bg: color-mix(in oklab, var(--app-bg) 96%, var(--app-primary) 4%);
+    --app-start-row-divider: color-mix(in oklab, var(--app-border) 60%, transparent);
+    --app-start-row-hover-bg: color-mix(in oklab, var(--app-bg) 93%, var(--app-text) 7%);
+    --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
+    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
+    --app-start-row-remove-fg: var(--app-text-dimmed);
+    --app-start-row-remove-hover-fg: var(--app-text);
     --app-start-shell-rail-width: 17.5rem;
     --app-start-shell-gap: var(--app-space-16xl);
     --app-start-shell-min-height: 32rem;
@@ -786,12 +879,12 @@
     --app-assistant-provider-rail-row-min-height: 4.25rem;
     --app-assistant-accent-popover-width: 13rem;
     --app-assistant-models-filter-width: 12rem;
-    --app-assistant-user-bg: var(--ui-bg-accented);
-    --app-assistant-error-bg: color-mix(in srgb, var(--ui-error) 8%, transparent);
-    --app-assistant-error-border: color-mix(in srgb, var(--ui-error) 28%, transparent);
+    --app-assistant-user-bg: var(--app-bg-accented);
+    --app-assistant-error-bg: color-mix(in srgb, var(--app-error) 8%, transparent);
+    --app-assistant-error-border: color-mix(in srgb, var(--app-error) 28%, transparent);
     --app-assistant-inline-code-padding: 0.1em 0.35em;
     --app-assistant-table-cell-max-width: 24rem;
-    --app-assistant-table-header-rule: color-mix(in srgb, var(--ui-text-dimmed) 55%, transparent);
+    --app-assistant-table-header-rule: color-mix(in srgb, var(--app-text-dimmed) 55%, transparent);
     --app-assistant-image-overlay-bg: rgb(0 0 0 / 85%);
     --app-assistant-image-overlay-text: #fff;
     --app-pdf-annotation-properties-value-min-width: 44px;
@@ -850,39 +943,39 @@
     --app-file-icon-image-stroke: oklch(82% 0.04 150);
     --app-file-icon-image-fold: oklch(92% 0.04 150);
     --app-file-icon-image-badge: oklch(56% 0.14 150);
-    --app-file-icon-badge-fg: var(--ui-primary-fg);
+    --app-file-icon-badge-fg: var(--app-primary-fg);
     --app-file-icon-doc-fill: oklch(97% 0.005 235);
     --app-file-icon-doc-stroke: oklch(82% 0.012 235);
     --app-file-icon-doc-fold: oklch(91% 0.012 235);
     --app-file-icon-doc-line: oklch(74% 0.012 235);
-    --app-snip-cutout-fill: color-mix(in oklab, var(--ui-bg) 62%, transparent);
-    --app-snip-selection-border: color-mix(in oklab, var(--ui-primary) 90%, var(--ui-bg) 10%);
+    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 62%, transparent);
+    --app-snip-selection-border: color-mix(in oklab, var(--app-primary) 90%, var(--app-bg) 10%);
     --app-snip-selection-border-width: 1.5px;
     --app-snip-selection-radius: 2px;
-    --app-snip-flash-border: var(--ui-primary);
-    --app-snip-flash-fill: color-mix(in oklab, var(--ui-bg) 60%, var(--ui-primary) 40%);
-    --app-snip-flash-glow: color-mix(in oklab, var(--ui-primary) 36%, transparent);
-    --app-snip-badge-bg: color-mix(in oklab, var(--ui-bg) 78%, var(--ui-primary) 22%);
-    --app-snip-badge-fg: var(--ui-text-highlighted);
-    --app-snip-badge-border: color-mix(in oklab, var(--ui-primary) 45%, var(--ui-border) 55%);
-    --app-snip-badge-shadow: var(--shadow-popup);
+    --app-snip-flash-border: var(--app-primary);
+    --app-snip-flash-fill: color-mix(in oklab, var(--app-bg) 60%, var(--app-primary) 40%);
+    --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 36%, transparent);
+    --app-snip-badge-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-primary) 22%);
+    --app-snip-badge-fg: var(--app-text-highlighted);
+    --app-snip-badge-border: color-mix(in oklab, var(--app-primary) 45%, var(--app-border) 55%);
+    --app-snip-badge-shadow: var(--app-shadow-popup);
     --app-snip-badge-padding: 0.35rem 0.6rem;
     --app-snip-badge-radius: 999px;
     --app-snip-badge-font-size: 0.74rem;
-    --app-snip-hint-bg: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-border) 12%);
-    --app-snip-hint-fg: var(--ui-text-muted);
-    --app-snip-hint-border: var(--ui-border);
+    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-border) 12%);
+    --app-snip-hint-fg: var(--app-text-muted);
+    --app-snip-hint-border: var(--app-border);
     --app-snip-hint-padding: 0.33rem 0.55rem;
     --app-snip-hint-radius: 999px;
     --app-snip-hint-font-size: 0.7rem;
     --app-snip-hint-offset-top: 0.65rem;
-    --app-crop-cutout-fill: color-mix(in oklab, var(--ui-bg) 55%, transparent);
-    --app-crop-selection-border: color-mix(in oklab, var(--ui-primary) 85%, var(--ui-bg) 15%);
+    --app-crop-cutout-fill: color-mix(in oklab, var(--app-bg) 55%, transparent);
+    --app-crop-selection-border: color-mix(in oklab, var(--app-primary) 85%, var(--app-bg) 15%);
     --app-crop-selection-border-width: 2px;
     --app-crop-selection-radius: 1px;
-    --app-crop-hint-bg: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-border) 12%);
-    --app-crop-hint-fg: var(--ui-text-muted);
-    --app-crop-hint-border: var(--ui-border);
+    --app-crop-hint-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-border) 12%);
+    --app-crop-hint-fg: var(--app-text-muted);
+    --app-crop-hint-border: var(--app-border);
     --app-crop-hint-padding: 0.33rem 0.55rem;
     --app-crop-hint-radius: 999px;
     --app-crop-hint-font-size: 0.7rem;
@@ -900,7 +993,7 @@
     --app-pdf-note-delete-bg: rgb(255 255 255 / 72%);
     --app-pdf-note-delete-fg: #a61414;
     --app-pdf-note-shadow: 0 14px 28px rgb(0 0 0 / 16%), 0 4px 10px rgb(0 0 0 / 8%);
-    --app-pdf-color-swatch-border: color-mix(in srgb, var(--ui-border) 80%, var(--ui-text) 20%);
+    --app-pdf-color-swatch-border: color-mix(in srgb, var(--app-border) 80%, var(--app-text) 20%);
     --app-pdf-page-selection-bar-bg: var(--app-sidebar-bg);
     --app-search-highlight-bg: rgb(255 230 0 / 32%);
     --app-search-highlight-current-bg: rgb(255 150 0 / 42%);
@@ -913,24 +1006,24 @@
     --app-pdf-search-highlight-current-bg: var(--app-search-highlight-current-bg);
     --app-document-search-result-highlight-bg: var(--app-search-highlight-bg);
     --app-document-search-result-highlight-current-bg: var(--app-search-highlight-current-bg);
-    --app-document-search-result-focus-ring: color-mix(in oklab, var(--ui-primary) 52%, transparent);
+    --app-document-search-result-focus-ring: color-mix(in oklab, var(--app-primary) 52%, transparent);
     --app-pdf-search-result-highlight-bg: var(--app-document-search-result-highlight-bg);
-    --app-pdf-context-menu-border: var(--ui-border);
-    --app-pdf-context-menu-divider: var(--ui-border);
-    --app-pdf-context-menu-title-fg: var(--ui-text-dimmed);
-    --app-pdf-context-menu-item-bg: var(--ui-bg);
-    --app-pdf-context-menu-item-fg: var(--ui-text);
-    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--ui-bg) 90%, var(--ui-primary) 10%);
-    --app-pdf-context-menu-item-disabled-fg: var(--ui-text-dimmed);
-    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--ui-error) 72%, var(--ui-text) 28%);
-    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--ui-bg) 90%, var(--ui-error) 10%);
-    --app-pdf-context-menu-swatch-border: color-mix(in oklab, var(--ui-border) 74%, var(--ui-text-muted) 26%);
+    --app-pdf-context-menu-border: var(--app-border);
+    --app-pdf-context-menu-divider: var(--app-border);
+    --app-pdf-context-menu-title-fg: var(--app-text-dimmed);
+    --app-pdf-context-menu-item-bg: var(--app-bg);
+    --app-pdf-context-menu-item-fg: var(--app-text);
+    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 90%, var(--app-primary) 10%);
+    --app-pdf-context-menu-item-disabled-fg: var(--app-text-dimmed);
+    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--app-error) 72%, var(--app-text) 28%);
+    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--app-bg) 90%, var(--app-error) 10%);
+    --app-pdf-context-menu-swatch-border: color-mix(in oklab, var(--app-border) 74%, var(--app-text-muted) 26%);
     --app-pdf-context-menu-grid-shadow: 0 10px 24px rgb(0 0 0 / 15%), 0 3px 8px rgb(0 0 0 / 10%);
-    --app-pdf-context-menu-panel-bg: var(--ui-bg);
-    --app-pdf-context-menu-panel-shadow: 0 14px 30px color-mix(in srgb, var(--ui-bg-inverted) 20%, transparent 80%);
-    --app-pdf-context-menu-panel-action-fg: var(--ui-text-highlighted);
-    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--ui-bg-muted) 55%, var(--ui-bg) 45%);
-    --app-pdf-context-menu-panel-action-border: var(--ui-border);
+    --app-pdf-context-menu-panel-bg: var(--app-bg);
+    --app-pdf-context-menu-panel-shadow: 0 14px 30px color-mix(in srgb, var(--app-bg-inverted) 20%, transparent 80%);
+    --app-pdf-context-menu-panel-action-fg: var(--app-text-highlighted);
+    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--app-bg-muted) 55%, var(--app-bg) 45%);
+    --app-pdf-context-menu-panel-action-border: var(--app-border);
     --app-image-placement-shadow: rgb(0 0 0 / 0.3);
     --app-pdf-text-selection-bg: rgb(0 0 255 / 0.25);
     --app-pdf-link-hover-bg: rgb(255 255 0 / 0.2);
@@ -938,73 +1031,72 @@
 
     --app-scrollbar-size: 12px;
     --app-scrollbar-track: transparent;
-    --app-scrollbar-thumb: color-mix(in oklab, var(--ui-border) 55%, var(--ui-text-muted) 45%);
-    --app-scrollbar-thumb-hover: color-mix(in oklab, var(--ui-border) 35%, var(--ui-text-muted) 65%);
+    --app-scrollbar-thumb: color-mix(in oklab, var(--app-border) 55%, var(--app-text-muted) 45%);
+    --app-scrollbar-thumb-hover: color-mix(in oklab, var(--app-border) 35%, var(--app-text-muted) 65%);
 }
 
 .settings-locale-select-content {
-    max-width: min(var(--app-settings-select-max-size), var(--reka-combobox-content-available-width, var(--app-settings-select-max-size)));
-    max-height: min(
-        var(--app-settings-select-max-size),
-        var(--reka-combobox-content-available-height, var(--app-settings-select-max-size))
-    );
+    width: auto;
+    min-width: var(--reka-select-trigger-width);
+    max-width: min(var(--app-settings-select-max-size), var(--reka-select-content-available-width, var(--app-settings-select-max-size)));
+    max-height: min(var(--app-settings-select-max-size), var(--reka-select-content-available-height, var(--app-settings-select-max-size)));
 }
 
 .dark {
-    --ui-primary: var(--color-brand-200);
-    --ui-primary-hover: var(--color-brand-100);
-    --ui-primary-fg: var(--ui-bg);
-    --ui-success: oklch(72% 0.16 147);
-    --app-window-bg: var(--ui-bg, #18181b);
-    --app-progress-track: color-mix(in oklab, var(--ui-border) 85%, var(--ui-text) 15%);
-    --app-progress-edge-track: color-mix(in oklab, var(--ui-primary) 14%, transparent);
-    --app-progress-edge-accent: var(--color-brand-300);
-    --app-field-border: var(--ui-color-neutral-700);
-    --app-choice-selected-bg: color-mix(in oklab, var(--ui-bg) 78%, var(--ui-text) 22%);
-    --app-choice-selected-border: color-mix(in oklab, var(--ui-border) 70%, var(--ui-text) 30%);
-    --app-accent-soft-bg: color-mix(in oklab, var(--ui-primary) 16%, var(--ui-bg));
-    --app-scrollbar-thumb: color-mix(in oklab, var(--ui-border) 35%, var(--ui-text-muted) 65%);
-    --app-scrollbar-thumb-hover: color-mix(in oklab, var(--ui-border) 20%, var(--ui-text-muted) 80%);
-    --app-chrome: color-mix(in oklab, var(--ui-bg) 82%, var(--ui-bg-elevated) 18%);
-    --app-chrome-hover: color-mix(in oklab, var(--ui-bg) 66%, var(--ui-border) 34%);
-    --app-toolbar-bg-top: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-bg-elevated) 12%);
-    --app-toolbar-bg-bottom: color-mix(in oklab, var(--ui-bg) 78%, var(--ui-bg-elevated) 22%);
-    --app-toolbar-border: color-mix(in oklab, var(--ui-border) 78%, transparent);
-    --app-toolbar-separator: color-mix(in oklab, var(--ui-border) 70%, transparent);
-    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--ui-bg) 72%, var(--ui-border) 28%);
-    --app-toolbar-control-active-bg: color-mix(in oklab, var(--ui-bg) 60%, var(--ui-text) 8%);
-    --app-toolbar-control-active-hover-bg: color-mix(in oklab, var(--ui-bg) 50%, var(--ui-text) 11%);
-    --app-toolbar-control-active-border: color-mix(in oklab, var(--ui-border) 60%, var(--ui-text) 14%);
-    --app-toolbar-control-active-hover-border: color-mix(in oklab, var(--ui-border) 45%, var(--ui-text) 22%);
-    --app-sidebar-bg: color-mix(in oklab, var(--ui-bg) 86%, var(--ui-bg-elevated) 14%);
-    --app-sidebar-border: color-mix(in oklab, var(--ui-border) 68%, transparent);
-    --app-sidebar-control-hover-bg: color-mix(in oklab, var(--app-sidebar-bg) 62%, var(--ui-text) 6%);
-    --app-toolbar-control-inactive-fg: color-mix(in oklab, var(--ui-text) 72%, var(--ui-text-muted) 28%);
-    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--ui-text-muted) 86%, var(--ui-border) 14%);
+    --app-primary: var(--app-color-brand-200);
+    --app-primary-hover: var(--app-color-brand-100);
+    --app-primary-fg: var(--app-bg);
+    --app-success: oklch(72% 0.16 147);
+    --app-window-bg: var(--app-bg, #18181b);
+    --app-progress-track: color-mix(in oklab, var(--app-border) 85%, var(--app-text) 15%);
+    --app-progress-edge-track: color-mix(in oklab, var(--app-primary) 14%, transparent);
+    --app-progress-edge-accent: var(--app-color-brand-300);
+    --app-field-border: var(--app-color-neutral-700);
+    --app-choice-selected-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
+    --app-choice-selected-border: color-mix(in oklab, var(--app-border) 70%, var(--app-text) 30%);
+    --app-accent-soft-bg: color-mix(in oklab, var(--app-primary) 16%, var(--app-bg));
+    --app-scrollbar-thumb: color-mix(in oklab, var(--app-border) 35%, var(--app-text-muted) 65%);
+    --app-scrollbar-thumb-hover: color-mix(in oklab, var(--app-border) 20%, var(--app-text-muted) 80%);
+    --app-chrome: color-mix(in oklab, var(--app-bg) 82%, var(--app-bg-elevated) 18%);
+    --app-chrome-hover: color-mix(in oklab, var(--app-bg) 66%, var(--app-border) 34%);
+    --app-toolbar-bg-top: color-mix(in oklab, var(--app-bg) 88%, var(--app-bg-elevated) 12%);
+    --app-toolbar-bg-bottom: color-mix(in oklab, var(--app-bg) 78%, var(--app-bg-elevated) 22%);
+    --app-toolbar-border: color-mix(in oklab, var(--app-border) 78%, transparent);
+    --app-toolbar-separator: color-mix(in oklab, var(--app-border) 70%, transparent);
+    --app-toolbar-control-hover-bg: color-mix(in oklab, var(--app-bg) 72%, var(--app-border) 28%);
+    --app-toolbar-control-active-bg: color-mix(in oklab, var(--app-bg) 60%, var(--app-text) 8%);
+    --app-toolbar-control-active-hover-bg: color-mix(in oklab, var(--app-bg) 50%, var(--app-text) 11%);
+    --app-toolbar-control-active-border: color-mix(in oklab, var(--app-border) 60%, var(--app-text) 14%);
+    --app-toolbar-control-active-hover-border: color-mix(in oklab, var(--app-border) 45%, var(--app-text) 22%);
+    --app-sidebar-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-bg-elevated) 14%);
+    --app-sidebar-border: color-mix(in oklab, var(--app-border) 68%, transparent);
+    --app-sidebar-control-hover-bg: color-mix(in oklab, var(--app-sidebar-bg) 62%, var(--app-text) 6%);
+    --app-toolbar-control-inactive-fg: color-mix(in oklab, var(--app-text) 72%, var(--app-text-muted) 28%);
+    --app-toolbar-control-disabled-fg: color-mix(in oklab, var(--app-text-muted) 86%, var(--app-border) 14%);
     --app-toolbar-control-disabled-opacity: 0.38;
-    --app-toolbar-group-bg: color-mix(in oklab, var(--ui-bg) 72%, var(--ui-bg-elevated) 28%);
-    --app-toolbar-group-border: color-mix(in oklab, var(--ui-border) 72%, transparent);
-    --app-toolbar-focus-ring: color-mix(in oklab, var(--ui-border) 58%, var(--ui-text) 42%);
-    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--ui-bg) 68%, var(--ui-border) 32%);
-    --app-nav-bg-hover: color-mix(in oklab, var(--ui-bg) 70%, var(--ui-text) 5%);
-    --app-nav-bg-active: color-mix(in oklab, var(--ui-bg) 70%, var(--ui-text) 5%);
-    --app-nav-bg-active-hover: color-mix(in oklab, var(--ui-bg) 60%, var(--ui-text) 8%);
-    --app-nav-border-active: color-mix(in oklab, var(--ui-border) 60%, var(--ui-text) 14%);
+    --app-toolbar-group-bg: color-mix(in oklab, var(--app-bg) 72%, var(--app-bg-elevated) 28%);
+    --app-toolbar-group-border: color-mix(in oklab, var(--app-border) 72%, transparent);
+    --app-toolbar-focus-ring: color-mix(in oklab, var(--app-border) 58%, var(--app-text) 42%);
+    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 68%, var(--app-border) 32%);
+    --app-nav-bg-hover: color-mix(in oklab, var(--app-bg) 70%, var(--app-text) 5%);
+    --app-nav-bg-active: color-mix(in oklab, var(--app-bg) 70%, var(--app-text) 5%);
+    --app-nav-bg-active-hover: color-mix(in oklab, var(--app-bg) 60%, var(--app-text) 8%);
+    --app-nav-border-active: color-mix(in oklab, var(--app-border) 60%, var(--app-text) 14%);
 
     /* A dark tab strip marks the open tab by lifting it, as its controls do;
        the page colour sat below the strip and read as a hole in it. */
-    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 93%, var(--ui-text) 7%);
-    --app-tab-active-bg: color-mix(in oklab, var(--ui-bg) 86%, var(--ui-text) 14%);
-    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 80%, var(--ui-text-muted) 20%);
-    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--ui-border) 50%, var(--ui-text-muted) 50%);
-    --app-editor-sash-bg: color-mix(in oklab, var(--ui-border) 80%, transparent);
-    --app-editor-sash-bg-hover: color-mix(in oklab, var(--ui-primary) 58%, var(--ui-border) 42%);
-    --app-status-bar-bg: color-mix(in oklab, var(--ui-bg) 86%, var(--ui-bg-elevated) 14%);
-    --app-status-bar-divider: color-mix(in oklab, var(--ui-border) 72%, transparent 28%);
-    --app-status-folder-hover-bg: color-mix(in oklab, var(--ui-bg-elevated) 82%, var(--ui-border) 18%);
-    --app-status-folder-hover-border: color-mix(in oklab, var(--ui-border) 68%, transparent 32%);
-    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--ui-text-dimmed) 80%, var(--ui-bg) 20%);
-    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--ui-border) 72%, transparent 28%);
+    --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 93%, var(--app-text) 7%);
+    --app-tab-active-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
+    --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 80%, var(--app-text-muted) 20%);
+    --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 50%, var(--app-text-muted) 50%);
+    --app-editor-sash-bg: color-mix(in oklab, var(--app-border) 80%, transparent);
+    --app-editor-sash-bg-hover: color-mix(in oklab, var(--app-primary) 58%, var(--app-border) 42%);
+    --app-status-bar-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-bg-elevated) 14%);
+    --app-status-bar-divider: color-mix(in oklab, var(--app-border) 72%, transparent 28%);
+    --app-status-folder-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 82%, var(--app-border) 18%);
+    --app-status-folder-hover-border: color-mix(in oklab, var(--app-border) 68%, transparent 32%);
+    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 80%, var(--app-bg) 20%);
+    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-border) 72%, transparent 28%);
     --app-status-save-dot-dirty-bg: oklch(78% 0.15 74);
     --app-status-save-dot-dirty-ring: oklch(60% 0.1 66);
     --app-status-save-dot-clean-bg: oklch(69% 0.15 147);
@@ -1013,16 +1105,16 @@
     --app-status-save-dot-saving-ring: oklch(51% 0.1 259);
     --app-status-save-dot-failed-bg: oklch(65% 0.19 27);
     --app-status-save-dot-failed-ring: oklch(48% 0.12 27);
-    --app-document-viewer-bg: color-mix(in oklab, var(--ui-bg-muted) 88%, var(--ui-text) 12%);
+    --app-document-viewer-bg: color-mix(in oklab, var(--app-bg-muted) 88%, var(--app-text) 12%);
     --app-document-page-shadow: 0 1px 5px color-mix(in srgb, #000 44%, transparent);
 
     /* Start / landing screen — dark */
-    --app-start-bg: color-mix(in oklab, var(--ui-bg) 92%, black 8%);
-    --app-start-dropzone-border: color-mix(in oklab, var(--ui-border) 70%, var(--ui-primary) 30%);
-    --app-start-dropzone-bg: color-mix(in oklab, var(--ui-bg-elevated) 78%, var(--ui-primary) 8%);
-    --app-start-row-hover-bg: color-mix(in oklab, var(--ui-bg) 88%, var(--ui-text) 12%);
-    --app-start-row-action-hover-bg: color-mix(in oklab, var(--ui-bg) 80%, var(--ui-text) 20%);
-    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--ui-bg) 70%, var(--ui-text) 30%);
+    --app-start-bg: color-mix(in oklab, var(--app-bg) 92%, black 8%);
+    --app-start-dropzone-border: color-mix(in oklab, var(--app-border) 70%, var(--app-primary) 30%);
+    --app-start-dropzone-bg: color-mix(in oklab, var(--app-bg-elevated) 78%, var(--app-primary) 8%);
+    --app-start-row-hover-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-text) 12%);
+    --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 80%, var(--app-text) 20%);
+    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 70%, var(--app-text) 30%);
 
     /* File-type badge palette — dark */
     --app-file-icon-pdf-fill: oklch(28% 0.012 30);
@@ -1041,19 +1133,19 @@
     --app-file-icon-doc-stroke: oklch(40% 0.012 235);
     --app-file-icon-doc-fold: oklch(34% 0.012 235);
     --app-file-icon-doc-line: oklch(62% 0.012 235);
-    --app-snip-cutout-fill: color-mix(in oklab, var(--ui-bg) 55%, transparent);
-    --app-snip-flash-fill: color-mix(in oklab, var(--ui-bg-elevated) 45%, var(--ui-primary) 55%);
-    --app-snip-flash-glow: color-mix(in oklab, var(--ui-primary) 44%, transparent);
-    --app-snip-badge-bg: color-mix(in oklab, var(--ui-bg-elevated) 74%, var(--ui-primary) 26%);
-    --app-snip-badge-border: color-mix(in oklab, var(--ui-primary) 52%, var(--ui-border) 48%);
-    --app-snip-hint-bg: color-mix(in oklab, var(--ui-bg-elevated) 86%, var(--ui-border) 14%);
-    --app-snip-hint-fg: var(--ui-text);
-    --app-snip-hint-border: color-mix(in oklab, var(--ui-border) 80%, var(--ui-text-muted) 20%);
-    --app-crop-cutout-fill: color-mix(in oklab, var(--ui-bg) 48%, transparent);
-    --app-crop-selection-border: color-mix(in oklab, var(--ui-primary) 90%, var(--ui-bg) 10%);
-    --app-crop-hint-bg: color-mix(in oklab, var(--ui-bg-elevated) 86%, var(--ui-border) 14%);
-    --app-crop-hint-fg: var(--ui-text);
-    --app-crop-hint-border: color-mix(in oklab, var(--ui-border) 80%, var(--ui-text-muted) 20%);
+    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 55%, transparent);
+    --app-snip-flash-fill: color-mix(in oklab, var(--app-bg-elevated) 45%, var(--app-primary) 55%);
+    --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 44%, transparent);
+    --app-snip-badge-bg: color-mix(in oklab, var(--app-bg-elevated) 74%, var(--app-primary) 26%);
+    --app-snip-badge-border: color-mix(in oklab, var(--app-primary) 52%, var(--app-border) 48%);
+    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg-elevated) 86%, var(--app-border) 14%);
+    --app-snip-hint-fg: var(--app-text);
+    --app-snip-hint-border: color-mix(in oklab, var(--app-border) 80%, var(--app-text-muted) 20%);
+    --app-crop-cutout-fill: color-mix(in oklab, var(--app-bg) 48%, transparent);
+    --app-crop-selection-border: color-mix(in oklab, var(--app-primary) 90%, var(--app-bg) 10%);
+    --app-crop-hint-bg: color-mix(in oklab, var(--app-bg-elevated) 86%, var(--app-border) 14%);
+    --app-crop-hint-fg: var(--app-text);
+    --app-crop-hint-border: color-mix(in oklab, var(--app-border) 80%, var(--app-text-muted) 20%);
     --app-pdf-note-bg: #3d3520;
     --app-pdf-note-text: #e8dfc0;
     --app-pdf-note-text-heading: #f0e8d0;
@@ -1067,19 +1159,19 @@
     --app-pdf-note-delete-bg: rgb(0 0 0 / 22%);
     --app-pdf-note-delete-fg: #f08080;
     --app-pdf-note-shadow: 0 14px 28px rgb(0 0 0 / 40%), 0 4px 10px rgb(0 0 0 / 25%);
-    --app-pdf-color-swatch-border: color-mix(in srgb, var(--ui-border) 74%, var(--ui-text) 26%);
+    --app-pdf-color-swatch-border: color-mix(in srgb, var(--app-border) 74%, var(--app-text) 26%);
     --app-search-highlight-bg: rgb(255 200 0 / 35%);
     --app-search-highlight-current-bg: rgb(255 170 0 / 46%);
     --app-search-highlight-current-outline: rgb(255 130 0 / 74%);
-    --app-document-search-result-focus-ring: color-mix(in oklab, var(--ui-primary) 66%, transparent);
-    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--ui-bg-elevated) 84%, var(--ui-primary) 16%);
-    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--ui-error) 78%, var(--ui-text) 22%);
-    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--ui-bg-elevated) 84%, var(--ui-error) 16%);
-    --app-pdf-context-menu-swatch-border: color-mix(in oklab, var(--ui-border) 68%, var(--ui-text-muted) 32%);
+    --app-document-search-result-focus-ring: color-mix(in oklab, var(--app-primary) 66%, transparent);
+    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 84%, var(--app-primary) 16%);
+    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--app-error) 78%, var(--app-text) 22%);
+    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 84%, var(--app-error) 16%);
+    --app-pdf-context-menu-swatch-border: color-mix(in oklab, var(--app-border) 68%, var(--app-text-muted) 32%);
     --app-pdf-context-menu-grid-shadow: 0 12px 28px rgb(0 0 0 / 40%), 0 4px 12px rgb(0 0 0 / 28%);
     --app-pdf-context-menu-panel-shadow: 0 18px 34px color-mix(in srgb, black 55%, transparent 45%);
-    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--ui-bg-elevated) 62%, var(--ui-bg) 38%);
-    --app-pdf-context-menu-panel-action-border: color-mix(in oklab, var(--ui-border) 82%, transparent 18%);
+    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--app-bg-elevated) 62%, var(--app-bg) 38%);
+    --app-pdf-context-menu-panel-action-border: color-mix(in oklab, var(--app-border) 82%, transparent 18%);
     --app-image-placement-shadow: rgb(0 0 0 / 0.5);
     --app-pdf-text-selection-bg: rgb(255 200 0 / 0.35);
     --app-pdf-link-hover-bg: rgb(255 255 0 / 0.25);
@@ -1115,6 +1207,16 @@
         opacity: 1;
         transform: none;
     }
+}
+
+/* A dialog's primary action on a phone: a full-width, finger-sized button
+   whose label wraps instead of truncating. */
+.app-compact-action {
+    width: 100%;
+    min-height: var(--app-compact-touch-target);
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
 }
 
 .app-scrollbar {
@@ -1170,7 +1272,7 @@
 }
 
 .app-toast-error-id {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-caption);
     font-variant-numeric: tabular-nums;
 }
@@ -1201,15 +1303,15 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 /* Keep a neutral supporting surface when the radio dot indicates selection.
    Choices without a visible indicator share the segment fill below. */
 .app-choice {
-    background-color: var(--ui-bg);
+    background-color: var(--app-bg);
 }
 
 .app-choice [data-slot='label'] {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .app-choice:hover:not(:has([data-state='checked'], :disabled)) [data-slot='label'] {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .app-choice:has([data-state='checked']) {
@@ -1219,20 +1321,20 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 }
 
 .app-choice:has([data-state='checked']) [data-slot='label'] {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }
 
-/* Flat grouped choices (`URadioGroup variant="table"`): one contiguous hairline
+/* Flat grouped choices (`AppRadioGroup variant="table"`): one contiguous hairline
    surface matching `AppSegmentedControl`, with no raised selected border. */
 .app-choice--table {
     border-color: var(--app-field-border);
-    background-color: var(--ui-bg);
+    background-color: var(--app-bg);
 }
 
 .app-choice--table [data-slot='label'],
 .app-choice--table [data-slot='icon'] {
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
 }
 
 .app-choice--table:hover:not(:has([data-state='checked'], :disabled)) {
@@ -1242,7 +1344,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 
 .app-choice--table:hover:not(:has([data-state='checked'], :disabled)) [data-slot='label'],
 .app-choice--table:hover:not(:has([data-state='checked'], :disabled)) [data-slot='icon'] {
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .app-choice--table:has([data-state='checked']) {
@@ -1253,7 +1355,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 
 .app-choice--table:has([data-state='checked']) [data-slot='label'],
 .app-choice--table:has([data-state='checked']) [data-slot='icon'] {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }
 
@@ -1264,12 +1366,12 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 
 .app-choice--table:has(:disabled) [data-slot='label'],
 .app-choice--table:has(:disabled) [data-slot='icon'] {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .app-choice--table:has([data-state='checked']:disabled) [data-slot='label'],
 .app-choice--table:has([data-state='checked']:disabled) [data-slot='icon'] {
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
 }
 
 /* One continuous segmented surface shared by AppSegmentedControl and flat
@@ -1285,7 +1387,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
     overflow: hidden;
     border: var(--app-hairline-height) solid var(--app-field-border);
     border-radius: var(--app-control-radius);
-    background: var(--ui-bg);
+    background: var(--app-bg);
 }
 
 .app-segmented-option {
@@ -1299,7 +1401,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
     border-radius: 0;
     background: transparent;
     padding: var(--app-space-sm) var(--app-space-lg);
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     font-variant-numeric: tabular-nums;
@@ -1328,12 +1430,12 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 
 .app-segmented-option:hover:not(:disabled, [aria-checked='true'], [aria-pressed='true'], [aria-current='true']) {
     background: var(--app-toolbar-control-hover-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']) {
     background: var(--app-choice-selected-bg);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }
 
@@ -1343,11 +1445,11 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 
 .app-segmented-option:disabled {
     cursor: not-allowed;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']):disabled {
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
 }
 
 @media (pointer: coarse) {
@@ -1361,7 +1463,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 .app-choice:has(:focus-visible),
 .app-choice-toggle:focus-visible,
 .app-segmented-option:focus-visible {
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(-1 * var(--app-drop-indicator-height));
 }
 
@@ -1370,9 +1472,9 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
     .app-choice-toggle[aria-pressed='true']:enabled,
     .app-segmented:not(.app-segmented--tabs)
         > .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']):enabled {
-        background-color: var(--ui-primary);
-        color: var(--ui-primary-fg);
-        outline-color: var(--ui-primary-fg);
+        background-color: var(--app-primary);
+        color: var(--app-primary-fg);
+        outline-color: var(--app-primary-fg);
         outline-offset: calc(-1 * var(--app-space-sm));
     }
 
@@ -1382,7 +1484,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 }
 
 @media (forced-colors: active) {
-    /* Forced colors drop Nuxt UI's shadow ring and flatten both fills. */
+    /* Forced colors drop the controls' inset shadow ring and flatten both fills. */
     .app-radio {
         border: var(--app-hairline-height) solid ButtonText;
     }
@@ -1426,13 +1528,13 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 }
 
 .app-inspector-section + .app-inspector-section {
-    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .app-inspector-title {
     margin: 0;
     min-inline-size: 0;
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
     letter-spacing: normal;
@@ -1462,7 +1564,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 .app-inspector-note {
     margin: 0;
     min-inline-size: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-weight: 400;
     line-height: var(--app-line-height-body);
@@ -1480,7 +1582,7 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
     border-radius: var(--app-radius-xs);
     background: transparent;
     padding: var(--app-space-xs) 0;
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
     letter-spacing: normal;
@@ -1491,16 +1593,16 @@ body:has(.app-toast-dismiss-all) .app-toast-viewport {
 }
 
 .app-disclosure:hover:not(:disabled) {
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .app-disclosure:focus-visible {
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
 }
 
 .app-disclosure:disabled {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     cursor: not-allowed;
 }
 
@@ -1662,7 +1764,7 @@ textarea {
 }
 
 button:not([role='link']) {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Nuxt UI button classes reset cursors; app buttons should default to desktop chrome semantics. */
+    /* stylelint-disable declaration-no-important -- css-important-allow: control and component cursor rules must not turn app buttons into links; buttons keep desktop chrome semantics. */
     cursor: default !important;
     /* stylelint-enable declaration-no-important */
 }
@@ -1740,10 +1842,9 @@ textarea,
         translate: none;
         border: 0;
         border-radius: 0;
-        background: var(--ui-bg);
+        background: var(--app-bg);
         box-shadow: none;
         outline: none;
-        --tw-ring-shadow: 0 0 transparent;
     }
 
     html[data-shell-runtime='browser']
@@ -1801,7 +1902,7 @@ textarea,
     }
 
     html[data-shell-runtime='browser'] [role='dialog'].app-task-page [data-slot='close']:focus-visible {
-        outline: 2px solid var(--ui-primary);
+        outline: 2px solid var(--app-primary);
         outline-offset: -2px;
     }
 
@@ -1817,20 +1918,20 @@ textarea,
 
     @media (forced-colors: none) {
         html[data-shell-runtime='browser'] {
-            --app-toolbar-focus-ring: var(--ui-primary);
+            --app-toolbar-focus-ring: var(--app-primary);
         }
 
         html[data-shell-runtime='browser'] :is(.app-segmented, .app-choice--table) {
-            --app-field-border: var(--ui-text-dimmed);
+            --app-field-border: var(--app-text-dimmed);
         }
 
         html[data-shell-runtime='browser']
             :is(input, textarea, button[role='combobox'], button[role='checkbox'], button[role='radio'])[data-slot='base'] {
-            --ui-border-accented: var(--ui-text-dimmed);
+            --app-border-accented: var(--app-text-dimmed);
         }
 
         html[data-shell-runtime='browser'] [role='switch'][data-slot='base'][data-state='unchecked'] {
-            background-color: var(--ui-text-dimmed);
+            background-color: var(--app-text-dimmed);
         }
 
         html[data-shell-runtime='browser']
@@ -1842,7 +1943,7 @@ textarea,
                 button[role='radio'],
                 button[role='switch']
             )[data-slot='base']:not([aria-invalid='true'], :where(.app-choice--segment *)):focus-visible {
-            outline: 2px solid var(--ui-primary);
+            outline: 2px solid var(--app-primary);
             outline-offset: 2px;
         }
     }
@@ -1896,7 +1997,7 @@ textarea,
         justify-content: center;
     }
 
-    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] > button > .truncate {
+    html[data-shell-runtime='browser'] [role='dialog'][data-slot='content'] > [data-slot='footer'] > button > [data-slot='label'] {
         white-space: normal;
         overflow: visible;
         overflow-wrap: break-word;

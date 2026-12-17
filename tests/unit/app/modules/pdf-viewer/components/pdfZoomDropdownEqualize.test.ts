@@ -64,10 +64,10 @@ describe('PdfZoomDropdown', () => {
                 }),
         });
         app.component('AppTooltip', SlotStub);
-        app.component('UPopover', PopoverStub);
-        app.component('UIcon', defineComponent({ props: { name: { type: String, default: '' } }, setup: () => () => h('span') }));
+        app.component('AppPopover', PopoverStub);
+        app.component('AppIcon', defineComponent({ props: { name: { type: String, default: '' } }, setup: () => () => h('span') }));
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent({
                 props: { disabled: { type: Boolean, default: false } },
                 emits: ['click'],

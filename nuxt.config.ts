@@ -1,6 +1,5 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { getIcons } from '@iconify/utils';
 import { DEFAULT_LOCALE } from './packages/i18n-core/localeCodes';
 import { LOCALE_DEFINITIONS } from './packages/i18n-core/localeDefinitions';
 import { BROWSER_WASM_IMMUTABLE_CACHE } from './scripts/stage-browser-wasm.mjs';
@@ -15,91 +14,6 @@ import { USAGE_ANALYTICS_DEFAULT_ENDPOINT, USAGE_ANALYTICS_WEBSITE_IDS } from '.
 import { parseUsageAnalyticsOrigin } from './packages/usage-analytics/usageAnalytics';
 
 const requireFromConfig = createRequire(import.meta.url);
-
-type TIconifyCollection = Parameters<typeof getIcons>[0];
-
-function isIconifyCollection(value: unknown): value is TIconifyCollection {
-    return (
-        typeof value === 'object' &&
-        value !== null &&
-        typeof Reflect.get(value, 'prefix') === 'string' &&
-        typeof Reflect.get(value, 'icons') === 'object'
-    );
-}
-
-const EVB_CUSTOM_ICON_NAMES = [
-    'evb:file-type-djvu',
-    'evb:file-type-document',
-    'evb:file-type-image',
-    'evb:file-type-pdf',
-    'evb:print-current-page',
-    'evb:provider-claude',
-    'evb:provider-openai',
-    'evb:provider-pi',
-    'evb:scan-cleanup-scissors',
-] as const;
-
-// Validate every bundled icon against its Iconify JSON collection at config
-// load time and disable runtime Iconify API fetches (CSP connect-src blocks
-// api.iconify.design, and @nuxt/icon defaults to 'iconify' when ssr is false).
-function buildIconBundles(iconNames: string[]) {
-    const namesByPrefix = new Map<string, string[]>();
-    for (const iconName of iconNames) {
-        const segments = iconName.split(':');
-        const [prefix, name] = segments;
-        if (segments.length !== 2 || !prefix || !name) {
-            throw new Error(`Invalid bundled icon name: ${iconName}`);
-        }
-        namesByPrefix.set(prefix, [...(namesByPrefix.get(prefix) ?? []), name]);
-    }
-
-    for (const [prefix, names] of namesByPrefix) {
-        const source: unknown = requireFromConfig(`@iconify-json/${prefix}/icons.json`);
-        if (!isIconifyCollection(source)) {
-            throw new Error(`Unreadable icon collection: @iconify-json/${prefix}`);
-        }
-
-        const subset = getIcons(source, names, true);
-        if (!subset) {
-            throw new Error(`Unreadable icon collection: @iconify-json/${prefix}`);
-        }
-
-        const missing = subset.not_found ?? [];
-        if (missing.length > 0) {
-            throw new Error(`Icons missing from @iconify-json/${prefix}: ${missing.join(', ')}`);
-        }
-    }
-
-    return {
-        provider: 'none' as const,
-        customCollections: [
-            {
-                prefix: 'evb',
-                dir: './app/assets/icons',
-            },
-        ],
-        clientBundle: {
-            icons: [...iconNames, ...EVB_CUSTOM_ICON_NAMES],
-            includeCustomCollections: true,
-        },
-    };
-}
-
-function isInvalidNuxtUiResizableImport(entry: unknown) {
-    if (!entry || typeof entry !== 'object') {
-        return false;
-    }
-
-    const from = Reflect.get(entry, 'from');
-    const name = Reflect.get(entry, 'name');
-    return (
-        typeof name === 'string' &&
-        typeof from === 'string' &&
-        name === 'options' &&
-        from.includes('@nuxt/ui/dist/runtime/composables/useResizable')
-    );
-}
-
 const buildEnv = readBuildEnvironment(process.env);
 const packageJson = requireFromConfig('./package.json') as { version?: unknown };
 // Release builds stamp package.json from their tag. A hosted deploy builds an
@@ -204,11 +118,7 @@ const workspaceCameraHeaders = isBrowserExtensionBuild
     ? {}
     : { 'Permissions-Policy': appSecurityHeaders['Permissions-Policy'].replace('camera=()', 'camera=(self)') };
 const appDir = fileURLToPath(new URL('./app', import.meta.url));
-const knownSourcemapWarningPlugins = new Set([
-    '@tailwindcss/vite:generate:build',
-    'nuxt:module-preload-polyfill',
-    'nuxt:server-devonly:transform',
-]);
+const knownSourcemapWarningPlugins = new Set(['nuxt:module-preload-polyfill', 'nuxt:server-devonly:transform']);
 
 interface IRollupLog {
     code?: string | undefined;
@@ -232,6 +142,9 @@ export default defineNuxtConfig({
     app: {
         ...(isClientShellBuild ? { buildAssetsDir: '/assets/' } : {}),
         head: {
+            // Fixes the cascade-layer order before any stylesheet; a layer's
+            // first appearance sets its rank, whichever sheet loads first.
+            style: [{ key: 'cascade-layers', innerHTML: '@layer app-reset, app-primitives;', tagPriority: 'critical' }],
             htmlAttrs: {
                 lang: DEFAULT_LOCALE,
                 dir: 'ltr',
@@ -288,9 +201,9 @@ export default defineNuxtConfig({
     },
 
     modules: [
-        '@nuxt/ui',
-        '@nuxt/icon',
         '@nuxtjs/i18n',
+        // Bundles the icons listed under `icons` and registers <AppIcon>.
+        './packages/icons/nuxtModule',
         // Register the shared control gallery only in Nuxt dev mode so production
         // routes and client/server bundles never import `app/dev/ControlGallery.vue`.
         (_options, nuxt) => {
@@ -306,15 +219,6 @@ export default defineNuxtConfig({
             });
         },
     ],
-
-    // Every font this app renders is bundled and declared with an explicit
-    // @font-face in app/assets/css. @nuxt/ui pulls in @nuxt/fonts, whose
-    // remote providers would otherwise probe api.fontshare.com and Google
-    // during the build, putting a third-party host on the build's critical
-    // path. 'local' disables every other provider.
-    fonts: {
-        provider: 'local',
-    },
 
     components: [
         {
@@ -334,6 +238,8 @@ export default defineNuxtConfig({
     ],
 
     css: [
+        // Declares the cascade layers; must load first.
+        '~/assets/css/reset.css',
         '~/assets/css/app-shell-critical.css',
         '~/assets/css/main.css',
         '~/assets/css/toolbar-menu.css',
@@ -374,27 +280,6 @@ export default defineNuxtConfig({
         // the static browser platform implementation or browserDocumentStore.
         ...(isDesktopOnlyBuild ? ['**/plugins/browserPlatform.ts'] : []),
     ],
-
-    colorMode: {
-        preference: 'light',
-        // The settings capability owns the durable, hardened theme cookie.
-        // Session storage keeps Nuxt's bootstrap off that cookie and avoids
-        // the localStorage getter before application code hydrates.
-        storage: 'sessionStorage',
-        disableTransition: true,
-    },
-
-    hooks: {
-        // Nuxt UI's scanner can leak a non-exported `options` symbol from useResizable into #imports.
-        // Removing it here prevents runtime ESM import errors during app bootstrap.
-        'imports:extend': (imports) => {
-            for (let index = imports.length - 1; index >= 0; index -= 1) {
-                if (isInvalidNuxtUiResizableImport(imports[index])) {
-                    imports.splice(index, 1);
-                }
-            }
-        },
-    },
 
     alias: {
         '@app': appDir,
@@ -518,148 +403,153 @@ export default defineNuxtConfig({
         detectBrowserLanguage: false,
     },
 
-    icon: buildIconBundles([
-        'ph:brain',
-        'ph:terminal',
-        'ph:wrench',
-        'ph:arrow-down',
-        'ph:arrow-down-left',
-        'ph:arrow-down-right',
-        'ph:arrow-left',
-        'ph:arrow-right',
-        'ph:arrow-up',
-        'ph:arrow-up-left',
-        'ph:text-b-bold',
-        'ph:book-open',
-        'ph:bookmark',
-        'ph:bounding-box',
-        'ph:check',
-        'ph:caret-down',
-        'ph:caret-left',
-        'ph:caret-right',
-        'ph:caret-up',
-        'ph:caret-up-down',
-        'ph:caret-double-left',
-        'ph:caret-double-right',
-        'ph:warning-circle',
-        'ph:check-circle',
-        'ph:stop',
-        'ph:star',
-        'ph:star-fill',
-        'ph:lightning-fill',
-        'ph:stop-circle',
-        'ph:x-circle',
-        'ph:clock',
-        'ph:scan',
-        'ph:text-aa',
-        'ph:text-columns',
-        'ph:text-align-center',
-        'ph:copy',
-        'ph:stack-plus',
-        'ph:crop',
-        'ph:dots-three',
-        'ph:dots-three-vertical-bold',
-        'ph:dot-outline',
-        'ph:arrow-square-out',
-        'ph:eye',
-        'ph:eye-slash',
-        'ph:file',
-        'ph:file-plus',
-        'ph:file-text',
-        'ph:files',
-        'ph:folder',
-        'ph:folder-open',
-        'ph:gauge',
-        'ph:globe',
-        'ph:hand',
-        'ph:hash',
-        'ph:highlighter',
-        'ph:image',
-        'ph:images',
-        'ph:info',
-        'ph:text-italic',
-        'ph:lightbulb',
-        'ph:lightning',
-        'ph:link-simple',
-        'ph:link-simple-break',
-        'ph:list',
-        'ph:lock',
-        'ph:lock-open',
-        'ph:circle-notch',
-        'ph:rows',
-        'ph:tree-view',
-        'ph:crosshair-simple',
-        'ph:chat-circle-text',
-        'ph:chat',
-        'ph:chat-circle-dots',
-        'ph:sparkle',
-        'ph:monitor',
-        'ph:download-simple',
-        'ph:moon',
-        'ph:arrows-out-line-horizontal',
-        'ph:arrows-out-cardinal',
-        'ph:arrows-out-line-vertical',
-        'ph:sidebar-simple',
-        'ph:pen-nib',
-        'ph:plus',
-        'ph:pencil',
-        'ph:printer',
-        'ph:pencil-simple-line',
-        'ph:dots-six-vertical',
-        'ph:arrows-clockwise',
-        'ph:floppy-disk',
-        'ph:floppy-disk-back',
-        'ph:magnifying-glass',
-        'ph:scroll',
-        'ph:sun',
-        'ph:cursor-text',
-        'ph:trash',
-        'ph:text-t',
-        'ph:warning',
-        'ph:bug',
-        'ph:question',
-        'ph:arrow-u-up-left',
-        'ph:upload',
-        'ph:user',
-        'ph:x',
-        'ph:magnifying-glass-plus',
-        'ph:play',
-        'ph:frame-corners',
-        'ph:magic-wand',
-        'ph:arrow-u-up-right',
-        'ph:text-underline',
-        'ph:text-strikethrough',
-        'ph:waves',
-        'ph:square',
-        'ph:circle',
-        'ph:clipboard-text',
-        'ph:scissors',
-        'ph:selection-all',
-        'ph:minus',
-        'ph:arrow-up-right',
-        'ph:arrow-line-right',
-        'ph:square-split-horizontal',
-        'ph:square-split-vertical',
-        'ph:gear',
-        'ph:sliders-horizontal',
-        'ph:note',
-        'circle-flags:gb',
-        'circle-flags:ru',
-        'circle-flags:fr',
-        'circle-flags:de',
-        'circle-flags:es',
-        'circle-flags:it',
-        'circle-flags:pt',
-        'circle-flags:br',
-        'circle-flags:nl',
-        'ph:export',
-        'ph:share-network',
-        'ph:file-arrow-down',
-        'ph:arrow-clockwise',
-        'ph:arrow-counter-clockwise',
-        'ph:corners-out',
-        'ph:corners-in',
-    ]),
+    // Validated against each @iconify-json collection when Nuxt loads; no icon
+    // is fetched at runtime (CSP connect-src blocks api.iconify.design).
+    icons: {
+        customCollections: [{ prefix: 'evb', dir: './app/assets/icons' }],
+        icons: [
+            'ph:brain',
+            'ph:terminal',
+            'ph:wrench',
+            'ph:arrow-down',
+            'ph:arrow-down-left',
+            'ph:arrow-down-right',
+            'ph:arrow-left',
+            'ph:arrow-right',
+            'ph:arrow-up',
+            'ph:arrow-up-left',
+            'ph:text-b-bold',
+            'ph:book-open',
+            'ph:bookmark',
+            'ph:bounding-box',
+            'ph:check',
+            'ph:caret-down',
+            'ph:caret-left',
+            'ph:caret-right',
+            'ph:caret-up',
+            'ph:caret-up-down',
+            'ph:caret-double-left',
+            'ph:caret-double-right',
+            'ph:warning-circle',
+            'ph:check-circle',
+            'ph:stop',
+            'ph:star',
+            'ph:star-fill',
+            'ph:lightning-fill',
+            'ph:stop-circle',
+            'ph:x-circle',
+            'ph:clock',
+            'ph:scan',
+            'ph:text-aa',
+            'ph:text-columns',
+            'ph:text-align-center',
+            'ph:copy',
+            'ph:stack-plus',
+            'ph:crop',
+            'ph:dots-three',
+            'ph:dots-three-vertical-bold',
+            'ph:dot-outline',
+            'ph:arrow-square-out',
+            'ph:eye',
+            'ph:eye-slash',
+            'ph:file',
+            'ph:file-plus',
+            'ph:file-text',
+            'ph:files',
+            'ph:folder',
+            'ph:folder-open',
+            'ph:gauge',
+            'ph:globe',
+            'ph:hand',
+            'ph:hash',
+            'ph:highlighter',
+            'ph:image',
+            'ph:images',
+            'ph:info',
+            'ph:text-italic',
+            'ph:lightbulb',
+            'ph:lightning',
+            'ph:link-simple',
+            'ph:link-simple-break',
+            'ph:list',
+            'ph:lock',
+            'ph:lock-open',
+            'ph:circle-notch',
+            'ph:rows',
+            'ph:tree-view',
+            'ph:crosshair-simple',
+            'ph:chat-circle-text',
+            'ph:chat',
+            'ph:chat-circle-dots',
+            'ph:sparkle',
+            'ph:monitor',
+            'ph:download-simple',
+            'ph:moon',
+            'ph:arrows-out-line-horizontal',
+            'ph:arrows-out-cardinal',
+            'ph:arrows-out-line-vertical',
+            'ph:sidebar-simple',
+            'ph:pen-nib',
+            'ph:plus',
+            'ph:pencil',
+            'ph:printer',
+            'ph:pencil-simple-line',
+            'ph:dots-six-vertical',
+            'ph:arrows-clockwise',
+            'ph:floppy-disk',
+            'ph:floppy-disk-back',
+            'ph:magnifying-glass',
+            'ph:scroll',
+            'ph:sun',
+            'ph:cursor-text',
+            'ph:trash',
+            'ph:text-t',
+            'ph:warning',
+            'ph:bug',
+            'ph:question',
+            'ph:arrow-u-up-left',
+            'ph:upload',
+            'ph:user',
+            'ph:x',
+            'ph:magnifying-glass-plus',
+            'ph:play',
+            'ph:frame-corners',
+            'ph:magic-wand',
+            'ph:arrow-u-up-right',
+            'ph:text-underline',
+            'ph:text-strikethrough',
+            'ph:waves',
+            'ph:square',
+            'ph:circle',
+            'ph:clipboard-text',
+            'ph:scissors',
+            'ph:selection-all',
+            'ph:minus',
+            'ph:arrow-up-right',
+            'ph:arrow-line-right',
+            'ph:square-split-horizontal',
+            'ph:square-split-vertical',
+            'ph:gear',
+            'ph:sliders-horizontal',
+            'ph:note',
+            'circle-flags:gb',
+            'circle-flags:ru',
+            'circle-flags:fr',
+            'circle-flags:de',
+            'circle-flags:es',
+            'circle-flags:it',
+            'circle-flags:pt',
+            'circle-flags:br',
+            'circle-flags:nl',
+            'ph:export',
+            'ph:share-network',
+            'ph:file-arrow-down',
+            'ph:arrow-clockwise',
+            'ph:arrow-counter-clockwise',
+            'ph:corners-out',
+            'ph:corners-in',
+        ],
+    },
 
     vite: {
         ...(isolatedNuxtViteCacheDir ? { cacheDir: isolatedNuxtViteCacheDir } : {}),

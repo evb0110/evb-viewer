@@ -62,9 +62,9 @@
                         @keydown.enter.stop
                         @keydown.space.stop
                     >
-                        <Icon
+                        <AppIcon
                             name="ph:x"
-                            size="14"
+                            class="tab-action-icon"
                         />
                     </button>
                 </div>
@@ -75,19 +75,19 @@
                 :aria-label="t('tabs.newTab')"
                 @click="handleNewTab"
             >
-                <Icon
+                <AppIcon
                     name="ph:plus"
-                    size="14"
+                    class="tab-action-icon"
                 />
             </button>
         </div>
     </div>
 
-    <UDropdownMenu
+    <AppDropdownMenu
         v-model:open="contextMenu.visible"
         :items="contextMenuItems"
         :content="contextMenuContentOptions"
-        :ui="contextMenuUi"
+        content-class="tab-context-menu toolbar-menu-panel"
         portal="body"
     >
         <span
@@ -95,7 +95,7 @@
             :style="contextMenuAnchorStyle"
             aria-hidden="true"
         />
-    </UDropdownMenu>
+    </AppDropdownMenu>
 </template>
 
 <script setup lang="ts">
@@ -133,7 +133,7 @@ interface IContextMenuSection {
 type TTabContextMenuItem =
     | { type: 'separator' }
     | {
-          'data-tab-command': string;
+          attributes: { 'data-tab-command': string };
           label: string;
           icon: string;
           onSelect: () => void;
@@ -206,13 +206,6 @@ const contextMenuContentOptions = {
     positionStrategy: 'fixed' as const,
     updatePositionStrategy: 'always' as const,
     onCloseAutoFocus: returnFocusToTab,
-};
-const contextMenuUi = {
-    content: 'tab-context-menu toolbar-menu-panel',
-    separator: 'toolbar-menu-divider',
-    item: 'toolbar-menu-item',
-    itemLeadingIcon: 'toolbar-menu-icon',
-    itemLabel: 'toolbar-menu-label',
 };
 const canCloseTabs = computed(() => contextAvailability?.canClose ?? true);
 const clickedTab = computed(() => tabs.find((tab) => tab.id === contextMenu.value.tabId) ?? null);
@@ -422,7 +415,7 @@ const contextMenuItems = computed(() => {
 
         items.push(
             ...section.actions.map((action) => ({
-                'data-tab-command': action.key,
+                attributes: { 'data-tab-command': action.key },
                 label: action.label,
                 icon: action.icon,
                 onSelect: () => runContextCommand(action.command),
@@ -610,6 +603,11 @@ function runContextCommand(command: TTabContextCommand) {
 </script>
 
 <style scoped>
+.tab-action-icon {
+    width: var(--app-tab-action-icon-size);
+    height: var(--app-tab-action-icon-size);
+}
+
 :global(.tab-context-menu) {
     min-width: min(var(--app-tab-context-menu-min-width), var(--app-floating-panel-viewport-width));
 }
@@ -622,7 +620,7 @@ function runContextCommand(command: TTabContextCommand) {
     height: var(--app-tabbar-height);
     min-height: var(--app-tabbar-height);
     background: var(--app-tabbar-bg);
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--app-border);
     user-select: none;
     -webkit-app-region: drag;
 }
@@ -640,7 +638,7 @@ function runContextCommand(command: TTabContextCommand) {
     box-shadow: inset 0 1px 0 var(--app-editor-pane-active-tabbar-glow);
 
     --app-tab-divider: var(--app-editor-pane-active-tabbar-divider);
-    --app-tab-hover-bg: color-mix(in oklab, var(--app-editor-pane-active-tabbar-bg) 55%, var(--ui-bg) 45%);
+    --app-tab-hover-bg: color-mix(in oklab, var(--app-editor-pane-active-tabbar-bg) 55%, var(--app-bg) 45%);
 }
 
 .tab-strip {
@@ -674,7 +672,7 @@ function runContextCommand(command: TTabContextCommand) {
     height: 100%;
     border: none;
     background: transparent;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-kicker);
     position: relative;
     touch-action: pan-x;
@@ -685,7 +683,7 @@ function runContextCommand(command: TTabContextCommand) {
 }
 
 .tab:not(.is-active):hover {
-    color: var(--ui-text);
+    color: var(--app-text);
     background: var(--app-tab-hover-bg);
 }
 
@@ -694,11 +692,11 @@ function runContextCommand(command: TTabContextCommand) {
 }
 
 .tab:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--ui-text);
+    box-shadow: inset 0 0 0 2px var(--app-text);
 }
 
 .tab.is-active {
-    color: var(--ui-text);
+    color: var(--app-text);
     background: var(--app-tab-active-bg);
     border-top-left-radius: var(--app-tab-active-radius);
     border-top-right-radius: var(--app-tab-active-radius);
@@ -746,7 +744,7 @@ function runContextCommand(command: TTabContextCommand) {
     border: none;
     border-radius: var(--app-radius-xs);
     background: transparent;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     opacity: 0;
     transition:
         opacity var(--app-transition-fast),
@@ -755,7 +753,7 @@ function runContextCommand(command: TTabContextCommand) {
 
 .tab.is-dirty .tab-close {
     opacity: 1;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .tab.is-dirty .tab-close :deep(svg),
@@ -787,7 +785,7 @@ function runContextCommand(command: TTabContextCommand) {
    still reveals the close icon; the dot returns when the job ends. */
 .tab.is-busy:not(.is-active) .tab-close {
     opacity: 1;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .tab.is-busy:not(.is-active) .tab-close :deep(svg),
@@ -863,7 +861,7 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
 .tab-close:hover:not(:disabled) {
     opacity: 1;
     background: var(--app-chrome-subtle-hover);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .tab-new {
@@ -879,7 +877,7 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     border: none;
     border-radius: var(--app-tab-new-radius);
     background: transparent;
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     -webkit-app-region: no-drag;
     transition:
         background-color var(--app-transition-quick),
@@ -888,7 +886,7 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
 
 .tab-new:hover {
     background: var(--app-chrome-subtle-hover);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .tab-new:focus {
@@ -896,7 +894,7 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
 }
 
 .tab-new:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--ui-text);
+    box-shadow: inset 0 0 0 2px var(--app-text);
 }
 
 .tab:focus-visible,

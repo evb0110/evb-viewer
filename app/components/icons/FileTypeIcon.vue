@@ -1,5 +1,5 @@
 <template>
-    <UIcon
+    <AppIcon
         :name="iconName"
         mode="svg"
         class="file-type-icon"

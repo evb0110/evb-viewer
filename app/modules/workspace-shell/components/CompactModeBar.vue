@@ -11,34 +11,34 @@
                 :aria-label="toolLabel"
                 @click="emit('tools')"
             >
-                <UIcon :name="toolIcon" />
+                <AppIcon :name="toolIcon" />
                 <AppTooltip
                     :text="toolLabel"
                     usefulness="overflow"
                 >
                     <span class="compact-current-tool">{{ toolLabel }}</span>
                 </AppTooltip>
-                <UIcon name="i-ph-caret-down" />
+                <AppIcon name="i-ph-caret-down" />
             </button>
             <button
                 type="button"
                 :aria-label="t('toolbar.undo')"
                 :disabled="!canUndo"
                 @click="emit('undo')"
-                ><UIcon name="i-ph-arrow-u-up-left"
+                ><AppIcon name="i-ph-arrow-u-up-left"
             /></button>
             <button
                 type="button"
                 :aria-label="t('toolbar.redo')"
                 :disabled="!canRedo"
                 @click="emit('redo')"
-                ><UIcon name="i-ph-arrow-u-up-right"
+                ><AppIcon name="i-ph-arrow-u-up-right"
             /></button>
             <button
                 type="button"
                 :aria-label="t('mobile.annotationStyle')"
                 @click="emit('style')"
-                ><UIcon name="i-ph-sliders-horizontal"
+                ><AppIcon name="i-ph-sliders-horizontal"
             /></button>
         </template>
         <template v-else-if="mode === 'text-review'">
@@ -107,7 +107,7 @@ function selectReviewPane(value: string) {
     padding-inline: var(--app-compact-topbar-padding-inline);
     background: var(--app-toolbar-bg);
     border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 .compact-mode-bar > span {
@@ -140,7 +140,7 @@ function selectReviewPane(value: string) {
 }
 
 .compact-mode-bar button:disabled {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 .compact-mode-bar button[aria-pressed='true'] {
@@ -148,7 +148,7 @@ function selectReviewPane(value: string) {
 }
 
 .compact-mode-exit {
-    color: var(--ui-primary);
+    color: var(--app-primary);
     font-weight: var(--app-font-weight-semibold);
 }
 

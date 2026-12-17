@@ -21,10 +21,9 @@ function mount(render: () => ReturnType<typeof h>) {
                     slots.default?.(),
         }),
     );
-    app.component('UIcon', { setup: () => () => h('span') });
-    app.component('UProgress', { setup: () => () => h('progress') });
+    app.component('AppIcon', { setup: () => () => h('span') });
     app.component(
-        'UButton',
+        'AppButton',
         defineComponent({
             props: { label: String, icon: String, loading: Boolean },
             setup: (props) => () => h('button', [props.icon ? h('span', { 'data-icon-slot': '' }) : null, props.label]),
@@ -136,7 +135,7 @@ it('bounds the compact app menu panel independently of the current submenu conte
         /@media \(max-width: 640px\), \(pointer: coarse\) and \(max-height: 500px\) \{\s*:global\(html\[data-shell-runtime=\x27browser\x27\] \.app-menu\.toolbar-menu-panel\) \{\s*inline-size: min\([^;]+;/u,
     );
     expect(source).toMatch(
-        /(?::global\()?\.app-menu \.app-menu-label\)? \{\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/u,
+        /(?::global\()?\.app-menu \[data-slot='itemLabel'\]\)? \{\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/u,
     );
 });
 

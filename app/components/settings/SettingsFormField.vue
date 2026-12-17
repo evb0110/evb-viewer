@@ -1,37 +1,44 @@
 <template>
-    <UFormField
-        v-bind="formFieldProps"
-        :ui="SETTINGS_FORM_FIELD_UI"
-    >
-        <slot />
-    </UFormField>
+    <div class="settings-field-row app-inspector-row">
+        <div class="settings-field-label-col">
+            <label
+                v-if="label !== undefined"
+                :for="controlId"
+                class="settings-field-label"
+                >{{ label }}</label
+            >
+        </div>
+        <div class="settings-field-control-col">
+            <slot />
+            <div
+                v-if="help !== undefined"
+                :id="helpId"
+                class="settings-field-hint app-inspector-note"
+                data-slot="help"
+            >
+                {{ help }}
+            </div>
+        </div>
+    </div>
 </template>
 
 <script setup lang="ts">
-const { label, help } = defineProps<{
-    label?: string;
-    help?: string;
+import { provideAppFormField } from '@app/composables/useAppFormField';
+
+const { label = undefined, help = undefined } = defineProps<{
+    label?: string | undefined;
+    help?: string | undefined;
 }>();
 
-const formFieldProps = computed(() => {
-    const props: {
-        label?: string;
-        help?: string;
-    } = {};
-    if (label !== undefined) {
-        props.label = label;
-    }
-    if (help !== undefined) {
-        props.help = help;
-    }
-    return props;
-});
+// The label names the control inside (by this id, or by the control's own id),
+// and the help text describes it.
+const fieldId = useId();
+const helpId = `${fieldId}-help`;
+const controlId = ref(fieldId);
 
-const SETTINGS_FORM_FIELD_UI = {
-    root: 'settings-field-row app-inspector-row',
-    wrapper: 'settings-field-label-col',
-    label: 'settings-field-label',
-    container: 'settings-field-control-col mt-0',
-    help: 'settings-field-hint app-inspector-note mt-0',
-} as const;
+provideAppFormField({
+    id: controlId,
+    describedBy: computed(() => (help === undefined ? undefined : helpId)),
+    invalid: computed(() => false),
+});
 </script>

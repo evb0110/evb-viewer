@@ -3,46 +3,40 @@
         <legend class="settings-section-title app-inspector-title">{{ t('settings.viewerDefaults') }}</legend>
 
         <SettingsFormField :label="t('settings.defaultZoom')">
-            <USelectMenu
+            <AppSelect
                 class="settings-select-trigger"
                 :model-value="settings.defaultZoomPreset"
                 :items="zoomPresetItems"
-                value-key="value"
-                :search-input="false"
                 @update:model-value="emit('update:zoom-preset', $event)"
             />
         </SettingsFormField>
 
         <SettingsFormField :label="t('settings.defaultViewMode')">
-            <USelectMenu
+            <AppSelect
                 class="settings-select-trigger"
                 :model-value="settings.defaultViewMode"
                 :items="viewModeItems"
-                value-key="value"
-                :search-input="false"
                 @update:model-value="emit('update:view-mode', $event)"
             />
         </SettingsFormField>
 
         <SettingsFormField :label="t('settings.defaultScrollMode')">
-            <USelectMenu
+            <AppSelect
                 class="settings-select-trigger"
-                :model-value="settings.defaultContinuousScroll"
+                :model-value="settings.defaultContinuousScroll ? 'continuous' : 'paged'"
                 :items="scrollModeItems"
-                value-key="value"
-                :search-input="false"
-                @update:model-value="emit('update:scroll-mode', $event)"
+                @update:model-value="emit('update:scroll-mode', $event === 'continuous')"
             />
         </SettingsFormField>
 
         <div class="settings-field-row settings-field-row--offset app-inspector-row">
             <div class="settings-field-control-col">
-                <USwitch
+                <AppSwitch
+                    class="settings-control"
                     id="settings-remember-document-view"
                     :model-value="settings.rememberDocumentView"
                     :label="t('settings.rememberDocumentView')"
                     size="sm"
-                    :ui="settingsControlUi"
                     @update:model-value="emit('update:remember-document-view', $event)"
                 />
             </div>
@@ -73,12 +67,10 @@
         </SettingsFormField>
 
         <SettingsFormField :label="t('settings.tabMemoryPolicy')">
-            <USelectMenu
+            <AppSelect
                 class="settings-select-trigger"
                 :model-value="settings.tabMemoryPolicy"
                 :items="tabMemoryPolicyItems"
-                value-key="value"
-                :search-input="false"
                 @update:model-value="emit('update:tab-memory-policy', $event)"
             />
         </SettingsFormField>
@@ -87,11 +79,11 @@
             :label="t('settings.pdfSaveAs')"
             :help="t('settings.optimizePdfOnSaveAsDescription')"
         >
-            <USwitch
+            <AppSwitch
+                class="settings-control"
                 :model-value="settings.optimizePdfOnSaveAs"
                 :label="t('settings.optimizePdfOnSaveAs')"
                 size="sm"
-                :ui="settingsControlUi"
                 @update:model-value="emit('update:optimize-pdf-on-save-as', $event)"
             />
         </SettingsFormField>
@@ -112,7 +104,7 @@ const { settings, zoomPresetItems, viewModeItems, scrollModeItems, tabMemoryPoli
     settings: ISettingsData;
     zoomPresetItems: Array<ISelectItem<TDefaultZoomPreset>>;
     viewModeItems: Array<ISelectItem<TPdfViewMode>>;
-    scrollModeItems: Array<ISelectItem<boolean>>;
+    scrollModeItems: Array<ISelectItem<'continuous' | 'paged'>>;
     tabMemoryPolicyItems: Array<ISelectItem<TTabMemoryPolicy>>;
     annotationColorSwatches: readonly string[];
 }>();
@@ -120,7 +112,7 @@ const { settings, zoomPresetItems, viewModeItems, scrollModeItems, tabMemoryPoli
 const emit = defineEmits<{
     'update:zoom-preset': [value: string | { value: string }];
     'update:view-mode': [value: string | { value: string }];
-    'update:scroll-mode': [value: boolean | { value: boolean }];
+    'update:scroll-mode': [continuous: boolean];
     'update:remember-document-view': [value: boolean];
     'update:tab-memory-policy': [value: string | { value: string }];
     'update:annotation-color': [value: string];
@@ -128,7 +120,6 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
-const settingsControlUi = { label: 'settings-control-label' } as const;
 const swatchGroup = useTemplateRef<HTMLElement>('swatchGroup');
 const hasSelectedAnnotationColor = computed(() => annotationColorSwatches.includes(settings.defaultAnnotationColor));
 
@@ -179,7 +170,7 @@ function handleSwatchKeydown(event: KeyboardEvent, index: number) {
 }
 
 .settings-swatch:focus-visible {
-    outline: 2px solid var(--ui-primary);
+    outline: 2px solid var(--app-primary);
     outline-offset: 2px;
 
     @media (forced-colors: active) {

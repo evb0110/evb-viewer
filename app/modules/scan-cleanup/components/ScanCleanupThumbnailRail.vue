@@ -31,7 +31,7 @@
                     :text="needsReviewLabel"
                     usefulness="overflow"
                 >
-                    <UButton
+                    <AppButton
                         class="scan-thumbnail-needs-review"
                         type="button"
                         color="neutral"
@@ -54,13 +54,13 @@
                             class="scan-thumbnail-needs-review-text"
                             >{{ needsReviewParts.trail }}</span
                         >
-                    </UButton>
+                    </AppButton>
                 </AppTooltip>
                 <AppTooltip
                     :text="t('scanCleanup.detectAll.action')"
                     usefulness="always"
                 >
-                    <UButton
+                    <AppButton
                         class="scan-thumbnail-redetect"
                         type="button"
                         color="neutral"
@@ -83,7 +83,7 @@
             :role="sourcePending ? 'status' : 'alert'"
             :aria-live="sourcePending ? 'polite' : 'assertive'"
         >
-            <UIcon
+            <AppIcon
                 :name="sourcePending ? 'i-ph-circle-notch' : 'i-ph-warning-circle'"
                 :class="{ 'is-spinning': sourcePending }"
             />
@@ -129,7 +129,7 @@
                                 :text="overlay.includeLabel"
                                 usefulness="always"
                             >
-                                <UButton
+                                <AppButton
                                     v-bind="overlay.toggleProps"
                                     @click="toggleExcluded(overlay.page)"
                                 />
@@ -157,7 +157,7 @@
                                     role="img"
                                     :aria-label="t('scanCleanup.settings.scope.pageCustomized')"
                                 />
-                                <UIcon
+                                <AppIcon
                                     v-if="label.active"
                                     name="i-ph-circle-notch"
                                     mode="svg"
@@ -165,7 +165,7 @@
                                     data-page-active="true"
                                     :aria-label="label.activeLabel"
                                 />
-                                <UIcon
+                                <AppIcon
                                     v-else-if="label.processed"
                                     name="i-ph-check-circle"
                                     mode="svg"
@@ -187,7 +187,7 @@
                                         @click.stop="emit('inspect-page', label.page)"
                                         @pointerdown.stop
                                     >
-                                        <UIcon
+                                        <AppIcon
                                             name="i-ph-warning"
                                             mode="svg"
                                             aria-hidden="true"
@@ -740,7 +740,7 @@ function handleKeydown(event: KeyboardEvent) {
     justify-content: space-between;
     gap: var(--app-space-sm);
     padding-inline: var(--app-space-5xl);
-    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    border-block-end: var(--app-hairline-height) solid var(--app-border);
 }
 
 .scan-thumbnail-rail-heading {
@@ -752,7 +752,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-rail-title {
     min-width: 0;
-    color: var(--ui-text-toned);
+    color: var(--app-text-toned);
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
     overflow: hidden;
@@ -771,7 +771,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-rail-count {
     flex: none;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     font-variant-numeric: tabular-nums;
 }
@@ -790,13 +790,13 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-needs-review:hover:not(:disabled, [aria-pressed='true']),
 .scan-thumbnail-redetect:hover:not(:disabled) {
     background: var(--app-sidebar-control-hover-bg);
-    color: var(--ui-text);
+    color: var(--app-text);
 }
 
 /* Flat pressed state matching other neutral toggles without a floating border. */
 .scan-thumbnail-needs-review[aria-pressed='true'] {
     background: var(--app-choice-selected-bg);
-    color: var(--ui-text-highlighted);
+    color: var(--app-text-highlighted);
 }
 
 .scan-thumbnail-needs-review:focus-visible,
@@ -812,7 +812,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-needs-review:disabled,
 .scan-thumbnail-redetect:disabled {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 .scan-thumbnail-needs-review-text {
@@ -856,13 +856,13 @@ function handleKeydown(event: KeyboardEvent) {
     justify-items: center;
     gap: var(--app-space-3xl);
     padding: var(--app-space-12xl);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
     text-align: center;
 }
 
 .scan-thumbnail-source-state.is-error {
-    color: var(--ui-error);
+    color: var(--app-error);
 }
 
 .scan-thumbnail-overlay {
@@ -876,7 +876,7 @@ function handleKeydown(event: KeyboardEvent) {
     position: absolute;
     inset: 0;
     border-radius: var(--app-thumbnail-row-radius);
-    background: color-mix(in oklab, var(--ui-bg) 58%, transparent);
+    background: color-mix(in oklab, var(--app-bg) 58%, transparent);
     content: '';
 }
 
@@ -914,7 +914,7 @@ function handleKeydown(event: KeyboardEvent) {
     height: var(--app-space-3xl);
     flex: none;
     border-radius: var(--app-radius-full);
-    background: var(--ui-primary);
+    background: var(--app-primary);
 }
 
 .scan-thumbnail-attention {
@@ -923,12 +923,12 @@ function handleKeydown(event: KeyboardEvent) {
     border-radius: var(--app-radius-sm);
     background: transparent;
     padding: 0;
-    color: var(--ui-warning);
+    color: var(--app-warning);
     cursor: pointer;
 }
 
 .scan-thumbnail-attention:focus-visible {
-    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-3xs);
 
     @media (forced-colors: active) {
@@ -958,13 +958,13 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 .scan-thumbnail-page-number.is-excluded {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
     text-decoration: line-through;
 }
 
 .scan-thumbnail-active {
     flex: none;
-    color: var(--ui-primary);
+    color: var(--app-primary);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -988,13 +988,13 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-processed {
     flex: none;
-    color: var(--ui-success);
+    color: var(--app-success);
 }
 
 .scan-thumbnail-status {
     display: block;
     min-height: var(--scan-thumbnail-label-line-height);
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1002,7 +1002,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 .scan-thumbnail-status.is-excluded {
-    color: var(--ui-text-dimmed);
+    color: var(--app-text-dimmed);
 }
 
 @media (forced-colors: active) {
@@ -1063,8 +1063,8 @@ function handleKeydown(event: KeyboardEvent) {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
         place-items: center;
-        background: var(--ui-bg);
-        color: var(--ui-text);
+        background: var(--app-bg);
+        color: var(--app-text);
     }
 }
 </style>

@@ -86,8 +86,8 @@
                         class="document-thumbnail-list__error"
                         aria-hidden="true"
                     >
-                        <UIcon name="i-ph-warning-circle" />
-                        <span class="sr-only document-thumbnail-list__error-text">{{ t('common.pageRenderFailed') }}</span>
+                        <AppIcon name="i-ph-warning-circle" />
+                        <span class="app-visually-hidden document-thumbnail-list__error-text">{{ t('common.pageRenderFailed') }}</span>
                     </span>
                 </template>
             </DocumentThumbnailItem>
@@ -277,7 +277,7 @@ function handleItemClick(pageNumber: number, event: MouseEvent) {
 .document-thumbnail-list__placeholder {
     width: 100%;
     height: 100%;
-    background: var(--ui-bg-accented);
+    background: var(--app-bg-accented);
 }
 
 .document-thumbnail-list__canvas-host {
@@ -323,8 +323,9 @@ function handleItemClick(pageNumber: number, event: MouseEvent) {
 .document-thumbnail-list__slots {
     top: calc(-1 * var(--document-thumbnail-slot-stride));
     height: var(--document-thumbnail-slot-cover);
-    background: linear-gradient(var(--ui-bg-accented) var(--document-thumbnail-slot-height), transparent 0) var(--document-thumbnail-slot-x)
-        var(--document-thumbnail-slot-y) / var(--document-thumbnail-slot-width) var(--document-thumbnail-slot-stride) repeat-y;
+    background: linear-gradient(var(--app-bg-accented) var(--document-thumbnail-slot-height), transparent 0)
+        var(--document-thumbnail-slot-x) var(--document-thumbnail-slot-y) / var(--document-thumbnail-slot-width)
+        var(--document-thumbnail-slot-stride) repeat-y;
     animation: document-thumbnail-slots both steps(var(--document-thumbnail-slot-steps), end);
     animation-range: 0 calc(var(--document-thumbnail-slot-steps) * var(--document-thumbnail-slot-stride));
     animation-timeline: scroll(nearest block);

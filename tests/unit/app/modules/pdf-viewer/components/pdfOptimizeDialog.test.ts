@@ -3,6 +3,11 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// AppSlider has its own tests; here it is a native range input.
+vi.mock('@app/components/AppSlider.vue', async () => ({
+    default: (await import('@tests/helpers/nativeRangeSliderStub')).NativeRangeSliderStub,
+}));
 import { createApp, defineComponent, h, nextTick, ref, type PropType } from 'vue';
 import { LOCALE_MESSAGES } from '@i18n-app';
 import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
@@ -45,7 +50,7 @@ const passthrough = defineComponent({
 
 const ModalStub = defineComponent({
     props: {
-        ui: { type: Object as PropType<{ content?: string }>, default: () => ({}) },
+        contentClass: { type: String, default: '' },
         dismissible: { type: Boolean, default: true },
         close: { type: Boolean, default: true },
     },
@@ -56,7 +61,7 @@ const ModalStub = defineComponent({
                 'section',
                 {
                     'data-testid': 'modal',
-                    'data-content-class': props.ui.content ?? '',
+                    'data-content-class': props.contentClass,
                     'data-dismissible': String(props.dismissible),
                     'data-close': String(props.close),
                 },
@@ -168,26 +173,6 @@ const CheckboxStub = defineComponent({
                 }),
                 props.label,
             ]),
-});
-
-const SliderStub = defineComponent({
-    inheritAttrs: false,
-    props: {
-        modelValue: Number,
-        disabled: Boolean,
-    },
-    emits: ['update:modelValue'],
-    setup:
-        (props, { attrs, emit }) =>
-        () =>
-            h('input', {
-                type: 'range',
-                onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).valueAsNumber),
-                value: props.modelValue,
-                disabled: props.disabled,
-                'aria-label': attrs['aria-label'],
-                'data-testid': attrs['data-testid'],
-            }),
 });
 
 const INSPECTION: IPdfOptimizeInspection = {
@@ -325,18 +310,16 @@ function mountDialog(initial: TDialogProps = {}) {
                 }),
         }),
     );
-    app.component('UModal', ModalStub);
-    app.component('UButton', ButtonStub);
-    app.component('URadioGroup', RadioGroupStub);
-    app.component('UAlert', AlertStub);
-    app.component('UCollapsible', CollapsibleStub);
-    app.component('UCheckbox', CheckboxStub);
-    app.component('USlider', SliderStub);
-    app.component('UBadge', passthrough);
-    app.component('UIcon', defineComponent({ setup: () => () => null }));
-    app.component('UInputNumber', defineComponent({ setup: () => () => h('input', { type: 'number' }) }));
-    app.component('USelectMenu', defineComponent({ setup: () => () => null }));
-    app.component('UProgress', defineComponent({ setup: () => () => h('progress') }));
+    app.component('AppModal', ModalStub);
+    app.component('AppButton', ButtonStub);
+    app.component('AppRadioGroup', RadioGroupStub);
+    app.component('AppAlert', AlertStub);
+    app.component('AppCollapsible', CollapsibleStub);
+    app.component('AppCheckbox', CheckboxStub);
+    app.component('AppBadge', passthrough);
+    app.component('AppIcon', defineComponent({ setup: () => () => null }));
+    app.component('AppInputNumber', defineComponent({ setup: () => () => h('input', { type: 'number' }) }));
+    app.component('AppSelect', defineComponent({ setup: () => () => null }));
     app.mount(host);
     const unmount = () => {
         app.unmount();
@@ -604,7 +587,7 @@ describe('PdfOptimizeDialog', () => {
         const { host, props } = await openDialog();
         const width = () => byTestId(host, 'modal')!.dataset.contentClass;
         const settingsWidth = width();
-        expect(settingsWidth).toBe('sm:max-w-3xl');
+        expect(settingsWidth).toBe('optimize-dialog');
 
         byTestId(host, 'optimize-pdf-custom-toggle')!.click();
         await nextTick();

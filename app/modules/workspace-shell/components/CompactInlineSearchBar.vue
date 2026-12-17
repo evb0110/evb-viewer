@@ -10,7 +10,7 @@
             :aria-label="t('mobile.searchBack')"
             @click="emit('close')"
         >
-            <UIcon name="i-ph-arrow-left" />
+            <AppIcon name="i-ph-arrow-left" />
         </button>
         <div class="compact-search-field">
             <input
@@ -27,7 +27,7 @@
                 :aria-label="t('search.clearSearchLabel')"
                 @click="clear"
             >
-                <UIcon name="i-ph-x" />
+                <AppIcon name="i-ph-x" />
             </button>
         </div>
         <output
@@ -41,7 +41,7 @@
             :disabled="!total"
             @click="session.navigate('previous')"
         >
-            <UIcon name="i-ph-caret-up" />
+            <AppIcon name="i-ph-caret-up" />
         </button>
         <button
             type="button"
@@ -49,7 +49,7 @@
             :disabled="!total"
             @click="session.navigate('next')"
         >
-            <UIcon name="i-ph-caret-down" />
+            <AppIcon name="i-ph-caret-down" />
         </button>
     </form>
 </template>
@@ -125,7 +125,7 @@ defineExpose({ focusInput });
 }
 
 .compact-search button:disabled {
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
 }
 
 /* Material's search bar: a pill on the page margin, ringed while it has focus. */
@@ -136,11 +136,11 @@ defineExpose({ focusInput });
     align-items: stretch;
     margin-inline-end: calc(var(--app-compact-page-inset) - var(--app-compact-topbar-padding-inline));
     border-radius: var(--app-radius-full);
-    background: var(--ui-bg-muted);
+    background: var(--app-bg-muted);
 }
 
 .compact-search-field:focus-within {
-    box-shadow: inset 0 0 0 2px var(--ui-primary);
+    box-shadow: inset 0 0 0 2px var(--app-primary);
 }
 
 @media (forced-colors: active) {

@@ -26,11 +26,11 @@
             class="settings-field-hint"
         >
             {{ t('about.version', { version: appVersion }) }}
-            <UBadge
+            <AppBadge
                 v-if="channelState?.buildChannel === 'nightly'"
                 size="xs"
                 variant="subtle"
-                >{{ t('updates.nightly') }}</UBadge
+                >{{ t('updates.nightly') }}</AppBadge
             >
         </p>
         <!-- Two stable rows in every phase: a status line, then the actions or progress. -->
@@ -47,7 +47,7 @@
                     :value="downloadPercent"
                     :aria-label="t('settings.updates')"
                 />
-                <UButton
+                <AppButton
                     v-if="systemInstaller && status.androidCanCancel"
                     :label="t('androidShell.cancel')"
                     color="neutral"
@@ -57,13 +57,13 @@
                 />
             </template>
             <template v-else-if="status.phase === 'downloaded'">
-                <UButton
+                <AppButton
                     :label="t(usesPackageInstaller(status) ? 'updates.systemInstallAction' : 'updates.installAction')"
                     color="primary"
                     :disabled="isChangingChannel"
                     @click="emit('install')"
                 />
-                <UButton
+                <AppButton
                     v-if="!systemInstaller"
                     :label="t('updates.skipAction')"
                     color="neutral"
@@ -73,13 +73,13 @@
                 />
             </template>
             <template v-else-if="isDownloadable">
-                <UButton
+                <AppButton
                     :label="t('updates.downloadAction')"
                     color="primary"
                     :disabled="isChangingChannel"
                     @click="emit('download')"
                 />
-                <UButton
+                <AppButton
                     v-if="!systemInstaller"
                     :label="t('updates.skipAction')"
                     color="neutral"
@@ -88,7 +88,7 @@
                     @click="emit('skip')"
                 />
             </template>
-            <UButton
+            <AppButton
                 v-if="canCheck"
                 :label="isCheckInProgress ? t('updates.checkingAction') : t('settings.checkForUpdates')"
                 color="neutral"
@@ -219,7 +219,7 @@ const statusText = computed(() => {
 .settings-updates-status {
     min-block-size: 1lh;
     margin: 0;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-text-size-body-sm);
 }
 
@@ -255,7 +255,7 @@ const statusText = computed(() => {
         line-height: var(--app-line-height-text);
     }
 
-    .settings-updates-actions :deep(.truncate) {
+    .settings-updates-actions :deep([data-slot='label']) {
         white-space: normal;
         overflow: visible;
         overflow-wrap: anywhere;

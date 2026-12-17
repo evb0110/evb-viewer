@@ -1,7 +1,7 @@
 <template>
   <main aria-labelledby="docs-title">
     <section class="page-intro">
-      <UBadge
+      <LandingBadge
         :label="t('header.nav.docs')"
         color="primary"
         variant="subtle"
@@ -17,21 +17,21 @@
       </p>
 
       <div class="section-actions">
-        <UButton
+        <LandingButton
           :label="t('tutorials.title')"
           :to="localePath('/tutorials')"
           color="neutral"
           variant="outline"
           icon="i-ph-play-fill"
         />
-        <UButton
+        <LandingButton
           :label="t('home.hero.openInBrowser')"
           to="/app"
           target="_blank"
           rel="noreferrer"
           icon="i-ph-globe"
         />
-        <UButton
+        <LandingButton
           :label="t('home.hero.chromeExtension')"
           :to="CHROME_WEB_STORE_URL"
           target="_blank"
@@ -40,7 +40,7 @@
           variant="outline"
           icon="i-ph-google-chrome-logo"
         />
-        <UButton
+        <LandingButton
           :label="t('home.hero.browseInstallers')"
           :to="`${localePath('/')}#installers`"
           color="neutral"
@@ -57,31 +57,31 @@
       </div>
 
       <div class="docs-grid">
-        <UCard
+        <LandingCard
           v-for="entry in guideCards"
           :key="entry.id"
           class="doc-card"
         >
-          <UIcon
+          <AppIcon
             :name="entry.icon"
             class="doc-icon"
           />
           <h3>{{ entry.title }}</h3>
           <p>{{ entry.description }}</p>
-          <UButton
+          <LandingButton
             :label="t('docs.guideCardAction')"
             color="neutral"
             variant="outline"
             trailing-icon="i-ph-arrow-right"
             @click="scrollToBookmark(entry.id)"
           />
-        </UCard>
+        </LandingCard>
       </div>
     </section>
 
     <div class="docs-layout">
       <aside class="docs-bookmark-column">
-        <UCard class="docs-bookmark-card">
+        <LandingCard class="docs-bookmark-card">
           <p class="bookmark-title">
             {{ t('docs.bookmarks.title') }}
           </p>
@@ -96,7 +96,7 @@
               {{ entry.title }}
             </button>
           </nav>
-        </UCard>
+        </LandingCard>
       </aside>
 
       <div class="docs-main">
@@ -139,9 +139,9 @@
             </i18n-t>
           </ul>
           <div class="section-actions">
-            <UButton
+            <LandingButton
               :label="t('docs.chromeExtension.action')"
-              :ui="{ label: 'whitespace-normal wrap-anywhere' }"
+              class="docs-wrapping-action"
               :to="CHROME_WEB_STORE_URL"
               target="_blank"
               rel="noreferrer"
@@ -390,7 +390,7 @@
           class="docs-section"
         >
           <h2>{{ t('docs.menusShortcuts.heading') }}</h2>
-          <UCard class="table-card">
+          <LandingCard class="table-card">
             <div class="table-wrap">
               <table class="platform-table">
                 <thead>
@@ -414,8 +414,8 @@
                 </tbody>
               </table>
             </div>
-          </UCard>
-          <UCard class="table-card">
+          </LandingCard>
+          <LandingCard class="table-card">
             <div class="table-wrap">
               <table class="platform-table">
                 <thead>
@@ -439,7 +439,7 @@
                 </tbody>
               </table>
             </div>
-          </UCard>
+          </LandingCard>
           <p>
             {{ t('docs.menusShortcuts.contextMenuNote') }}
           </p>
@@ -670,3 +670,11 @@ function scrollToBookmark(id: string) {
   }
 }
 </script>
+
+<style scoped>
+/* A long action label wraps inside a narrow column instead of overflowing. */
+.docs-wrapping-action :deep([data-slot='label']) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+</style>

@@ -38,7 +38,7 @@ describe('the status bar zoom', () => {
                 }),
         });
         app.component('AppTooltip', SlotStub);
-        app.component('UIcon', SlotStub);
+        app.component('AppIcon', SlotStub);
         host = document.createElement('div');
         document.body.append(host);
         app.mount(host);

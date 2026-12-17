@@ -1,11 +1,10 @@
 packages:
-  - '.'
+    - '.'
 
 ignoredBuiltDependencies:
-  - '@parcel/watcher'
-  - '@tailwindcss/oxide'
-  - esbuild
-  - unrs-resolver
-  - vue-demi
+    - '@parcel/watcher'
+    - esbuild
+    - unrs-resolver
+    - vue-demi
 
 strictDepBuilds: true

@@ -6,7 +6,7 @@
             :label="t('settings.author')"
             :help="t('settings.authorDescription')"
         >
-            <UInput
+            <AppInput
                 id="settings-author"
                 class="settings-text-input"
                 :model-value="settings.authorName"
@@ -18,13 +18,12 @@
 
         <div class="settings-field-row settings-field-row--offset app-inspector-row">
             <div class="settings-field-control-col">
-                <USwitch
+                <AppSwitch
                     id="settings-suppress-unencrypted-save-notice"
-                    class="settings-suppress-switch"
+                    class="settings-suppress-switch settings-control"
                     :model-value="settings.suppressUnencryptedSaveNotice === true"
                     :label="t('settings.suppressUnencryptedSaveNotice')"
                     size="sm"
-                    :ui="settingsControlUi"
                     @update:model-value="emit('update:suppress-unencrypted-save-notice', $event === true)"
                 />
                 <p class="settings-field-hint app-inspector-note">{{ t('settings.suppressUnencryptedSaveNoticeDescription') }}</p>
@@ -32,29 +31,25 @@
         </div>
 
         <SettingsFormField :label="t('settings.theme')">
-            <URadioGroup
+            <AppRadioGroup
                 class="settings-choice-group settings-theme-options"
                 :aria-label="t('settings.theme')"
                 :model-value="settings.theme"
                 :items="themeOptions"
-                value-key="value"
                 variant="table"
                 orientation="horizontal"
                 indicator="hidden"
-                :ui="settingsRadioGroupUi"
                 @update:model-value="updateTheme"
             />
         </SettingsFormField>
 
         <SettingsFormField :label="t('settings.language')">
-            <USelectMenu
+            <AppSelect
                 class="settings-select-trigger"
                 :model-value="settings.locale"
                 :items="localeItems"
-                value-key="value"
                 :icon="selectedFlagIcon"
-                :search-input="false"
-                :ui="localeSelectUi"
+                content-class="settings-locale-select-content"
                 @update:model-value="emit('update:locale', $event)"
             />
         </SettingsFormField>
@@ -63,16 +58,14 @@
             :label="t('settings.uiScale')"
             v-bind="showWindowsScaleHelp ? { help: t('settings.uiScaleDescription') } : {}"
         >
-            <URadioGroup
+            <AppRadioGroup
                 class="settings-choice-group settings-scale-options"
                 :aria-label="t('settings.uiScale')"
                 :model-value="settings.uiScale"
                 :items="uiScaleOptions"
-                value-key="value"
                 variant="table"
                 :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                 indicator="hidden"
-                :ui="settingsRadioGroupUi"
                 @update:model-value="updateUiScale"
             />
         </SettingsFormField>
@@ -119,15 +112,6 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 
-const settingsControlUi = { label: 'settings-control-label' } as const;
-const settingsRadioGroupUi = {
-    fieldset: 'settings-radio-fieldset w-full',
-    item: 'settings-radio-item',
-    wrapper: 'settings-radio-wrapper',
-    label: 'settings-radio-label',
-} as const;
-const localeSelectContent = ['settings-locale-select-content', 'w-auto min-w-(--reka-combobox-trigger-width)'].join(' ');
-const localeSelectUi = { content: localeSelectContent };
 const themeOptions = computed<IThemeOption[]>(() => [
     {
         value: 'light',
@@ -182,13 +166,14 @@ function updateUiScale(value: TUiScalePreference) {
     max-inline-size: 100%;
 }
 
-:deep(.settings-radio-fieldset) {
+.settings-choice-group :deep([data-slot='fieldset']) {
+    inline-size: 100%;
     flex-wrap: wrap;
     gap: 0;
     padding-block-start: var(--app-hairline-height);
 }
 
-:deep(.settings-radio-item) {
+.settings-choice-group :deep([data-slot='item']) {
     flex: 1 0 auto;
     max-inline-size: 100%;
     min-block-size: var(--app-control-height-sm);
@@ -200,22 +185,22 @@ function updateUiScale(value: TUiScalePreference) {
     cursor: pointer;
 }
 
-.settings-theme-options :deep(.settings-radio-item) {
+.settings-theme-options :deep([data-slot='item']) {
     flex: 1 1 0%;
 }
 
-.settings-scale-options :deep(.settings-radio-item) {
+.settings-scale-options :deep([data-slot='item']) {
     padding-inline: var(--app-space-3xl);
 }
 
-:deep(.settings-radio-wrapper) {
+.settings-choice-group :deep([data-slot='wrapper']) {
     flex-direction: row;
     align-items: center;
     justify-content: center;
     gap: var(--app-space-lg);
 }
 
-:deep(.settings-radio-label) {
+.settings-choice-group :deep([data-slot='label']) {
     text-align: center;
     font-size: var(--app-text-size-body-sm);
     line-height: var(--app-line-height-text);
@@ -225,7 +210,7 @@ function updateUiScale(value: TUiScalePreference) {
 @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
     html[data-shell-runtime='browser'] .settings-section {
         /* Stacked rows already share one border through the vertical table variant. */
-        & :deep(.settings-scale-options .settings-radio-item) {
+        & .settings-scale-options :deep([data-slot='item']) {
             min-inline-size: var(--app-compact-touch-target);
             min-block-size: var(--app-compact-touch-target);
             margin-block-start: 0;
@@ -240,7 +225,7 @@ function updateUiScale(value: TUiScalePreference) {
 }
 
 @media (pointer: coarse) {
-    :deep(.settings-radio-item) {
+    .settings-choice-group :deep([data-slot='item']) {
         min-block-size: var(--app-compact-touch-target);
     }
 }

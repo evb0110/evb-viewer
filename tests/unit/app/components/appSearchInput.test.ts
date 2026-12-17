@@ -79,8 +79,8 @@ function mount(actionCount?: number) {
                 ]),
         }),
     );
-    app.component('UInput', InputStub);
-    app.component('UButton', ButtonStub);
+    app.component('AppInput', InputStub);
+    app.component('AppButton', ButtonStub);
     app.mount(host);
     const unmount = () => {
         app.unmount();

@@ -1,7 +1,7 @@
 <template>
   <main aria-labelledby="features-title">
     <section class="page-intro">
-      <UBadge
+      <LandingBadge
         :label="t('features.hero.badge')"
         color="primary"
         variant="subtle"
@@ -17,14 +17,14 @@
       </p>
 
       <div class="section-actions">
-        <UButton
+        <LandingButton
           :label="t('home.hero.openInBrowser')"
           to="/app"
           target="_blank"
           rel="noreferrer"
           icon="i-ph-globe"
         />
-        <UButton
+        <LandingButton
           :label="t('home.hero.chromeExtension')"
           :to="CHROME_WEB_STORE_URL"
           target="_blank"
@@ -33,7 +33,7 @@
           variant="outline"
           icon="i-ph-google-chrome-logo"
         />
-        <UButton
+        <LandingButton
           :label="t('home.hero.browseInstallers')"
           :to="`${localePath('/')}#installers`"
           color="neutral"
@@ -50,12 +50,12 @@
       </div>
 
       <div class="docs-grid">
-        <UCard
+        <LandingCard
           v-for="entry in entryPointCards"
           :key="entry.id"
           class="doc-card"
         >
-          <UIcon
+          <AppIcon
             :name="entry.icon"
             class="doc-icon"
           />
@@ -69,7 +69,7 @@
               {{ point.text }}
             </li>
           </ul>
-        </UCard>
+        </LandingCard>
       </div>
     </section>
 
@@ -80,18 +80,18 @@
       </div>
 
       <div class="features-grid">
-        <UCard
+        <LandingCard
           v-for="feature in featureCards"
           :key="feature.id"
           class="feature-card"
         >
-          <UIcon
+          <AppIcon
             :name="feature.icon"
             class="feature-icon"
           />
           <h3>{{ feature.title }}</h3>
           <p>{{ feature.description }}</p>
-        </UCard>
+        </LandingCard>
       </div>
     </section>
 
@@ -102,7 +102,7 @@
       </div>
 
       <div class="workflow-grid">
-        <UCard
+        <LandingCard
           v-for="(step, index) in workflowSteps"
           :key="step.id"
           class="workflow-card"
@@ -112,7 +112,7 @@
           </p>
           <h3>{{ step.title }}</h3>
           <p>{{ step.body }}</p>
-        </UCard>
+        </LandingCard>
       </div>
     </section>
 
@@ -122,7 +122,7 @@
         <p>{{ t('features.platforms.description') }}</p>
       </div>
 
-      <UCard class="table-card">
+      <LandingCard class="table-card">
         <div class="table-wrap">
           <table class="platform-table">
             <thead>
@@ -150,7 +150,7 @@
             </tbody>
           </table>
         </div>
-      </UCard>
+      </LandingCard>
     </section>
   </main>
 </template>

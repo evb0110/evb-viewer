@@ -7,7 +7,7 @@
         :hidden="rows.length === 0"
     >
         <span
-            class="sr-only"
+            class="app-visually-hidden"
             role="status"
             aria-live="polite"
             aria-atomic="true"
@@ -20,10 +20,10 @@
             class="document-activity-row"
             :data-activity-kind="activity.kind"
         >
-            <UIcon
+            <AppIcon
                 v-if="activity.settled"
                 :name="activity.settled === 'success' ? 'i-ph-check-circle' : 'i-ph-warning-circle'"
-                :class="['document-activity-spinner size-3.5', `document-activity-outcome-${activity.settled}`]"
+                :class="['document-activity-spinner', `document-activity-outcome-${activity.settled}`]"
                 aria-hidden="true"
             />
             <AppSpinner
@@ -52,7 +52,7 @@
                 <span class="document-activity-detail">{{ activity.detail ?? '' }}</span>
             </AppTooltip>
             <div class="document-activity-actions">
-                <UButton
+                <AppButton
                     v-if="activity.open"
                     class="document-activity-open"
                     :label="t('activity.details')"
@@ -61,7 +61,7 @@
                     size="xs"
                     @click="handleOpenDetails(activity)"
                 />
-                <UButton
+                <AppButton
                     v-if="activity.cancel"
                     class="document-activity-cancel"
                     :label="t('common.cancel')"
@@ -70,7 +70,7 @@
                     size="xs"
                     @click="activity.cancel()"
                 />
-                <UButton
+                <AppButton
                     v-if="activity.dismiss"
                     class="document-activity-dismiss"
                     icon="i-ph-x"
@@ -251,10 +251,10 @@ watch(
     inline-size: min(var(--app-activity-chip-max-inline-size), 100% - 2 * var(--app-activity-chip-gutter));
     box-sizing: border-box;
     overflow: hidden;
-    border: 1px solid var(--ui-border);
+    border: 1px solid var(--app-border);
     border-radius: var(--app-radius-md);
-    background: var(--ui-bg);
-    box-shadow: var(--shadow-popup);
+    background: var(--app-bg);
+    box-shadow: var(--app-shadow-popup);
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
@@ -282,19 +282,21 @@ watch(
 }
 
 .document-activity-row + .document-activity-row {
-    border-top: 1px solid var(--ui-border);
+    border-top: 1px solid var(--app-border);
 }
 
 .document-activity-spinner {
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
     grid-area: spinner;
 }
 
 .document-activity-outcome-success {
-    color: var(--ui-success);
+    color: var(--app-success);
 }
 
 .document-activity-outcome-warning {
-    color: var(--ui-warning);
+    color: var(--app-warning);
 }
 
 .document-activity-label {
@@ -302,7 +304,7 @@ watch(
     align-self: end;
     min-inline-size: 0;
     overflow: hidden;
-    color: var(--ui-text);
+    color: var(--app-text);
     font-size: var(--app-text-size-kicker);
     font-weight: 500;
     white-space: nowrap;
@@ -320,7 +322,7 @@ watch(
     align-self: start;
     min-inline-size: 0;
     overflow: hidden;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-activity-detail-font-size);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -340,13 +342,13 @@ watch(
     inset-block-end: 0;
     inline-size: var(--document-activity-progress);
     block-size: var(--app-activity-progress-block-size);
-    background: var(--ui-primary);
+    background: var(--app-primary);
 }
 
 .document-activity-overflow {
     display: flex;
     justify-content: center;
-    color: var(--ui-text-muted);
+    color: var(--app-text-muted);
     font-size: var(--app-activity-detail-font-size);
 }
 
@@ -359,7 +361,7 @@ watch(
         flex: none;
         overflow-y: auto;
         border: 0;
-        border-block-start: 1px solid var(--ui-border);
+        border-block-start: 1px solid var(--app-border);
         border-radius: 0;
         margin-block-end: var(--app-bottom-lane-inset);
         box-shadow: none;
@@ -398,7 +400,7 @@ watch(
         justify-content: center;
     }
 
-    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions :deep(button .truncate) {
+    html[data-shell-runtime='browser'] .document-activity-chip.is-reader .document-activity-actions :deep(button [data-slot='label']) {
         overflow: visible;
         white-space: normal;
         overflow-wrap: break-word;

@@ -121,7 +121,7 @@ describe('PdfOutline branch expansion', () => {
             }),
         );
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent(() => () => h('button')),
         );
         app.mount(host);
@@ -211,7 +211,7 @@ describe('PdfOutline branch expansion', () => {
             }),
         );
         app.component(
-            'UButton',
+            'AppButton',
             defineComponent(() => () => h('button')),
         );
         app.mount(host);

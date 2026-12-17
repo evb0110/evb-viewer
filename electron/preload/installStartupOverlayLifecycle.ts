@@ -15,7 +15,7 @@ const STARTUP_OVERLAY_PALETTES = {
         spinnerTrack: 'rgba(0, 0, 0, 0.12)',
         spinnerHead: 'rgba(0, 0, 0, 0.5)',
     },
-    // Matches STARTUP_WINDOW_BACKGROUNDS.dark (Nuxt UI zinc-900) so dark-mode startups never flash white.
+    // Matches STARTUP_WINDOW_BACKGROUNDS.dark (the zinc-900 dark background) so dark-mode startups never flash white.
     dark: {
         background: '#18181b',
         color: '#d4d4d8',

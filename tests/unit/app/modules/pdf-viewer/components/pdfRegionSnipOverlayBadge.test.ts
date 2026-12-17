@@ -48,7 +48,7 @@ describe('PdfRegionSnipOverlay Copied badge', () => {
                     }),
             }),
         );
-        app.component('UButton', defineComponent({ setup: () => () => h('button') }));
+        app.component('AppButton', defineComponent({ setup: () => () => h('button') }));
         app.mount(host);
         try {
             await nextTick();

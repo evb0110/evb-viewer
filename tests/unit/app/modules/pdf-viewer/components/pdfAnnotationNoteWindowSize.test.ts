@@ -71,7 +71,7 @@ function mountNoteWindow(position: IAnnotationNotePosition) {
                     slots.default?.(),
         }),
     );
-    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('AppIcon', defineComponent({ setup: () => () => h('span') }));
     app.mount(host);
     unmounts.push(() => {
         app.unmount();

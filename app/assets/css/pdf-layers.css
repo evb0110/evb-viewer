@@ -307,7 +307,7 @@
     .textWidgetAnnotation :is(input, textarea):required,
     .choiceWidgetAnnotation select:required,
     .buttonWidgetAnnotation:is(.checkBox, .radioButton) input:required {
-        outline: 1.5px solid var(--ui-error);
+        outline: 1.5px solid var(--app-error);
     }
 
     .choiceWidgetAnnotation select option {
