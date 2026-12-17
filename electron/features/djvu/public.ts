@@ -29,6 +29,11 @@ export {
 export function pruneStaleDjvuArtifactJobs() {
     return rm(join(getAppTempDir(), 'djvu-artifact-jobs'), { recursive: true, force: true });
 }
-export { getDjvuOutlineBookmarks, getDjvuPageCount, getDjvuResolution } from '@electron/features/djvu/main/metadata';
+export {
+    getDjvuIndirectComponents,
+    getDjvuOutlineBookmarks,
+    getDjvuPageCount,
+    getDjvuResolution,
+} from '@electron/features/djvu/main/metadata';
 export { shutdownDjvuEnginePool } from '@electron/features/djvu/main/djvuEnginePool';
 export { allowDjvuWritePath } from '@electron/features/djvu/main/exportPaths';

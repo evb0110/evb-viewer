@@ -15,7 +15,7 @@ let wasmRequestCount = 0;
 const SERVED = {
     '/entry.js': 'entry.js',
     '/browserScanCleanup.worker.ts': 'scan-cleanup-worker.js',
-    '/browserTiffExport.worker.ts': 'tiff-export-worker.js',
+    '/engine.worker.ts': 'engine.js',
 } as const;
 
 beforeAll(async () => {
@@ -34,12 +34,13 @@ beforeAll(async () => {
     await Promise.all([
         bundle('tests/integration/browser/browserRasterIoAcceptanceEntry.ts', SERVED['/entry.js']),
         bundle('app/platform/browser-api/browserScanCleanup.worker.ts', SERVED['/browserScanCleanup.worker.ts']),
-        bundle('app/platform/browser-api/browserTiffExport.worker.ts', SERVED['/browserTiffExport.worker.ts']),
+        bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
     ]);
     const files: Record<string, { path: string; type: string }> = {
         ...Object.fromEntries(
             Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
+        [browserWasmPath('evb-engine.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-engine.wasm'), type: 'application/wasm' },
         [browserWasmPath('evb-raster-io.wasm')]: {
             path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'),
             type: 'application/wasm',
@@ -89,7 +90,7 @@ afterAll(async () => {
 });
 
 describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)', () => {
-    it('runs W06-1 instant Canvas fallback on delayed Wasm delivery then Wasm fast PNG once ready, and W06-3 OPFS-staged Deflate TIFF + dynamic split + K1 cancellation', async () => {
+    it('runs W06-1 instant Canvas fallback on delayed Wasm delivery then Wasm fast PNG once ready, and W06-3 engine Deflate TIFF + dynamic split + K1 cancellation', async () => {
         const browser = await connectOrLaunchChromium();
         try {
             // 1. W06-1: deterministic HTTP gate holds Wasm response until cold Canvas encode returns,
@@ -153,8 +154,6 @@ describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)'
                 await pngContext.close();
             }
 
-            // 2. W06-3: real Chromium OPFS FileSystemSyncAccessHandle staging, Deflate multi-page TIFF, dynamic split,
-            //    K1 cancel cleanup, and abandoned session reclamation while preserving locked active siblings.
             wasmResponseGate = null;
             const tiffContext = await browser.newContext();
             try {
@@ -181,14 +180,11 @@ describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)'
                                     stripCount: number;
                                     rgbaHash: string;
                                 }>;
-                                remainingAfterSingle: string[];
                                 splitLimit: number;
                                 splitPartSizes: number[];
                                 splitExpectedHashes: string[];
                                 splitDecodedHashes: string[];
-                                remainingAfterSplit: string[];
                                 cancelErrorName: string;
-                                remainingAfterCancel: string[];
                             }>;
                         }
                     ).stagedMultiPageDeflateTiffAndSplit(),
@@ -209,14 +205,11 @@ describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)'
                         stripCount: number;
                         rgbaHash: string;
                     }>;
-                    remainingAfterSingle: string[];
                     splitLimit: number;
                     splitPartSizes: number[];
                     splitExpectedHashes: string[];
                     splitDecodedHashes: string[];
-                    remainingAfterSplit: string[];
                     cancelErrorName: string;
-                    remainingAfterCancel: string[];
                 };
 
                 expect(tiffResult.compressedBytes).toBeLessThan(tiffResult.uncompressedBytes);
@@ -245,48 +238,14 @@ describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)'
                     stripCount: 1,
                     rgbaHash: tiffResult.expected2,
                 });
-                expect(tiffResult.remainingAfterSingle).toEqual([]);
 
                 expect(tiffResult.splitPartSizes.length).toBeGreaterThanOrEqual(2);
                 for (const size of tiffResult.splitPartSizes) {
                     expect(size).toBeLessThanOrEqual(tiffResult.splitLimit);
                 }
                 expect(tiffResult.splitDecodedHashes).toEqual(tiffResult.splitExpectedHashes);
-                expect(tiffResult.remainingAfterSplit).toEqual([]);
 
                 expect(tiffResult.cancelErrorName).toBe('AbortError');
-                expect(tiffResult.remainingAfterCancel).toEqual([]);
-
-                const reclaimResult = (await page.evaluate(() =>
-                    (
-                        Reflect.get(globalThis, '__evbRasterIoAcceptance') as {
-                            reclaimAbandonedOpfsSessionWhilePreservingActiveSibling: () => Promise<{
-                                activeSessionId: string;
-                                secondSessionId: string;
-                                thirdSessionId: string;
-                                entriesAfterSecondOpen: string[];
-                                entriesAfterThirdOpen: string[];
-                                expectedHash: string;
-                                decodedActiveHash: string;
-                            }>;
-                        }
-                    ).reclaimAbandonedOpfsSessionWhilePreservingActiveSibling(),
-                )) as {
-                    activeSessionId: string;
-                    secondSessionId: string;
-                    thirdSessionId: string;
-                    entriesAfterSecondOpen: string[];
-                    entriesAfterThirdOpen: string[];
-                    expectedHash: string;
-                    decodedActiveHash: string;
-                };
-
-                expect(reclaimResult.entriesAfterSecondOpen).not.toContain('session-abandoned-crash');
-                expect(reclaimResult.entriesAfterSecondOpen).toContain(reclaimResult.activeSessionId);
-                expect(reclaimResult.entriesAfterSecondOpen).toContain(reclaimResult.secondSessionId);
-                expect(reclaimResult.entriesAfterThirdOpen).toContain(reclaimResult.activeSessionId);
-                expect(reclaimResult.entriesAfterThirdOpen).toContain(reclaimResult.thirdSessionId);
-                expect(reclaimResult.decodedActiveHash).toBe(reclaimResult.expectedHash);
             } finally {
                 await tiffContext.close();
             }

@@ -1,7 +1,7 @@
 import { encodeRgbPngFallback } from '@app/platform/browser-api/encodeRgbPngFallback';
 import { runBrowserScanCleanupWorkerRequest, warmBrowserRasterIoPngWasm } from '@app/platform/browser-api/browserScanCleanupWorkerClient';
-import { openBrowserTiffStageClient } from '@app/platform/browser-api/browserTiffExportWorkerClient';
-import { BROWSER_TIFF_STAGE_LOCK_FILE, BROWSER_TIFF_STAGE_ROOT_DIR } from '@app/platform/browser-api/browserTiffStage';
+import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
+import type { RasterSize } from '@contracts/engine.generated';
 import { compileBrowserRasterIoWasmOnce } from '@app/platform/browser-api/browserRasterIoWasm';
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -179,19 +179,28 @@ async function decodeClassicDeflateTiffInBrowser(bytes: Uint8Array) {
     return pages;
 }
 
-async function listStageSessionEntries(): Promise<string[]> {
-    const root = await navigator.storage.getDirectory();
-    let stageRoot: FileSystemDirectoryHandle;
-    try {
-        stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: false });
-    } catch {
-        return [];
+async function exportTiff(sizes: RasterSize[], pages: Uint8Array<ArrayBuffer>[], maxPartBytes?: number, cancel?: AbortController) {
+    const { report, output } = await runBrowserEngine<'image-export'>(
+        {
+            kind: 'image-export',
+            options: { source: { rgba: sizes }, format: 'multipage-tiff', desktop: false, ...(maxPartBytes ? { maxPartBytes } : {}) },
+        },
+        pages.map((page) => new Blob([page])),
+        {
+            signal: cancel?.signal,
+            onProgress(done) {
+                if (done === 1) {
+                    cancel?.abort();
+                }
+            },
+        },
+    );
+    if (!output) {
+        throw new Error('Missing TIFF');
     }
-    const entries: string[] = [];
-    for await (const [name] of (stageRoot as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
-        entries.push(name);
-    }
-    return entries;
+    return Promise.all(
+        report.files.map(async (file) => new Uint8Array(await output.slice(file.offset, file.offset + file.length).arrayBuffer())),
+    );
 }
 
 let pendingPreviewPpm: Uint8Array<ArrayBuffer> | null = null;
@@ -246,78 +255,6 @@ const scenarios = {
         };
     },
 
-    async reclaimAbandonedOpfsSessionWhilePreservingActiveSibling() {
-        const pageRgba = makeRgbaPattern(64, 48, 9);
-        const expectedHash = await sha256Hex(pageRgba);
-
-        // 1. Open an active session that holds its exclusive `.lock` handle.
-        const activeClient = await openBrowserTiffStageClient();
-        if (!activeClient) {
-            throw new Error('Expected active TIFF stage client in Chromium OPFS');
-        }
-        let secondClient: Awaited<ReturnType<typeof openBrowserTiffStageClient>> = null;
-        let thirdClient: Awaited<ReturnType<typeof openBrowserTiffStageClient>> = null;
-        try {
-            await activeClient.appendPage({ width: 64, height: 48, dpiX: 150, dpiY: 150, rgba: pageRgba.slice() });
-
-            // 2. Plant an unlocked abandoned sibling directory (simulating a crashed tab).
-            const root = await navigator.storage.getDirectory();
-            const stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: true });
-            const abandonedDir = await stageRoot.getDirectoryHandle('session-abandoned-crash', { create: true });
-            await abandonedDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, { create: true });
-            await abandonedDir.getFileHandle('part-001.tif', { create: true });
-
-            // 3. Opening a second session must reclaim the abandoned dir while preserving the locked active sibling.
-            secondClient = await openBrowserTiffStageClient();
-            if (!secondClient) {
-                throw new Error('Expected second TIFF stage client in Chromium OPFS');
-            }
-            const entriesAfterSecondOpen = await listStageSessionEntries();
-
-            // 4. Finalize activeClient's part (closing part-001.tif while keeping `.lock` open for host streaming)
-            //    and open a third session to confirm `.lock` still protects activeClient during copy.
-            const finished = await activeClient.finish();
-            if (!finished.completedPart) {
-                throw new Error('Expected finalized part from activeClient');
-            }
-            thirdClient = await openBrowserTiffStageClient();
-            if (!thirdClient) {
-                throw new Error('Expected third TIFF stage client in Chromium OPFS');
-            }
-            const entriesAfterThirdOpen = await listStageSessionEntries();
-
-            const chunks: Uint8Array[] = [];
-            await activeClient.copyStagedPartToSink(finished.completedPart.fileName, {
-                write: async (chunk) => {
-                    chunks.push(chunk.slice());
-                },
-                close: async () => undefined,
-                abort: async () => true,
-            });
-            const bytes = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
-            let pos = 0;
-            for (const c of chunks) {
-                bytes.set(c, pos);
-                pos += c.byteLength;
-            }
-            const decodedActive = await decodeClassicDeflateTiffInBrowser(bytes);
-
-            return {
-                activeSessionId: activeClient.sessionId,
-                secondSessionId: secondClient.sessionId,
-                thirdSessionId: thirdClient.sessionId,
-                entriesAfterSecondOpen,
-                entriesAfterThirdOpen,
-                expectedHash,
-                decodedActiveHash: decodedActive[0]?.rgbaHash ?? '',
-            };
-        } finally {
-            await thirdClient?.dispose();
-            await secondClient?.dispose();
-            await activeClient.dispose();
-        }
-    },
-
     async stagedMultiPageDeflateTiffAndSplit() {
         // 1. Single-part multi-page with unequal 240x360 DPI + all 256 alpha values + multi-strip & single-strip pages.
         const page1 = makeRgbaPattern(500, 300, 1);
@@ -325,129 +262,41 @@ const scenarios = {
         const expected1 = await sha256Hex(page1);
         const expected2 = await sha256Hex(page2);
 
-        const client1 = await openBrowserTiffStageClient();
-        if (!client1) {
-            throw new Error('Expected seekable OPFS TIFF stage client to be available in Chromium');
-        }
-        let part1Bytes = new Uint8Array(0);
-        try {
-            const a1 = await client1.appendPage({ width: 500, height: 300, dpiX: 240, dpiY: 360, rgba: page1.slice() });
-            const a2 = await client1.appendPage({ width: 41, height: 29, dpiX: 150, dpiY: 300, rgba: page2.slice() });
-            const fin = await client1.finish();
-            if (a1.completedPart !== null || a2.completedPart !== null || fin.completedPart === null) {
-                throw new Error('Expected one finalized TIFF part');
-            }
-            const chunks: Uint8Array[] = [];
-            await client1.copyStagedPartToSink(fin.completedPart.fileName, {
-                write: async (chunk) => {
-                    chunks.push(chunk.slice());
-                },
-                close: async () => undefined,
-                abort: async () => true,
-            });
-            const totalLen = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-            part1Bytes = new Uint8Array(totalLen);
-            let pos = 0;
-            for (const c of chunks) {
-                part1Bytes.set(c, pos);
-                pos += c.byteLength;
-            }
-            await client1.removePart(fin.completedPart.fileName);
-        } finally {
-            await client1.dispose();
+        const [part1Bytes] = await exportTiff(
+            [
+                { width: 500, height: 300, dpiX: 240, dpiY: 360 },
+                { width: 41, height: 29, dpiX: 150, dpiY: 300 },
+            ],
+            [page1, page2],
+        );
+        if (!part1Bytes) {
+            throw new Error('Missing first part');
         }
         const decodedSinglePart = await decodeClassicDeflateTiffInBrowser(part1Bytes);
-        const remainingAfterSingle = await listStageSessionEntries();
-
-        // 2. Dynamic part split at a low test limit in real Chromium OPFS.
         const splitPages = [1, 2, 3, 4].map((n) => makeRgbaPattern(200, 140, n * 17));
         const splitExpectedHashes = await Promise.all(splitPages.map((p) => sha256Hex(p)));
-        // Probe single-page compressed size with a quick session.
-        const probeClient = await openBrowserTiffStageClient();
-        let probeLimit = 0;
-        try {
-            await probeClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice() });
-            const pFin = await probeClient!.finish();
-            probeLimit = pFin.completedPart!.byteLength + 1024;
-        } finally {
-            await probeClient!.dispose();
-        }
-
-        const splitParts: Uint8Array[] = [];
-        const splitClient = await openBrowserTiffStageClient({ maxPartByteLength: probeLimit });
-        try {
-            const readAndDrop = async (fileName: string) => {
-                const chunks: Uint8Array[] = [];
-                await splitClient!.copyStagedPartToSink(fileName, {
-                    write: async (chunk) => {
-                        chunks.push(chunk.slice());
-                    },
-                    close: async () => undefined,
-                    abort: async () => true,
-                });
-                const buf = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
-                let pos = 0;
-                for (const c of chunks) {
-                    buf.set(c, pos);
-                    pos += c.byteLength;
-                }
-                splitParts.push(buf);
-                await splitClient!.removePart(fileName);
-            };
-            for (const rgba of splitPages) {
-                const { completedPart } = await splitClient!.appendPage({
-                    width: 200,
-                    height: 140,
-                    dpiX: 300,
-                    dpiY: 300,
-                    rgba: rgba.slice(),
-                });
-                if (completedPart !== null) {
-                    await readAndDrop(completedPart.fileName);
-                }
-            }
-            const { completedPart: finalPart } = await splitClient!.finish();
-            if (finalPart !== null) {
-                await readAndDrop(finalPart.fileName);
-            }
-        } finally {
-            await splitClient!.dispose();
-        }
-        const decodedSplitPages = (await Promise.all(splitParts.map((part) => decodeClassicDeflateTiffInBrowser(part)))).flat();
-        const remainingAfterSplit = await listStageSessionEntries();
-
-        // 3. Real Chromium K1 cancellation while holding an active FileSystemSyncAccessHandle.
-        const abortController = new AbortController();
-        const cancelClient = await openBrowserTiffStageClient({ signal: abortController.signal });
+        const size = { width: 200, height: 140, dpiX: 300, dpiY: 300 };
+        const probeLimit = (await exportTiff([size], [splitPages[0]!]))[0]!.length + 1024;
+        const sizes = splitPages.map(() => size);
+        const splitParts = await exportTiff(sizes, splitPages, probeLimit);
+        const decodedSplitPages = (await Promise.all(splitParts.map(decodeClassicDeflateTiffInBrowser))).flat();
         let cancelErrorName = '';
         try {
-            await cancelClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice() });
-            // Handle is actively open in the dedicated worker right now; abort triggers terminate() + K1 OPFS cleanup!
-            abortController.abort(new DOMException('Canceled mid-export', 'AbortError'));
-            try {
-                await cancelClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[1]!.slice() });
-            } catch (error) {
-                cancelErrorName = error instanceof Error || error instanceof DOMException ? error.name : String(error);
-            }
-        } finally {
-            await cancelClient!.dispose();
+            await exportTiff(sizes, splitPages, undefined, new AbortController());
+        } catch (error) {
+            cancelErrorName = error instanceof Error || error instanceof DOMException ? error.name : String(error);
         }
-        const remainingAfterCancel = await listStageSessionEntries();
-
         return {
             uncompressedBytes: page1.byteLength + page2.byteLength,
             compressedBytes: part1Bytes.byteLength,
             expected1,
             expected2,
             decodedSinglePart,
-            remainingAfterSingle,
             splitLimit: probeLimit,
             splitPartSizes: splitParts.map((p) => p.byteLength),
             splitExpectedHashes,
             splitDecodedHashes: decodedSplitPages.map((p) => p.rgbaHash),
-            remainingAfterSplit,
             cancelErrorName,
-            remainingAfterCancel,
         };
     },
 };

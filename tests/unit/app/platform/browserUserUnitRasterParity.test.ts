@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 import { createBrowserPdfBoxRaster } from '@app/platform/browser-api/browserPdfRaster';
 import { getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi } from '@app/platform/browser-api/browserOcrRaster';
-import { browserImageExportConfig } from '@app/platform/browser-api/browserImageExportConfig';
 import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
 import { cast } from '@tests/helpers/cast';
 
@@ -141,7 +140,7 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
         }
     });
 
-    it('keeps physical UserUnit-adjusted source DPI across browser OCR and image export without getOperatorList', async () => {
+    it('keeps physical UserUnit-adjusted source DPI in browser OCR without getOperatorList', async () => {
         const getOperatorList = vi.fn(() => {
             throw new Error('getOperatorList must not be called');
         });
@@ -155,10 +154,6 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
 
         await expect(readBrowserOcrPageSourceDpi(page)).resolves.toBe(108);
 
-        const doc = cast<Parameters<typeof browserImageExportConfig>[0]>({
-            getPage: async () => page,
-        });
-        await expect(browserImageExportConfig(doc, [1])).resolves.toBe(108);
         expect(getOperatorList).not.toHaveBeenCalled();
     });
 });

@@ -230,23 +230,8 @@ async function installFolderFailureAcceptance(mode: string) {
     const root = await navigator.storage.getDirectory();
     const directory = await root.getDirectoryHandle(`failed-${crypto.randomUUID()}`, { create: true });
     Reflect.set(window, 'showDirectoryPicker', async () => directory);
-    const failedImages = Promise.withResolvers<Awaited<ReturnType<typeof readDirectoryImages>>>();
-    Reflect.set(globalThis, '__evbReadFailedFolderImages', () => failedImages.promise);
-    const toBlob = HTMLCanvasElement.prototype.toBlob;
     const createWritable = FileSystemFileHandle.prototype.createWritable;
     const getFile = FileSystemFileHandle.prototype.getFile;
-    let encodes = 0;
-    HTMLCanvasElement.prototype.toBlob = function (...args) {
-        encodes += 1;
-        if (mode === 'encode' && encodes === 2) {
-            void readDirectoryImages(directory).then((files) => {
-                failedImages.resolve(files);
-                args[0](null);
-            }, failedImages.reject);
-            return;
-        }
-        return toBlob.apply(this, args);
-    };
     let failedHandleName: string | null = null;
     FileSystemFileHandle.prototype.createWritable = async function (options) {
         if (this.name !== 'document-pages-002.jpg') {
@@ -326,12 +311,8 @@ async function installFolderFailureAcceptance(mode: string) {
             } catch (failure) {
                 error = failure instanceof Error ? failure.message : String(failure);
             } finally {
-                HTMLCanvasElement.prototype.toBlob = toBlob;
                 FileSystemFileHandle.prototype.createWritable = createWritable;
                 FileSystemFileHandle.prototype.getFile = getFile;
-            }
-            if (mode === 'encode') {
-                await failedImages.promise;
             }
             const failed = await readDirectoryImages(directory);
             const recent = await browserDocumentStore.getRecentFiles();
@@ -341,7 +322,7 @@ async function installFolderFailureAcceptance(mode: string) {
                     .map((item) => browserDocumentStore.exists(item.originalPath)),
             );
             const retry =
-                mode === 'encode'
+                mode === 'retry'
                     ? await createBrowserImageExportCapability().exportPdfToImages(
                           source,
                           [requirePageNumber(1), requirePageNumber(2)],

@@ -1,20 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
-import type { TPdfViewerQuery } from '@contracts/pdfViewerData';
+import { describe, expect, it } from 'vitest';
 import { classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata } from '@app/platform/browser-api/browserRasterImageMetadata';
 import { probeBrowserImageFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS } from '@app/platform/browser-api/browserImageResourcePolicy';
-
-const NativeWebAssembly = WebAssembly;
-
-const pageOpsWorkerMock = vi.hoisted(() => ({
-    run: vi.fn(),
-}));
-
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    runBrowserPageOpsWorkerRequest: pageOpsWorkerMock.run,
-}));
 
 function jpegWithExifOrientation(orientation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) {
     return new Uint8Array([
@@ -301,94 +289,5 @@ describe('browserRasterImageMetadata', () => {
         const anmfOffset = Buffer.from(webpAnimSubframe).indexOf('ANMF');
         webpAnimSubframe[anmfOffset + 8] = 3; // frameX = 6 != 0
         expect(classifyBrowserDirectWasmImage(webpAnimSubframe, '.webp').canDirectDecode).toBe(false);
-    });
-});
-
-describe('browser image export DPI planning', () => {
-    it('samples source DPI within the selected pages and guards even unprobed page dimensions', async () => {
-        const { createCanvas } = await import('@napi-rs/canvas');
-        const { PDFDocument } = await import('pdf-lib');
-        const { browserImageExportConfig } = await import('@app/platform/browser-api/browserImageExportConfig');
-        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
-        const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-
-        class RangeBlob extends Blob {
-            public readonly log: { wholeReads: number };
-            private readonly payload: Uint8Array;
-
-            public constructor(payload: Uint8Array, log: { wholeReads: number } = { wholeReads: 0 }) {
-                super([]);
-                this.payload = payload;
-                this.log = log;
-            }
-
-            public override get size() {
-                return this.payload.byteLength;
-            }
-
-            public override slice(start = 0, end = this.payload.byteLength) {
-                return new RangeBlob(this.payload.subarray(start, end), this.log);
-            }
-
-            public read(): ArrayBuffer {
-                return this.payload.slice().buffer;
-            }
-
-            public override arrayBuffer(): Promise<ArrayBuffer> {
-                this.log.wholeReads += 1;
-                return Promise.reject(new Error('DPI planning must read the PDF by range, never whole'));
-            }
-        }
-
-        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
-        vi.stubGlobal('WebAssembly', NativeWebAssembly);
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(Uint8Array.from(wasmBytes).buffer)),
-        );
-        vi.stubGlobal(
-            'FileReaderSync',
-            class {
-                public readAsArrayBuffer(blob: Blob) {
-                    if (!(blob instanceof RangeBlob)) {
-                        throw new TypeError('Expected a RangeBlob slice');
-                    }
-                    return blob.read();
-                }
-            },
-        );
-        pageOpsWorkerMock.run.mockImplementation(async (type: 'readViewerData', payload: { source: Blob; query: TPdfViewerQuery }) =>
-            tryRunBrowserPageOpsWithWasm(type, payload),
-        );
-
-        const pdf = await PDFDocument.create();
-        const scan = createCanvas(96, 144);
-        scan.getContext('2d').fillRect(0, 0, scan.width, scan.height);
-        const image = await pdf.embedPng(scan.toBuffer('image/png'));
-        for (let pageNumber = 1; pageNumber <= 10; pageNumber += 1) {
-            const page = pdf.addPage(pageNumber === 8 ? [10000, 72] : [72, 108]);
-            if (pageNumber !== 8) {
-                // Page 3 is outside the eight evenly spread full-document probes.
-                const width = pageNumber === 3 ? 5.76 : 72;
-                page.drawImage(image, {
-                    x: 0,
-                    y: 0,
-                    width,
-                    height: width * 1.5,
-                });
-            }
-        }
-        const source = new RangeBlob(new Uint8Array(await pdf.save()));
-        const document = await loadBrowserPdfDocument(source);
-        try {
-            expect(await browserImageExportConfig(document, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])).toBe(58);
-            expect(await browserImageExportConfig(document, [1, 2, 4, 5, 6, 7, 9, 10])).toBe(96);
-            expect(await browserImageExportConfig(document, [3])).toBe(1200);
-            expect(source.log.wholeReads).toBe(0);
-        } finally {
-            await document.loadingTask.destroy();
-            vi.unstubAllGlobals();
-        }
     });
 });

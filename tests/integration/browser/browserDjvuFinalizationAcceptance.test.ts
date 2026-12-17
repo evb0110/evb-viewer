@@ -262,7 +262,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
         }
     });
 
-    it.each(['encode', 'open', 'write', 'replaced', 'nonempty', 'changed-empty', 'abort-unknown', 'close-unknown'])(
+    it.each(['retry', 'open', 'write', 'replaced', 'nonempty', 'changed-empty', 'abort-unknown', 'close-unknown'])(
         'keeps completed folder images and only cleans a provably empty failed page: %s',
         async (mode) => {
             const browser = await connectOrLaunchChromium();
@@ -277,10 +277,6 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 await page.waitForFunction(() => typeof Reflect.get(globalThis, '__evbInstallFolderFailureAcceptance') === 'function');
                 await page.evaluate((value) => Reflect.get(globalThis, '__evbInstallFolderFailureAcceptance')(value), mode);
                 await page.locator('#folder-failure-export').click();
-                if (mode === 'encode') {
-                    const failedFiles = await page.evaluate(() => Reflect.get(globalThis, '__evbReadFailedFolderImages')());
-                    expect(failedFiles.map((file: { name: string }) => file.name)).toEqual(['document-pages-001.jpg']);
-                }
                 await expect.poll(() => page.locator('#folder-failure-result').textContent()).not.toBe('');
                 const outcome = JSON.parse(await page.locator('#folder-failure-result').innerText()) as {
                     error: string;
@@ -297,7 +293,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                     retainedOutputs: boolean[];
                 };
                 expect(outcome.error).not.toBe('');
-                const removesEmpty = ['encode', 'open', 'write'].includes(mode);
+                const removesEmpty = ['retry', 'open', 'write'].includes(mode);
                 expect(outcome.failed.map((file) => file.name)).toEqual(
                     removesEmpty ? ['document-pages-001.jpg'] : ['document-pages-001.jpg', 'document-pages-002.jpg'],
                 );
@@ -309,7 +305,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 if (mode === 'close-unknown') {
                     expect(outcome.failed[1]?.decodable).toBe(true);
                 }
-                if (mode === 'encode') {
+                if (mode === 'retry') {
                     expect(outcome.retried.map((file) => file.name)).toEqual([
                         'document-pages-001-1.jpg',
                         'document-pages-001.jpg',
