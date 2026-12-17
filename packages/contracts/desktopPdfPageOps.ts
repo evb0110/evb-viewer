@@ -157,6 +157,8 @@ interface IPageSelection {
 
 /** Maximum JSON payload size accepted from `readPageDisplayList` (1 MiB, excluding the 8-byte response header). */
 export const PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES = 1024 * 1024;
+/** Maximum JSON catalog (outline, page labels, opening page) accepted from `readCatalog`; the walk stops at 100,000 nodes. */
+export const PDF_CATALOG_MAX_JSON_BYTES = 64 * 1024 * 1024;
 /** Maximum trailing JSON report size accepted from `decodePageImage` (64 KiB, excluding the 16-byte written header). */
 export const PDF_PAGE_IMAGE_MAX_REPORT_BYTES = 64 * 1024;
 

@@ -836,7 +836,13 @@ describe('desktop PageOps worker & client tile transport', () => {
         const held = Promise.withResolvers<() => void>();
         const reply = (message: ICapturedWireMessage, emit: (value: Record<string, unknown>) => void) => {
             const kind = message.request?.kind;
-            emit({ id: message.id, kind, ok: true, data: kind === 'decodePageImage' ? { pixels: SAMPLE_RGBA_BYTES } : {} });
+            // The worker sends the catalog as JSON text chunks.
+            emit({
+                id: message.id,
+                kind,
+                ok: true,
+                data: kind === 'decodePageImage' ? { pixels: SAMPLE_RGBA_BYTES } : { catalogJsonChunks: ['{}'] },
+            });
         };
         const spare = createFakeWorkerLane((message, emit) => {
             if (spare.messages.length === 1) {

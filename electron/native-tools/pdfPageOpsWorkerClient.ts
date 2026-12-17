@@ -8,6 +8,7 @@ import * as v from 'valibot';
 import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     getDesktopPageOpsSessionAffinity,
+    PDF_CATALOG_MAX_JSON_BYTES,
     PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
     RENDER_PDF_PAGE_TILE_PPM_INSTRUCTIONS_SCHEMA,
     type IDesktopPageOpsReplyMap,
@@ -92,6 +93,9 @@ const BOUNDED_JSON_CHUNK_MAX_CHARS = 256 * 1024;
 const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
 const VIEWER_DATA_JSON_MAX_CHARS = PDF_VIEWER_DATA_MAX_JSON_BYTES * 2;
 const OCR_TEXT_VISIBILITY_JSON_MAX_CHARS = PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES * 2;
+const CATALOG_JSON_MAX_CHARS = PDF_CATALOG_MAX_JSON_BYTES * 2;
+// Callers read and validate the catalog's own parts; the transport admits a plain object.
+const PDF_CATALOG_RESPONSE_SCHEMA = v.record(v.string(), v.unknown());
 const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
 const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
 
@@ -991,6 +995,16 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         if (task.request.kind === 'readViewerData') {
                             dispatch.assertCurrent();
                             return decodeViewerDataJsonChunks(rawReplyData, task.request.query);
+                        }
+                        if (task.request.kind === 'readCatalog' || task.request.kind === 'readCatalogWithMutations') {
+                            dispatch.assertCurrent();
+                            return decodeBoundedJsonChunks(rawReplyData, {
+                                requestKind: task.request.kind,
+                                field: 'catalogJsonChunks',
+                                label: 'read-catalog',
+                                maxChars: CATALOG_JSON_MAX_CHARS,
+                                schema: PDF_CATALOG_RESPONSE_SCHEMA,
+                            });
                         }
                         if (task.request.kind === 'ocrTextVisibility') {
                             dispatch.assertCurrent();
