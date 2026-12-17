@@ -24,10 +24,41 @@ pub struct Request {
     deny_unknown_fields
 )]
 pub enum Job {
+    DjvuToPdf(DjvuOptions),
     Fingerprint,
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
     PdfStructure(evb_pdf_page_ops::structure::Operation),
     ImagesToPdf(ImageOptions),
+}
+
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DjvuOptions {
+    #[cfg_attr(test, ts(optional))]
+    pub components: Option<Vec<String>>,
+    #[cfg_attr(test, ts(optional))]
+    pub page_numbers: Option<Vec<u32>>,
+    #[cfg_attr(test, ts(optional, type = "'direct' | 'auto' | 'compact-djvu-aware'"))]
+    pub pdf_strategy: Option<evb_djvu::PdfStrategy>,
+    #[cfg_attr(test, ts(optional))]
+    pub subsample: Option<u32>,
+    #[cfg_attr(test, ts(optional))]
+    pub preserve_bookmarks: Option<bool>,
+    #[cfg_attr(test, ts(optional))]
+    pub report_source_text: Option<bool>,
+    #[cfg_attr(test, ts(optional))]
+    pub max_output_bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DjvuReport {
+    pub page_count: u32,
+    #[cfg_attr(test, ts(type = "'direct' | 'compact-djvu-aware'"))]
+    pub strategy: evb_djvu::PdfStrategy,
+    pub source_text_not_preserved: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +90,7 @@ pub struct ImageReport {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "report", rename_all = "kebab-case")]
 pub enum Outcome {
+    DjvuToPdf(DjvuReport),
     Fingerprint(Fingerprint),
     Optimize(evb_pdf_page_ops::optimization::Report),
     PdfStructure(evb_pdf_page_ops::structure::Report),

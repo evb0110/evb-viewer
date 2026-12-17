@@ -1,3 +1,4 @@
+import type { IEngineOptions } from '@contracts/engine';
 import { assertNever } from '@contracts/assertNever';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { evbShell } from './bridge';
@@ -7,11 +8,6 @@ declare global {
     interface WindowEventMap {
         'evb:open-updates': Event;
     }
-}
-
-interface IEngineOptions {
-    signal?: AbortSignal;
-    onProgress?: (completed: number, total: number) => void;
 }
 
 interface IEngineResult {

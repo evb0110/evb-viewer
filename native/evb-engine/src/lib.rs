@@ -145,10 +145,37 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
     }
     let id = match request.job {
         Job::Fingerprint | Job::PdfStructure(_) => "result".to_string(),
-        Job::Optimize(_) | Job::ImagesToPdf(_) => identity(&host, request)?,
+        Job::DjvuToPdf(_) | Job::Optimize(_) | Job::ImagesToPdf(_) => identity(&host, request)?,
     };
     host.files.prepare(&id)?;
     let outcome = match &request.job {
+        Job::DjvuToPdf(options) => {
+            let components = options.components.as_deref().unwrap_or_default();
+            if components.len() + 1 != request.inputs.len() {
+                return Err("Each DjVu component needs a source".into());
+            }
+            let defaults = evb_djvu::ConversionOptions::default();
+            let conversion = evb_djvu::ConversionOptions {
+                page_numbers: options.page_numbers.clone(),
+                pdf_strategy: options.pdf_strategy.unwrap_or(defaults.pdf_strategy),
+                subsample: options.subsample.unwrap_or(defaults.subsample),
+                preserve_bookmarks: options
+                    .preserve_bookmarks
+                    .unwrap_or(defaults.preserve_bookmarks),
+                report_source_text: options
+                    .report_source_text
+                    .unwrap_or(defaults.report_source_text),
+                max_output_bytes: options
+                    .max_output_bytes
+                    .unwrap_or(defaults.max_output_bytes),
+            };
+            let result = evb_djvu::convert_job(&host, &conversion, components)?;
+            Outcome::DjvuToPdf(protocol::DjvuReport {
+                page_count: result.page_count,
+                source_text_not_preserved: result.source_text_not_preserved,
+                strategy: result.strategy,
+            })
+        }
         Job::Fingerprint => {
             let mut hash = Sha256::new();
             let bytes = hash_input(&host, 0, &mut hash)?;

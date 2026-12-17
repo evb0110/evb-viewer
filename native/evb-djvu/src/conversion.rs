@@ -4,6 +4,7 @@ mod layers;
 mod pdf;
 
 use crate::{Document, Error, Result};
+use evb_native_support::job::Host;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -79,10 +80,18 @@ pub fn convert_with_resolver(
     progress: impl FnMut(u32, u32) -> bool,
 ) -> Result<ConversionResult> {
     let mut bytes = Vec::new();
-    let result = run(input, options, read, progress, &mut bytes, |v| {
-        v.clear();
-        Ok(())
-    })?;
+    let result = run(
+        input,
+        options,
+        read,
+        progress,
+        &mut bytes,
+        |v| {
+            v.clear();
+            Ok(())
+        },
+        None,
+    )?;
     Ok(ConversionResult {
         pdf: bytes,
         page_count: result.page_count,
@@ -100,11 +109,46 @@ pub fn convert_to_file(
     progress: impl FnMut(u32, u32) -> bool,
     file: &mut File,
 ) -> Result<ConversionResult<()>> {
-    run(input, options, read, progress, file, |file| {
-        file.set_len(0)?;
-        file.rewind()?;
-        Ok(())
-    })
+    run(
+        input,
+        options,
+        read,
+        progress,
+        file,
+        |file| {
+            file.set_len(0)?;
+            file.rewind()?;
+            Ok(())
+        },
+        None,
+    )
+}
+
+/// Components are the DIRM IDs of already authorized snapshots, never paths.
+pub fn convert_job(
+    host: &impl Host,
+    options: &ConversionOptions,
+    components: &[String],
+) -> Result<ConversionResult<()>> {
+    let mut writer: Box<dyn Write + '_> = Box::new(std::io::sink());
+    run(
+        &host.input(0)?,
+        options,
+        |id| {
+            let index = components
+                .iter()
+                .position(|value| value == id)
+                .ok_or_else(|| Error::Missing(id.to_owned()))?;
+            Ok(host.input(index + 1)?)
+        },
+        |done, total| host.progress(done, total).is_ok(),
+        &mut writer,
+        |writer| {
+            *writer = host.create("output")?;
+            Ok(())
+        },
+        Some(host),
+    )
 }
 
 fn run<W: Write>(
@@ -114,6 +158,7 @@ fn run<W: Write>(
     mut progress: impl FnMut(u32, u32) -> bool,
     output: &mut W,
     reset: impl Fn(&mut W) -> Result<()>,
+    scratch: Option<&dyn Host>,
 ) -> Result<ConversionResult<()>> {
     let mut doc = Document::open(input)?;
     let pages: Vec<_> = if let Some(selection) = &options.page_numbers {
@@ -153,15 +198,27 @@ fn run<W: Write>(
         reset(output)?;
         let mut pdf = pdf::Pdf::new(BufWriter::new(&mut *output), options.max_output_bytes)?;
         for (i, &number) in pages.iter().enumerate() {
-            let page = doc.page(number, &mut read)?;
-            if options.report_source_text && !source_text_not_preserved {
-                // A corrupt text layer cannot prevent a visual export. Warn if
-                // text is present but unreadable, as for a readable layer.
-                source_text_not_preserved = page.text_layer_shared().map_or(true, |layer| {
-                    layer.is_some_and(|l| !l.text.trim().is_empty())
-                });
-            }
-            let encoded = layers::encode(page, strategy, options.subsample.max(1))?;
+            let key = format!("djvu-{strategy:?}-{number}");
+            let cached = scratch
+                .map(|host| host.scratch(&key))
+                .transpose()?
+                .flatten();
+            let (encoded, had_text) = if let Some(data) = cached {
+                layers::Page::restore(&data)?
+            } else {
+                let page = doc.page(number, &mut read)?;
+                // Damaged text does not prevent a visual export, but still warrants a warning.
+                let had_text = options.report_source_text
+                    && page.text_layer_shared().map_or(true, |layer| {
+                        layer.is_some_and(|l| !l.text.trim().is_empty())
+                    });
+                let encoded = layers::encode(page, strategy, options.subsample.max(1))?;
+                if let Some(host) = scratch {
+                    host.checkpoint(&key, &encoded.checkpoint(had_text)?)?;
+                }
+                (encoded, had_text)
+            };
+            source_text_not_preserved |= had_text;
             pdf.page(number, encoded)?;
             if i + 1 < pages.len() {
                 checkpoint(i as u32 + 1)?;

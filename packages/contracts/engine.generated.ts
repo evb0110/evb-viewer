@@ -1,5 +1,9 @@
 // Generated from evb-engine by the generated_typescript test.
 
+export type DjvuOptions = { components?: Array<string>, pageNumbers?: Array<number>, pdfStrategy?: 'direct' | 'auto' | 'compact-djvu-aware', subsample?: number, preserveBookmarks?: boolean, reportSourceText?: boolean, maxOutputBytes?: number, };
+
+export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean, };
+
 export type Event = { "type": "progress", completed: number, total: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
 export type Fingerprint = { bytes: number, sha256: string, };
@@ -8,9 +12,9 @@ export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number
 
 export type ImageReport = { pageCount: number, };
 
-export type Job = { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "images-to-pdf", "options": ImageOptions };
+export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "images-to-pdf", "options": ImageOptions };
 
-export type JobResult = { output: string | null, } & ({ "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "images-to-pdf", "report": ImageReport });
+export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "images-to-pdf", "report": ImageReport });
 
 export type OptimizeColor = "original" | "grayscale" | "blackAndWhite";
 

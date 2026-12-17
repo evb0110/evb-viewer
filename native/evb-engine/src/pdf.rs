@@ -26,29 +26,44 @@ fn execute(host: &impl Host, op: &Operation, inputs: &[Vec<u8>]) -> Result<Repor
     }
 }
 
-fn is_pdf(name: &str) -> bool {
+fn is_djvu(name: &str) -> bool {
     Path::new(name)
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("djvu") || ext.eq_ignore_ascii_case("djv"))
+}
+
+fn is_document(name: &str) -> bool {
+    is_djvu(name)
+        || Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
 pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize> {
     let names = &options.names;
     let width = options.image_page_width_points;
-    if !names.iter().any(|name| is_pdf(name)) {
+    if !names.iter().any(|name| is_document(name)) {
         return write_images(host, host.create("output")?, names, 0, names.len(), width);
     }
     // Keep a run of images together, so a mixed book is assembled once.
     let mut parts = Vec::new();
     let mut at = 0;
     while at < names.len() {
-        if is_pdf(&names[at]) {
-            parts.push(host.input(at)?);
+        if is_document(&names[at]) {
+            let data = host.input(at)?;
+            parts.push(if is_djvu(&names[at]) {
+                evb_djvu::convert(&data, &Default::default(), |_, _| {
+                    host.progress(at as u32, names.len() as u32).is_ok()
+                })?
+                .pdf
+            } else {
+                data
+            });
             at += 1;
             host.progress(at as u32, names.len() as u32)?;
         } else {
             let first = at;
-            while at < names.len() && !is_pdf(&names[at]) {
+            while at < names.len() && !is_document(&names[at]) {
                 at += 1;
             }
             let mut part = Vec::new();

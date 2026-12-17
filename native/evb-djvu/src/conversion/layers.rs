@@ -191,3 +191,43 @@ pub(super) fn encode(page: &DjVuPage, strategy: PdfStrategy, subsample: u32) -> 
         images: vec![jpeg(raster, quality)?],
     })
 }
+
+// A small JSON header followed by the unmodified JPEG and JBIG2 streams.
+// The job identity already binds a checkpoint to the source and settings.
+impl Page {
+    pub fn checkpoint(&self, text: bool) -> Result<Vec<u8>> {
+        let sizes: Vec<_> = self
+            .images
+            .iter()
+            .map(|im| (im.width, im.height, im.mask, im.bytes.len()))
+            .collect();
+        let mut data = serde_json::to_vec(&(self.points, text, sizes))?;
+        data.push(b'\n');
+        for im in &self.images {
+            data.extend_from_slice(&im.bytes);
+        }
+        Ok(data)
+    }
+
+    pub fn restore(data: &[u8]) -> Result<(Self, bool)> {
+        type Header = ([f32; 2], bool, Vec<(u32, u32, bool, usize)>);
+        let mut parts = data.splitn(2, |&b| b == b'\n');
+        let (points, text, sizes): Header =
+            serde_json::from_slice(parts.next().unwrap_or_default())?;
+        let mut body = parts.next().unwrap_or_default();
+        let mut images = Vec::with_capacity(sizes.len());
+        for (width, height, mask, size) in sizes {
+            let (bytes, rest) = body
+                .split_at_checked(size)
+                .ok_or(Error::Invalid("Truncated DjVu checkpoint"))?;
+            images.push(Image {
+                width,
+                height,
+                mask,
+                bytes: bytes.to_vec(),
+            });
+            body = rest;
+        }
+        Ok((Self { points, images }, text))
+    }
+}

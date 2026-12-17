@@ -1,3 +1,5 @@
+import { isInstalledAndroidApp } from '@app/utils/platform';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
 import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { engineError, type IEngineOptions, type IEngineResult } from '@contracts/engine';
@@ -46,6 +48,21 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
     }
 }
 
+// The Android service owns jobs that can outlive the Activity. Interactive PDF
+// work still uses the local worker and does not block on background processing.
+const androidJobs: readonly string[] = ['images-to-pdf', 'optimize', 'scan-detect', 'scan-convert', 'djvu-to-pdf', 'ocr'];
+
+async function runService(job: Exclude<Job, { kind: 'fingerprint' }>, inputs: readonly Blob[], options: IBrowserOptions) {
+    const { runAndroidEngine } = await import('@app/platform/android/androidEngine');
+    const result = await runAndroidEngine(job, inputs, options);
+    if (!options.outputPath || !result.output) {
+        return result;
+    }
+    const file = await opfsFileHandle(options.outputPath, true);
+    await result.output.stream().pipeTo(await file.createWritable(), options.signal ? { signal: options.signal } : {});
+    return { report: result.report, output: null };
+}
+
 // WebAssembly address space belongs to one document operation at a time.
 let idle = Promise.resolve();
 export function runBrowserEngine<K extends Job['kind']>(
@@ -54,6 +71,9 @@ export function runBrowserEngine<K extends Job['kind']>(
     options?: IBrowserOptions,
 ): Promise<IEngineResult<K, Blob>>;
 export function runBrowserEngine(job: Job, inputs: readonly Blob[], options: IBrowserOptions = {}) {
+    if (isInstalledAndroidApp() && 'options' in job && androidJobs.includes(job.kind)) {
+        return runService(job, inputs, options);
+    }
     const result = idle.then(() => runWorker(job, inputs, options));
     idle = result.then(
         () => undefined,
