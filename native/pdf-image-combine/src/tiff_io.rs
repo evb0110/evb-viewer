@@ -512,7 +512,7 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
     peak
 }
 
-fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
+pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     reader: R,
     source_label: &str,
     max_pixels: u64,

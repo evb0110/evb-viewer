@@ -34,3 +34,49 @@ pub trait Host {
         self.rename(&staging, name)
     }
 }
+
+/// Present one snapshot as a seekable input to streaming decoders.
+pub struct Input<'a, H> {
+    host: &'a H,
+    index: usize,
+    offset: u64,
+    len: u64,
+}
+
+impl<'a, H: Host> Input<'a, H> {
+    pub fn open(host: &'a H, index: usize) -> io::Result<Self> {
+        Ok(Self {
+            host,
+            index,
+            offset: 0,
+            len: host.input_len(index)?,
+        })
+    }
+}
+
+impl<H: Host> io::Read for Input<'_, H> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self
+            .len
+            .saturating_sub(self.offset)
+            .min(buffer.len() as u64) as usize;
+        if n != 0 {
+            self.host
+                .read_at(self.index, self.offset, &mut buffer[..n])?;
+            self.offset += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+impl<H: Host> io::Seek for Input<'_, H> {
+    fn seek(&mut self, from: io::SeekFrom) -> io::Result<u64> {
+        self.offset = match from {
+            io::SeekFrom::Start(offset) => Some(offset),
+            io::SeekFrom::End(delta) => self.len.checked_add_signed(delta),
+            io::SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.offset)
+    }
+}

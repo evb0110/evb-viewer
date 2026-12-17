@@ -1653,7 +1653,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         }
         if (unitProjects.has('unit-electron')) {
             // Process-identity tests query the native supervisor, as CI's unit jobs do.
-            preparation.push('node scripts/build-native-tool.mjs windows-job-launcher');
+            preparation.push('node scripts/build-native-tool.mjs --all');
             preparation.push('pnpm run build:electron');
         }
         commands.push([...preparation, `pnpm exec vitest run ${projectFlags}`].join(' && '));

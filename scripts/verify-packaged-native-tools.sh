@@ -545,6 +545,7 @@ if [ "$platform" = "mac" ]; then
     exit 1
   fi
 
+  run_macos_packaged_tool_smoke "evb-engine" "$(packaged_entry_path evb-engine)" --version
   run_macos_packaged_tool_smoke "pdf-print-dialog" "$(packaged_entry_path pdf-print-dialog)" --version
   run_packaged_scan_cleanup_fold_clip_smoke
 fi

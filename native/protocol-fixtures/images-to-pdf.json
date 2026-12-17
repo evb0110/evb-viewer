@@ -1,0 +1,7 @@
+{
+  "names": ["hebrew.png", "greek.png"],
+  "inputs": ["tests/fixtures/browser/rtl-ocr/pointed-hebrew-scan.png", "tests/fixtures/electron/greek-sublanguage/ell-registry-200ppi.png"],
+  "imagePageWidthPoints": 595.276,
+  "pageCount": 2,
+  "sha256": "a84e83851bc5ff508baf9d4d88568637369b796cf94e0eb50f976b5eabba0064"
+}

@@ -1283,7 +1283,17 @@ fn png_normalized_flate_page(
 }
 
 fn read_jpeg_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> Result<ImagePage> {
+    read_oriented_jpeg_page(bytes, max_pixels, default_dpi).map(|(page, _)| page)
+}
+
+pub(crate) fn read_oriented_jpeg_page(
+    bytes: Vec<u8>,
+    max_pixels: u64,
+    default_dpi: Option<u32>,
+) -> Result<(ImagePage, u16)> {
     let metadata = parse_jpeg_metadata(&bytes)?;
+    // Our PDF placement uses 360 plus the rotation for mirrored orientations.
+    let rotation = [0, 360, 180, 540, 450, 90, 630, 270][usize::from(metadata.orientation - 1)];
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
     validate_jpeg_decodable(&bytes, metadata.width, metadata.height)?;
     let color_space = match metadata.components {
@@ -1300,15 +1310,18 @@ fn read_jpeg_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> 
         .dpi
         .or_else(|| default_dpi.map(|dpi| (dpi, dpi)))
         .unwrap_or((DEFAULT_DPI, DEFAULT_DPI));
-    Ok(ImagePage {
-        width: metadata.width,
-        height: metadata.height,
-        dpi_x,
-        dpi_y,
-        color_space,
-        icc_profile: metadata.icc_profile,
-        payload: ImagePayload::Jpeg { data: bytes },
-    })
+    Ok((
+        ImagePage {
+            width: metadata.width,
+            height: metadata.height,
+            dpi_x,
+            dpi_y,
+            color_space,
+            icc_profile: metadata.icc_profile,
+            payload: ImagePayload::Jpeg { data: bytes },
+        },
+        rotation,
+    ))
 }
 
 fn read_jpx_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> Result<ImagePage> {

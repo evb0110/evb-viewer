@@ -258,7 +258,7 @@ export function buildVerifyPlan({
         prerequisites.push({
             name: 'native-tools',
             command: 'node',
-            args: ['scripts/build-native-tool.mjs', 'windows-job-launcher'],
+            args: ['scripts/build-native-tool.mjs', '--all'],
         });
         const needsElectronBuild = electronBuildStale ?? isElectronBuildStale(cwd);
         if (needsElectronBuild) {

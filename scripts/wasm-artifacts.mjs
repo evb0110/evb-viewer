@@ -79,8 +79,46 @@ function createStandardWasmToolAbi(prefix, entryPoint, extra = {}) {
 const threadedMemory = { hasMax: true, shared: true, memory64: false, initial: 96, max: 65536 };
 const scanCleanupProgress = wasmFunction(['i32', 'i32', 'i32'], []);
 
+const engineImports = functionImports('evb_host', {
+    evb_host_source_len: wasmFunction(['i32'], ['f64']),
+    evb_host_source_read: wasmFunction(['i32', 'f64', 'i32', 'i32']),
+    evb_host_open: wasmFunction(['i32', 'i32', 'i32']),
+    evb_host_write: wasmFunction(['i32', 'i32', 'i32']),
+    evb_host_move: wasmFunction(['i32', 'i32', 'i32', 'i32']),
+    evb_host_progress: wasmFunction(['i32', 'i32'], []),
+});
+
 /** @type {Record<string, IWasmAbiSpec>} */
 const firstPartyAbis = {
+    'wasm/evb-engine.wasm': createStandardWasmToolAbi('evb_engine', 'run', { imports: engineImports }),
+    'wasm/evb-engine-threads.wasm': createStandardWasmToolAbi('evb_engine', 'run', {
+        exports: {
+            _initialize: wasmFunction([], []),
+            wasi_thread_start: wasmFunction(['i32', 'i32'], []),
+            evb_engine_start_threads: wasmFunction(['i32']),
+            evb_engine_thread_fault_ptr: wasmFunction([]),
+        },
+        imports: [
+            { module: 'env', name: 'memory', kind: 'memory', limits: threadedMemory },
+            ...engineImports,
+            ...functionImports('wasi_snapshot_preview1', {
+                clock_time_get: wasmFunction(['i32', 'i64', 'i32']),
+                fd_write: wasmFunction(['i32', 'i32', 'i32', 'i32']),
+                fd_close: wasmFunction(['i32']),
+                fd_fdstat_get: wasmFunction(['i32', 'i32']),
+                fd_prestat_get: wasmFunction(['i32', 'i32']),
+                fd_prestat_dir_name: wasmFunction(['i32', 'i32', 'i32']),
+                fd_seek: wasmFunction(['i32', 'i64', 'i32', 'i32']),
+                sched_yield: wasmFunction([]),
+                random_get: wasmFunction(['i32', 'i32']),
+                environ_get: wasmFunction(['i32', 'i32']),
+                environ_sizes_get: wasmFunction(['i32', 'i32']),
+                proc_exit: wasmFunction(['i32'], []),
+            }),
+            ...functionImports('wasi', { 'thread-spawn': wasmFunction(['i32']) }),
+        ],
+        memory: { direction: 'imported', ...threadedMemory },
+    }),
     'wasm/evb-pdf-image-combine-host.wasm': createStandardWasmToolAbi('evb_pdf_image_combine', 'build_pdf', {
         exports: {
             evb_pdf_image_combine_host_abi_version: wasmFunction([]),
@@ -172,6 +210,48 @@ export const WASM_TARGET_RUSTFLAGS = ['--cfg', 'getrandom_backend="custom"', '-C
 
 /** @type {Omit<IWasmArtifact, 'abi' | 'requiredExports'>[]} */
 const artifactBuilds = [
+    {
+        builtFileName: 'evb_engine.wasm',
+        crateName: 'evb-engine',
+        id: 'evb-engine',
+        label: 'Document engine WASM',
+        manifestPath: 'native/evb-engine/Cargo.toml',
+        packageName: 'evb-engine',
+        publicRelativePath: 'public/wasm/evb-engine.wasm',
+        rustTarget: WASM_TARGET,
+        rustflags: WASM_TARGET_RUSTFLAGS,
+    },
+    {
+        builtFileName: 'evb_engine.wasm',
+        // Cargo locks a target directory across triples, so the threaded
+        // build gets its own and compiles alongside the browser builds.
+        cargoTargetDir: 'native/target/wasm-threads',
+        crateName: 'evb-engine',
+        id: 'evb-engine-threads',
+        label: 'Threaded document engine WASM',
+        // V8 checks bulk memory instructions against each thread's cached
+        // memory size, which can lag another thread's growth.
+        lowerBulkMemory: true,
+        manifestPath: 'native/evb-engine/Cargo.toml',
+        packageName: 'evb-engine',
+        publicRelativePath: 'public/wasm/evb-engine-threads.wasm',
+        rustTarget: WASM_THREADS_TARGET,
+        // The shared memory starts at a fixed 96 pages (6 MiB), so a host can create it
+        // without reading the module, and may grow to the 4 GiB wasm32 limit
+        // (the linker otherwise caps it at its initial size). The reactor
+        // startup object, which rustc leaves out of a cdylib, sets up libc and
+        // exports _initialize; the linker finds it by name in the toolchain.
+        rustflags: [
+            '-C',
+            'target-feature=+simd128',
+            '-C',
+            'link-arg=--initial-memory=6291456',
+            '-C',
+            'link-arg=--max-memory=4294967296',
+            '-C',
+            'link-arg=-l:crt1-reactor.o',
+        ],
+    },
     {
         builtFileName: 'evb_pdf_image_combine.wasm',
         cargoFeatures: ['wasm-host-io'],

@@ -4,6 +4,7 @@
 mod compact_manifest_line;
 mod flate;
 mod image;
+pub mod job;
 mod jpx;
 mod netpbm;
 mod pdf;
@@ -2212,7 +2213,7 @@ fn prepare_loaded_image_spec(
     })
 }
 
-#[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]
+#[cfg(all(test, target_family = "wasm", not(feature = "wasm-host-io")))]
 pub(crate) struct PipelineBudget;
 
 #[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]

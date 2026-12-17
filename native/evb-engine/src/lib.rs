@@ -1,0 +1,184 @@
+//! A job owns an immutable set of inputs and produces files in private scratch.
+//! Only the caller can publish them into a document store.
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(not(target_family = "wasm"))]
+mod files;
+mod protocol;
+#[cfg(target_family = "wasm")]
+mod wasm;
+#[cfg(not(target_family = "wasm"))]
+use files::Files;
+#[cfg(target_family = "wasm")]
+use wasm::Files;
+
+use evb_native_support::{job::Host, NativeErrorEnvelope, MAX_WORKER_THREADS};
+pub use protocol::Event;
+use protocol::{ImageReport, Job, JobResult, Outcome, Request};
+use sha2::{Digest, Sha256};
+use std::{
+    error::Error,
+    io::{self, Write},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+#[derive(Default)]
+pub struct Control {
+    cancelled: AtomicBool,
+    limit: AtomicUsize,
+}
+
+impl Control {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_concurrency(&self, limit: usize) {
+        self.limit.store(limit, Ordering::Relaxed);
+    }
+}
+
+struct Context<'a> {
+    files: Files<'a>,
+    control: &'a Control,
+    notify: &'a dyn Fn(u32, u32),
+    workers: usize,
+}
+
+impl Host for Context<'_> {
+    fn input_len(&self, index: usize) -> io::Result<u64> {
+        self.files.input_len(index)
+    }
+
+    fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.files.read_at(index, offset, buffer)
+    }
+
+    fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+        self.files.create(name)
+    }
+
+    fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.files.scratch(name)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.files.rename(from, to)
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        self.files.remove(name)
+    }
+
+    fn progress(&self, completed: u32, total: u32) -> io::Result<()> {
+        if self.control.cancelled.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        (self.notify)(completed, total);
+        Ok(())
+    }
+
+    fn workers(&self) -> usize {
+        match self.control.limit.load(Ordering::Relaxed) {
+            0 => self.workers,
+            limit => self.workers.min(limit),
+        }
+    }
+}
+
+fn worker_count(request: &Request) -> usize {
+    let cores = request
+        .cores
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    // Reserve space for the source, writer and one decoded color page per worker.
+    let memory = request.memory_mb.unwrap_or(2048);
+    cores
+        .min(memory.saturating_sub(256) / 384)
+        .clamp(1, MAX_WORKER_THREADS)
+}
+
+fn identity(host: &impl Host, request: &Request) -> Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(option_env!("EVB_NATIVE_BUILD_ID_EVB_ENGINE").unwrap_or(env!("CARGO_PKG_VERSION")));
+    hash.update(serde_json::to_vec(&request.job)?);
+    let mut buffer = vec![0; 1 << 20];
+    for index in 0..request.inputs.len() {
+        let len = host.input_len(index)?;
+        hash.update(len.to_le_bytes());
+        let mut offset = 0;
+        while offset < len {
+            let size = (len - offset).min(buffer.len() as u64) as usize;
+            host.read_at(index, offset, &mut buffer[..size])?;
+            hash.update(&buffer[..size]);
+            offset += size as u64;
+        }
+    }
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(hex, "{byte:02x}")?;
+    }
+    Ok(hex)
+}
+
+fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> Result<JobResult> {
+    let mut host = Context {
+        files: Files::new(&request.inputs, &request.scratch),
+        control,
+        notify,
+        workers: worker_count(request),
+    };
+    if request.inputs.is_empty() {
+        return Err("A document job needs at least one input".into());
+    }
+    let id = identity(&host, request)?;
+    host.files.prepare(&id)?;
+    let outcome = match &request.job {
+        Job::ImagesToPdf(options) => {
+            if request.inputs.len() != options.names.len() {
+                return Err("Each image needs one file name".into());
+            }
+            let page_count = evb_pdf_image_combine::job::write_images(
+                &host,
+                host.create("output")?,
+                &options.names,
+                0,
+                options.names.len(),
+                options.image_page_width_points,
+            )?;
+            Outcome::ImagesToPdf(ImageReport { page_count })
+        }
+    };
+    Ok(JobResult {
+        output: host.files.output(),
+        outcome,
+    })
+}
+
+pub fn run(json: &[u8], control: &Control, notify: &dyn Fn(u32, u32)) -> Event {
+    let request = match serde_json::from_slice(json) {
+        Ok(value) => value,
+        Err(error) => {
+            return Event::Error {
+                code: "invalid-request".into(),
+                message: error.to_string(),
+            }
+        }
+    };
+    match execute(&request, control, notify) {
+        Ok(result) => Event::Result { result },
+        Err(error) => {
+            let error = NativeErrorEnvelope::from_error(error.as_ref());
+            Event::Error {
+                code: if control.cancelled.load(Ordering::Relaxed) {
+                    "cancelled".into()
+                } else {
+                    error.code.to_string()
+                },
+                message: error.message,
+            }
+        }
+    }
+}

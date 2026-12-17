@@ -653,8 +653,10 @@ jobs:
         id: macos_native_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .tmp/windows-job-launcher
-          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             electron-native-v2-${{ runner.os }}-${{ runner.arch }}-
 
@@ -689,7 +691,9 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' && steps.macos_native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .tmp/windows-job-launcher
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
           key: ${{ steps.macos_native_cache.outputs.cache-primary-key }}
 
       - name: Save macOS pdf-print-dialog Swift binary on main
@@ -714,7 +718,7 @@ jobs:
       - name: Pack build
         run: >-
           tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
-          .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/pdf-print-dialog
+          .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/evb-engine .tmp/pdf-print-dialog
           app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json
 
       - name: Upload build

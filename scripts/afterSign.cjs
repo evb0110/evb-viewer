@@ -197,6 +197,7 @@ function isNonV8NativeHelper(nativeToolsDir, filePath) {
         (target === 'darwin-arm64' || target === 'darwin-x64') &&
         directory === 'bin' &&
         ((family === 'pdf-print-dialog' && executable === 'pdf-print-dialog') ||
+            (family === 'evb-engine' && executable === 'evb-engine') ||
             (family === 'windows-job-launcher' && executable === 'evb-windows-job-launcher'))
     );
 }

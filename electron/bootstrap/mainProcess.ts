@@ -583,6 +583,13 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             },
         },
         {
+            label: 'document-engine',
+            run: async () => {
+                const { shutdownDesktopEngine } = await import('@electron/engine');
+                await shutdownDesktopEngine();
+            },
+        },
+        {
             label: 'pdf-page-ops-workers',
             run: async () => {
                 const [{ shutdownPdfPageOpsWorkers }, { shutdownQpdfWasmWorkers }] = await Promise.all([

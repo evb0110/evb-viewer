@@ -1,0 +1,90 @@
+use std::{
+    cell::RefCell,
+    fs::{self, File},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    path::PathBuf,
+};
+
+pub(super) struct Files<'a> {
+    inputs: &'a [String],
+    root: PathBuf,
+    // Keep the active decoder's handle open without retaining every file in a book.
+    current: RefCell<Option<(usize, File)>>,
+}
+
+impl<'a> Files<'a> {
+    pub fn new(inputs: &'a [String], scratch: &str) -> Self {
+        Self {
+            inputs,
+            root: scratch.into(),
+            current: RefCell::new(None),
+        }
+    }
+
+    pub fn prepare(&mut self, id: &str) -> io::Result<()> {
+        self.root.push(id);
+        fs::create_dir_all(&self.root)?;
+        self.remove("output")
+    }
+
+    pub fn output(&self) -> Option<String> {
+        self.root.join("output").is_file().then(|| {
+            format!(
+                "{}/output",
+                self.root.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })
+    }
+
+    fn with_source<T>(
+        &self,
+        index: usize,
+        read: impl FnOnce(&mut File) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut current = self.current.borrow_mut();
+        if let Some((i, file)) = current.as_mut() {
+            if *i == index {
+                return read(file);
+            }
+        }
+        let path = self.inputs.get(index).ok_or(io::ErrorKind::InvalidInput)?;
+        let (_, file) = current.insert((index, File::open(path)?));
+        read(file)
+    }
+
+    pub fn input_len(&self, index: usize) -> io::Result<u64> {
+        self.with_source(index, |file| Ok(file.metadata()?.len()))
+    }
+
+    pub fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.with_source(index, |file| {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(buffer)
+        })
+    }
+
+    pub fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+        Ok(Box::new(BufWriter::new(File::create(
+            self.root.join(name),
+        )?)))
+    }
+
+    pub fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(self.root.join(name)) {
+            Ok(data) => Ok(Some(data)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(self.root.join(from), self.root.join(to))
+    }
+
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        match fs::remove_file(self.root.join(name)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}

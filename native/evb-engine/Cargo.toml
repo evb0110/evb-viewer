@@ -1,0 +1,28 @@
+[package]
+name = "evb-engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+evb-native-support = { path = "../evb-native-support" }
+evb-pdf-image-combine = { path = "../pdf-image-combine", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21.1", default-features = false }
+
+[dev-dependencies]
+ts-rs = "12.0.1"
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+rayon.workspace = true

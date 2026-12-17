@@ -58,7 +58,7 @@ export interface INativeWasmToolDescriptor extends INativeWasmToolAbi {
     trapErrorCode?: INativeErrorEnvelope['code'];
     /**
      * Runs the tool's threaded build instead of the module at `path`. Its
-     * imports are the threads host's, not `imports`.
+     * file imports are combined with the threads host's WASI imports.
      */
     threads?: INativeWasmThreadsDescriptor;
     /** Further entry points `callLoaded` runs by name on the same instance. */

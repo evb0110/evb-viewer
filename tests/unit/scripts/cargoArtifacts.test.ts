@@ -291,7 +291,7 @@ describe('Cargo artifact staging', () => {
     });
 
     it('derives every native and WASM staging plan from artifact manifests', async () => {
-        for (const toolId of ['windows-job-launcher']) {
+        for (const toolId of ['windows-job-launcher', 'evb-engine']) {
             const tool = getGeneratedNativeToolResource(toolId);
             const plan = createNativeToolBuildPlan({
                 projectRoot: '/repo',

@@ -25,10 +25,10 @@ const WASM_CODEC_ARCHIVES = [
 export function getNativeExternalBuildInputs(crateName) {
     // Cargo metadata --no-deps omits the workspace's transitive path patch.
     // Include its source in both build IDs and native binary cache receipts.
-    const inputs = ['pdf-page-ops', 'pdf-image-combine'].includes(crateName)
+    const inputs = ['pdf-page-ops', 'pdf-image-combine', 'evb-engine'].includes(crateName)
         ? ['native/jpeg-decoder-compat/Cargo.toml', 'native/jpeg-decoder-compat/src/lib.rs']
         : [];
-    if (crateName === 'pdf-page-ops') {
+    if (crateName === 'pdf-page-ops' || crateName === 'evb-engine') {
         inputs.push(
             // Text-box fonts in layout order: the script faces, then the
             // general face. The generated face table the layout reads follows.

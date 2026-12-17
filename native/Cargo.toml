@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "evb-engine",
     "evb-image-codecs",
     "evb-ml",
     "evb-native-support",

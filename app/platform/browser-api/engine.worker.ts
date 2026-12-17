@@ -1,0 +1,162 @@
+/// <reference lib="webworker" />
+import '@app/platform/legacyBrowserBuiltins';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { createNativeWasmToolLoader } from '@app/platform/browser/nativeWasmTool';
+import { readEngineEvent } from '@contracts/engine';
+import type { Event, Job, Request } from '@contracts/engine.generated';
+
+declare const self: DedicatedWorkerGlobalScope;
+
+export interface IEngineWorkerRequest {
+    job: Job;
+    inputs: readonly Blob[];
+    scratch: string;
+}
+
+export type TEngineWorkerReply =
+    | { type: 'thread'; port: MessagePort }
+    | { type: 'result'; result: Extract<Event, { type: 'result' }>['result']; output: Blob | null }
+    | Exclude<Event, { type: 'result' }>;
+
+function send(reply: TEngineWorkerReply) {
+    self.postMessage(reply, reply.type === 'thread' ? [reply.port] : []);
+}
+
+function createFiles(inputs: readonly Blob[]) {
+    const reader = new FileReaderSync();
+    const decoder = new TextDecoder();
+    const handles = new Map<string, number>();
+    const files = new Map<number, Blob>();
+    let next = inputs.length;
+    function get(index: number) {
+        return inputs[index] ?? files.get(index);
+    }
+    function imports(memory: () => WebAssembly.Memory) {
+        const view = (ptr: number, len: number) => new Uint8Array(memory().buffer, ptr >>> 0, len >>> 0);
+        const name = (ptr: number, len: number) => decoder.decode(view(ptr, len).slice());
+        return {
+            evb_host: {
+                evb_host_source_len: (index: number) => get(index)?.size ?? -1,
+                evb_host_source_read(index: number, offset: number, ptr: number, len: number) {
+                    const file = get(index);
+                    if (!file || offset + len > file.size) {
+                        return -1;
+                    }
+                    const target = view(ptr, len);
+                    // Never materialize a second copy of a document in JS memory.
+                    for (let at = 0; at < target.length; at += 1024 * 1024) {
+                        const part = file.slice(offset + at, offset + Math.min(target.length, at + 1024 * 1024));
+                        target.set(new Uint8Array(reader.readAsArrayBuffer(part)), at);
+                    }
+                    return 0;
+                },
+                evb_host_open(ptr: number, len: number, create: number) {
+                    const path = name(ptr, len);
+                    if (!create) {
+                        return handles.get(path) ?? -1;
+                    }
+                    const index = handles.get(path) ?? next++;
+                    handles.set(path, index);
+                    files.set(index, new Blob());
+                    return index;
+                },
+                evb_host_write(index: number, ptr: number, len: number) {
+                    const file = files.get(index);
+                    if (!file) {
+                        return -1;
+                    }
+                    files.set(index, new Blob([file, view(ptr, len).slice()]));
+                    return 0;
+                },
+                evb_host_move(ptr: number, len: number, to: number, toLen: number) {
+                    const from = name(ptr, len);
+                    const index = handles.get(from);
+                    handles.delete(from);
+                    if (toLen === 0) {
+                        if (index !== undefined) {
+                            files.delete(index);
+                        }
+                        return 0;
+                    }
+                    if (index === undefined) {
+                        return -1;
+                    }
+                    const dest = name(to, toLen);
+                    const previous = handles.get(dest);
+                    if (previous !== undefined) {
+                        files.delete(previous);
+                    }
+                    handles.set(dest, index);
+                    return 0;
+                },
+                evb_host_progress(completed: number, total: number) {
+                    send({ type: 'progress', completed, total });
+                },
+            },
+        };
+    }
+    return {
+        imports,
+        result(path: string) {
+            const blob = files.get(handles.get(path) ?? -1);
+            if (!blob) {
+                throw new Error('The engine did not finish its output file');
+            }
+            return blob;
+        },
+    };
+}
+
+async function run({ inputs, scratch, job }: IEngineWorkerRequest) {
+    const files = createFiles(inputs);
+    const cores = navigator.hardwareConcurrency || 1;
+    const threaded = self.crossOriginIsolated && typeof SharedArrayBuffer === 'function' && cores > 1 && job.kind.startsWith('scan-');
+    const loader = createNativeWasmToolLoader({
+        prefix: 'evb_engine',
+        runExport: 'evb_engine_run',
+        label: 'document engine',
+        path: browserWasmPath('evb-engine.wasm'),
+        maxRequestBytes: 64 * 1024 * 1024,
+        maxOutputBytes: 128 * 1024 * 1024,
+        imports: files.imports,
+        ...(threaded
+            ? {
+                  threads: {
+                      path: browserWasmPath('evb-engine-threads.wasm'),
+                      count: Math.min(cores, 4),
+                      faultPort() {
+                          const { port1, port2 } = new MessageChannel();
+                          send({ type: 'thread', port: port1 });
+                          return port2;
+                      },
+                  },
+              }
+            : {}),
+    });
+    const request: Request = { inputs: inputs.map((_, i) => String(i)), scratch, job, cores: threaded ? cores : 1 };
+    try {
+        const response = await loader.call(new TextEncoder().encode(JSON.stringify(request)));
+        if (response.status === 'failed') {
+            send({ type: 'error', code: response.error.code, message: response.error.message });
+            return;
+        }
+        const event = readEngineEvent(new TextDecoder().decode(response.output));
+        if (event.type === 'result') {
+            send({ ...event, output: event.result.output === null ? null : files.result(event.result.output) });
+        } else {
+            send(event);
+        }
+    } finally {
+        loader.discard();
+    }
+}
+
+self.addEventListener(
+    'message',
+    (event: MessageEvent<IEngineWorkerRequest>) => {
+        void run(event.data).catch((error: unknown) => {
+            send({ type: 'error', code: 'io', message: error instanceof Error ? error.message : String(error) });
+        });
+    },
+    { once: true },
+);
