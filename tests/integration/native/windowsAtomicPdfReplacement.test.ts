@@ -1,6 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, fstatSync, writeSync } from 'node:fs';
 import {
     access,
     mkdir,
@@ -12,7 +11,6 @@ import {
     writeFile,
 } from 'node:fs/promises';
 import {
-    basename,
     join,
     resolve,
 } from 'node:path';
@@ -32,27 +30,13 @@ import {
     describe,
     expect,
     it,
-    vi,
 } from 'vitest';
 import { requirePageIndex } from '@contracts/pageNumbers';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { atomicReplace } from '@electron/utils/atomicReplace';
-import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-
-vi.mock('node:fs', { spy: true });
-
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
 
 afterAll(async () => {
-    await shutdownPdfPageOpsWorkers();
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
+    await shutdownDesktopEngine();
 });
 
 const holdFileHandleScript = resolve('tests/integration/native/hold-file-handle.ps1');
@@ -188,8 +172,8 @@ async function withAppendReader(path: string, run: () => Promise<void>) {
     }
 }
 
-describe('desktop in-place PDF mutation', () => {
-    const noteText = 'Note saved by desktop WASM';
+describe('desktop engine staged PDF mutation', () => {
+    const noteText = 'Note saved by desktop engine';
     let root: string;
     let pdfPath: string;
     let original: Buffer;
@@ -204,65 +188,62 @@ describe('desktop in-place PDF mutation', () => {
     });
 
     afterEach(async () => { await rm(root, { force: true, recursive: true }); });
-    afterAll(() => { shutdownPdfPageOpsWorkers(); });
 
-    function saveNote() {
-        const wasmPath = resolveNativePageOpsPath();
-        if (!wasmPath) {
-            throw new Error('PDF page ops WASM is missing');
-        }
-        return runDesktopPageOpsWasm(wasmPath, {
-            kind: 'saveMutations',
-            mode: 'in-place',
-            inputPath: pdfPath,
-            outputPath: pdfPath,
-            modifiedAt: 'D:20261206000000Z',
-            mutations: { freeTextNotes: [{
-                pageIndex: requirePageIndex(0),
-                stableKey: 'desktop-append-note',
-                text: noteText,
-                markerRect: { left: 0.25, top: 0.25, width: 0.25, height: 0.1 },
-            }] },
-        });
-    }
-
-    it('appends a readable note with its original bytes intact while a Windows reader denies delete sharing', async () => {
+    it('stages an appended note with its original bytes intact while a Windows reader holds the source open and leaves the source untouched on failure', async () => {
+        const stagedPath = join(root, 'staged.pdf');
+        const failedPath = join(root, 'failed.pdf');
         await withAppendReader(pdfPath, async () => {
-            await saveNote();
+            const saved = await runDesktopEngine(
+                {
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'saveMutations',
+                        payload: {
+                            modifiedAt: 'D:20261206000000Z',
+                            mutations: {
+                                freeTextNotes: [{
+                                    pageIndex: requirePageIndex(0),
+                                    stableKey: 'desktop-append-note',
+                                    text: noteText,
+                                    markerRect: { left: 0.25, top: 0.25, width: 0.25, height: 0.1 },
+                                }],
+                            },
+                        },
+                    },
+                },
+                [pdfPath],
+                { outputPath: stagedPath },
+            );
+            expect(saved.output).toBe(stagedPath);
+            expect(saved.report.appended).toBe(true);
 
-            const saved = await readFile(pdfPath);
-            expect(saved.subarray(0, original.length)).toEqual(original);
-            expect(saved.length).toBeGreaterThan(original.length);
-            const document = await PDFDocument.load(saved);
+            const stagedBytes = await readFile(stagedPath);
+            expect(stagedBytes.subarray(0, original.length)).toEqual(original);
+            expect(stagedBytes.length).toBeGreaterThan(original.length);
+            const document = await PDFDocument.load(stagedBytes);
             const annotation = document.getPage(0).node.Annots()?.lookup(0, PDFDict);
             expect(annotation?.lookup(PDFName.of('Contents'), PDFString, PDFHexString).decodeText()).toBe(noteText);
-        });
-    });
+            expect(await readFile(pdfPath)).toEqual(original);
 
-    it('truncates a failed partial append back to its exact original bytes', async () => {
-        await withAppendReader(pdfPath, async () => {
-            const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
-            const workerFile = WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName;
-            // Use the client's inline WASM path so this process can intercept the host write even with a built bundle.
-            const exists = vi.mocked(existsSync).mockImplementation(path => basename(String(path)) !== workerFile && fs.existsSync(path));
-            let lengthAtFailure: number | undefined;
-            const write = vi.mocked(writeSync)
-                .mockImplementationOnce(((fd: number, bytes: Uint8Array, offset: number, length: number, position: number) =>
-                    fs.writeSync(fd, bytes, offset, Math.min(length, 7), position)) as typeof writeSync)
-                .mockImplementationOnce((fd: number) => {
-                    lengthAtFailure = fstatSync(fd).size;
-                    throw Object.assign(new Error('Injected disk full during PDF append'), { code: 'ENOSPC' });
-                });
-            try {
-                await expect(saveNote()).rejects.toMatchObject({ code: 'io' });
-            } finally {
-                write.mockRestore();
-                exists.mockRestore();
-            }
-            expect(lengthAtFailure).toBe(original.length + 7);
-            const rolledBack = await readFile(pdfPath);
-            expect(rolledBack.length).toBe(original.length);
-            expect(rolledBack).toEqual(original);
+            // A rejected mutation writes no stage and leaves the source file intact.
+            await expect(
+                runDesktopEngine(
+                    {
+                        kind: 'pdf-operation',
+                        options: {
+                            operation: 'saveMutations',
+                            payload: {
+                                modifiedAt: 'D:20261206000000Z',
+                                mutations: { unknown: true },
+                            },
+                        },
+                    },
+                    [pdfPath],
+                    { outputPath: failedPath },
+                ),
+            ).rejects.toMatchObject({ code: expect.any(String) });
+            await expect(access(failedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(await readFile(pdfPath)).toEqual(original);
         });
     });
 });
@@ -386,5 +367,4 @@ describe.skipIf(process.platform !== 'win32')('Windows atomic PDF replacement', 
         await expect(readFile(destinationPath)).resolves.toEqual(Buffer.from(newBytes));
         await expect(readPdfText(destinationPath)).resolves.toBe(1);
     });
-
 });

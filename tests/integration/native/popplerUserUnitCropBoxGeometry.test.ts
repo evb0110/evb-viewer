@@ -6,11 +6,9 @@ import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, PDFName, PDFNumber, PDFString, rgb } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-import { installPdfImageCombineTestLane } from '@tests/helpers/pdfImageCombineTestLane';
+import * as v from 'valibot';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
-import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireRequestId } from '@contracts/shared';
 import { encodePnm } from '@ocr-core/ppmRaster';
 import {
@@ -18,29 +16,30 @@ import {
     resolvePdfRasterDimensions,
 } from '@pdf-core/popplerPageGeometry';
 import { getBrowserOcrRasterSize } from '@app/platform/browser-api/browserOcrRaster';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
-import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
 import type { IOpenPdfRasterJobOptions, IPdfRasterJob } from '@electron/pdf/pdfRasterHost';
 import { getHostResourceProfileSnapshot, initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
 import { configureMainJobBroker } from '@electron/resources/jobBroker';
 import { cast } from '@tests/helpers/cast';
 
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-let uninstallPdfImageCombineLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-    uninstallPdfImageCombineLane = installPdfImageCombineTestLane();
+const EXACT_PAGE_GEOMETRY_TABLE_SCHEMA = v.object({
+    pageCount: v.number(),
+    pages: v.array(
+        v.object({
+            pageNumber: v.number(),
+            xPoints: v.number(),
+            yPoints: v.number(),
+            widthPoints: v.number(),
+            heightPoints: v.number(),
+            rotation: v.number(),
+            userUnit: v.number(),
+        }),
+    ),
 });
 
 afterAll(async () => {
-    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
-    uninstallPdfImageCombineLane?.();
-    uninstallPdfImageCombineLane = null;
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
+    await shutdownDesktopEngine();
 });
 
 const state = vi.hoisted(() => ({
@@ -245,46 +244,9 @@ vi.mock('@electron/utils/appTempDir', () => ({
     getAppTempDir: () => state.tempRoot,
 }));
 
-vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/image/tryCreatePdfWithNativeImageCombiner')>();
-    return {
-        ...actual,
-        writePdfWithNativeImageCombineManifest: async (manifestPath: string, outputPath: string) => {
-            const manifest = await readFile(manifestPath, 'utf8');
-            const pdf = await PDFDocument.create();
-            for (const line of manifest.trim().split('\n')) {
-                const cols = line.split('\t');
-                const widthPts = Number.parseFloat(cols[1]!);
-                const heightPts = Number.parseFloat(cols[2]!);
-                const ppmPath = cols.at(-1)!;
-                const ppm = await readFile(ppmPath);
-                const { width, height, dataOffset } = parsePpmImage(ppm);
-                const canvas = createCanvas(width, height);
-                const ctx = canvas.getContext('2d');
-                const imageData = ctx.createImageData(width, height);
-                for (let src = dataOffset, dst = 0; dst < imageData.data.length; src += 3, dst += 4) {
-                    imageData.data[dst] = ppm[src]!;
-                    imageData.data[dst + 1] = ppm[src + 1]!;
-                    imageData.data[dst + 2] = ppm[src + 2]!;
-                    imageData.data[dst + 3] = 255;
-                }
-                ctx.putImageData(imageData, 0, 0);
-                const embedded = await pdf.embedJpg(canvas.toBuffer('image/jpeg', 60));
-                const page = pdf.addPage([widthPts, heightPts]);
-                page.drawImage(embedded, { x: 0, y: 0, width: widthPts, height: heightPts });
-            }
-            await writeFile(outputPath, await pdf.save());
-            return true;
-        },
-    };
-});
-
 const { createRasterPrintHtmlPath } = await import('@electron/utils/printHandoff');
 const { exportPdfPagesAsImages } = await import('@electron/features/image-export/main/export');
 const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
-const { createOcrPageSizeSource } = await import('@electron/features/ocr/pipeline/pdfPageSizeProbe');
-const { planOcrPageRaster } = await import('@electron/features/ocr/pipeline/popplerStage');
-const { writeSearchablePdf } = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
 
 
 try {
@@ -481,33 +443,6 @@ async function decodeImageRgba(imagePath: string) {
     };
 }
 
-function parsePpmImage(bytes: Uint8Array) {
-    let index = 0;
-    const tokens: string[] = [];
-    while (tokens.length < 4 && index < bytes.length) {
-        while (index < bytes.length && (bytes[index] === 0x20 || bytes[index] === 0x0a || bytes[index] === 0x0d || bytes[index] === 0x09)) {
-            index += 1;
-        }
-        if (bytes[index] === 0x23) {
-            while (index < bytes.length && bytes[index] !== 0x0a) {
-                index += 1;
-            }
-            continue;
-        }
-        const start = index;
-        while (index < bytes.length && bytes[index] !== 0x20 && bytes[index] !== 0x0a && bytes[index] !== 0x0d && bytes[index] !== 0x09) {
-            index += 1;
-        }
-        tokens.push(Buffer.from(bytes.subarray(start, index)).toString('ascii'));
-    }
-    expect(tokens[0]).toBe('P6');
-    return {
-        width: Number.parseInt(tokens[1]!, 10),
-        height: Number.parseInt(tokens[2]!, 10),
-        dataOffset: index + 1,
-    };
-}
-
 function parsePrintHtmlPages(html: string) {
     const pageRules = Array.from(html.matchAll(/@page page-(\d+)\s*\{\s*size:\s*([0-9.]+)pt\s+([0-9.]+)pt;/gu)).map((m) => ({
         pageNumber: Number.parseInt(m[1]!, 10),
@@ -536,8 +471,8 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         }
     });
 
-    afterAll(() => {
-        shutdownPdfPageOpsWorkers();
+    afterAll(async () => {
+        await shutdownDesktopEngine();
     });
 
     it('matches browser PDF.js OCR raster pixel grids on UserUnit, rotated, disjoint, and partial-crop pages and writes readable OCR text layers', async () => {
@@ -562,25 +497,21 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             },
         ]);
 
-        const pageOpsBinary = resolveNativePageOpsPath()!;
-        const sizeSource = createOcrPageSizeSource({
-            pdfPageOpsBinary: pageOpsBinary,
-            tempDir,
-            signal: new AbortController().signal,
-            log: () => undefined,
-        });
+        const geometryTable = v.parse(
+            EXACT_PAGE_GEOMETRY_TABLE_SCHEMA,
+            (await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'readPageSizes' } }, [ocrPdf])).report.data,
+        );
+        expect(geometryTable.pageCount).toBe(4);
         const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(await readFile(ocrPdf)) });
         const pdfjsDoc = await loadingTask.promise;
         const dpi = 144;
         const renderedSizes: Array<{ width: number; height: number }> = [];
 
         try {
-            const probe = await sizeSource.read(ocrPdf, [1, 2, 3, 4]);
-            expect(probe.status).toBe('available');
             for (const pageNumber of [1, 2, 3, 4]) {
-                const pageSize = probe.pageSizes.get(pageNumber);
-                expect(pageSize).toBeDefined();
-                const rasterPlan = planOcrPageRaster(pageSize, dpi);
+                const pageGeometry = geometryTable.pages.find((entry) => entry.pageNumber === pageNumber);
+                expect(pageGeometry).toBeDefined();
+                const dims = resolvePdfRasterDimensions(pageGeometry!, dpi);
 
                 const pdfjsPage = await pdfjsDoc.getPage(pageNumber);
                 const browserSize = getBrowserOcrRasterSize(
@@ -588,17 +519,15 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                     dpi,
                 );
 
-                expect(rasterPlan.hostPlan).toBeDefined();
                 const desktopSize = {
-                    width: rasterPlan.hostPlan!.widthPx,
-                    height: rasterPlan.hostPlan!.heightPx,
+                    width: dims.widthPx,
+                    height: dims.heightPx,
                 };
                 renderedSizes.push(desktopSize);
                 expect(desktopSize).toEqual(browserSize);
                 pdfjsPage.cleanup();
             }
         } finally {
-            await sizeSource.close();
             await loadingTask.destroy();
         }
 
@@ -625,16 +554,19 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                 ],
             }),
         );
-        const searchablePdfPath = await writeSearchablePdf({
-            pdfPageOpsBinary: pageOpsBinary,
-            sourcePdfPath: ocrPdf,
-            pages: (async function* () {
-                yield { pageNumber: requirePageNumber(1), layerPath };
-            })(),
-            tempDir,
-            sessionId: 'ws14a-ocr-write',
-            signal: new AbortController().signal,
-        });
+        const searchablePdfPath = join(tempDir, 'ws14a-ocr-write-merged.pdf');
+        await runDesktopEngine(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'ocrTextLayer',
+                    afterPage: 1,
+                    payload: { pages: [{ pageNumber: 1, source: 0 }] },
+                },
+            },
+            [ocrPdf, layerPath],
+            { outputPath: searchablePdfPath },
+        );
         const extracted = await extractPdfDocumentText(searchablePdfPath);
         expect(extracted[0]!.text.replace(/\s+/gu, ' ').trim()).toBe('UserUnit Aligned');
     });
@@ -704,59 +636,49 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         expect(scoped[0]!.text).toContain('VISIBLE_WITHOUT_PDFINFO');
         expect(scoped[0]!.text).not.toContain('HIDDEN_OUTSIDE_CROP');
 
-        // 5. OCR page raster + searchable PDF text layer injection
-        const pageOpsBinary = resolveNativePageOpsPath()!;
-        const ocrSizeSource = createOcrPageSizeSource({
-            pdfPageOpsBinary: pageOpsBinary,
-            tempDir,
-            log: () => undefined,
-        });
-        try {
-            const probe = await ocrSizeSource.read(searchPdf, [1]);
-            expect(probe.status).toBe('available');
-            const ocrPageSize = probe.pageSizes.get(1);
-            expect(ocrPageSize).toBeDefined();
-            const ocrPlan = planOcrPageRaster(ocrPageSize, 150);
-            expect(ocrPlan.hostPlan).toBeDefined();
-            const ocrDims = {
-                width: ocrPlan.hostPlan!.widthPx,
-                height: ocrPlan.hostPlan!.heightPx,
-            };
-            expect(ocrDims.width).toBeGreaterThan(0);
-            expect(ocrDims.height).toBeGreaterThan(0);
-            const layerPath = join(tempDir, 'no-pdfinfo-ocr-layer.json');
-            await writeFile(
-                layerPath,
-                encodeOcrStructuredPageLayer({
-                    rasterWidthPx: ocrDims.width,
-                    rasterHeightPx: ocrDims.height,
-                    blocks: [
-                        {
-                            lines: [
-                                {
-                                    bbox: [20, 40, 200, 80],
-                                    direction: 'ltr',
-                                    words: [{ text: 'OCR_SURVIVED', bbox: [20, 40, 200, 80], direction: 'ltr', spaceAfter: false }],
-                                },
-                            ],
-                        },
-                    ],
-                }),
-            );
-            const ocrOutPdf = await writeSearchablePdf({
-                pdfPageOpsBinary: pageOpsBinary,
-                sourcePdfPath: searchPdf,
-                pages: (async function* () {
-                    yield { pageNumber: requirePageNumber(1), layerPath };
-                })(),
-                tempDir,
-                sessionId: 'w05-no-pdfinfo-ocr-write',
-                signal: new AbortController().signal,
-            });
-            expect(existsSync(ocrOutPdf)).toBe(true);
-        } finally {
-            await ocrSizeSource.close();
-        }
+        // 5. OCR page geometry + searchable PDF text layer injection via evb-engine
+        const searchGeometry = v.parse(
+            EXACT_PAGE_GEOMETRY_TABLE_SCHEMA,
+            (await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'readPageSizes' } }, [searchPdf])).report.data,
+        );
+        const ocrPageGeom = searchGeometry.pages.find((entry) => entry.pageNumber === 1);
+        expect(ocrPageGeom).toBeDefined();
+        const ocrDims = resolvePdfRasterDimensions(ocrPageGeom!, 150);
+        expect(ocrDims.widthPx).toBeGreaterThan(0);
+        expect(ocrDims.heightPx).toBeGreaterThan(0);
+        const layerPath = join(tempDir, 'no-pdfinfo-ocr-layer.json');
+        await writeFile(
+            layerPath,
+            encodeOcrStructuredPageLayer({
+                rasterWidthPx: ocrDims.widthPx,
+                rasterHeightPx: ocrDims.heightPx,
+                blocks: [
+                    {
+                        lines: [
+                            {
+                                bbox: [20, 40, 200, 80],
+                                direction: 'ltr',
+                                words: [{ text: 'OCR_SURVIVED', bbox: [20, 40, 200, 80], direction: 'ltr', spaceAfter: false }],
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        const ocrOutPdf = join(tempDir, 'w05-no-pdfinfo-ocr-write-merged.pdf');
+        await runDesktopEngine(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'ocrTextLayer',
+                    afterPage: 1,
+                    payload: { pages: [{ pageNumber: 1, source: 0 }] },
+                },
+            },
+            [searchPdf, layerPath],
+            { outputPath: ocrOutPdf },
+        );
+        expect(existsSync(ocrOutPdf)).toBe(true);
         expect(state.productPdftoppmCalls).toBe(0);
     });
 });

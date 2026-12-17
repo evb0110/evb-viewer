@@ -1,6 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-    access,
     mkdtemp,
     readFile,
     rm,
@@ -22,30 +22,13 @@ import {
 import {
     afterAll,
     afterEach,
-    beforeAll,
     describe,
     expect,
     it,
 } from 'vitest';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-import type { TPdfNativeMutationSetNativeToolPayload } from '@contracts/nativePdfMutations';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { formatCompactPdfAnnotationRef } from '@contracts/pdfAnnotationRefs';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
-import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
-
-afterAll(async () => {
-    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
-});
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 
 const NATIVE_LIFECYCLE_TIMEOUT_MS = 120_000;
 const ONE_PIXEL_JPEG = Buffer.from([
@@ -63,6 +46,15 @@ function decodePdfText(value: unknown) {
 
 function refTag(ref: PDFRef) {
     return `${ref.objectNumber}R${ref.generationNumber}`;
+}
+
+function checkWithExternalQpdf(filePath: string) {
+    const probe = spawnSync('qpdf', ['--version'], { stdio: 'ignore' });
+    if (probe.error !== undefined || probe.status !== 0) {
+        return;
+    }
+    const check = spawnSync('qpdf', ['--check', filePath], { encoding: 'utf8' });
+    expect(check.status, check.stderr + check.stdout).toBe(0);
 }
 
 function countPlacedImageGraphObjects(document: PDFDocument, stableKey: string) {
@@ -143,11 +135,12 @@ describe('native placed-image lifecycle integration', () => {
         }
     });
 
+    afterAll(async () => {
+        await shutdownDesktopEngine();
+    });
+
     it('places, reopens, updates, reopens, deletes, and reopens one stable live image graph', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-image-lifecycle-'));
-        const binaryPath = resolveNativePageOpsPath();
-        expect(binaryPath).not.toBeNull();
-        await access(binaryPath!);
         const pdfPath = join(tempRoot, 'lifecycle.pdf');
         const imagePath = join(tempRoot, 'pixel.jpg');
         const source = await PDFDocument.create();
@@ -161,40 +154,50 @@ describe('native placed-image lifecycle integration', () => {
         const pageIndex = requirePageIndex(0, 1);
         const imageSource = {
             byteLength: ONE_PIXEL_JPEG.byteLength,
-            bytesPath: imagePath,
+            bytesSourceIndex: 1,
             sha256: createHash('sha256').update(ONE_PIXEL_JPEG).digest('hex'),
         };
 
         const runMutation = async (
-            mutation: TPdfNativeMutationSetNativeToolPayload,
+            mutations: Record<string, unknown>,
             sequence: number,
+            extraInputs: readonly string[] = [],
         ) => {
-            await runDesktopPageOpsWasm(binaryPath!, {
-                kind: 'saveMutations',
-                inputPath: pdfPath,
-                outputPath: pdfPath,
-                mutations: mutation,
-                modifiedAt: `D:20260829120${sequence}00+04'00'`,
-                mode: 'staged',
-            }, {
-                timeoutMs: NATIVE_LIFECYCLE_TIMEOUT_MS,
-            });
-            await runDesktopQpdfWasm({ command: 'check', inputPath: pdfPath }, {
-                timeoutMs: NATIVE_LIFECYCLE_TIMEOUT_MS,
-            });
+            const { output, report } = await runDesktopEngine(
+                {
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'saveMutationsReported',
+                        afterPage: 0,
+                        payload: {
+                            modifiedAt: `D:20260829120${sequence}00+04'00'`,
+                            mutations,
+                        },
+                    },
+                },
+                [pdfPath, ...extraInputs],
+                { outputPath: pdfPath },
+            );
+            expect(output).toBe(pdfPath);
+            expect(report.appended).toBe(true);
+            const structure = await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [pdfPath]);
+            expect(structure.report).toEqual({ pageCount: 1, warnings: [] });
+            checkWithExternalQpdf(pdfPath);
         };
 
-        await runMutation({ placedImages: [{
-            ...imageSource,
-            height: 0.2,
-            mimeType: 'image/jpeg',
-            pageIndex,
-            rotationDegrees: 0,
-            stableKey,
-            width: 0.3,
-            x: 0.1,
-            y: 0.25,
-        }] }, 1);
+        await runMutation({
+            placedImages: [{
+                ...imageSource,
+                height: 0.2,
+                mimeType: 'image/jpeg',
+                pageIndex,
+                rotationDegrees: 0,
+                stableKey,
+                width: 0.3,
+                x: 0.1,
+                y: 0.25,
+            }],
+        }, 1, [imagePath]);
         const placedDocument = await PDFDocument.load(await readFile(pdfPath), { updateMetadata: false });
         const placed = inspectPlacedImageGraph(placedDocument);
         expect(placed.name).toBe(stableKey);
@@ -205,21 +208,23 @@ describe('native placed-image lifecycle integration', () => {
             stamps: 1,
         });
 
-        await runMutation({ placedImages: [{
-            ...imageSource,
-            annotationId: formatCompactPdfAnnotationRef({
-                generationNumber: placed.stampRef.generationNumber,
-                objectNumber: placed.stampRef.objectNumber,
-            }),
-            height: 0.3,
-            mimeType: 'image/jpeg',
-            pageIndex,
-            rotationDegrees: 0,
-            stableKey,
-            width: 0.2,
-            x: 0.55,
-            y: 0.4,
-        }] }, 2);
+        await runMutation({
+            placedImages: [{
+                ...imageSource,
+                annotationId: formatCompactPdfAnnotationRef({
+                    generationNumber: placed.stampRef.generationNumber,
+                    objectNumber: placed.stampRef.objectNumber,
+                }),
+                height: 0.3,
+                mimeType: 'image/jpeg',
+                pageIndex,
+                rotationDegrees: 0,
+                stableKey,
+                width: 0.2,
+                x: 0.55,
+                y: 0.4,
+            }],
+        }, 2, [imagePath]);
         const updatedDocument = await PDFDocument.load(await readFile(pdfPath), { updateMetadata: false });
         const updated = inspectPlacedImageGraph(updatedDocument);
         expect({
@@ -241,12 +246,14 @@ describe('native placed-image lifecycle integration', () => {
             stamps: 1,
         });
 
-        await runMutation({ deletes: [{
-            generationNumber: updated.stampRef.generationNumber,
-            objectNumber: updated.stampRef.objectNumber,
-            pageIndex,
-            stableKey,
-        }] }, 3);
+        await runMutation({
+            deletes: [{
+                generationNumber: updated.stampRef.generationNumber,
+                objectNumber: updated.stampRef.objectNumber,
+                pageIndex,
+                stableKey,
+            }],
+        }, 3);
         const deletedDocument = await PDFDocument.load(await readFile(pdfPath), { updateMetadata: false });
         expect(deletedDocument.getPages()[0]!.node.Annots()?.asArray() ?? []).toEqual([]);
         expect(deletedDocument.context.lookupMaybe(updated.stampRef, PDFDict)).toBeUndefined();
@@ -260,5 +267,5 @@ describe('native placed-image lifecycle integration', () => {
             matchingNames: 0,
             stamps: 0,
         });
-    });
+    }, NATIVE_LIFECYCLE_TIMEOUT_MS);
 });

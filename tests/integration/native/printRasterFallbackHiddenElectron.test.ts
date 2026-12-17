@@ -6,15 +6,13 @@ import esbuild from 'esbuild';
 import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
 import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
 import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parsePnmHeader } from '@ocr-core/ppmRaster';
 import { readJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
 import { resolvePdfPhysicalPageSize } from '@pdf-core/popplerPageGeometry';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { readPdfPageSizeChunks } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 import {
     buildElectronExecutablePath,
     prepareAutomationAppEntry,
@@ -377,31 +375,37 @@ function expectDominantColor(sample: IRgbColor, target: 'red' | 'blue' | 'green'
     }
 }
 
-async function readAllPageSizes(pdfPath: string, tempDir: string) {
-    const pageOps = resolveNativePageOpsPath()!;
-    const pages = [];
-    for await (const chunk of readPdfPageSizeChunks(pdfPath, {
-        pdfPageOpsBinary: pageOps,
-        tempDir,
-        nativeMetadataOnly: true,
-        log: () => undefined,
-        runPageOps: runDesktopPageOpsWasm,
-    })) {
-        pages.push(...chunk.pages);
-    }
-    return pages;
+const PAGE_GEOMETRY_TABLE_SCHEMA = v.object({
+    pageCount: v.number(),
+    pages: v.array(
+        v.object({
+            pageNumber: v.number(),
+            xPoints: v.number(),
+            yPoints: v.number(),
+            widthPoints: v.number(),
+            heightPoints: v.number(),
+            rotation: v.number(),
+            userUnit: v.number(),
+        }),
+    ),
+});
+
+async function readAllPageSizes(pdfPath: string) {
+    const { report } = await runDesktopEngine(
+        { kind: 'pdf-operation', options: { operation: 'readPageSizes' } },
+        [pdfPath],
+    );
+    return v.parse(PAGE_GEOMETRY_TABLE_SCHEMA, report.data).pages;
 }
 
 let workRoot = '';
 let outputsDir = '';
 let harnessResult: IHarnessOutput;
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
 const NOLDEKE_SCAN_FIXTURE = join(REPO_ROOT, 'landing', 'recorder', 'documents', 'noldeke-1880-raw-scan.pdf');
 
 describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron parity and print-intent gate', () => {
     beforeAll(async () => {
-        uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
         if (!existsSync(join(REPO_ROOT, 'dist-electron', 'pdf-raster', 'entry.js'))) {
             execFileSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build:electron'], {
                 cwd: REPO_ROOT,
@@ -574,7 +578,6 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
             }
         }
 
-        const pageOpsPath = resolveNativePageOpsPath();
         const run = spawnSync(command, args, {
             cwd: REPO_ROOT,
             env: {
@@ -582,7 +585,6 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
                 EVB_AUTOMATION_NO_FOCUS: '1',
                 EVB_AUTOMATION_HIDE_WINDOW: '1',
                 EVB_APP_STATE_DIR: appStateDir,
-                ...(pageOpsPath ? { EVB_PDF_PAGE_OPS_PATH: pageOpsPath } : {}),
                 EVB_W05_PRINT_HARNESS_INPUT: inputJsonPath,
                 EVB_W05_PRINT_HARNESS_OUTPUT: outputJsonPath,
             },
@@ -598,9 +600,7 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
     });
 
     afterAll(async () => {
-        await shutdownPdfPageOpsWorkers();
-        uninstallPageOpsQpdfLane?.();
-        uninstallPageOpsQpdfLane = null;
+        await shutdownDesktopEngine();
         if (workRoot) {
             await rm(workRoot, { recursive: true, force: true }).catch(() => undefined);
         }
@@ -629,7 +629,7 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
         const candPdf = join(outputsDir, 'multi-page-geometry.candidate.pdf');
 
         // Verify physical sheet dimensions & order match across all 6 printed sheets!
-        const candSizes = await readAllPageSizes(candPdf, workRoot);
+        const candSizes = await readAllPageSizes(candPdf);
         expect(candSizes).toHaveLength(6);
         const expectedPhysicalSizes = [
             [400, 600],

@@ -1,4 +1,5 @@
 import golden from '../../../native/protocol-fixtures/search.json';
+import { execFileSync } from 'node:child_process';
 import { encodePdfSearchPagesPayload } from '@contracts/searchIndexWire';
 import { renameSync } from 'node:fs';
 import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
@@ -6,7 +7,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { degrees, PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
     searchExistingIndex,
     ensureSearchIndex,
@@ -19,24 +20,11 @@ import { pdfSearchDocument } from '@electron/features/search/main/ipc';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 import { readPdfPageTexts, streamPdfPageTexts } from '@electron/features/search/pdfPageTexts';
 import { readDocumentTextSnapshot } from '@electron/features/ocr/main/documentText';
-import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
-import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 import { buildPdfWithUnsupportedText, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
-
 afterAll(async () => {
-    await shutdownPdfPageOpsWorkers();
-    await shutdownQpdfWasmWorkers();
     await shutdownDesktopEngine();
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
 });
 import * as nativeToolCommands from '@electron/native-tools/runNativeToolCommand';
 import { createDocument, type IDocumentStore, type IPublicationPort } from '@document-store/documentDirectory';
@@ -49,9 +37,12 @@ import { createEpochMs } from '@contracts/timestamps';
 import { inspectPdfPageTextVisibility, openPdfPageTextVisibilitySession } from '@electron/pdf/inspectPdfPageTextVisibility';
 import { runNativeToolCommand } from '@electron/native-tools/runNativeToolCommand';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import { findPdfSearchMatches } from '@pdf-core/pdfSearchAlgorithms';
 import { mainJobBroker } from '@electron/resources/jobBroker';
+
+function encryptWithExternalQpdf(inputPath: string, outputPath: string, userPassword: string, ownerPassword: string) {
+    execFileSync('qpdf', ['--encrypt', userPassword, ownerPassword, '256', '--', inputPath, outputPath], { encoding: 'utf8' });
+}
 
 /** Every broker admission slot is free: no native command leases remain active or queued. */
 function expectNativeCommandSlotsFree() {
@@ -224,23 +215,19 @@ describe('native PDF search integration', () => {
         expectNativeCommandSlotsFree();
     });
 
-    it('reads bounded OCR visibility windows through a single-open WASM session matching one-shot inspection', async () => {
+    it('reads bounded OCR visibility windows through a session matching one-shot inspection and refreshes after same-size file replacement', async () => {
         const pdfPath = resolve('tests/fixtures/electron/semtext/search.pdf');
-        const pdfPageOpsBinary = resolveNativePageOpsPath() ?? undefined;
-        expect(pdfPageOpsBinary).toBeTruthy();
         const tempDir = await mkdtemp(join(tmpdir(), 'evb-visibility-session-'));
         try {
             const oneShot = await inspectPdfPageTextVisibility({
                 pdfPath,
                 pageNumbers: [1, 2],
-                pdfPageOpsBinary,
                 withEvbOcrText: true,
             });
             expect(oneShot.status).toBe('available');
 
             const session = openPdfPageTextVisibilitySession({
                 pdfPath,
-                pdfPageOpsBinary,
                 withEvbOcrText: true,
                 reuseSession: true,
             });
@@ -291,7 +278,6 @@ describe('native PDF search integration', () => {
             await writeFile(targetPath, pdfWithText);
             const swapSession = openPdfPageTextVisibilitySession({
                 pdfPath: targetPath,
-                pdfPageOpsBinary,
                 withEvbOcrText: true,
                 reuseSession: true,
             });
@@ -825,14 +811,7 @@ describe('native PDF search integration', () => {
 
             // 5. Encrypted PDF with empty user password extracts cleanly.
             const encryptedPdfPath = join(tempDir, 'encrypted-empty-user-pass.pdf');
-            await runDesktopQpdfWasm({
-                command: 'fixture-encrypt',
-                userPassword: '',
-                ownerPassword: 'owner-secret',
-                revision: 6,
-                inputPath: plainPdfPath,
-                outputPath: encryptedPdfPath,
-            });
+            encryptWithExternalQpdf(plainPdfPath, encryptedPdfPath, '', 'owner-secret');
             const encryptedBytes = await readFile(encryptedPdfPath);
             const stagedViews = async () =>
                 (await readdir(getAppTempDir())).filter((name) => name.startsWith('pdf-derived-decrypt-')).sort();
@@ -854,25 +833,9 @@ describe('native PDF search integration', () => {
             expect(await stagedViews()).toEqual(existingViews);
 
             const lockedPath = join(tempDir, 'requires-password.pdf');
-            await runDesktopQpdfWasm({
-                command: 'fixture-encrypt',
-                userPassword: 'test',
-                ownerPassword: 'owner-secret',
-                revision: 6,
-                inputPath: plainPdfPath,
-                outputPath: lockedPath,
-            });
+            encryptWithExternalQpdf(plainPdfPath, lockedPath, 'test', 'owner-secret');
             await expect(readPdfPageTexts(lockedPath, [1])).rejects.toMatchObject({ code: 'needs-password' });
             expect(await stagedViews()).toEqual(existingViews);
-
-            // Decryption can leave a warm page-ops lane charged for memory only.
-            const broker = mainJobBroker.getSnapshot();
-            expect(broker).toMatchObject({
-                queued: 0,
-                active: broker.parked.tokens,
-                used: { cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: broker.parked.standaloneBytes },
-            });
-            await shutdownPdfPageOpsWorkers();
             expectNativeCommandSlotsFree();
 
             // 6. Unreadable corrupt xref fails extraction cleanly (never turns into empty text).

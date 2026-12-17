@@ -12,22 +12,13 @@ import {
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { IPdfOptimizeProgress } from '@contracts/electronApiDocuments';
 import { createRequestId } from '@contracts/shared';
-import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { shutdownDesktopEngine } from '@electron/engine';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 
 const execFileAsync = promisify(execFile);
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
 
 afterAll(async () => {
-    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
+    await shutdownDesktopEngine();
 });
 
 
@@ -99,8 +90,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
     });
 
     afterAll(async () => {
-        shutdownPdfPageOpsWorkers();
-        await shutdownQpdfWasmWorkers();
+        await shutdownDesktopEngine();
         if (state.tempRoot) {
             await rm(state.tempRoot, {
                 recursive: true,
@@ -208,8 +198,7 @@ describe('desktop PDF optimization through the native engine', () => {
     });
 
     afterAll(async () => {
-        shutdownPdfPageOpsWorkers();
-        await shutdownQpdfWasmWorkers();
+        await shutdownDesktopEngine();
         await rm(state.tempRoot, { recursive: true, force: true });
     });
 
