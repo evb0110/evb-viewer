@@ -142,6 +142,11 @@ export function resolveMockPdfViewerData(query: TPdfViewerQuery, spec: IMockPdfD
                 kind: 'labels',
                 labels: null,
             };
+        case 'labelRanges':
+            return {
+                kind: 'labelRanges',
+                ranges: null,
+            };
         case 'destination':
             return {
                 kind: 'destination',

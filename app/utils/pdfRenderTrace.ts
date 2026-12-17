@@ -1,5 +1,5 @@
 import { BrowserLogger } from '@app/utils/browserLogger';
-import type { IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
+import { PDF_RENDER_TRACE_VERSION, type IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
 
 const PDF_RENDER_TRACE_SECTION = 'pdf-render-trace';
 export const PDF_RENDER_TRACE_BUFFER_LIMIT = 20_000;
@@ -77,6 +77,7 @@ export function logPdfRenderTrace(event: string, payload?: TPdfRenderTracePayloa
     }
 
     const tracePayload = {
+        traceVersion: PDF_RENDER_TRACE_VERSION,
         traceAtMs: typeof performance === 'undefined' ? Date.now() : performance.now(),
         ...resolvePayload(payload),
     };

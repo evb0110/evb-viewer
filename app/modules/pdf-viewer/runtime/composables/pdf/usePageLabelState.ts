@@ -145,6 +145,14 @@ export const usePageLabelState = (deps: {
             if (readPageLabelRanges && sourcePath !== null) {
                 // Bound /St expansion.
                 compactRanges = await readPageLabelRanges();
+            } else if (doc.getPageLabelRanges) {
+                // Read compact ranges on the immutable open revision before any
+                // dense expansion. Normalization intentionally fills an absent
+                // or empty tree and any gap before a late first range with
+                // workspace-standard decimal numbers (while explicit empty
+                // literals stay blank), unlike the legacy dense path which
+                // could emit blanks before a late first range.
+                compactRanges = (await doc.getPageLabelRanges()) ?? [];
             } else if (doc.numPages <= PAGE_LABEL_DENSE_READ_MAX_PAGES) {
                 labels = await doc.getPageLabels();
                 if (labels && (labels.length !== doc.numPages || labels.some((label) => typeof label !== 'string'))) {
