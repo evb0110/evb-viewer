@@ -337,9 +337,6 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                     fallback?.cancel(extraDelay);
                 }
             },
-            get separateAnnots() {
-                return fallback?.separateAnnots ?? false;
-            },
             get onContinue() {
                 return onContinue;
             },

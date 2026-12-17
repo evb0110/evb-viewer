@@ -202,13 +202,6 @@
         pointer-events: none;
     }
 
-    .annotationContent {
-        position: absolute;
-        width: 100%;
-        height: 100%;
-        pointer-events: none;
-    }
-
     section {
         position: absolute;
         text-align: initial;
@@ -217,10 +210,6 @@
         transform-origin: 0 0;
         user-select: none;
 
-        &:has(div.annotationContent) canvas.annotationContent {
-            display: none;
-        }
-
         svg {
             position: absolute;
             width: 100%;
@@ -228,14 +217,6 @@
             top: 0;
             left: 0;
         }
-    }
-
-    .hasOwnCanvas:not(.sandboxModified) :is(input, textarea) {
-        display: none;
-    }
-
-    .hasOwnCanvas.sandboxModified canvas.annotationContent {
-        display: none;
     }
 
     :is(.linkAnnotation, .buttonWidgetAnnotation.pushButton) > a {
@@ -354,39 +335,6 @@
         :focus {
             background-image: none;
             background-color: transparent;
-        }
-
-        [data-canvas-name] {
-            filter: var(--annotation-unfocused-field-filter);
-        }
-
-        &:focus-within [data-canvas-name] {
-            filter: none;
-        }
-
-        [data-canvas-name='checked'] {
-            &:has(~ input:checked) {
-                display: block;
-            }
-
-            &:has(~ input:not(:checked)) {
-                display: none;
-            }
-        }
-
-        [data-canvas-name='unchecked'] {
-            &:has(~ input:checked) {
-                display: none;
-            }
-
-            &:has(~ input:not(:checked)) {
-                display: block;
-            }
-        }
-
-        &:has([data-canvas-name='checked']) input:checked,
-        &:has([data-canvas-name='unchecked']) input:not(:checked) {
-            background-image: none;
         }
     }
 

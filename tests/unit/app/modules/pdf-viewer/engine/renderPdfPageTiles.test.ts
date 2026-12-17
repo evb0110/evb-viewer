@@ -155,7 +155,6 @@ describe('renderPdfPageTiles', () => {
                 read,
                 new AbortController().signal,
             );
-            expect(task.separateAnnots).toBe(false);
             // Caller mutations after scheduling must not corrupt the captured matrix.
             deviceTransform[0] = 999;
 

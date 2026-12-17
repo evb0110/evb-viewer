@@ -473,7 +473,6 @@ export async function prepareNativeTextBoxPagePaint(options: {
     signal?.throwIfAborted();
     return Object.freeze({
         document,
-        original,
         annotations: Object.freeze([...annotations]),
         excludedIds,
         semanticInputs: Object.freeze(

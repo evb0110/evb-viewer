@@ -12,7 +12,6 @@ import type { TPdfPageRenderContentIntent } from '@app/modules/pdf-viewer/engine
 import type { MaybeRefOrGetter } from 'vue';
 import { AnnotationMode } from '@app/types/pdfDocument';
 import { toPdfHiddenAnnotationIds } from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
-import { formatCompactPdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
 import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
 import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import type { IPageRenderStallPayload } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
@@ -62,7 +61,7 @@ export function tryDownsamplePdfDrawing(
         source.annotationInput?.nativeAnnotationAppearance ||
         source.annotationInput?.semanticInputs.length ||
         source.annotationInput?.nativeTextBoxInputs?.length ||
-        source.annotationOutput?.ownCanvases.length !== 0 ||
+        source.paintCompleted !== true ||
         source.canvas.width < canvas.width ||
         source.canvas.height < canvas.height ||
         isCanvasContextLost(source.canvas)
@@ -230,19 +229,9 @@ export const usePdfCanvasRenderer = (deps: {
         canvas.remove();
     }
 
-    function cleanupCanvasRenderResult(
-        renderResult: Pick<ICanvasRenderResult, 'canvas' | 'annotationCanvasMap' | 'annotationOutput' | 'surfaceReservation'>,
-    ) {
+    function cleanupCanvasRenderResult(renderResult: Pick<ICanvasRenderResult, 'canvas' | 'surfaceReservation'>) {
         renderResult.surfaceReservation?.release();
-        const canvases = new Set(
-            [
-                ...(renderResult.annotationCanvasMap?.values() ?? []),
-                ...(renderResult.annotationOutput?.ownCanvases.map(([, canvas]) => canvas) ?? []),
-            ].flat(),
-        );
-        canvases.add(renderResult.canvas);
-        canvases.forEach(cleanupCanvas);
-        renderResult.annotationCanvasMap?.clear();
+        cleanupCanvas(renderResult.canvas);
     }
 
     function isValidViewportSize(width: number, height: number) {
@@ -338,32 +327,12 @@ export const usePdfCanvasRenderer = (deps: {
         canvas.style.margin = '0';
     }
 
-    function createTrackedAnnotationCanvasMap() {
-        const map = new Map<string, HTMLCanvasElement>();
-        const originalSet = map.set.bind(map);
-        map.set = (key, value) => {
-            for (const canvas of [value].flat()) {
-                if (!canvasContextWatchers.has(canvas)) {
-                    canvasContextWatchers.set(canvas, watchCanvasContextLoss(canvas));
-                }
-            }
-            return originalSet(key, value);
-        };
-        return map;
-    }
-
     async function createAnnotationRenderOptions(pdfPage: IPdfPage, options?: IRenderCanvasOptions) {
         if (options?.region) {
-            const { annotationInput, annotationOutput } = options.region.base;
-            // Annotations the whole-page raster drew into the annotation
-            // layer's own canvases are already on screen above the region.
-            const excludedIds = new Set([
-                ...(annotationInput?.excludedIds ?? toValue(options.hiddenAnnotationIds) ?? []),
-                ...(annotationOutput?.ownCanvases.map(([id]) => id) ?? []),
-            ]);
+            const { annotationInput } = options.region.base;
+            const excludedIds = annotationInput?.excludedIds ?? toValue(options.hiddenAnnotationIds);
             return {
                 annotationInput,
-                annotationCanvasMap: null,
                 annotationMode: AnnotationMode.ENABLE,
                 hiddenAnnotationIds: toPdfHiddenAnnotationIds(excludedIds),
             };
@@ -379,20 +348,6 @@ export const usePdfCanvasRenderer = (deps: {
                       excludedIds: hiddenAnnotationIds ?? new Set<string>(),
                   })
                 : undefined,
-            annotationCanvasMap:
-                input?.nativeTextBoxInputs?.length ||
-                options?.contentIntent === 'canvas-only-buffer' ||
-                options?.contentIntent === 'canvas-only-refine' ||
-                input?.original?.entities.some(
-                    (original) =>
-                        original.kind === 'text-box' &&
-                        original.pageIndex + 1 === pdfPage.pageNumber &&
-                        input.semanticInputs.some(
-                            (entity) => entity.ref === formatCompactPdfAnnotationRef(original) && !hiddenAnnotationIds?.has(entity.ref),
-                        ),
-                )
-                    ? null
-                    : createTrackedAnnotationCanvasMap(),
             annotationMode: AnnotationMode.ENABLE,
             hiddenAnnotationIds,
         };
@@ -452,10 +407,10 @@ export const usePdfCanvasRenderer = (deps: {
         const reusable = options?.reuseCanvasOf;
         if (
             reusable &&
+            reusable.paintCompleted === true &&
             !region &&
             !options.reserveSurface &&
             !isCanvasContextLost(reusable.canvas) &&
-            !reusable.annotationOutput?.ownCanvases.some(([, annotationCanvas]) => isCanvasContextLost(annotationCanvas)) &&
             reusable.userUnit === userUnit &&
             reusable.rawDims.pageWidth === rawDims.pageWidth &&
             reusable.rawDims.pageHeight === rawDims.pageHeight &&
@@ -475,9 +430,8 @@ export const usePdfCanvasRenderer = (deps: {
                 preferDetail: reusable.preferDetail,
                 hasNoZoomAnnotations: reusable.hasNoZoomAnnotations,
                 viewport,
-                annotationCanvasMap: reusable.annotationCanvasMap,
                 annotationInput: reusable.annotationInput,
-                annotationOutput: reusable.annotationOutput,
+                paintCompleted: true,
                 additionalResourceBytes: 0,
                 paintsAnnotations: true,
                 scaleX: width / rawRegionWidth,
@@ -592,7 +546,6 @@ export const usePdfCanvasRenderer = (deps: {
             viewport,
             annotationMode: annotationOptions.annotationMode,
             nativeAnnotationAppearance: annotationOptions.annotationInput?.nativeAnnotationAppearance,
-            ...(annotationOptions.annotationCanvasMap ? { annotationCanvasMap: annotationOptions.annotationCanvasMap } : {}),
             ...(annotationOptions.hiddenAnnotationIds ? { hiddenAnnotationIds: annotationOptions.hiddenAnnotationIds } : {}),
         };
 
@@ -600,8 +553,8 @@ export const usePdfCanvasRenderer = (deps: {
             canvas,
             preferDetail: largeBackdrop,
             viewport,
-            annotationCanvasMap: annotationOptions.annotationCanvasMap,
             annotationInput: annotationOptions.annotationInput,
+            paintCompleted: false,
             // Captured input, encoded request and worker transfer buffers.
             additionalResourceBytes:
                 3 *
@@ -638,16 +591,7 @@ export const usePdfCanvasRenderer = (deps: {
                         if (!region && !options?.sourceMaxPixels && performance.now() - startedAt >= SLOW_PAGE_PAINT_MS) {
                             result.preferDetail = true;
                         }
-                        result.annotationOutput = Object.freeze({
-                            annotationMode: annotationOptions.annotationMode,
-                            requestedSeparateCanvas: annotationOptions.annotationCanvasMap !== null,
-                            separateAnnots: task.separateAnnots,
-                            ownCanvases: Object.freeze(
-                                [...(annotationOptions.annotationCanvasMap?.entries() ?? [])].flatMap(([id, canvases]) =>
-                                    [canvases].flat().map((canvas) => Object.freeze([id, canvas] as const)),
-                                ),
-                            ),
-                        });
+                        result.paintCompleted = true;
                     }),
                 };
             },
