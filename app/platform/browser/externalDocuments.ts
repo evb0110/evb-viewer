@@ -13,6 +13,12 @@ export interface IExternalDocuments {
     subscribe: (receive: (refs: TDocumentRef[]) => void) => () => void;
     /** `source` is the document being saved, so an interrupted export can offer to save it again. */
     exportPdf?: (name: string, blob: Blob, signal?: AbortSignal, source?: TDocumentRef) => Promise<string | undefined>;
+    /** Whether `destination` is a host-managed or host-owned writable file that Save updates in place. */
+    isWritableDestination?: (destination: string | null | undefined) => boolean;
+    /** Encodes a fresh host-owned destination for a first direct Save (without opening a system picker). */
+    newDirectDestination?: (fileName: string) => string;
+    /** Saves a new PDF directly to the host's user-visible folder (e.g. Android Downloads/EVB Viewer) without a picker. */
+    saveDirectPdf?: (name: string, blob: Blob, signal?: AbortSignal) => Promise<{ destination: string; name: string }>;
     saveCopy: (fileName: string, blob: Blob, signal?: AbortSignal) => Promise<void>;
     printBlob: (blob: Blob, title: string, signal?: AbortSignal) => Promise<void>;
     printPdfData: IDocumentsPdfCapability['printPdfData'];

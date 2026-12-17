@@ -33,7 +33,7 @@ private fun Intent.uris(): List<Uri> = buildList {
 class AndroidSafDocuments(private val activity: ComponentActivity, private val webView: WebView) {
     private data class Incoming(val uris: List<Uri>, val mime: String?)
 
-    private val sources = DocumentSources(activity.contentResolver)
+    private val sources = DocumentSources(activity.applicationContext)
     private val worker = Executors.newSingleThreadExecutor()
     private val intents = ArrayDeque<Incoming>()
     private val notices = ArrayDeque<JSObject>()
@@ -235,6 +235,7 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
     }
 
     fun finish(call: PluginCall) = outputs.finish(call)
+    fun stat(call: PluginCall) = outputs.stat(call)
     fun intercept(request: WebResourceRequest): WebResourceResponse? = sources.intercept(request)
 
     fun close() {

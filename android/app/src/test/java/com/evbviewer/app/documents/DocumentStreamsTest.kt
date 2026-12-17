@@ -77,4 +77,17 @@ class DocumentStreamsTest {
         corrupt.append(0, first, 0)
         assertThrows(IllegalStateException::class.java) { corrupt.verify(out.toByteArray().inputStream()) }
     }
+
+    @Test fun contentWitnessV2MatchesDocumentStoreVectors() {
+        assertEquals("content-v2:0:", contentWitnessV2(ByteArray(0).inputStream()))
+        assertEquals(
+            "content-v2:5:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            contentWitnessV2("hello".toByteArray().inputStream()),
+        )
+        val multi = ByteArray(65536 + 7) { index -> (index and 0xff).toByte() }
+        assertEquals(
+            "content-v2:65543:bbfa18e5773aa21047247c952111b76e0177e8d8019c626009019526b6baf8c8",
+            contentWitnessV2(multi.inputStream()),
+        )
+    }
 }

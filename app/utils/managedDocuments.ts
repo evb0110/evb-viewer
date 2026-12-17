@@ -31,7 +31,8 @@ export function getManagedDocuments() {
 
 export interface ISavedPdf {
     name?: string;
-    open?: () => Promise<void>;
+    location?: 'downloads';
+    updated?: boolean;
 }
 
 const savedListeners = new Set<(file: ISavedPdf) => void>();
@@ -95,20 +96,31 @@ export function markSearchablePdf(ref: TDocumentRef, searchable: boolean) {
     }
 }
 
-export function localPdfSaveKey(source: TDocumentRef | null, working: TDocumentRef | null) {
+const MAX_SAF_STEM_CHARS = 48;
+
+export function localPdfSaveKey(source: TDocumentRef | null, _working: TDocumentRef | null) {
     if (!library) {
         return undefined;
     }
     if (source && library.manages(source)) {
         return 'localPdf.saveManaged';
     }
-    return working && searchableCopies.has(working) ? 'localPdf.saveSearchable' : 'localPdf.saveCopy';
+    return undefined;
 }
 
 export function pdfCopyName(name: string, working: TDocumentRef) {
     if (!library) {
         return name;
     }
-    const suffix = searchableCopies.has(working) ? 'OCR' : 'copy';
-    return name.replace(/(?: – (?:OCR|copy)(?: ?\(\d+\))?)?\.pdf$/iu, ' – ' + suffix + '.pdf');
+    const suffix = searchableCopies.has(working) ? ' – OCR' : ' – copy';
+    const stem = name.replace(/(?: – (?:OCR|copy)(?: ?\(\d+\))?)?\.pdf$/iu, '');
+    const maxBase = Math.max(1, MAX_SAF_STEM_CHARS - suffix.length);
+    const base =
+        stem.length > maxBase
+            ? stem
+                  .slice(0, maxBase)
+                  .replace(/[\s\-_–—]+$/u, '')
+                  .trim() || stem.slice(0, maxBase)
+            : stem;
+    return base + suffix + '.pdf';
 }

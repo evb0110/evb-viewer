@@ -80,7 +80,7 @@ export interface IPublishSource {
  * wrote around the publication were kept; with `conflict`, that program also changed the destination after the write.
  */
 export type TPublishResult =
-    { status: 'published'; keptOriginal?: string; witness: string } | { status: 'conflict'; keptOriginal?: string };
+    { status: 'published'; keptOriginal?: string; witness: string; destination?: string } | { status: 'conflict'; keptOriginal?: string };
 
 /** Lazy content-witness verifier for the pending current revision during interrupted-publish settlement. */
 export interface ISettleExpectedContent {
@@ -117,7 +117,7 @@ export interface IPublicationPort {
         destination: string,
         source: IPublishSource,
         expected: string | null,
-        stage: (witness: string) => Promise<void>,
+        stage: (witness: string, resolvedDestination?: string) => Promise<void>,
         reserve?: (temp: string) => Promise<void>,
     ): Promise<TPublishResult>;
 }
@@ -139,7 +139,7 @@ export type TDraftsAfter = 'keep' | 'clear' | { replace: unknown };
  * current file, up to its end, after `ownCurrentFile`.
  */
 export type TReplacement =
-    | { kind: 'rewrite'; source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean }
+    | { kind: 'rewrite'; source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean; destination?: string }
     | { kind: 'move'; file: string }
     | { kind: 'extend'; ocrApplied?: boolean };
 export type TTextIdentityChange = 'inherit' | 'refresh';
@@ -168,9 +168,10 @@ export type TRestoreResult = { status: 'committed'; revision: IRevision | null }
  * `source` writes the first revision itself, such as bytes arriving as a stream. `name`: the file name the document
  * is created under; the manifest keeps it, and its extension, or `bin`, names the revision files, as `ext` does.
  */
-export type TDocumentInit = ({ ext: string } | { name: string }) & { id?: string } & (
-        { destination: string } | { source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean }
-    );
+export type TDocumentInitSource =
+    { destination: string } | { source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean; destination?: string };
+
+export type TDocumentInit = ({ ext: string } | { name: string }) & { id?: string } & TDocumentInitSource;
 
 export interface ISaveOptions {
     /** The revision the caller's edits are based on; `null` when the document has no bytes of its own. */
@@ -290,7 +291,7 @@ export class DocumentDirectory {
         }
         const manifest: IManifest = { version: 1, ext, ...('name' in init ? { name: init.name } : {}), next: 2, history: [] };
         const doc = new DocumentDirectory(id, store, manifest, null, undefined);
-        if ('destination' in init) {
+        if (!('source' in init)) {
             const baseline = await store.publication.witness(init.destination);
             if (baseline === null) {
                 throw new Error('The destination has no readable content');
@@ -311,7 +312,16 @@ export class DocumentDirectory {
                 textIdentity: mintTextIdentity(),
                 ...(init.openOnly === true && init.imported !== true ? { openOnly: true as const } : {}),
             };
-            await doc.commitFirst({ ...manifest, current, baseline: witness }, file, undefined);
+            await doc.commitFirst(
+                {
+                    ...manifest,
+                    current,
+                    baseline: witness,
+                    ...(init.imported === true && init.destination ? { destination: init.destination } : {}),
+                },
+                file,
+                undefined,
+            );
         }
         return doc;
     }
@@ -803,8 +813,17 @@ export class DocumentDirectory {
             };
         }
         const history = revision.witness === undefined ? this.historyAfter(manifest.history) : [];
+        const nextDestination = isImported && mutation.destination !== undefined ? mutation.destination : manifest.destination;
         await this.commit(
-            { ...manifest, next: id + 1, current: revision, history, baseline: revision.witness ?? manifest.baseline, drafts: drafts.name },
+            {
+                ...manifest,
+                next: id + 1,
+                current: revision,
+                history,
+                ...(nextDestination === undefined ? {} : { destination: nextDestination }),
+                baseline: revision.witness ?? manifest.baseline,
+                drafts: drafts.name,
+            },
             file,
             drafts.value,
             { onCommitted: mutation.onCommitted },
@@ -970,8 +989,9 @@ export class DocumentDirectory {
                 destination,
                 { path: this.path(current.file), length: current.length, file: this.currentFile(), witness: current.witness },
                 expected,
-                async (witness) => {
-                    await record({ ...own, destination, witness }, { ...current, witness });
+                async (witness, resolvedDestination) => {
+                    const target = resolvedDestination ?? destination;
+                    await record({ ...own, destination: target, witness }, { ...current, witness });
                     staged = true;
                 },
                 (temp) => record({ destination, temp }),
@@ -1018,14 +1038,21 @@ export class DocumentDirectory {
             witness: published.witness,
             ...(current.foreign === 'staged' ? { foreign: 'committed' as const } : {}),
         };
+        const finalDestination = published.destination ?? destination;
         try {
-            await this.commit({ ...this.manifest, current: revision, destination, baseline: published.witness, pendingPublish: undefined });
+            await this.commit({
+                ...this.manifest,
+                current: revision,
+                destination: finalDestination,
+                baseline: published.witness,
+                pendingPublish: undefined,
+            });
         } catch (acknowledgmentError) {
             const pendingPublish = this.manifest.pendingPublish;
             // For Save As, returning `saved` while the manifest still names an earlier destination would let the UI
             // adopt the new path while a subsequent Save could fall back to the old destination. Report adoption as
             // incomplete while preserving `externalWriteCommitted: true` and the surviving pending witness.
-            if (saveAs && this.manifest.destination !== destination) {
+            if (saveAs && this.manifest.destination !== finalDestination) {
                 throw new SavePublicationError(acknowledgmentError, {
                     externalWriteCommitted: true,
                     ...(pendingPublish === undefined ? {} : { pendingPublish }),

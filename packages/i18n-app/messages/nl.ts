@@ -590,6 +590,7 @@ export default {
         saveSearchable: 'Doorzoekbare kopie opslaan',
         saveManaged: 'Opslaan in EVB',
         savedCopy: '{name} opgeslagen',
+        savedInDownloads: 'Opgeslagen in Downloads/EVB Viewer',
         savedUnnamed: 'Kopie opgeslagen',
         openCopy: 'Kopie openen',
         openFailed: 'Kan de opgeslagen kopie niet openen',

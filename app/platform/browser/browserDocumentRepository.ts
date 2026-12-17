@@ -7,6 +7,7 @@ import {
     type IDocumentStore,
     openDocument,
     type TDocumentInit,
+    type TDocumentInitSource,
     type TMutation,
     type TSaveResult,
 } from '@document-store/documentDirectory';
@@ -117,6 +118,8 @@ export interface ICreateStoredDocumentOptions extends IEntryOptions {
     ref?: TDocumentRef | undefined;
     mimeType: string;
     storageMode?: 'handle';
+    /** Optional host-owned destination (e.g. Android MediaStore URI) already holding these exact bytes. */
+    destination?: string | undefined;
     /**
      * Whether a full origin store may keep the document in memory instead (the default). False refuses with
      * `QuotaExceededError`, for data too large to copy into memory.
@@ -425,9 +428,18 @@ export class BrowserDocumentStore {
             return ref;
         }
         const source = data instanceof ReadableStream ? streamWriter(data) : bytesBlob(data);
-        const entry = await this.createEntry(ref, { source, imported: meta.kind !== 'working' }, meta, {
-            memoryFallback: options.memoryFallback ?? true,
-        });
+        const entry = await this.createEntry(
+            ref,
+            {
+                source,
+                imported: meta.kind !== 'working',
+                ...(meta.kind !== 'working' && options.destination ? { destination: options.destination } : {}),
+            },
+            meta,
+            {
+                memoryFallback: options.memoryFallback ?? true,
+            },
+        );
         entry.saveHandle = options.saveHandle ?? null;
         return ref;
     }
@@ -785,10 +797,21 @@ export class BrowserDocumentStore {
         this.emitRevision(next, previous, 'replace-working-copy');
     }
 
-    public async replaceContent(ref: string, fromRef: string) {
+    public async replaceContent(ref: string, fromRef: string, destination?: string) {
         const source = await this.readableBlob(fromRef);
         const entry = await this.requireEntry(ref);
-        await this.mutate(entry, this.tokenOf(entry), { kind: 'rewrite', source, drafts: 'clear', imported: true }, 'write');
+        await this.mutate(
+            entry,
+            this.tokenOf(entry),
+            {
+                kind: 'rewrite',
+                source,
+                drafts: 'clear',
+                imported: true,
+                ...(destination ? { destination } : {}),
+            },
+            'write',
+        );
     }
 
     public async setRetention(ref: string, retention: TRetention) {
@@ -1153,7 +1176,7 @@ export class BrowserDocumentStore {
 
     private async createEntry(
         ref: TDocumentRef,
-        init: Omit<TDocumentInit, 'ext' | 'id'>,
+        init: TDocumentInitSource,
         meta: TEntryMeta,
         { memoryFallback = true }: { memoryFallback?: boolean } = {},
     ) {

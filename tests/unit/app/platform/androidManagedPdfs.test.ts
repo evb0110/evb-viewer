@@ -10,10 +10,15 @@ import { FakeIndexedDbFactory, FakeLockManager } from '@tests/unit/app/platform/
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentStore } from '@document-store/documentDirectory';
 import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
-import { saveWorkingBytesToSource, saveWorkingBytesToSourceStructured } from '@app/platform/browser-api/browserSaveTargets';
+import { saveWorkingBytesToSourceStructured } from '@app/platform/browser-api/browserSaveTargets';
 import { localPdfSaveKey, markSearchablePdf, pdfCopyName } from '@app/utils/managedDocuments';
 
-vi.mock('@app/platform/android/bridge', () => ({ evbShell: { beginDocument: async () => ({ id: '' }) } }));
+const shell = vi.hoisted(() => ({
+    beginDocument: vi.fn(async () => ({ id: '' })),
+    finishDocument: vi.fn(async () => ({ ok: true })),
+    statDocument: vi.fn(async () => ({ exists: false })),
+}));
+vi.mock('@app/platform/android/bridge', () => ({ evbShell: shell }));
 const bytes = (text: string) => new TextEncoder().encode(text);
 const stream = () =>
     new ReadableStream<Uint8Array>({
@@ -126,15 +131,13 @@ describe('Android managed PDF publication', () => {
         expect(await save(work)).toMatchObject({ ok: true });
         expect(await store.read(ref)).toEqual(bytes('%PDF-short'));
     });
-    it('routes SAF dismissal through both cancellation contracts without discarding the draft', async () => {
+    it('routes SAF dismissal through cancellation without discarding the draft', async () => {
         const ref = await store.createStoredDocument('Scan.pdf', bytes('%PDF-plain'), { kind: 'source', mimeType: 'application/pdf' });
         const working = await store.cloneAsWorkingCopy(ref);
         await edit(working, '%PDF-edited');
         window.EvbDocumentOutput = Object.assign(new EventTarget(), { postMessage: vi.fn() });
         try {
-            expect(await save(working)).toMatchObject({ ok: false, reason: 'user-canceled', externalWriteCommitted: false });
-            const expectedDocumentRevisionToken = (await store.getDocumentRevision(working)).token;
-            await expect(saveWorkingBytesToSource(working, { expectedDocumentRevisionToken })).rejects.toMatchObject({
+            await expect(getExternalDocuments()!.exportPdf!('Scan – copy.pdf', new Blob(['%PDF-edited']))).rejects.toMatchObject({
                 name: 'AbortError',
             });
             expect(await store.read(working)).toEqual(bytes('%PDF-edited'));
@@ -156,16 +159,17 @@ describe('Android managed PDF publication', () => {
         });
         expect(lease).not.toBeNull();
         const ocr = await store.commitAppend(working, initial, lease!, { ocrApplied: true });
-        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveSearchable');
+        expect(localPdfSaveKey(ref, working)).toBeUndefined();
+        expect(pdfCopyName('Scan.pdf', working)).toBe('Scan – OCR.pdf');
         await store.retainRevisions(working, [initial, ocr.token]);
         await store.restoreRevision(working, initial, ocr.token);
-        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveCopy');
+        expect(pdfCopyName('Scan.pdf', working)).toBe('Scan – copy.pdf');
         await store.restoreRevision(working, ocr.token, initial);
-        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveSearchable');
+        expect(pdfCopyName('Scan.pdf', working)).toBe('Scan – OCR.pdf');
         await store.release(working);
-        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveCopy');
+        expect(pdfCopyName('Scan.pdf', working)).toBe('Scan – copy.pdf');
         await store.requireEntry(working);
-        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveSearchable');
+        expect(pdfCopyName('Scan.pdf', working)).toBe('Scan – OCR.pdf');
     });
     it('settles a lost acknowledgement from the newly opened worker, without reentering the repository', async () => {
         const { ref } = await importManagedPdf('Lost.pdf', stream());
@@ -195,12 +199,78 @@ describe('Android managed PDF publication', () => {
         unavailable.mockRestore();
         expect(await store.read(ref)).toEqual(bytes('%PDF-published'));
     });
-    it('suggests independent names for shared OCR and ordinary saves', async () => {
+    it('suggests compact OEM-safe SAF copy names that preserve OCR and copy suffixes', async () => {
         const ref = (await importManagedPdf('Book.pdf', stream())).ref;
         expect(pdfCopyName('Book.pdf', ref)).toBe('Book – copy.pdf');
         markSearchablePdf(ref, true);
         expect(pdfCopyName('Book – OCR (1).pdf', ref)).toBe('Book – OCR.pdf');
-        expect(localPdfSaveKey(null, ref)).toBe('localPdf.saveSearchable');
+        expect(localPdfSaveKey(null, ref)).toBeUndefined();
+        const longCleaned = pdfCopyName('003319_luther_syr_chronik_josua_styllites-extract — cleaned.pdf', ref);
+        expect(longCleaned.endsWith(' – OCR.pdf')).toBe(true);
+        expect(longCleaned.replace(/\.pdf$/u, '').length).toBeLessThanOrEqual(48);
         markSearchablePdf(ref, false);
+    });
+    it('saves an unmanaged PDF directly to Downloads/EVB Viewer and updates that same URI in place across saves and Recent reopens', async () => {
+        const uri = 'content://media/external_primary/downloads/91';
+        const storedBytes = new Map<string, Uint8Array>();
+        const port = Object.assign(new EventTarget(), {
+            postMessage(data: ArrayBuffer) {
+                const frame = new Uint8Array(data);
+                const sep = frame.indexOf(10);
+                const key = new TextDecoder().decode(frame.subarray(0, sep));
+                const id = key.split(':')[0]!;
+                const prev = storedBytes.get(id) ?? new Uint8Array(0);
+                const chunk = frame.subarray(sep + 1);
+                const next = new Uint8Array(prev.length + chunk.length);
+                next.set(prev);
+                next.set(chunk, prev.length);
+                storedBytes.set(id, next);
+                port.dispatchEvent(new MessageEvent('message', { data: key }));
+            },
+        });
+        window.EvbDocumentOutput = port;
+        try {
+            let tx = 0;
+            shell.beginDocument.mockImplementation(async () => ({ id: `tx-${++tx}`, uri }));
+            shell.finishDocument.mockImplementation(async () => ({ ok: true, savedUri: uri, savedName: 'Scan.pdf' }));
+
+            const sourceRef = await store.createStoredDocument('Scan.pdf', bytes('%PDF-v0'), {
+                kind: 'source',
+                mimeType: 'application/pdf',
+            });
+            const working = await store.cloneAsWorkingCopy(sourceRef);
+            await edit(working, '%PDF-v1');
+            expect(await save(working)).toMatchObject({ ok: true });
+            expect(shell.beginDocument).toHaveBeenLastCalledWith(expect.objectContaining({ purpose: 'save-downloads', name: 'Scan.pdf' }));
+            expect((shell.beginDocument.mock.lastCall as unknown[])[0]).not.toHaveProperty('targetUri');
+
+            // Second edit updates the exact same MediaStore URI in place with baseline witness check.
+            const v1Witness = (await store.documentOf(working))?.state().baseline;
+            await edit(working, '%PDF-v2');
+            expect(await save(working)).toMatchObject({ ok: true });
+            expect(shell.beginDocument).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    purpose: 'save-downloads',
+                    targetUri: uri,
+                    expectedWitness: v1Witness,
+                }),
+            );
+
+            // Reopening the source (Recent Files) inherits the MediaStore destination and keeps updating in place.
+            await store.remove(working);
+            const reopened = await store.cloneAsWorkingCopy(sourceRef);
+            const v2Witness = (await store.documentOf(reopened))?.state().baseline;
+            await edit(reopened, '%PDF-v3');
+            expect(await save(reopened)).toMatchObject({ ok: true });
+            expect(shell.beginDocument).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    purpose: 'save-downloads',
+                    targetUri: uri,
+                    expectedWitness: v2Witness,
+                }),
+            );
+        } finally {
+            Reflect.deleteProperty(window, 'EvbDocumentOutput');
+        }
     });
 });

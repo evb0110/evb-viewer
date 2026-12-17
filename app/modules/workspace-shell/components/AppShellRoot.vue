@@ -420,24 +420,21 @@ ensureAtLeastOneTab();
 const { t } = useTypedI18n();
 const { presentNoticeToast } = useFailureToast();
 onScopeDispose(
-    onPdfSaved(({ name, open }) => {
+    onPdfSaved(({ name, location, updated }) => {
         libraryOpen.value = false;
+        if (location === 'downloads') {
+            presentNoticeToast({
+                tone: 'success',
+                title: t('localPdf.savedInDownloads'),
+                ...(name ? { description: name } : {}),
+                duration: 6000,
+            });
+            return;
+        }
         presentNoticeToast({
             tone: 'success',
             title: name ? t('localPdf.savedCopy', { name }) : t('localPdf.savedUnnamed'),
-            duration: 10000,
-            ...(open
-                ? {
-                      actions: [
-                          {
-                              label: t('localPdf.openCopy'),
-                              onClick: () => {
-                                  void open().catch(() => presentNoticeToast({ tone: 'warning', title: t('localPdf.openFailed') }));
-                              },
-                          },
-                      ],
-                  }
-                : {}),
+            duration: updated ? 4000 : 6000,
         });
     }),
 );
