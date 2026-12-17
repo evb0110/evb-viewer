@@ -44,6 +44,20 @@ ARM64; the macOS build targets Apple Silicon.
 right installer for the machine you are on, alongside the feature pages and the
 user guide. Every release ships `SHA256SUMS` and build provenance files.
 
+## System requirements
+
+| Platform | Minimum |
+| --- | --- |
+| macOS | macOS 14 Sonoma or later, Apple Silicon |
+| Windows | Windows 10 or 11, x64 or ARM64 |
+| Linux | glibc 2.35 or later (Ubuntu 22.04, Debian 12 or newer), x64 or ARM64 |
+| Browser | Chrome or Edge 111, Firefox 114, Safari 16.4, or later |
+
+Windows 7, 8 and 8.1 and Intel Macs are not supported. The browser build needs
+WebAssembly and the origin private file system. In browsers without the File
+System Access API, such as Firefox and Safari, saving downloads a copy instead
+of writing to the opened file.
+
 ## What it does
 
 The app is built around one workflow, from a shoebox of scans to a document you

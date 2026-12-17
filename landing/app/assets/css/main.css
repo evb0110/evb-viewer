@@ -936,6 +936,12 @@
     border-bottom: none;
   }
 
+  .table-note {
+    margin: 0.9rem 0 0;
+    color: var(--landing-muted);
+    line-height: 1.55;
+  }
+
   .docs-layout {
     margin-top: clamp(1.5rem, 3vw, 2rem);
     display: grid;

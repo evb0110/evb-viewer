@@ -116,7 +116,10 @@
       </div>
     </section>
 
-    <section class="content-section">
+    <section
+      id="system-requirements"
+      class="content-section"
+    >
       <div class="section-head">
         <h2>{{ t('features.platforms.heading') }}</h2>
         <p>{{ t('features.platforms.description') }}</p>
@@ -151,6 +154,9 @@
           </table>
         </div>
       </LandingCard>
+      <p class="table-note">
+        {{ t('features.platforms.unsupportedNote') }}
+      </p>
     </section>
   </main>
 </template>
