@@ -191,4 +191,10 @@ html[data-shell-layout='compact'] .settings-section {
         --app-radio-item-margin-block-start: 0;
     }
 }
+
+@media (pointer: coarse) {
+    .settings-choice-group {
+        --app-radio-item-min-height: var(--app-compact-touch-target);
+    }
+}
 </style>
