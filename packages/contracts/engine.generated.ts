@@ -30,11 +30,50 @@ export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number
 
 export type ImageReport = { pageCount: number, };
 
-export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
+export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 
-export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
+export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "ocr", "report": OcrReport } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+
+export type OcrDiagnostic = { code: OcrDiagnosticCode, severity: OcrDiagnosticSeverity, message: string, pageNumber?: number, };
+
+export type OcrDiagnosticCode = "OCR_PREPROCESSING_UNAVAILABLE" | "OCR_PREPROCESSING_FAILED" | "OCR_PREPROCESSING_GEOMETRY_CHANGED" | "OCR_SOURCE_DPI_LIMITED" | "OCR_EXISTING_TEXT_SKIPPED" | "OCR_EARLY_PRINT_UNAVAILABLE" | "OCR_NO_TEXT_RECOGNIZED";
+
+export type OcrDiagnosticSeverity = "info" | "warning";
+
+export type OcrOptions = { pages: OcrPageSelection, 
+/**
+ * Model codes corresponding 1-to-1 with `request.inputs[1..]`.
+ */
+models: Array<string>, renderDpi?: number, qualityProfile?: OcrQualityProfile, 
+/**
+ * Omitted skips scan-cleanup preprocessing; `off` runs polarity-only;
+ * `clean` runs full OCR scan cleanup.
+ */
+preprocessingMode?: OcrPreprocessingMode, pageSegmentationMode?: number, supersessionPolicy?: OcrSupersessionPolicy, replaceAllAcknowledged?: boolean, 
+/**
+ * Preflight mode: runs existing-text selection only (using `models: []`)
+ * and reports `outcome: "selected"` with `neededModels` and `optionalModels`
+ * or `outcome: "no-pages-to-process"` without recognizing or writing output.
+ */
+selectOnly?: boolean, };
+
+export type OcrOutcome = "written" | "selected" | "no-pages-to-process" | "no-text-recognized" | "failed";
+
+export type OcrPageRange = { firstPage: number, lastPage: number, };
+
+export type OcrPageRequest = { pageNumber: number, languages: Array<string>, };
+
+export type OcrPageSelection = { "kind": "all", pageCount?: number, languages: Array<string>, } | { "kind": "range", firstPage: number, lastPage: number, languages: Array<string>, } | { "kind": "ranges", ranges: Array<OcrPageRange>, languages: Array<string>, } | { "kind": "pages", pages: Array<OcrPageRequest>, };
+
+export type OcrPreprocessingMode = "off" | "clean";
+
+export type OcrQualityProfile = "balanced" | "accurate" | "poor-scan";
+
+export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
+
+export type OcrSupersessionPolicy = "missing-only" | "replace-evb" | "replace-all";
 
 export type OptimizeColor = "original" | "grayscale" | "blackAndWhite";
 
