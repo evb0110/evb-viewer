@@ -135,7 +135,10 @@ defineExpose({ height });
 
 <style scoped>
 @layer app-primitives {
-    .app-toast {
+    /* Reka renders the viewport inside a wrapper and teleports each toast into
+       it, so neither element takes this component's scope attribute; rules for
+       them are global. */
+    :global(.app-toast) {
         --app-toast-tone: var(--app-primary);
 
         position: relative;
@@ -152,7 +155,7 @@ defineExpose({ height });
         outline-color: color-mix(in oklab, var(--app-toast-tone) 25%, transparent);
     }
 
-    .app-toast:focus-visible {
+    :global(.app-toast:focus-visible) {
         outline-style: solid;
         outline-width: var(--app-focus-ring-width);
         box-shadow:
@@ -160,23 +163,23 @@ defineExpose({ height });
             var(--app-shadow-lg);
     }
 
-    .app-toast--success {
+    :global(.app-toast--success) {
         --app-toast-tone: var(--app-success);
     }
 
-    .app-toast--info {
+    :global(.app-toast--info) {
         --app-toast-tone: var(--app-info);
     }
 
-    .app-toast--warning {
+    :global(.app-toast--warning) {
         --app-toast-tone: var(--app-warning);
     }
 
-    .app-toast--error {
+    :global(.app-toast--error) {
         --app-toast-tone: var(--app-error);
     }
 
-    .app-toast--neutral {
+    :global(.app-toast--neutral) {
         --app-toast-tone: var(--app-text-highlighted);
     }
 

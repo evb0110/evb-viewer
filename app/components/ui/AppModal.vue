@@ -4,6 +4,13 @@
         :open="open"
         @update:open="emit('update:open', $event)"
     >
+        <!-- The default slot is the control that opens the dialog. -->
+        <DialogTrigger
+            v-if="slots.default"
+            as-child
+        >
+            <slot />
+        </DialogTrigger>
         <DialogPortal>
             <DialogOverlay
                 class="app-modal-overlay"
@@ -107,6 +114,7 @@ import {
     DialogPortal,
     DialogRoot,
     DialogTitle,
+    DialogTrigger,
     VisuallyHidden,
 } from 'reka-ui';
 

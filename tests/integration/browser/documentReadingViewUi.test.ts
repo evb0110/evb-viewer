@@ -974,7 +974,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         const settingsTargets = [
             page.locator('#settings-author'),
             page.locator('.settings-select-trigger').first(),
-            page.locator('.settings-radio-item').first(),
+            page.locator('.settings-choice-group [data-slot="item"]').first(),
             page.locator('.settings-swatch').first(),
             page.locator('.settings-privacy-link'),
             page.locator('.settings-section-title.is-toggle'),
@@ -1486,7 +1486,7 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         await dialog.waitFor();
         await page.setViewportSize({ width: 320, height: 786 });
         await dialog.getByRole('button', { name: /Recognition options/ }).tap();
-        const dictionaries = dialog.locator('.ocr-segmented-label', { hasText: /^Use dictionaries$/u });
+        const dictionaries = dialog.locator('.ocr-segmented [data-slot="label"]', { hasText: /^Use dictionaries$/u });
         const fragments = await dictionaries.evaluate((element) => {
             const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
             while (walker.nextNode()) {
@@ -1803,7 +1803,7 @@ it.each([
             await dialog.waitFor();
             const combobox = dialog.getByRole('combobox').first();
             expect((await combobox.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-            const pageLabels = dialog.locator('.ocr-settings > .section').first().locator('.ocr-segmented-label');
+            const pageLabels = dialog.locator('.ocr-settings > .section').first().locator('.ocr-segmented [data-slot="label"]');
             expect(await pageLabels.count()).toBe(3);
             const labelGeometry = await pageLabels.evaluateAll((labels) => {
                 const body = labels[0]!.closest('.ocr-dialog-body')!.getBoundingClientRect();

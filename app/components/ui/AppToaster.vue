@@ -84,7 +84,10 @@ function onUpdateOpen(open: boolean, id: string | number) {
 
 <style scoped>
 @layer app-primitives {
-    .app-toaster {
+    /* Reka renders the viewport inside a wrapper and teleports each toast into
+       it, so neither element takes this component's scope attribute; rules for
+       them are global. */
+    :global(.app-toaster) {
         position: fixed;
         right: var(--app-space-12xl);
         bottom: var(--app-space-12xl);
@@ -94,21 +97,21 @@ function onUpdateOpen(open: boolean, id: string | number) {
         width: calc(100% - var(--app-overlay-viewport-gutter));
     }
 
-    .app-toaster:focus {
+    :global(.app-toaster:focus) {
         outline: none;
     }
 
-    .app-toaster[data-expanded='true'] {
+    :global(.app-toaster[data-expanded='true']) {
         height: var(--toaster-height);
     }
 
     @media (width >= 40rem) {
-        .app-toaster {
-            width: var(--toaster-width);
+        :global(.app-toaster) {
+            width: var(--app-toaster-width);
         }
     }
 
-    .app-toaster__toast {
+    :global(.app-toaster__toast) {
         position: absolute;
         inset-inline: 0;
         bottom: 0;
@@ -120,52 +123,52 @@ function onUpdateOpen(open: boolean, id: string | number) {
         transition-timing-function: var(--app-ease-out);
     }
 
-    .app-toaster__toast[data-expanded='false'][data-front='false'] {
+    :global(.app-toaster__toast[data-expanded='false'][data-front='false']) {
         height: var(--toaster-front-height);
     }
 
-    .app-toaster__toast[data-front='false'] > * {
+    :global(.app-toaster__toast[data-front='false'] > *) {
         transition: opacity var(--app-duration-menu);
     }
 
-    .app-toaster__toast[data-expanded='false'][data-front='false'] > * {
+    :global(.app-toaster__toast[data-expanded='false'][data-front='false'] > *) {
         opacity: 0;
     }
 
-    .app-toaster__toast[data-state='open'] {
+    :global(.app-toaster__toast[data-state='open']) {
         animation: app-toast-slide-in var(--app-duration-overlay) var(--app-ease-out);
     }
 
-    .app-toaster__toast[data-state='closed'] {
+    :global(.app-toaster__toast[data-state='closed']) {
         animation: app-toast-closed var(--app-duration-overlay) var(--app-ease-out);
     }
 
-    .app-toaster__toast[data-swipe='move'] {
+    :global(.app-toaster__toast[data-swipe='move']) {
         translate: var(--reka-toast-swipe-move-x) 0;
         transition: none;
     }
 
-    .app-toaster__toast[data-swipe='cancel'] {
+    :global(.app-toaster__toast[data-swipe='cancel']) {
         translate: 0 0;
     }
 
-    .app-toaster__toast[data-swipe='end'] {
+    :global(.app-toaster__toast[data-swipe='end']) {
         translate: var(--reka-toast-swipe-end-x) 0;
         animation: app-toast-slide-right var(--app-duration-overlay) var(--app-ease-out);
     }
 
     @media (prefers-reduced-motion: no-preference) {
-        .app-toaster__toast[data-state='open'][data-pulsing='odd'] {
+        :global(.app-toaster__toast[data-state='open'][data-pulsing='odd']) {
             animation: app-toast-pulse-a var(--app-duration-overlay) var(--app-ease-out);
         }
 
-        .app-toaster__toast[data-state='open'][data-pulsing='even'] {
+        :global(.app-toaster__toast[data-state='open'][data-pulsing='even']) {
             animation: app-toast-pulse-b var(--app-duration-overlay) var(--app-ease-out);
         }
     }
 
     @media (prefers-reduced-motion: reduce) {
-        .app-toaster__toast {
+        :global(.app-toaster__toast) {
             transition: none;
         }
     }

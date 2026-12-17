@@ -879,15 +879,18 @@ describe('Electron E2E - OCR journey', () => {
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
         await page.waitForSelector('[role="dialog"]', { visible: true });
         // The user changes nothing: the whole document and a fresh recognition are the defaults.
-        // Each checked option by its accessible name: card options carry it as
-        // aria-label, list options in their label.
+        // Each checked option by its accessible name: aria-label, the element
+        // aria-labelledby points to, or the option's <label for>.
         const checkedOptions = await page.$$eval('[role="dialog"] [role="radio"][aria-checked="true"]', (radios) =>
-            radios.map(
-                (radio) =>
+            radios.map((radio) => {
+                const labelledBy = radio.getAttribute('aria-labelledby');
+                return (
                     radio.getAttribute('aria-label') ??
+                    (labelledBy ? document.getElementById(labelledBy)?.textContent?.trim() : undefined) ??
                     document.querySelector(`label[for="${CSS.escape(radio.id)}"]`)?.textContent?.trim() ??
-                    '',
-            ),
+                    ''
+                );
+            }),
         );
         expect(checkedOptions).toEqual(expect.arrayContaining(['All pages (3)', 'Recognize scanned text again']));
         // Preserving a page's own text is the outcome asked for, not a failure.

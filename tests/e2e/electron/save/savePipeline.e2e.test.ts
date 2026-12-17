@@ -442,7 +442,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             await clickFoundAsUser(
                 page,
                 () =>
-                    Array.from(document.querySelectorAll<HTMLButtonElement>('.save-split-item')).find((button) =>
+                    Array.from(document.querySelectorAll<HTMLButtonElement>('.save-split-menu [data-slot="item"]')).find((button) =>
                         button.textContent?.trim().startsWith('Save As'),
                     ),
                 null,
