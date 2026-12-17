@@ -66,6 +66,7 @@ import { getAppTempDir, initializeAppTempNamespace } from '@electron/utils/appTe
 import { configureProcessSafeMode, createProcessDeathRecovery } from '@electron/processDeathRecovery';
 import { runDetached } from '@electron/utils/runDetached';
 import { resolveApplicationVersion } from '@electron/appVersion';
+import { checkMacShipItInstallInProgressSync } from '@electron/updates/checkMacShipItInstallInProgress';
 import { createUnhandledRejectionRecovery, decideUnhandledRejection } from '@electron/unhandledRejectionRecovery';
 import { clearWorkspaceCheckpoint, flushPendingWorkspaceCheckpointSave } from '@electron/workspaceCheckpointStore';
 import { awaitInitialHostGpuStatus, initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
@@ -89,6 +90,25 @@ if (automationUserDataDir) {
     app.setPath('userData', join(app.getPath('appData'), app.name));
 }
 configureLogDirectory(app.getPath('logs'));
+const pendingShipItInstall = checkMacShipItInstallInProgressSync({
+    userDataDir: app.getPath('userData'),
+    currentVersion: resolveApplicationVersion(app),
+    isPackaged: app.isPackaged,
+    isAutomation: Boolean(automationUserDataDir),
+});
+if (pendingShipItInstall) {
+    createLogger('updates').info(
+        'Deferring startup because macOS Squirrel ShipIt is still installing a pending update; exiting so installation can complete',
+        pendingShipItInstall,
+    );
+    await Promise.race([
+        flushPendingLogWrites(),
+        new Promise<void>((resolveTimer) => {
+            setTimeout(resolveTimer, 250);
+        }),
+    ]);
+    app.exit(0);
+}
 initializeAppTempNamespace(app.getPath('userData'));
 resetSettingsCacheAfterUserDataPathChange();
 const initialSettingsSnapshot = readStartupSettingsSnapshotSync();
