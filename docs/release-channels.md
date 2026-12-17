@@ -1,10 +1,11 @@
 # Stable and Nightly releases
 
 EVB Viewer has one installation and one update preference. In Settings → Updates,
-choosing Nightly opts into a less-tested feed. It does not install anything by
-itself. If the selected build is ahead of Stable, changing back to Stable keeps
-the current build and its data until a newer Stable is available. Never uninstall,
-clear data or bypass a platform downgrade check to change tracks.
+choosing Nightly opts into a less-tested feed and also receives newer Stable
+releases whenever Stable overtakes Nightly. Selecting Nightly does not install
+anything by itself. If the selected build is ahead of Stable, changing back to
+Stable keeps the current build and its data until a newer Stable is available.
+Never uninstall, clear data or bypass a platform downgrade check to change tracks.
 
 - Standalone desktop builds check for an actual platform feed before saving Nightly.
   The browser and Store builds don't use this installer switch.
@@ -14,7 +15,9 @@ clear data or bypass a platform downgrade check to change tracks.
   Existing same-track OTA verification and storage compatibility still apply.
 - `/api/releases/latest` remains Stable, with its existing rollout and withdrawal
   policy. `?channel=nightly` selects only eligible prereleases. A missing Nightly
-  is unavailable, not permission to fall back to a different feed.
+  still blocks opting into Nightly, while clients already subscribed to Nightly
+  compare both endpoints and offer whichever eligible release is newer using
+  that release's own verification track and mirror prefix.
 - This is a manual installer release. It does not schedule Nightlies, modify the
   production hosted viewer (`web.evb-viewer.com`), or prune historical Nightlies.
   When publishing the optional temporary/nightly web environment (`deploy:web:temp`

@@ -116,11 +116,10 @@ from pathlib import Path
 import sys
 source = Path(sys.argv[1])
 text = source.read_text()
-for name, count in (('track', 1), ('selection.track', 2)):
-    original = f'ReleaseFeed(context, Ota.verifier, track = {name})'
-    if text.count(original) != count:
-        raise SystemExit('QA transport injection point changed; refusing to patch')
-    text = text.replace(original, f'(QaChannelSwitch.source({name}) ?: {original})')
+original = 'ReleaseFeed(context, Ota.verifier, track = track)'
+if text.count(original) != 1:
+    raise SystemExit('QA transport injection point changed; refusing to patch')
+text = text.replace(original, f'(QaChannelSwitch.source(track) ?: {original})')
 source.write_text(text + '''
 internal object QaChannelSwitch {
     @Volatile var source: (UpdateTrack) -> UpdateChannel? = { null }

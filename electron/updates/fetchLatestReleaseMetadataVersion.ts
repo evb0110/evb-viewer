@@ -154,6 +154,16 @@ async function fetchRolloutMetadata(url: string, init: RequestInit, logger: IRel
     return response;
 }
 
+export class ReleaseMetadataUnavailableError extends Error {
+    readonly statusCode: number;
+
+    constructor(statusCode: number, message: string) {
+        super(message);
+        this.name = 'ReleaseMetadataUnavailableError';
+        this.statusCode = statusCode;
+    }
+}
+
 export async function fetchLatestReleaseMetadataVersion(
     metadataUrl: string,
     logger: IReleaseMetadataLogger,
@@ -170,7 +180,7 @@ export async function fetchLatestReleaseMetadataVersion(
             logger,
         );
         if (!response.ok) {
-            throw new Error(`Metadata endpoint responded with ${response.status}`);
+            throw new ReleaseMetadataUnavailableError(response.status, `Metadata endpoint responded with ${response.status}`);
         }
 
         const payload: unknown = JSON.parse(await readBoundedResponseBody(response));
