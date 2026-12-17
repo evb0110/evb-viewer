@@ -671,10 +671,12 @@ describe('browser Scan Cleanup workspace', () => {
                 await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
                 await output.tap();
                 await page.getByRole('option', { name: 'Black and white', exact: true }).tap();
-                expect(await output.innerText()).toContain('Black and white');
+                await expect.poll(() => output.innerText()).toContain('Black and white');
+                await expect.poll(() => output.getAttribute('aria-expanded')).toBe('false');
                 await output.tap();
                 await page.getByRole('option', { name: 'Auto per page', exact: true }).tap();
-                expect(await output.innerText()).toContain('Auto per page');
+                await expect.poll(() => output.innerText()).toContain('Auto per page');
+                await expect.poll(() => output.getAttribute('aria-expanded')).toBe('false');
                 await page.keyboard.press('Escape');
                 await controls.waitFor({ state: 'hidden' });
                 await expect.poll(() => controlsTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
