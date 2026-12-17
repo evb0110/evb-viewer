@@ -48,6 +48,19 @@ class OutputBudgetError extends Error {}
 class QpdfTooLargeError extends Error {}
 /** The store file the output went to is full. */
 class QpdfStorageFullError extends Error {}
+/** A mounted input Blob threw a host read failure; guest libc received EIO and nothing judged the PDF. */
+class QpdfInputReadError extends Error {}
+/** A mounted input Blob became unreadable (`NotReadableError`), such as an invalidated OPFS File snapshot. */
+class QpdfInputUnreadableError extends QpdfInputReadError {}
+
+function isNotReadableError(error: unknown) {
+    return (
+        (error instanceof Error || error instanceof DOMException) &&
+        (error.name === 'NotReadableError' ||
+            Reflect.get(error, 'code') === 'NotReadableError' ||
+            error.message.includes('NotReadableError'))
+    );
+}
 
 type TQpdfModuleFactory = (options: {
     instantiateWasm: (
@@ -231,12 +244,21 @@ function isWasmLimitError(error: unknown) {
  * `FileReaderSync` slices: no Blob enters the file system's memory as a whole, and positions past 2 GiB read
  * like any other.
  */
-function createBlobSource(reader: FileReaderSync, blob: Blob, sourceId: number, telemetry: WasmJobCollector): IWasmRangeSource {
+function createBlobSource(
+    reader: FileReaderSync,
+    blob: Blob,
+    sourceId: number,
+    telemetry: WasmJobCollector,
+    onReadError: (error: unknown) => void,
+): IWasmRangeSource {
     const blocks = new Map<number, Uint8Array>();
     const readSlice = (start: number, length: number) => {
         let raw: ArrayBuffer | null = null;
         try {
             raw = reader.readAsArrayBuffer(blob.slice(start, start + length));
+        } catch (error) {
+            onReadError(error);
+            throw error;
         } finally {
             telemetry.physicalRead(raw?.byteLength ?? 0);
         }
@@ -373,13 +395,17 @@ async function runQpdf(
         }
     }
     let blobMount: ReturnType<typeof mountQpdfPositionalFileSystem> | null = null;
+    let sourceReadError: unknown = null;
+    const recordSourceReadError = (error: unknown) => {
+        sourceReadError ??= error;
+    };
     if (blobs.size > 0) {
         const reader = new FileReaderSync();
         blobMount = mountQpdfPositionalFileSystem(fs, {
             mountpoint: BLOB_MOUNT,
             entries: [...blobs].map(([name, blob], sourceId) => ({
                 name,
-                source: createBlobSource(reader, blob, sourceId, telemetry),
+                source: createBlobSource(reader, blob, sourceId, telemetry, recordSourceReadError),
                 mtimeMs: blob instanceof File ? blob.lastModified : 0,
             })),
         });
@@ -425,6 +451,11 @@ async function runQpdf(
             if (fileOutput?.storageError()) {
                 throw new QpdfStorageFullError(getErrorMessage(fileOutput.storageError()));
             }
+            if (sourceReadError !== null) {
+                throw isNotReadableError(sourceReadError)
+                    ? new QpdfInputUnreadableError(getErrorMessage(sourceReadError))
+                    : new QpdfInputReadError(getErrorMessage(sourceReadError));
+            }
             if (limitDiagnostic !== null || isWasmLimitError(error)) {
                 throw new QpdfTooLargeError(
                     `qpdf exceeded WebAssembly memory or single-stream limits: ${limitDiagnostic ?? getErrorMessage(error)}`,
@@ -433,9 +464,14 @@ async function runQpdf(
             throw error;
         }
         memory.sample();
-        // qpdf reports a refused write as its own failure; the store's refusal is the cause.
+        // qpdf reports a refused write or unreadable source as its own failure; the host I/O error is the cause.
         if (fileOutput?.storageError()) {
             throw new QpdfStorageFullError(getErrorMessage(fileOutput.storageError()));
+        }
+        if (sourceReadError !== null) {
+            throw isNotReadableError(sourceReadError)
+                ? new QpdfInputUnreadableError(getErrorMessage(sourceReadError))
+                : new QpdfInputReadError(getErrorMessage(sourceReadError));
         }
         // A stream past wasm32 limits can be skipped with exit 3 and a truncated file: refuse it, as desktop does.
         if (limitDiagnostic !== null && exitCode !== 0) {
@@ -471,6 +507,9 @@ function getErrorCode(error: unknown) {
     }
     if (error instanceof QpdfStorageFullError || isStorageQuotaError(error)) {
         return BROWSER_QPDF_ENGINE_ERROR_CODES.storageFull;
+    }
+    if (error instanceof QpdfInputUnreadableError) {
+        return BROWSER_QPDF_ENGINE_ERROR_CODES.inputUnreadable;
     }
     return BROWSER_QPDF_ENGINE_ERROR_CODES.failed;
 }

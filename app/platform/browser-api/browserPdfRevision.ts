@@ -5,7 +5,7 @@ import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 /** OPFS may invalidate a File even when its document revision is unchanged. */
 export function isStaleFileBlobError(error: unknown) {
     return (
-        error instanceof Error &&
+        (error instanceof Error || error instanceof DOMException) &&
         (error.name === 'NotReadableError' ||
             Reflect.get(error, 'code') === 'NotReadableError' ||
             error.message.includes('NotReadableError'))

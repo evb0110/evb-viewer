@@ -415,6 +415,72 @@ describe('browser save target publication facts', () => {
         expect(writtenChunks).toEqual([inputBlob]);
     });
 
+    it('refreshes a stale working-copy OPFS File snapshot on NotReadableError during Save As validation and write', async () => {
+        const bytes = new TextEncoder().encode('%PDF-1.7\n% scan cleanup output\n%%EOF\n');
+        const staleBlob = new Blob([bytes], { type: 'application/pdf' });
+        const freshBlob = new Blob([bytes], { type: 'application/pdf' });
+        const instance = Symbol('scan-cleanup-instance');
+        const writtenChunks: unknown[] = [];
+        const writable = {
+            write: vi.fn(async (chunk: unknown) => {
+                writtenChunks.push(chunk);
+            }),
+            close: vi.fn(async () => undefined),
+            abort: vi.fn(async () => undefined),
+        };
+        const targetHandle = cast<FileSystemFileHandle>({
+            name: 'scan_cleaned.pdf',
+            queryPermission: vi.fn(async () => 'granted'),
+            createWritable: vi.fn(async () => writable),
+            isSameEntry: vi.fn(async () => false),
+        });
+        const adoptedRef = requireDocumentRef('browser://documents/adopted-clean/scan_cleaned.pdf');
+        vi.stubGlobal('window', { showSaveFilePicker: vi.fn(async () => targetHandle) });
+        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
+        vi.spyOn(browserDocumentStore, 'getSaveTarget').mockResolvedValue({
+            saveName: 'scan_cleaned.pdf',
+            saveKind: 'pdf',
+            saveHandle: null,
+        });
+        vi.spyOn(browserDocumentStore, 'getSourceRef').mockResolvedValue(sourceRef);
+        const readableRevisionSpy = vi
+            .spyOn(browserDocumentStore, 'readableRevision')
+            .mockResolvedValueOnce({ blob: staleBlob, token: revision.token, byteRevision: 1, instance })
+            .mockResolvedValueOnce({ blob: freshBlob, token: revision.token, byteRevision: 1, instance });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValue(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'scan_cleaned.pdf',
+                saveHandle: null,
+                doc: { state: () => ({ current: { id: 1 }, destination: null, baseline: null }) },
+            }),
+        );
+        vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
+        vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
+        qpdfMock.runBrowserQpdfCommand.mockReset();
+        qpdfMock.runBrowserQpdfCommand.mockImplementation(async (_command: string, blob: Blob) => {
+            if (blob === staleBlob) {
+                throw new DOMException('OPFS file handle expired', 'NotReadableError');
+            }
+            return {
+                exitCode: 0,
+                stdout: 'checking scan_cleaned.pdf\nNo syntax or stream encoding errors found',
+                stderr: '',
+                output: null,
+            };
+        });
+
+        const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(savePdfAsFromWorkingCopy(workingRef, undefined, { expectedDocumentRevisionToken: revision.token })).resolves.toBe(
+            adoptedRef,
+        );
+
+        expect(readableRevisionSpy).toHaveBeenCalledTimes(2);
+        expect(qpdfMock.runBrowserQpdfCommand).toHaveBeenCalledTimes(2);
+        expect(writtenChunks).toEqual([freshBlob]);
+    });
+
     it('stages an independent snapshot before createWritable() on same-handle Save As overwrite and keeps conflict checks', async () => {
         const bytes = new TextEncoder().encode('%PDF-1.7\n% same handle\n%%EOF\n');
         let generation = 0;

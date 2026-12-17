@@ -23,8 +23,15 @@ function computeSfntChecksum(bytes: Uint8Array): number {
 }
 
 describe('pdfMetricsFont', () => {
+    const originalFontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts');
+
     afterEach(() => {
         document.body.replaceChildren();
+        if (originalFontsDescriptor) {
+            Object.defineProperty(document, 'fonts', originalFontsDescriptor);
+        } else {
+            Reflect.deleteProperty(document, 'fonts');
+        }
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });

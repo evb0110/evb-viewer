@@ -453,6 +453,61 @@ describe('browserPdfValidation', () => {
         expect(browserDocumentStoreMock.read).not.toHaveBeenCalled();
         expect(qpdfRun).not.toHaveBeenCalled();
     });
+
+    it('refreshes a stale OPFS File once on NotReadableError during save validation and conformance analysis', async () => {
+        await stubPageOpsWasmFetch();
+        const plain = await createPdfConformanceFixture('plain');
+        const staleBlob = new Blob([plain as BlobPart]);
+        const freshBlob = new Blob([plain as BlobPart]);
+        const instance = Symbol('rev-instance');
+        browserDocumentStoreMock.readableRevision
+            .mockResolvedValueOnce({ blob: staleBlob, token: 'revision-1', byteRevision: 1, instance })
+            .mockResolvedValueOnce({ blob: freshBlob, token: 'revision-1', byteRevision: 1, instance })
+            .mockResolvedValueOnce({ blob: staleBlob, token: 'revision-1', byteRevision: 1, instance })
+            .mockResolvedValueOnce({ blob: freshBlob, token: 'revision-1', byteRevision: 1, instance });
+        qpdfRun.mockImplementationOnce(async () => {
+            throw new DOMException('OPFS file handle expired', 'NotReadableError');
+        });
+        qpdfRun.mockResolvedValueOnce({ exitCode: 0, stdout: '1\n', stderr: '', output: null });
+
+        const { analyzeBrowserPdfConformance, validateBrowserPdfPath } = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(validateBrowserPdfPath('browser://documents/input', { purpose: 'save' })).resolves.toMatchObject({
+            isValid: true,
+            errors: [],
+        });
+        expect(qpdfRun).toHaveBeenCalledTimes(2);
+        expect(qpdfRun.mock.calls[0]![1]).toBe(staleBlob);
+        expect(qpdfRun.mock.calls[1]![1]).toBe(freshBlob);
+
+        runPageOpsInProcess.mockRejectedValueOnce(new DOMException('OPFS file handle expired', 'NotReadableError'));
+        await expect(analyzeBrowserPdfConformance('browser://documents/input')).resolves.toMatchObject({
+            isSigned: false,
+            isEncrypted: false,
+        });
+        expect(runPageOpsInProcess).toHaveBeenCalledTimes(2);
+        expect(runPageOpsInProcess.mock.calls[0]![1].source).toBe(staleBlob);
+        expect(runPageOpsInProcess.mock.calls[1]![1].source).toBe(freshBlob);
+    });
+
+    it('falls back to structural validation when save-purpose qpdf check times out', async () => {
+        await stubPageOpsWasmFetch();
+        const { BrowserQpdfEngineTimeoutError } = await import('@app/platform/browser-api/browserQpdfEngineClient');
+        const { validateBrowserPdfPath } = await import('@app/platform/browser-api/browserPdfValidation');
+
+        storeDocument(await createPdfConformanceFixture('plain'));
+        qpdfRun.mockRejectedValueOnce(new BrowserQpdfEngineTimeoutError(10_000));
+        await expect(validateBrowserPdfPath('browser://documents/input', { purpose: 'save' })).resolves.toMatchObject({
+            isValid: true,
+            warnings: [expect.stringContaining('fallback PDF structure validation succeeded')],
+        });
+
+        storeDocument(Uint8Array.of(1, 2, 3));
+        qpdfRun.mockRejectedValueOnce(new BrowserQpdfEngineTimeoutError(10_000));
+        await expect(validateBrowserPdfPath('browser://documents/input', { purpose: 'save' })).resolves.toMatchObject({
+            isValid: false,
+            errors: [expect.stringContaining('fallback PDF structure validation failed')],
+        });
+    });
 });
 
 /** A Blob whose slices a test can read synchronously, as `FileReaderSync` reads a Blob in a worker; Node has no such reader. */

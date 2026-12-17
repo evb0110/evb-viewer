@@ -261,6 +261,18 @@ function postEngineRequest<TResult>(
     });
 }
 
+function mapEngineCommandError(error: unknown): never {
+    if (error instanceof SerializableError) {
+        if (error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.storageFull) {
+            throw new DOMException(error.message, 'QuotaExceededError');
+        }
+        if (error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.inputUnreadable) {
+            throw new DOMException(error.message, 'NotReadableError');
+        }
+    }
+    throw error;
+}
+
 /** Runs a named command, returning bytes or, given `outputFile`, the written store file checked against `outputLength`. */
 function runEngineCommand(
     payload: Record<string, unknown>,
@@ -268,7 +280,7 @@ function runEngineCommand(
 ): Promise<IBrowserQpdfRunResult | IBrowserQpdfFileOutputResult> {
     const outputFile = 'outputFile' in options ? options.outputFile : undefined;
     if (outputFile === undefined) {
-        return requestEngine('run', payload, BROWSER_QPDF_RUN_RESULT_SCHEMA, options);
+        return requestEngine('run', payload, BROWSER_QPDF_RUN_RESULT_SCHEMA, options).catch(mapEngineCommandError);
     }
     return requestEngine('run', { ...payload, outputFile }, BROWSER_QPDF_FILE_RUN_RESULT_SCHEMA, options).then(
         async ({ outputLength, ...diagnostics }) => {
@@ -286,12 +298,7 @@ function runEngineCommand(
             }
             return { ...diagnostics, output };
         },
-        (error: unknown) => {
-            if (error instanceof SerializableError && error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.storageFull) {
-                throw new DOMException(error.message, 'QuotaExceededError');
-            }
-            throw error;
-        },
+        mapEngineCommandError,
     );
 }
 

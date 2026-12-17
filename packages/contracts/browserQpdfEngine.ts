@@ -62,6 +62,8 @@ export const BROWSER_QPDF_ENGINE_ERROR_CODES = {
     tooLarge: 'too-large',
     /** The store file the output was written to ran out of space; it was left empty. */
     storageFull: 'qpdf-storage-full',
+    /** A mounted input Blob became unreadable (e.g. an invalidated OPFS File snapshot); nothing judged the PDF. */
+    inputUnreadable: 'qpdf-input-unreadable',
     failed: 'qpdf-engine-failed',
 } as const;
 

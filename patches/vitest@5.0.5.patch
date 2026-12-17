@@ -1,6 +1,44 @@
 diff --git a/dist/chunks/index.1TqnEahn.js b/dist/chunks/index.1TqnEahn.js
+index 50dd001b7b..ff6fd487e4 100644
 --- a/dist/chunks/index.1TqnEahn.js
 +++ b/dist/chunks/index.1TqnEahn.js
-@@ -3582 +3582 @@ class ServerModuleRunner extends ModuleRunner {
+@@ -915,14 +915,15 @@ class ModuleTransformService {
+ 	*/
+ 	async transform(id, environment) {
+ 		await this.traces.waitInit();
+-		const result = await this.traces.$("vitest.module.transform", (span) => this.fetchInSpan(span, id, void 0, environment));
++		const url = normalizeResolvedIdToUrl(environment, id);
++		const result = await this.traces.$("vitest.module.transform", (span) => this.fetchInSpan(span, url, void 0, environment));
+ 		// externalized modules are loaded by Node without a transform, like in a normal run
+ 		if ("externalize" in result) return null;
+ 		if ("id" in result) {
+ 			const transformResult = environment.moduleGraph.getModuleById(result.id)?.transformResult;
+ 			if (transformResult) return transformResult;
+ 		}
+-		return environment.transformRequest(id);
++		return environment.transformRequest(url);
+ 	}
+ 	async fetchInSpan(trace, url, importer, environment, makeTmpCopies, options) {
+ 		if (url.startsWith("data:")) {
+@@ -3579,7 +3580,7 @@ class ServerModuleRunner extends ModuleRunner {
+ 				try {
+ 					const result = await transformService.fetch(data[0], data[1], environment, false, data[2]);
+ 					if ("tmp" in result) {
 -						const code = await readFile(result.tmp);
 +						const code = await readFile(result.tmp, "utf-8");
+ 						return { result: {
+ 							...result,
+ 							code
+diff --git a/dist/chunks/index.CK-t0WMg.js b/dist/chunks/index.CK-t0WMg.js
+index bf563f9248..8b492292ee 100644
+--- a/dist/chunks/index.CK-t0WMg.js
++++ b/dist/chunks/index.CK-t0WMg.js
+@@ -555,7 +555,7 @@ class VitestModuleRunner extends viteModuleRunner.ModuleRunner {
+ 		});
+ 		const url = resolved ? resolved.url : rawId;
+ 		if (options?.invalidate) {
+-			const module = this.evaluatedModules.getModuleByUrl(url);
++			const module = this.evaluatedModules.getModuleByUrl(url) ?? (resolved ? this.evaluatedModules.getModuleById(resolved.id) : void 0);
+ 			if (module?.evaluated) this.evaluatedModules.invalidateModule(module);
+ 		}
+ 		return super.import(url);

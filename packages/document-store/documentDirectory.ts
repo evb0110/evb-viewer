@@ -320,7 +320,13 @@ export class DocumentDirectory {
      * A new, independent directory holding a clone of the source's current bytes with the same revision ids,
      * destination, baseline and drafts, and no history. The caller holds the source and new target locks.
      */
-    static async fork(store: IDocumentStore, sourceId: string, id: string = crypto.randomUUID(), importedDestination?: string) {
+    static async fork(
+        store: IDocumentStore,
+        sourceId: string,
+        id: string = crypto.randomUUID(),
+        importedDestination?: string,
+        options?: { unsaved?: boolean },
+    ) {
         if (![sourceId, id].every((value) => STORE_ID_PATTERN.test(value))) {
             throw new Error(`Invalid document directory id: ${sourceId} or ${id}`);
         }
@@ -375,8 +381,18 @@ export class DocumentDirectory {
         }
         // A managed import is itself a publication target. Bind its existing
         // baseline now: even the very first Save must reject a stale fork.
+        // A generated output has never been published to a file, so clearing its
+        // baseline keeps it dirty and recoverable across reloads until saved.
         await doc.commitFirst(
-            { ...manifest, history: [], ...(importedDestination ? { destination: importedDestination } : {}) },
+            {
+                ...manifest,
+                history: [],
+                ...(importedDestination
+                    ? { destination: importedDestination }
+                    : options?.unsaved
+                      ? { destination: undefined, baseline: undefined }
+                      : {}),
+            },
             file,
             value,
         );
@@ -1382,5 +1398,10 @@ export class DocumentDirectory {
 
 export const createDocument = (store: IDocumentStore, init: TDocumentInit) => DocumentDirectory.create(store, init);
 export const openDocument = (store: IDocumentStore, id: string) => DocumentDirectory.open(store, id);
-export const forkDocument = (store: IDocumentStore, id: string, newId?: string, importedDestination?: string) =>
-    DocumentDirectory.fork(store, id, newId, importedDestination);
+export const forkDocument = (
+    store: IDocumentStore,
+    id: string,
+    newId?: string,
+    importedDestination?: string,
+    options?: { unsaved?: boolean },
+) => DocumentDirectory.fork(store, id, newId, importedDestination, options);

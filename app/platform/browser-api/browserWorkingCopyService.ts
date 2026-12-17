@@ -133,7 +133,14 @@ export async function openDocumentPaths(
         // whereas a transient in-memory/OPFS output (e.g. Scan Cleanup) still needs Save As.
         const isGenerated = sourceEntry?.kind === 'output' && !sourceEntry.saveHandle;
         // A picked file opens with its present bytes: the working copy's baseline is their witness.
-        const workingPath = await browserDocumentStore.cloneAsWorkingCopy(sourcePath);
+        // A transient generated output has never been saved to disk, so its working copy starts unsaved and recoverable.
+        const workingPath = await browserDocumentStore.cloneAsWorkingCopy(
+            sourcePath,
+            undefined,
+            undefined,
+            undefined,
+            isGenerated ? { unsaved: true } : undefined,
+        );
         let published = false;
         try {
             const decryption = await decryptBrowserWorkingCopy(workingPath, request.password, { fileName: firstFileName });
@@ -191,7 +198,7 @@ export async function openDocumentPaths(
         kind: 'source',
         retention: 'durable',
     });
-    const workingPath = await browserDocumentStore.cloneAsWorkingCopy(originalPath);
+    const workingPath = await browserDocumentStore.cloneAsWorkingCopy(originalPath, undefined, undefined, undefined, { unsaved: true });
     await touchRecentFileForOpen(originalPath, request);
     browserDocumentStore.unload(originalPath);
 
