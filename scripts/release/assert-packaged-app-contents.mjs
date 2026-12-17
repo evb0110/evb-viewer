@@ -48,8 +48,7 @@ export const REQUIRED_ASAR_ENTRIES = [
     '/nuxt-output/public/wasm/evb-tesseract.wasm',
     '/nuxt-output/public/wasm/evb-tesseract-threads.mjs',
     '/nuxt-output/public/wasm/evb-tesseract-threads.wasm',
-    '/nuxt-output/public/wasm/evb-djvulibre.mjs',
-    '/nuxt-output/public/wasm/evb-djvulibre.wasm',
+    '/nuxt-output/public/wasm/evb-djvu.wasm',
     '/nuxt-output/public/wasm/evb-qpdf.mjs',
     '/nuxt-output/public/wasm/evb-qpdf.wasm',
 ];

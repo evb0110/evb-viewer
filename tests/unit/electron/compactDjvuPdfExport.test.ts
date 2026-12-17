@@ -1,4 +1,4 @@
-import type { IDjvuPageStructure } from '@djvu-core/djvuLibreTypes';
+import type { IDjvuPageStructure } from '@djvu-core/djvuTypes';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -419,7 +419,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
     });
 
     it('fails explicitly when native layer inspection fails instead of flattening every page', async () => {
-        mocks.runDjvuEngine.mockRejectedValueOnce(new Error('djvulibre engine unavailable'));
+        mocks.runDjvuEngine.mockRejectedValueOnce(new Error('djvu engine unavailable'));
 
         await expect(
             buildCompactDjvuAwarePdfFromDjvu({

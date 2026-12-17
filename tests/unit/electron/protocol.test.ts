@@ -99,7 +99,7 @@ describe('app protocol', () => {
     it.each([
         ['/assets/app.js', '/assets/app.js', 'text/javascript; charset=utf-8'],
         [`/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, '/wasm/evb-qpdf.wasm', 'application/wasm'],
-        [`/wasm/by-content/${'b'.repeat(64)}/evb-djvulibre.mjs`, '/wasm/evb-djvulibre.mjs', 'text/javascript; charset=utf-8'],
+        [`/wasm/by-content/${'b'.repeat(64)}/evb-tesseract.mjs`, '/wasm/evb-tesseract.mjs', 'text/javascript; charset=utf-8'],
     ])('serves %s through net.fetch from %s with the required MIME type', async (requestPath, stagedPath, mimeType) => {
         const file = resolve(`/app/dist${stagedPath}`);
         useStaticFiles([file]);

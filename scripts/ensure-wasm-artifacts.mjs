@@ -56,6 +56,7 @@ function hashWasmBuildIdentity(root, artifact, env, { normalizeRoot = false } = 
         }),
         path.join(root, 'native', 'rust-toolchain.toml'),
         path.join(root, 'scripts', 'build-wasm-tool.mjs'),
+        ...(artifact.id === 'djvu' ? [path.join(root, 'scripts', 'lib', 'wasm-binary-abi.mjs')] : []),
         path.join(root, 'scripts', 'lib', 'build-environment.mjs'),
         path.join(root, 'scripts', 'lib', 'cargo-rustc-wrapper.mjs'),
         path.join(root, 'scripts', 'lib', 'cargo-rustc-wrapper.rs'),

@@ -61,15 +61,7 @@ beforeAll(async () => {
     mixedDpiDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/mixed-dpi.djvu'));
     const wasmPaths = new Set(
         (
-            [
-                'evb-djvulibre.mjs',
-                'evb-djvulibre.wasm',
-                'evb-qpdf.mjs',
-                'evb-qpdf.wasm',
-                'evb-pdf-page-ops.wasm',
-                'evb-pdf-tile.wasm',
-                'evb-raster-io.wasm',
-            ] as const
+            ['evb-djvu.wasm', 'evb-qpdf.mjs', 'evb-qpdf.wasm', 'evb-pdf-page-ops.wasm', 'evb-pdf-tile.wasm', 'evb-raster-io.wasm'] as const
         ).map(browserWasmPath),
     );
     server = createServer((_request, response) => {

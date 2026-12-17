@@ -7,16 +7,11 @@ import type {
     IDjvuPageStructure,
     IDjvuPageTextRaw,
     TDjvuRenderMode,
-} from '@djvu-core/djvuLibreTypes';
+} from '@djvu-core/djvuTypes';
 import type { IFileIdentity } from '@electron/utils/fileIdentity';
 
-/** Plain wire startup descriptor sent from main to the DjVu utility host. */
-export interface IDjvuEngineLaneWorkerData {
-    engineDir: string;
-}
-
 /** Inner workerData supplied by the utility host to its DjVu worker thread. */
-export interface IDjvuEngineWorkerData extends IDjvuEngineLaneWorkerData {
+export interface IDjvuEngineWorkerData {
     wasmModule: WebAssembly.Module;
 }
 

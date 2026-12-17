@@ -360,3 +360,42 @@ export function assertWasmBinaryAbi(wasmBytes, spec, label) {
     }
     assertMemory('memory', spec.memory, memory);
 }
+
+/**
+ * djvu-rs exports its native C API unconditionally with the std feature.
+ * Remove only those function exports before validating our worker ABI.
+ * @param {Buffer<ArrayBuffer>} bytes
+ */
+export function removeDjvuFfiExports(bytes) {
+    /** @param {number} n */
+    function leb(n) {
+        const encoded = [];
+        while (n >= 128) {
+            encoded.push((n & 127) | 128);
+            n >>>= 7;
+        }
+        return Buffer.from([...encoded, n]);
+    }
+    const module = new BinaryReader(bytes);
+    module.take(WASM_HEADER.length);
+    while (!module.done) {
+        const start = module.offset;
+        const id = module.byte();
+        const section = new BinaryReader(module.take(module.u32()));
+        if (id !== 7) {
+            continue;
+        }
+        const entries = section
+            .vector(() => {
+                const offset = section.offset;
+                const name = section.name();
+                const kind = section.externalKind();
+                section.u32();
+                return kind === 'func' && name.startsWith('djvu_') ? null : section.bytes.subarray(offset, section.offset);
+            })
+            .filter((entry) => entry !== null);
+        const body = Buffer.concat([leb(entries.length), ...entries]);
+        return Buffer.concat([bytes.subarray(0, start + 1), leb(body.length), body, bytes.subarray(module.offset)]);
+    }
+    return bytes;
+}

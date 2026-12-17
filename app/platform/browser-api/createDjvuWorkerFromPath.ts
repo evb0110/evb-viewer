@@ -16,7 +16,7 @@ import {
     type IDjvuWorker,
 } from '@app/platform/browser-api/browserDjvuWorkerClient';
 import { isAbortError } from '@contracts/isAbortError';
-import type { IDjvuTextRawZone } from '@djvu-core/djvuLibreTypes';
+import type { IDjvuTextRawZone } from '@djvu-core/djvuTypes';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry } from '@djvu-core/djvuSearchGeometry';
 import {
@@ -704,7 +704,10 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined, {
             priority: options.priority,
             ...(isBrowserRef
-                ? { desktopLease: null }
+                ? {
+                      desktopLease: null,
+                      reopen: () => ({ initBytes: layout.documentBytes.slice().buffer, hasComponents: layout.hasComponents }),
+                  }
                 : {
                       desktopLease: rendererHeavyWorkClient,
                       ...(options.onReclaimed ? { onReclaimed: options.onReclaimed } : {}),

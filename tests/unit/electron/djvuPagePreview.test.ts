@@ -45,7 +45,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    const isEnginePath = (path: unknown) => typeof path === 'string' && basename(path) === 'evb-djvulibre.wasm';
+    const isEnginePath = (path: unknown) => typeof path === 'string' && basename(path) === 'evb-djvu.wasm';
     return {
         mkdir: vi.fn(),
         writeFile: vi.fn(),
@@ -80,7 +80,7 @@ const {
     renderDjvuPagePreview,
 } = await import('@electron/features/djvu/main/pagePreview');
 
-describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
+describe('DjVu page preview helpers (DjVu WASM)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         clearDjvuPageSizeCacheForTests();

@@ -3,12 +3,7 @@
 import '@app/platform/legacyBrowserBuiltins';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
-import {
-    createDjvuLibreEngine,
-    type IDjvuLibreDocument,
-    type IDjvuPageLayerSummary,
-    type TDjvuLibreModuleFactory,
-} from '@djvu-core/djvuLibreEngine';
+import { createDjvuEngine, type IDjvuDocument, type IDjvuPageLayerSummary } from '@djvu-core/djvuEngine';
 import type {
     IDjvuComponentDirectory,
     IDjvuDocInfo,
@@ -17,7 +12,7 @@ import type {
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
-} from '@djvu-core/djvuLibreTypes';
+} from '@djvu-core/djvuTypes';
 import { buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex } from '@djvu-core/djvuOutline';
 import { compileWasmWithDeadline, handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import { getErrorMessage } from '@app/utils/error';
@@ -141,28 +136,11 @@ export type TBrowserDjvuWorkerResponse =
           memory: IWasmLinearMemorySample;
       };
 
-let cachedFactoryPromise: Promise<TDjvuLibreModuleFactory> | null = null;
 let cachedModulePromise: Promise<WebAssembly.Module> | null = null;
-
-function loadDjvuFactory(): Promise<TDjvuLibreModuleFactory> {
-    if (!cachedFactoryPromise) {
-        const moduleUrl = new URL(browserWasmPath('evb-djvulibre.mjs'), self.location.href).href;
-        const pending = (import(/* @vite-ignore */ moduleUrl) as Promise<{ default: TDjvuLibreModuleFactory }>).then(
-            (imported) => imported.default,
-        );
-        pending.catch(() => {
-            if (cachedFactoryPromise === pending) {
-                cachedFactoryPromise = null;
-            }
-        });
-        cachedFactoryPromise = pending;
-    }
-    return cachedFactoryPromise;
-}
 
 function loadDjvuWasmModule(): Promise<WebAssembly.Module> {
     if (!cachedModulePromise) {
-        const wasmUrl = new URL(browserWasmPath('evb-djvulibre.wasm'), self.location.href).href;
+        const wasmUrl = new URL(browserWasmPath('evb-djvu.wasm'), self.location.href).href;
         const pending = compileWasmWithDeadline(wasmUrl, DJVU_FETCH_STALL_TIMEOUT_MS);
         pending.catch(() => {
             if (cachedModulePromise === pending) {
@@ -174,17 +152,9 @@ function loadDjvuWasmModule(): Promise<WebAssembly.Module> {
     return cachedModulePromise;
 }
 
-const engine = createDjvuLibreEngine({
-    loadEngine: async () => {
-        const [factory, module] = await Promise.all([loadDjvuFactory(), loadDjvuWasmModule()]);
-        return {
-            factory,
-            module,
-        };
-    },
-});
+const engine = createDjvuEngine({ loadEngine: loadDjvuWasmModule });
 
-let activeDoc: IDjvuLibreDocument | null = null;
+let activeDoc: IDjvuDocument | null = null;
 let activeOpenState: { initBytes: Uint8Array; hasComponents: boolean } | null = null;
 let cachedDocInfo: IDjvuDocInfo | null = null;
 let cachedPageComponentMap: Map<string, number> | null = null;
@@ -252,7 +222,7 @@ function attachComponentPort(port: MessagePort) {
     };
 }
 
-async function ensureActiveDoc(): Promise<IDjvuLibreDocument> {
+async function ensureActiveDoc(): Promise<IDjvuDocument> {
     if (!activeDoc) {
         if (!activeOpenState) {
             throw new Error('No DjVu document is open in this worker');
@@ -276,7 +246,7 @@ function recycleEngineIfAboveHighWater(): void {
     engine.dispose();
 }
 
-async function ensureDocInfo(doc: IDjvuLibreDocument): Promise<IDjvuDocInfo> {
+async function ensureDocInfo(doc: IDjvuDocument): Promise<IDjvuDocInfo> {
     if (!cachedDocInfo) {
         cachedDocInfo = await doc.getDocInfo();
         cachedPageComponentMap = buildDjvuPageComponentMap(cachedDocInfo.files);

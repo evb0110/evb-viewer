@@ -268,7 +268,6 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     'electron/features/djvu/main/djvuEnginePool.ts',
     'electron/features/djvu/main/djvuEngineWorker.ts',
     'electron/features/ocr/main/ocrEngineWorker.ts',
-    'packages/djvu-core/djvuLibreEngine.ts',
     'packages/node-runtime/qpdfWasmRunner.ts',
     'packages/node-runtime/rasterIoWasm.ts',
     'packages/ocr-core/tesseractEngine.ts',

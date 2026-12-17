@@ -1,9 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import { createDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { createDjvuEngine } from '@djvu-core/djvuEngine';
 import { mainJobBroker } from '@electron/resources/jobBroker';
 
 const mocks = vi.hoisted(() => ({ runDjvuEngine: vi.fn() }));
@@ -13,7 +12,7 @@ vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({ runDjvuEngine: m
 const { addDjvuMatchGeometry, detectDjvuHasText, djvuSearchDocument, readDjvuPageText } =
     await import('@electron/features/djvu/main/textSearch');
 
-describe('DjVu text search (DjVuLibre WASM)', () => {
+describe('DjVu text search (DjVu WASM)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
     });
@@ -197,19 +196,8 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
     });
 
     it('matches full-stream djvuSearchDocument output on a real multi-page DjVu fixture via WASM', async () => {
-        const engine = createDjvuLibreEngine({
-            loadEngine: async () => {
-                const [imported, wasmBytes] = await Promise.all([
-                    import(pathToFileURL(resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs')).href) as Promise<{
-                        default: TDjvuLibreModuleFactory;
-                    }>,
-                    readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm')),
-                ]);
-                return {
-                    factory: imported.default,
-                    module: await WebAssembly.compile(wasmBytes),
-                };
-            },
+        const engine = createDjvuEngine({
+            loadEngine: async () => WebAssembly.compile(await readFile(resolve('public/wasm/evb-djvu.wasm'))),
         });
         const fixturePath = resolve('tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu');
         const fixtureBytes = new Uint8Array(await readFile(fixturePath));

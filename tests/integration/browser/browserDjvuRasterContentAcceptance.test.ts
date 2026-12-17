@@ -36,7 +36,7 @@ beforeAll(async () => {
         sourcemap: false,
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
     });
-    // The export joins its pages in the page-ops worker and decodes DjVu in the DjVuLibre WASM worker.
+    // The export joins its pages in the page-ops worker and decodes DjVu in the DjVu WASM worker.
     const pageOpsWorkerPath = join(temporaryDirectory, 'browserPageOps.worker.ts');
     await build({
         bundle: true,
@@ -87,17 +87,10 @@ beforeAll(async () => {
             },
         ],
         [
-            browserWasmPath('evb-djvulibre.mjs'),
-            {
-                type: 'text/javascript',
-                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs')),
-            },
-        ],
-        [
-            browserWasmPath('evb-djvulibre.wasm'),
+            browserWasmPath('evb-djvu.wasm'),
             {
                 type: 'application/wasm',
-                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm')),
+                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-djvu.wasm')),
             },
         ],
         [

@@ -26,7 +26,7 @@ export type TUnhandledRejectionDecision =
 const SUBSYSTEM_MESSAGE_PATTERNS: Array<[TMainSubsystem, RegExp]> = [
     ['ocr', /(?:ocr job|tesseract)/iu],
     ['search', /search worker/iu],
-    ['djvu', /(?:ddjvu|djvm|djvulibre|djvu engine)/iu],
+    ['djvu', /(?:ddjvu|djvm|djvu engine)/iu],
     ['agent', /(?:^|[\s:])assistant(?:\s|$)|mcp server/imu],
     ['documents', /(?:working copy|pdf mutation)/iu],
 ];

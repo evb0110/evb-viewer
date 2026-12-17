@@ -49,7 +49,7 @@ vi.mock('@electron/resources/hostResourceProfile', () => ({
 
 const { convertDjvuToPdfFile } = await import('@electron/features/djvu/main/ddjvuConversion');
 
-describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () => {
+describe('ddjvuConversion (DjVu WASM + host-I/O Wasm image combine)', () => {
     let tempDir = '';
 
     beforeEach(async () => {
@@ -69,7 +69,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
         }
     });
 
-    it('converts selected pages via DjVuLibre WASM rasters and native evb-pdf-image-combine', async () => {
+    it('converts selected pages via DjVu WASM rasters and native evb-pdf-image-combine', async () => {
         const outputPath = join(tempDir, 'direct.pdf');
         const progressValues: number[] = [];
         let capturedManifest = '';

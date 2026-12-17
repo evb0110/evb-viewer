@@ -202,7 +202,7 @@ export async function getAdmittedDjvuViewingSource(djvuPath: string, senderId: n
         : null;
 }
 
-/** Read only the header before admitting a source to any DjVuLibre probe. */
+/** Read only the header before admitting a source to any DjVu probe. */
 async function readDjvuInputFormat(djvuPath: string) {
     const handle = await open(djvuPath, 'r');
     try {
@@ -264,7 +264,7 @@ export async function handleDjvuOpenForViewing(
         }
         await waitForTestDjvuOpenHold(signal);
         // A DjVu header whose container is shorter than it declares still goes
-        // to DjVuLibre, which can show the pages it holds; only a failure
+        // to DjVu, which can show the pages it holds; only a failure
         // below is reported as a damaged document.
         // The page-source probe can fail on a file the plain page count still
         // reads, so a genuine probe failure falls back; cancellation does not.

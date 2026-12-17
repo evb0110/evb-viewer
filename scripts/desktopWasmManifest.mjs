@@ -10,7 +10,7 @@ const ROLES = {
     'pdf-tile': ['public/wasm/evb-pdf-tile.wasm'],
     qpdf: ['public/wasm/evb-qpdf.wasm'],
     search: ['public/wasm/evb-pdf-search.wasm', 'pdf-search'],
-    djvu: ['public/wasm/evb-djvulibre.wasm'],
+    djvu: ['public/wasm/evb-djvu.wasm', 'djvu'],
     ocr: ['public/wasm/evb-tesseract.wasm'],
     'ocr-threads': ['public/wasm/evb-tesseract-threads.wasm'],
     'scan-cleanup': ['public/wasm/evb-scan-cleanup.wasm', 'scan-cleanup'],

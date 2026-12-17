@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createRequestId } from '@contracts/shared';
-import { createDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { createDjvuEngine } from '@djvu-core/djvuEngine';
 import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
 import { FakeIndexedDbFactory, FakeLockManager, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
@@ -53,7 +52,7 @@ vi.mock('@app/platform/browser-api/matchBrowserSearchPageWindow', () => ({
     }),
 }));
 
-describe('DjVu document components (DjVuLibre WASM worker source)', () => {
+describe('DjVu document components (DjVu WASM worker source)', () => {
     afterEach(() => {
         vi.clearAllMocks();
         vi.restoreAllMocks();
@@ -287,19 +286,8 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
     }
 
     async function openWasmSearchWorker(fixtureBytes: Uint8Array) {
-        const engine = createDjvuLibreEngine({
-            loadEngine: async () => {
-                const [imported, wasmBytes] = await Promise.all([
-                    import(pathToFileURL(resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs')).href) as Promise<{
-                        default: TDjvuLibreModuleFactory;
-                    }>,
-                    readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm')),
-                ]);
-                return {
-                    factory: imported.default,
-                    module: await WebAssembly.compile(wasmBytes),
-                };
-            },
+        const engine = createDjvuEngine({
+            loadEngine: async () => WebAssembly.compile(await readFile(resolve('public/wasm/evb-djvu.wasm'))),
         });
         const docHandle = await engine.openDocument({ initBytes: fixtureBytes });
         const info = await docHandle.getPageInfo(1);

@@ -90,6 +90,7 @@ const engineImports = functionImports('evb_host', {
 
 /** @type {Record<string, IWasmAbiSpec>} */
 const firstPartyAbis = {
+    'wasm/evb-djvu.wasm': createStandardWasmToolAbi('evb_djvu', 'run'),
     'wasm/evb-engine.wasm': createStandardWasmToolAbi('evb_engine', 'run', {
         exports: { __getrandom_v03_custom: wasmFunction(['i32', 'i32']) },
         imports: [...engineImports, ...functionImports('evb_host', { evb_host_random_fill: wasmFunction(['i32', 'i32']) })],
@@ -202,7 +203,6 @@ export const REQUIRED_WEB_WASM_ASSETS = [
     { relativePath: 'wasm/evb-tesseract.wasm', requiredExports: [] },
     { relativePath: `wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`, requiredExports: [] },
     { relativePath: 'wasm/evb-qpdf.wasm', requiredExports: [] },
-    { relativePath: 'wasm/evb-djvulibre.wasm', requiredExports: [] },
 ];
 
 // The rustc wrapper passes these flags where Cargo cannot see them, so Cargo
@@ -213,6 +213,18 @@ export const WASM_TARGET_RUSTFLAGS = ['--cfg', 'getrandom_backend="custom"', '-C
 
 /** @type {Omit<IWasmArtifact, 'abi' | 'requiredExports'>[]} */
 const artifactBuilds = [
+    {
+        builtFileName: 'evb_djvu.wasm',
+        cargoFeatures: ['viewer-wasm'],
+        crateName: 'evb-djvu',
+        id: 'djvu',
+        label: 'DjVu decoder WASM',
+        manifestPath: 'native/evb-djvu/Cargo.toml',
+        packageName: 'evb-djvu',
+        publicRelativePath: 'public/wasm/evb-djvu.wasm',
+        rustTarget: WASM_TARGET,
+        rustflags: WASM_TARGET_RUSTFLAGS,
+    },
     {
         builtFileName: 'evb_engine.wasm',
         crateName: 'evb-engine',
@@ -427,21 +439,6 @@ export const PREBUILT_WASM_FILES = [
         sha256: '588c8d50aba83da884a48dbcfb15cd74589403f2086f94ea3d8da5f1d2eb530d',
         url: `${PREBUILT_WASM_BASE_URL}/evb-qpdf-12.3.2-r1.mjs`,
     },
-    // scripts/build-djvulibre-wasm.sh, the unified DjVuLibre engine for web and desktop.
-    {
-        bytes: 1001083,
-        label: 'DjVuLibre engine WASM',
-        publicRelativePath: 'public/wasm/evb-djvulibre.wasm',
-        sha256: 'e54845bc75d2db6a79e4372da65b7f5c1cf443564ac13df14a0df029b857ccf0',
-        url: `${PREBUILT_WASM_BASE_URL}/evb-djvulibre-3.5.30-r2.wasm`,
-    },
-    {
-        bytes: 25790,
-        label: 'DjVuLibre engine module',
-        publicRelativePath: 'public/wasm/evb-djvulibre.mjs',
-        sha256: 'f1bf1fb6cd34945492501de714fa954c91b6ad6a2f5a27ba29f1510d56583ff1',
-        url: `${PREBUILT_WASM_BASE_URL}/evb-djvulibre-3.5.30-r2.mjs`,
-    },
 ];
 
 /** @param {IPrebuiltWasmFile} file @returns {string[]} Every public/ path that holds the file's pinned bytes. */
@@ -473,7 +470,7 @@ export const BROWSER_WASM_ENGINES = [
         mv3: true,
         mirror: id !== 'scan-cleanup-threads',
     })),
-    ...['pdf-reader', 'pdf-tile', 'tesseract', 'qpdf', 'djvulibre'].map((id) => ({
+    ...['pdf-reader', 'pdf-tile', 'tesseract', 'qpdf'].map((id) => ({
         id,
         members: PREBUILT_WASM_FILES.filter(
             ({ publicRelativePath }) => publicRelativePath.slice('public/wasm/'.length).split('.')[0] === `evb-${id}`,

@@ -98,19 +98,13 @@ texts are included in the `licenses/` directory alongside this file.
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
 - Bundled as: `evb-qpdf.wasm` and `evb-qpdf.mjs` in the application archive.
 
-## DjVuLibre
+## djvu-rs 0.46.0
 
-- Upstream: https://djvu.sourceforge.net/
-- License: GNU General Public License, version 2 or later
-  (`licenses/GPL-2.0.txt`)
-- Bundled as: `evb-djvulibre.wasm` and `evb-djvulibre.mjs` in the application
-  archive, DjVuLibre 3.5.30 compiled to WebAssembly with Emscripten
-  (`licenses/Emscripten.txt`), statically including Emscripten's Independent
-  JPEG Group libjpeg port (`licenses/IJG-libjpeg.txt`). Built with the
-  single-threaded Emscripten patch
-  `scripts/patches/djvulibre-3.5.30-emscripten-nothreads.patch` by
-  `scripts/build-djvulibre-wasm.sh`.
-- This software is based in part on the work of the Independent JPEG Group.
+The application bundles djvu-rs and its BZZ, IFF, IW44 and JB2 codecs
+in `evb-djvu.wasm`. EVB Viewer adjusts the IW44 grayscale plane limit.
+Upstream https://github.com/matyushkin/djvu-rs
+MIT license, Copyright (c) 2026 Lev Matyushkin.
+See `licenses/djvu-rs-MIT.txt`.
 
 ## OpenJPEG 2.5.4 and wasi-libc (browser page tool engine)
 
@@ -138,18 +132,6 @@ texts are included in the `licenses/` directory alongside this file.
 - License: Bitstream Vera font license and DejaVu public-domain changes.
   The complete notice is in `licenses/DejaVu.txt`.
 - Bundled as: the annotation editor font and font bytes in the native PDF writer.
-
-## Source availability
-
-DjVuLibre is distributed under the GNU GPL (GPL-2.0-or-later). EVB Viewer
-builds the DjVuLibre WebAssembly engine with the patch and build script in the
-EVB Viewer repository (`scripts/build-djvulibre-wasm.sh` and
-`scripts/patches/djvulibre-3.5.30-emscripten-nothreads.patch`). Its complete
-corresponding source code is available from the upstream project page listed
-above.
-
-Requests about the exact source of any bundled GPL-covered build can be filed
-at https://github.com/evb0110/evb-viewer.
 
 ## T3 Code provider handling and chat UI
 

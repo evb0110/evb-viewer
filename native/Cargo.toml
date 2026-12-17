@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "evb-djvu",
     "evb-engine",
     "evb-image-codecs",
     "evb-ml",
@@ -14,12 +15,13 @@ members = [
     "scan-primitives",
     "windows-job-launcher",
 ]
-exclude = ["jpeg-decoder-compat"]
+exclude = ["jpeg-decoder-compat", "evb-djvu/vendor/djvu-iw44"]
 resolver = "2"
 
 # 0.5.15 loses chroma on valid sequential multi-scan JPEGs in both Hayro
 # and Optimize PDF. Use one decoder throughout until the next stable release.
 [patch.crates-io]
+djvu-iw44 = { path = "evb-djvu/vendor/djvu-iw44" }
 zune-jpeg = { path = "jpeg-decoder-compat" }
 
 [workspace.lints.rust]

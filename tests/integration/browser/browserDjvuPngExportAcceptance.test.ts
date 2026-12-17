@@ -61,11 +61,7 @@ beforeAll(async () => {
     const files = new Map<string, { path: string; type: string }>([
         ['/entry.js', { path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript' }],
         ['/browserDjvuEngine.worker.ts', { path: join(temporaryDirectory, 'djvu-worker.js'), type: 'text/javascript' }],
-        [browserWasmPath('evb-djvulibre.mjs'), { path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs'), type: 'text/javascript' }],
-        [
-            browserWasmPath('evb-djvulibre.wasm'),
-            { path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm'), type: 'application/wasm' },
-        ],
+        [browserWasmPath('evb-djvu.wasm'), { path: resolve(process.cwd(), 'public/wasm/evb-djvu.wasm'), type: 'application/wasm' }],
         [
             browserWasmPath('evb-raster-io.wasm'),
             { path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm' },
@@ -243,7 +239,7 @@ async function expectRasterIoMatchesCanvas(pages: ILanePages, fixture: string, p
     const canvas = await exportWithRasterIo(pages.canvas, fixture, pageNumber, false);
     const label = `${fixture} page ${pageNumber}`;
 
-    // DjVuLibre renders opaque pages, so dropping alpha loses nothing.
+    // DjVu renders opaque pages, so dropping alpha loses nothing.
     expect(reference.nonOpaquePixels, label).toBe(0);
     const wasmStructure = readPngStructure(wasm.bytes);
     const canvasStructure = readPngStructure(canvas.bytes);

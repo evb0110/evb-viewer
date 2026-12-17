@@ -86,7 +86,7 @@ function writeProjectFixture(projectRoot: string) {
         mkdirSync(path.dirname(path.join(projectRoot, artifact.publicRelativePath)), { recursive: true });
         writeFileSync(path.join(projectRoot, artifact.publicRelativePath), 'wasm\n');
     }
-    // The OCR, qpdf, and DjVuLibre engines are checked by their pinned digests, so the fixture
+    // The OCR and qpdf engines are checked by their pinned digests, so the fixture
     // carries the fetched files (`pnpm test:unit` runs ensure-wasm-artifacts first).
     for (const publicRelativePath of PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths)) {
         cpSync(resolve(publicRelativePath), path.join(projectRoot, publicRelativePath));
@@ -144,6 +144,9 @@ function writeNativeSources(projectRoot: string) {
         writeFileSync(path.join(nativeRoot, crateName, 'Cargo.toml'), `[package]\nname = "${crateName}"\n`);
         writeFileSync(path.join(nativeRoot, crateName, 'src', 'lib.rs'), 'pub fn version() -> u32 { 1 }\n');
     }
+    const iw44 = path.join(nativeRoot, 'evb-djvu', 'vendor', 'djvu-iw44');
+    mkdirSync(iw44, { recursive: true });
+    writeFileSync(path.join(iw44, 'Cargo.toml'), '[package]\nname = "djvu-iw44"\n');
     for (const input of getNativeExternalBuildInputs('pdf-page-ops')) {
         mkdirSync(path.dirname(path.join(projectRoot, input)), { recursive: true });
         writeFileSync(path.join(projectRoot, input), 'font\n');

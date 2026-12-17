@@ -14,7 +14,7 @@ const OPENJPEG_SCRIPT = 'scripts/build-openjpeg-wasm32.sh';
 export function getNativeExternalBuildInputs(crateName) {
     // Cargo metadata --no-deps omits the workspace's transitive path patch.
     // Include its source in both build IDs and native binary cache receipts.
-    const inputs = ['pdf-page-ops', 'pdf-image-combine', 'evb-engine'].includes(crateName)
+    const inputs = ['pdf-page-ops', 'pdf-image-combine', 'evb-engine', 'evb-djvu'].includes(crateName)
         ? ['native/jpeg-decoder-compat/Cargo.toml', 'native/jpeg-decoder-compat/src/lib.rs']
         : [];
     if (crateName === 'pdf-page-ops' || crateName === 'evb-engine') {
@@ -111,6 +111,9 @@ function hashNativeBuildInputs(projectRoot, crateName, { wasm = false } = {}) {
         if (existsSync(buildScript)) {
             files.push(buildScript);
         }
+    }
+    if (closure.includes('evb-djvu')) {
+        files.push(...listFiles(path.join(nativeRoot, 'evb-djvu', 'vendor', 'djvu-iw44')));
     }
     for (const input of getNativeExternalBuildInputs(crateName)) {
         files.push(path.join(projectRoot, input));

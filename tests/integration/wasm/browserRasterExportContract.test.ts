@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
 import { createCanvas, ImageData } from '@napi-rs/canvas';
 import { decodePng, decodeTiff, type IDecodedTiffFrame } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, rgb } from 'pdf-lib';
@@ -21,9 +20,9 @@ import { encodeBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowse
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import { createDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { createDjvuEngine } from '@djvu-core/djvuEngine';
 import * as tiffEncoding from '@pdf-core/tiffEncoding';
-import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
 import { installBrowserWasmHostShim, SyncBlob } from './browserWasmHostShim';
 
 // Run the browser worker's WASM adapter in this thread. The exporter still
@@ -44,11 +43,8 @@ function readTiffDpi(frame: IDecodedTiffFrame) {
 }
 
 async function openDjvu(fixture: string) {
-    const { module } = loadStagedWasmFixture('public/wasm/evb-djvulibre.wasm');
-    const { default: factory } = (await import(pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-djvulibre.mjs')).href)) as {
-        default: TDjvuLibreModuleFactory;
-    };
-    const engine = createDjvuLibreEngine({ loadEngine: async () => ({ module, factory }) });
+    const { module } = loadStagedWasmFixture('public/wasm/evb-djvu.wasm');
+    const engine = createDjvuEngine({ loadEngine: async () => module });
     const source = await engine.openDocument({ initBytes: await readFile(`tests/fixtures/djvu/sources/${fixture}`) });
     const { pageCount } = await source.getDocInfo();
     const sizes = await Promise.all(Array.from({ length: pageCount }, (_, index) => source.getPageInfo(index + 1)));

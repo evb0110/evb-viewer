@@ -24,10 +24,10 @@ asarUnpack:
   - dist-electron/scan-cleanup-engine-worker.js
   - dist-electron/scan-cleanup-engine-threads-controller.js
   - dist-electron/scan-cleanup-engine-thread-worker.js
-  # The OCR, DjVuLibre, PDF search, scan-cleanup (single and threaded), PDF image-combine host, PDF page-ops, and qpdf WASM engines that worker threads read by path.
+  # The OCR, DjVu, PDF search, scan-cleanup (single and threaded), PDF image-combine host, PDF page-ops, and qpdf WASM engines that worker threads read by path.
   - nuxt-output/public/wasm/evb-tesseract.*
   - nuxt-output/public/wasm/evb-tesseract-threads.*
-  - nuxt-output/public/wasm/evb-djvulibre.*
+  - nuxt-output/public/wasm/evb-djvu.wasm
   - nuxt-output/public/wasm/evb-pdf-search.wasm
   - nuxt-output/public/wasm/evb-pdf-page-ops.wasm
   - nuxt-output/public/wasm/evb-pdf-tile.wasm

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { TOcrIndexRotation } from '@contracts/ocrIndex';
-import type { TDjvuRotationDegrees } from '@djvu-core/djvuLibreTypes';
+import type { TDjvuRotationDegrees } from '@djvu-core/djvuTypes';
 
 type TDjvuInfoOrientationFlag = 1 | 6 | 2 | 5;
 

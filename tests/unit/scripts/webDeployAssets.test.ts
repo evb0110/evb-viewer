@@ -200,7 +200,7 @@ describe('web deploy assets check', () => {
         try {
             const glue = path.join(tempRoot, '.vercel/output/static', browserWasmPath('evb-qpdf.mjs'));
             await rm(glue);
-            await copyFile(path.join(tempRoot, 'public', browserWasmPath('evb-djvulibre.mjs')), glue);
+            await copyFile(path.join(tempRoot, 'public', browserWasmPath('evb-tesseract.mjs')), glue);
             await expect(validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: ['.vercel/output/static'] })).rejects.toThrow(
                 /differs from the browser WASM map|does not match its pinned size and SHA-256/u,
             );

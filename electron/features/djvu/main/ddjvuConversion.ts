@@ -10,7 +10,7 @@ import {
     isPdfCombineOutputTooLargeError,
     PDF_COMBINE_OUTPUT_POLICY,
 } from '@contracts/pdfCombineOutputPolicy';
-import type { TDjvuRenderMode } from '@djvu-core/djvuLibreTypes';
+import type { TDjvuRenderMode } from '@djvu-core/djvuTypes';
 import { createDjvuDiskQuotaMonitor } from '@electron/features/djvu/main/djvuArtifactManifest';
 import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
 import type { TDjvuNetpbmFormat } from '@electron/features/djvu/main/djvuEngineProtocol';

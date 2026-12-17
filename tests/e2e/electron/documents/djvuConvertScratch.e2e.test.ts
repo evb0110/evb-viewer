@@ -84,7 +84,7 @@ describe('DjVu conversion scratch', () => {
         });
     });
 
-    // Issue 987: DjVuLibre on Windows cannot read a source path of 260 or more characters.
+    // Issue 987: DjVu on Windows cannot read a source path of 260 or more characters.
     it('opens, converts and saves a DjVu whose path is longer than 260 characters', async () => {
         const longSourcePath = join(
             longPathRoot,

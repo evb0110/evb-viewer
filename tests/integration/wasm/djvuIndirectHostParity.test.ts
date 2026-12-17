@@ -2,17 +2,16 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { copyFile, mkdtemp, readFile, rm, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
-import { createDjvuLibreEngine, type IDjvuLibreDocument, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
-import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
+import { createDjvuEngine, type IDjvuDocument } from '@djvu-core/djvuEngine';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
 
 const source = 'tests/fixtures/djvu/sources/indirect';
 const firstComponent = 'low-dpi.djvu';
 const lateComponent = 'high-dpi.djvu';
-const render = (doc: IDjvuLibreDocument, page: number) => doc.renderPage(page, { pixelFormat: 'rgb' });
+const render = (doc: IDjvuDocument, page: number) => doc.renderPage(page, { pixelFormat: 'rgb' });
 
-async function describeLatePage(doc: IDjvuLibreDocument) {
+async function describeLatePage(doc: IDjvuDocument) {
     const { pageCount } = await doc.getDocInfo();
     const { width, height, dpi } = await doc.getPageInfo(2);
     const { bytes, ...rendered } = await render(doc, 2);
@@ -20,12 +19,10 @@ async function describeLatePage(doc: IDjvuLibreDocument) {
 }
 
 it('decodes matching RGB through positional files and async browser components, then reopens after a late truncated component', async () => {
-    const { module } = loadStagedWasmFixture('public/wasm/evb-djvulibre.wasm');
-    const glue = resolvePinnedWasmGlue('public/wasm/evb-djvulibre.mjs');
-    const { default: factory } = (await import(pathToFileURL(glue).href)) as { default: TDjvuLibreModuleFactory };
-    const loadEngine = async () => ({ module, factory });
-    const desktop = createDjvuLibreEngine({ loadEngine });
-    const browser = createDjvuLibreEngine({ loadEngine });
+    const { module } = loadStagedWasmFixture('public/wasm/evb-djvu.wasm');
+    const loadEngine = async () => module;
+    const desktop = createDjvuEngine({ loadEngine });
+    const browser = createDjvuEngine({ loadEngine });
     const dir = await mkdtemp(join(tmpdir(), 'evb-djvu-host-parity-'));
     onTestFinished(async () => {
         desktop.dispose();
@@ -61,7 +58,7 @@ it('decodes matching RGB through positional files and async browser components, 
                 return new Uint8Array(await components.get(name)!.arrayBuffer());
             },
         });
-    const withDocument = async <T>(open: () => Promise<IDjvuLibreDocument>, run: (doc: IDjvuLibreDocument) => Promise<T>) => {
+    const withDocument = async <T>(open: () => Promise<IDjvuDocument>, run: (doc: IDjvuDocument) => Promise<T>) => {
         const doc = await open();
         try {
             return await run(doc);
@@ -79,7 +76,7 @@ it('decodes matching RGB through positional files and async browser components, 
         rendered: { width: 512, height: 512, format: 'rgb', present: true },
     });
     expect(clean.rgb).toHaveLength(512 * 512 * 3);
-    const expectLatePage = async (open: () => Promise<IDjvuLibreDocument>) => {
+    const expectLatePage = async (open: () => Promise<IDjvuDocument>) => {
         const actual = await withDocument(open, describeLatePage);
         expect(actual.info).toEqual(clean.info);
         expect(actual.rgb.equals(clean.rgb)).toBe(true);

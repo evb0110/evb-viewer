@@ -172,9 +172,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     return {
         ...actual,
         readFile: (...args: Parameters<typeof actual.readFile>) =>
-            laneControls.readOverride && String(args[0]).endsWith('evb-djvulibre.wasm')
-                ? laneControls.readOverride()
-                : actual.readFile(...args),
+            laneControls.readOverride && String(args[0]).endsWith('evb-djvu.wasm') ? laneControls.readOverride() : actual.readFile(...args),
         mkdtemp: (...args: Parameters<typeof actual.mkdtemp>) =>
             laneControls.mkdtempOverride && String(args[0]).includes('evb-djvu-reply-')
                 ? laneControls.mkdtempOverride(String(args[0]))
@@ -184,7 +182,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
                 ? laneControls.lstatOverride(String(args[0]), args[1])
                 : actual.lstat(...args),
         stat: (...args: Parameters<typeof actual.stat>) =>
-            laneControls.statOverride && String(args[0]).endsWith('evb-djvulibre.wasm')
+            laneControls.statOverride && String(args[0]).endsWith('evb-djvu.wasm')
                 ? laneControls.statOverride(String(args[0]), args[1])
                 : actual.stat(...args),
     };
@@ -261,7 +259,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
             expect(isBoundedDesktopEnginePlainData(lane.start)).toBe(true);
             expect(lane.start.kind).toBe('djvu');
             expect(lane.start.wasm?.role).toBe('djvu');
-            expect(lane.start.wasm?.filePath).toMatch(/evb-djvulibre\.wasm$/u);
+            expect(lane.start.wasm?.filePath).toMatch(/evb-djvu\.wasm$/u);
             expect(lane.start.workerData).not.toHaveProperty('wasmModule');
         }
 
@@ -443,7 +441,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
                 expect(isBoundedDesktopEnginePlainData(frame)).toBe(true);
                 expect(frame.start.wasm).toMatchObject({
                     role: 'djvu',
-                    filePath: expect.stringMatching(/evb-djvulibre\.wasm$/u),
+                    filePath: expect.stringMatching(/evb-djvu\.wasm$/u),
                     expectedFileIdentity: expect.any(String),
                     cache: true,
                 });
@@ -706,7 +704,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
             { timeoutMs: 15, memoryAdmissionTimeoutMs: null },
         );
         await timeoutReadStarted.promise;
-        await expect(timedOutReq).rejects.toThrow('DjVuLibre engine timed out');
+        await expect(timedOutReq).rejects.toThrow('DjVu engine timed out');
         expect(lane.terminateCalled).toBe(false);
         timeoutGate.resolve();
         await vi.waitFor(() => expect(existsSync(req2Path)).toBe(false), { interval: 2 });
@@ -731,7 +729,7 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
                 define: { __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd())) },
                 outfile: workerBundlePath,
             }),
-            readFile(resolve('public/wasm/evb-djvulibre.wasm')),
+            readFile(resolve('public/wasm/evb-djvu.wasm')),
         ]);
         compiledWasmModule = await WebAssembly.compile(wasmBytes);
     });
@@ -745,7 +743,7 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
     it('reports retained DjVu memory from the real Desktop worker on success and failure', async () => {
         const { Worker } = await import('node:worker_threads');
         const worker = new Worker(workerBundlePath, {
-            workerData: { engineDir: resolve('public/wasm'), wasmModule: compiledWasmModule },
+            workerData: { wasmModule: compiledWasmModule },
         });
         try {
             const request = async (id: number, djvuPath: string) => {

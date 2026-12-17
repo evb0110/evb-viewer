@@ -1,13 +1,12 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import esbuild from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readDesktopWasmPins } from '../../../scripts/desktopWasmManifest.mjs';
 import type { TDjvuEngineWorkerReply, TDjvuEngineWorkerRequest } from '@electron/features/djvu/main/djvuEngineProtocol';
-import { createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { createDjvuEngine, type IDjvuEngine } from '@djvu-core/djvuEngine';
 import { encodePbmP4, encodePbmP4Header, encodePgmP5Header, encodePpmP6, encodePpmP6Header } from '@djvu-core/djvuPnm';
 import { DJVU_MAX_COMPONENT_BYTES, readDjvuSourceLayout } from '@djvu-core/djvuSourceLayout';
 
@@ -165,8 +164,8 @@ function buildDir0BundledDjvu(
     return makeForm('DJVM', [dir0Chunk, ...paddedPages], true);
 }
 
-describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)', () => {
-    let engine: IDjvuLibreEngine;
+describe('DjVu WASM hardening (memory limits, text zones, legacy formats)', () => {
+    let engine: IDjvuEngine;
     let photoArtBytes: Uint8Array;
     let photoArtBg44: Uint8Array;
     let tempDir = '';
@@ -175,19 +174,8 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
         photoArtBytes = new Uint8Array(await readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu')));
         photoArtBg44 = extractFirstChunkPayload(photoArtBytes, 'BG44');
         tempDir = await mkdtemp(join(tmpdir(), 'djvu-wasm-hardening-'));
-        engine = createDjvuLibreEngine({
-            loadEngine: async () => {
-                const [imported, wasmBytes] = await Promise.all([
-                    import(pathToFileURL(resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs')).href) as Promise<{
-                        default: TDjvuLibreModuleFactory;
-                    }>,
-                    readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm')),
-                ]);
-                return {
-                    factory: imported.default,
-                    module: await WebAssembly.compile(wasmBytes),
-                };
-            },
+        engine = createDjvuEngine({
+            loadEngine: async () => WebAssembly.compile(await readFile(resolve('public/wasm/evb-djvu.wasm'))),
         });
     }, DJVU_TEST_TIMEOUT_MS);
 
@@ -306,7 +294,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                     define: { __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd())) },
                     outfile: workerPath,
                 }),
-                readFile(resolve('public/wasm/evb-djvulibre.wasm')),
+                readFile(resolve('public/wasm/evb-djvu.wasm')),
             ]);
             workerWasmModule = await WebAssembly.compile(wasmBytes);
         }, DJVU_TEST_TIMEOUT_MS);
@@ -321,7 +309,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
             run: (send: <TRes = unknown>(req: TDjvuWorkerRequestPayload) => Promise<TRes>) => Promise<T>,
         ): Promise<T> {
             const worker = new Worker(workerPath, {
-                workerData: { engineDir: resolve('public/wasm'), wasmModule: workerWasmModule },
+                workerData: { wasmModule: workerWasmModule },
             });
             let nextId = 1;
             const pending = new Map<

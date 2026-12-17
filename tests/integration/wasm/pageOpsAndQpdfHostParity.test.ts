@@ -4,7 +4,6 @@ import { closeSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFString } from 'pdf-lib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as browserPageOps from '@app/platform/browser/pdfPageEngine';
@@ -20,7 +19,6 @@ import {
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
 import type { IBrowserQpdfFileRunResult, IBrowserQpdfInterleaveRun } from '@contracts/browserQpdfEngine';
-import type { TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreTypes';
 import { executeDesktopQpdfCommand, loadQpdfModuleFactory, type TQpdfEmscriptenFactory } from '@node-runtime/qpdfWasmRunner';
 import { extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand } from '@pdf-core/qpdfCommands';
 import { createPdfPageOpsWasmRunner, type IHostIoContext, type IPdfPageOpsWasmRunner } from '@node-runtime/pdfPageOpsWasmRunner';
@@ -29,9 +27,8 @@ import { BROWSER_WASM_ORIGIN, installBrowserWasmHostShim, SyncBlob } from './bro
 
 const PAGE_OPS_WASM = 'evb-pdf-page-ops.wasm';
 const QPDF_WASM = 'evb-qpdf.wasm';
-const DJVU_WASM = 'evb-djvulibre.wasm';
+const DJVU_WASM = 'evb-djvu.wasm';
 const QPDF_GLUE_URL = `${BROWSER_WASM_ORIGIN}${browserWasmPath('evb-qpdf.mjs')}`;
-const DJVU_GLUE_URL = `${BROWSER_WASM_ORIGIN}${browserWasmPath('evb-djvulibre.mjs')}`;
 const STARTUP_FAILURES = ['instantiate rejection', 'receive throw'] as const;
 const encode = new TextEncoder();
 const decode = new TextDecoder();
@@ -300,19 +297,13 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
     let browser: ReturnType<typeof installBrowserWasmHostShim> | undefined;
     let browserQpdf: (request: object) => Promise<TBrowserQpdfReply>;
     let qpdfFactory: TQpdfEmscriptenFactory;
-    let djvuFactory: TDjvuLibreModuleFactory;
     let qpdfFault: TQpdfFault | undefined;
-    let djvuFault: TStartupFailure | undefined;
 
     beforeAll(async () => {
         const qpdfGlue = await loadQpdfModuleFactory(resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs'));
-        const djvuGlue = pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-djvulibre.mjs')).href;
-        const { default: realDjvuFactory } = (await import(/* @vite-ignore */ djvuGlue)) as { default: TDjvuLibreModuleFactory };
         qpdfFactory = withQpdfFault(qpdfGlue, () => qpdfFault);
-        djvuFactory = (options) => realDjvuFactory(withThrowingReceive(options, djvuFault));
         if (host === 'browser-shim') {
             vi.doMock(QPDF_GLUE_URL, () => ({ default: qpdfFactory }));
-            vi.doMock(DJVU_GLUE_URL, () => ({ default: djvuFactory }));
             browser = installBrowserWasmHostShim(() => root, ([PAGE_OPS_WASM, QPDF_WASM, DJVU_WASM] as const).map(browserWasmPath));
             browserQpdf = await browser.worker<TBrowserQpdfReply>(() => import('@app/platform/browser-api/browserQpdfEngine.worker'));
         }
@@ -327,7 +318,7 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
 
     afterEach(async () => {
         runner?.dispose();
-        qpdfFault = djvuFault = undefined;
+        qpdfFault = undefined;
         vi.restoreAllMocks();
         try {
             expect(browser?.openHandles.size ?? 0).toBe(0);
@@ -341,7 +332,6 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
             browserPageOps.discardPdfPageOpsWasm();
             browser.dispose();
             vi.doUnmock(QPDF_GLUE_URL);
-            vi.doUnmock(DJVU_GLUE_URL);
         }
     });
 

@@ -1,4 +1,4 @@
-import type { IDjvuLibreDocument } from '@djvu-core/djvuLibreEngine';
+import type { IDjvuDocument } from '@djvu-core/djvuEngine';
 import type { INativeWasmTool } from '@app/platform/browser/nativeWasmTool';
 import { encodeRgbPngFastWithWasm } from '@app/platform/browser-api/browserRasterIoWasm';
 
@@ -15,7 +15,7 @@ export interface IBrowserDjvuPagePng {
  * the caller encodes it through Canvas instead. Decode errors still throw.
  */
 export async function encodeBrowserDjvuPagePng(
-    doc: Pick<IDjvuLibreDocument, 'renderPageScoped'>,
+    doc: Pick<IDjvuDocument, 'renderPageScoped'>,
     loadTool: () => Promise<INativeWasmTool>,
     pageNumber: number,
 ): Promise<IBrowserDjvuPagePng | null> {

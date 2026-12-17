@@ -1,7 +1,7 @@
 import { DEFAULT_DJVU_SOURCE_DPI } from '@contracts/djvuConversionPolicy';
 import { SerializableError } from '@contracts/serializableError';
 import type { IDjvuPageSize } from '@contracts/electronApiDjvu';
-import type { IDjvuComponentRequest } from '@djvu-core/djvuLibreTypes';
+import type { IDjvuComponentRequest } from '@djvu-core/djvuTypes';
 
 /**
  * Streaming range-backed DjVu source layout shared across browser and desktop.
@@ -21,7 +21,7 @@ export interface IDjvuComponentFiles {
 }
 
 export interface IDjvuSourceLayout {
-    /** Bytes supplied to `evb_djvu_open`: the index, or a single-page file. */
+    /** Bytes supplied to the decoder: the index, or a single-page file. */
     documentBytes: Uint8Array;
     /** Whether components are loaded on demand via `readComponent`. */
     hasComponents: boolean;
@@ -52,7 +52,7 @@ export const DJVU_COMPONENT_HEAD_BYTES = FORM_HEADER_BYTES + CHUNK_HEADER_BYTES 
 export const DJVU_MAX_COMPONENT_BYTES = 64 * 1024 * 1024;
 /** Max size of a DIRM/NAVM index or indirect index file buffered into JS or WASM. */
 export const DJVU_MAX_INDEX_BYTES = 32 * 1024 * 1024;
-/** Max size of a legacy DIR0 OLD_BUNDLED file passed whole to DjVuLibre. */
+/** Max size of a legacy DIR0 OLD_BUNDLED file passed whole to DjVu. */
 export const DJVU_MAX_LEGACY_BUNDLED_BYTES = 64 * 1024 * 1024;
 const DJVU_SOURCE_READ_WINDOW_BYTES = 4 * 1024 * 1024;
 const DJVU_HEAD_COALESCE_GAP_BYTES = 256 * 1024;
@@ -427,7 +427,7 @@ export function isIndirectDjvuHeader(bytes: Uint8Array) {
 }
 
 /**
- * Lays out a DjVu source for on-demand component reading by `DjVuLibre` WASM.
+ * Lays out a DjVu source for on-demand component reading by `DjVu` WASM.
  */
 export async function readDjvuSourceLayout(options: {
     fileSize: number;

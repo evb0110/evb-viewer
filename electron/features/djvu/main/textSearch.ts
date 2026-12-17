@@ -3,7 +3,7 @@ import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IPdfSearchResult } from '@contracts/search';
 import type { IOcrWord } from '@contracts/shared';
-import type { IDjvuPageTextRaw, IDjvuTextRawZone } from '@djvu-core/djvuLibreTypes';
+import type { IDjvuPageTextRaw, IDjvuTextRawZone } from '@djvu-core/djvuTypes';
 import { djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry } from '@djvu-core/djvuSearchGeometry';
 import { assembleSearchablePageTextItems } from '@pdf-core';
 import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';

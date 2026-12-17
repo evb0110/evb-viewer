@@ -810,7 +810,7 @@ async function exportBrowserDjvuPagesAsImages(
         if (!destination) {
             return CANCELED_IMAGE_EXPORT;
         }
-        // DjVuLibre WASM returns upright full-resolution pixels directly.
+        // DjVu WASM returns upright full-resolution pixels directly.
         return await writeBrowserImagePages(
             destination,
             'djvu',

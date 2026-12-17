@@ -420,11 +420,9 @@ export async function openDjvuArtifactJob(
                 pageRanges,
                 recipe: {
                     // Bump when TypeScript compact representation/fidelity semantics change.
-                    // 3: DjVuLibre 3.5.30 WASM runtime replaces platform-specific native binaries.
-                    // 4: Host-I/O pdf-image-combine WASM engine replaces native CLI binary.
-                    // 5: Derive DjVuLibre revision from shared DJVU_ENGINE_REVISION (3.5.30-r2).
-                    version: 5,
-                    djvulibre: `evb-djvulibre-${DJVU_ENGINE_REVISION}`,
+                    // 6: Rust decoder and viewer resampler.
+                    version: 6,
+                    djvu: `evb-djvu-${DJVU_ENGINE_REVISION}`,
                     imageCombine:
                         options.artifactKind === 'compact-page'
                             ? getPdfImageCombineHostWasmIdentity({

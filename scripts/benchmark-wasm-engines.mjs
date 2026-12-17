@@ -16,10 +16,10 @@ import { WORKER_BUNDLES_BY_ID } from '../packages/electron-worker-bundles/electr
 const scriptUrl = new URL(import.meta.url);
 const scriptPath = fileURLToPath(scriptUrl);
 const root = fileURLToPath(new URL('..', scriptUrl));
-const engines = ['djvulibre', 'tesseract', 'scan-cleanup'];
+const engines = ['djvu', 'tesseract', 'scan-cleanup'];
 const artifacts = [...engines, 'pdf-page-ops'].flatMap((engine) => [
     `evb-${engine}.wasm`,
-    ...(engine === 'djvulibre' || engine === 'tesseract' ? [`evb-${engine}.mjs`] : []),
+    ...(engine === 'tesseract' ? [`evb-${engine}.mjs`] : []),
 ]);
 const mib = 1024 * 1024;
 const wasmPage = 65_536;

@@ -4,8 +4,7 @@ interface IBrowserWasmAssetEntry {
 }
 
 declare const assets: {
-    'evb-djvulibre.mjs': IBrowserWasmAssetEntry;
-    'evb-djvulibre.wasm': IBrowserWasmAssetEntry;
+    'evb-djvu.wasm': IBrowserWasmAssetEntry;
     'evb-engine.wasm': IBrowserWasmAssetEntry;
     'evb-engine-threads.wasm': IBrowserWasmAssetEntry;
     'evb-pdf-image-combine-host.wasm': IBrowserWasmAssetEntry;

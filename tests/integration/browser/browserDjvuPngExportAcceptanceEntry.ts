@@ -64,7 +64,7 @@ async function exportDjvuPageAsPng(fixturePath: string, pageNumber: number) {
     }
 }
 
-/** The DjVuLibre RGBA render the Canvas path uploads, reduced to an RGB digest and an alpha census. */
+/** The DjVu RGBA render the Canvas path uploads, reduced to an RGB digest and an alpha census. */
 async function readDjvuReferencePixels(fixturePath: string, pageNumber: number) {
     const sourcePath = await stageDjvuFixture(fixturePath);
     const worker = await createDjvuWorkerFromPath(sourcePath);

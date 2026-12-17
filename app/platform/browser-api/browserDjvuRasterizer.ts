@@ -79,7 +79,7 @@ async function requireDjvuPageSize(worker: IDjvuWorker, pageNumber: number, sign
 
 /**
  * Decodes one page as upright RGBA at full resolution (or a requested target
- * size when provided) using DjVuLibre WASM's native scaler.
+ * size when provided) using DjVu WASM's native scaler.
  */
 export async function decodeDjvuPageImageData(
     worker: IDjvuWorker,
@@ -163,7 +163,7 @@ export async function renderDjvuPage(
 /**
  * Renders a page for display at `targetWidth` (and optional `targetHeight`),
  * never larger than the native page, decoding directly at the target dimensions
- * in DjVuLibre WASM and releasing both the RGBA plane and 2D canvas before
+ * in DjVu WASM and releasing both the RGBA plane and 2D canvas before
  * returning the encoded PNG blob so callers never overlap raw and encoded copies.
  */
 export async function renderDjvuPagePreviewBlob(
@@ -212,7 +212,7 @@ export async function renderDjvuPagePreviewBlob(
 /**
  * Renders a page for display at `targetWidth` (and optional `targetHeight`),
  * never larger than the native page, decoding directly at the target dimensions
- * in DjVuLibre WASM.
+ * in DjVu WASM.
  */
 export async function renderDjvuPagePreviewPng(
     worker: IDjvuWorker,
@@ -233,7 +233,7 @@ export async function renderDjvuPagePreviewPng(
 
 /**
  * Renders a page as the PPM of a compact photo page: upright, and reduced to
- * at most `ppiCap` pixels per inch directly inside DjVuLibre WASM.
+ * at most `ppiCap` pixels per inch directly inside DjVu WASM.
  */
 export async function renderDjvuPageAsPpm(
     worker: IDjvuWorker,

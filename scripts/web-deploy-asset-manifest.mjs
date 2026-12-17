@@ -9,6 +9,5 @@ export const REQUIRED_WEB_DEPLOY_ASSETS = [
     { relativePath: 'wasm/evb-tesseract.mjs' },
     { relativePath: `wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.mjs` },
     { relativePath: 'wasm/evb-qpdf.mjs' },
-    { relativePath: 'wasm/evb-djvulibre.mjs' },
     ...REQUIRED_WEB_WASM_ASSETS,
 ];

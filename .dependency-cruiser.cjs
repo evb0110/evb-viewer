@@ -79,7 +79,7 @@ for (const [source, target] of [
 for (const [source, allowed] of [
     ['packages/contracts', ['contracts', 'i18n-core']],
     ['packages/pdf-core', ['pdf-core', 'contracts']],
-    ['packages/djvu-core', ['djvu-core', 'contracts']],
+    ['packages/djvu-core', ['djvu-core', 'contracts', 'wasm-runtime/nativeWasmTool.ts']],
     ['packages/ocr-core', ['ocr-core', 'contracts']],
     ['packages/wasm-runtime', ['wasm-runtime', 'contracts']],
     ['packages/i18n-core', ['i18n-core']],
@@ -340,7 +340,7 @@ boundaryRules.push(
         from: {
             path: '^(app|electron|landing|packages|scripts|server)/',
             pathNot:
-                '^(?:packages/wasm-runtime/|app/platform/browser/nativeWasmTool\\.ts$|packages/node-runtime/pdfPageOpsWasmRunner\\.ts$|app/platform/browser-api/(?:tryRunBrowserPageOpsWithWasm|rangePdf\\.worker)\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
+                '^(?:packages/wasm-runtime/|packages/djvu-core/djvuEngine\\.ts$|app/platform/browser/nativeWasmTool\\.ts$|packages/node-runtime/pdfPageOpsWasmRunner\\.ts$|app/platform/browser-api/(?:tryRunBrowserPageOpsWithWasm|rangePdf\\.worker)\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
         },
         // Every WASM host owner keeps its own local job telemetry.
         to: { path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$' },

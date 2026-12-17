@@ -1,39 +1,31 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { createDjvuEngine, type IDjvuEngine } from '@djvu-core/djvuEngine';
 import { encodePpmP6 } from '@djvu-core/djvuPnm';
 import { readDjvuSourceLayout } from '@djvu-core/djvuSourceLayout';
 
 const DJVU_TEST_TIMEOUT_MS = 20_000;
 const corpusDirectory = resolve(process.cwd(), 'tests/fixtures/djvu');
 
-describe('generated DjVu fidelity goldens (DjVuLibre WASM)', () => {
-    let engine: IDjvuLibreEngine;
+describe('generated DjVu fidelity goldens (DjVu WASM)', () => {
+    let engine: IDjvuEngine;
 
     beforeAll(() => {
-        engine = createDjvuLibreEngine({
-            loadEngine: async () => {
-                const [imported, wasmBytes] = await Promise.all([
-                    import(pathToFileURL(resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs')).href) as Promise<{
-                        default: TDjvuLibreModuleFactory;
-                    }>,
-                    readFile(resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm')),
-                ]);
-                return {
-                    factory: imported.default,
-                    module: await WebAssembly.compile(wasmBytes),
-                };
-            },
+        engine = createDjvuEngine({
+            loadEngine: async () => WebAssembly.compile(await readFile(resolve('public/wasm/evb-djvu.wasm'))),
         });
     });
 
     const goldenCases = [
+        ['bitonal-faint-pencil.djvu', 'bitonal-faint-pencil-page-1-72dpi.ppm', 1],
         ['bitonal-faint-pencil.djvu', 'bitonal-faint-pencil-page-2-72dpi.ppm', 2],
+        ['color-text-stamps-maps.djvu', 'color-text-stamps-maps-72dpi.ppm', 1],
         ['photo-art.djvu', 'photo-art-72dpi.ppm', 1],
+        ['layered.djvu', 'layered-72dpi.ppm', 1],
+        ['mixed-dpi.djvu', 'mixed-dpi-page-1-72dpi.ppm', 1],
+        ['mixed-dpi.djvu', 'mixed-dpi-page-2-72dpi.ppm', 2],
     ] as const;
-
     for (const [source, golden, page] of goldenCases) {
         it(
             `matches ${golden} byte-for-byte at physical 72-DPI scale`,

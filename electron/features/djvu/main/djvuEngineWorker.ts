@@ -1,10 +1,9 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import type { IDjvuPageSize } from '@contracts/electronApiDjvu';
-import { createDjvuLibreEngine, type IDjvuLibreDocument, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
-import type { IDjvuComponentDirectory, IDjvuDocInfo, IDjvuPageStructure, TDjvuPixelFormat } from '@djvu-core/djvuLibreTypes';
+import { createDjvuEngine, type IDjvuDocument } from '@djvu-core/djvuEngine';
+import type { IDjvuComponentDirectory, IDjvuDocInfo, IDjvuPageStructure, TDjvuPixelFormat } from '@djvu-core/djvuTypes';
 import { buildDjvuPageComponentMap } from '@djvu-core/djvuOutline';
 import { convertRgb24ToPgm8, encodePbmP4Header, encodePgmP5Header, encodePpmP6Header } from '@djvu-core/djvuPnm';
 import {
@@ -26,15 +25,10 @@ import {
 } from '@electron/features/djvu/main/djvuEngineProtocol';
 
 const rawWorkerData = workerData as Partial<IDjvuEngineWorkerData> | null | undefined;
-if (
-    !rawWorkerData ||
-    typeof rawWorkerData.engineDir !== 'string' ||
-    rawWorkerData.engineDir.length === 0 ||
-    !(rawWorkerData.wasmModule instanceof WebAssembly.Module)
-) {
-    throw new Error('DjVu engine worker requires engineDir and a precompiled WebAssembly.Module');
+if (!rawWorkerData || !(rawWorkerData.wasmModule instanceof WebAssembly.Module)) {
+    throw new Error('DjVu engine worker requires a precompiled WebAssembly.Module');
 }
-const { engineDir, wasmModule } = rawWorkerData as IDjvuEngineWorkerData;
+const { wasmModule } = rawWorkerData as IDjvuEngineWorkerData;
 const MAX_CACHED_DOCS = 2;
 const MAX_WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_CANCELED_REQUEST_IDS = 128;
@@ -42,29 +36,7 @@ const DIRM_TYPE_MASK = 0x3f;
 const DIRM_PAGE_FLAG = 1;
 const CHUNK_HEADER_BYTES = 8;
 
-let cachedEnginePromise: Promise<{ factory: TDjvuLibreModuleFactory; module: WebAssembly.Module }> | null = null;
-
-function loadCachedDjvuEngine() {
-    if (!cachedEnginePromise) {
-        const pending = (
-            import(pathToFileURL(join(engineDir, 'evb-djvulibre.mjs')).href) as Promise<{ default: TDjvuLibreModuleFactory }>
-        ).then((imported) => ({
-            factory: imported.default,
-            module: wasmModule,
-        }));
-        pending.catch(() => {
-            if (cachedEnginePromise === pending) {
-                cachedEnginePromise = null;
-            }
-        });
-        cachedEnginePromise = pending;
-    }
-    return cachedEnginePromise;
-}
-
-const engine = createDjvuLibreEngine({
-    loadEngine: loadCachedDjvuEngine,
-});
+const engine = createDjvuEngine({ loadEngine: async () => wasmModule });
 
 interface IOpenDiskDjvuDoc {
     key: string;
@@ -72,7 +44,7 @@ interface IOpenDiskDjvuDoc {
     fd: number;
     fileSize: number;
     layout: IDjvuSourceLayout;
-    doc: IDjvuLibreDocument;
+    doc: IDjvuDocument;
     docInfo: IDjvuDocInfo;
     directory: IDjvuComponentDirectory | null;
     componentIndexByName: Map<string, number>;
@@ -169,7 +141,7 @@ async function openDiskDjvuDocument(djvuPath: string): Promise<IOpenDiskDjvuDoc>
         oldest?.close();
     }
 
-    let doc: IDjvuLibreDocument | null = null;
+    let doc: IDjvuDocument | null = null;
     try {
         const fileSize = fileStat.size;
         const readRange = (offset: number, length: number) => Promise.resolve(readFdRangeSync(fd, offset, length));

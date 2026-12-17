@@ -148,7 +148,7 @@ interface IDjvuPoolWorker {
     idleTimer?: NodeJS.Timeout;
 }
 
-/** The DjVuLibre WASM engine bundled beside the renderer (unpacked from ASAR in packaged builds). */
+/** The DjVu WASM engine bundled beside the renderer (unpacked from ASAR in packaged builds). */
 export function resolveDjvuEngineDir() {
     if ((electron as { app?: { isPackaged?: boolean } }).app?.isPackaged === true) {
         return join(process.resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm');
@@ -158,7 +158,7 @@ export function resolveDjvuEngineDir() {
         join(process.cwd(), 'public', 'wasm'),
         join(__dirname, '..', '..', '..', '..', 'public', 'wasm'),
     ];
-    return candidates.find((dir) => existsSync(join(dir, 'evb-djvulibre.wasm'))) ?? candidates[0]!;
+    return candidates.find((dir) => existsSync(join(dir, 'evb-djvu.wasm'))) ?? candidates[0]!;
 }
 
 export function resolveDjvuEnginePoolSize(profile: Pick<IHostResourceProfileSnapshot, 'tier' | 'logicalCpus' | 'totalRamBytes'>) {
@@ -609,7 +609,7 @@ class DjvuEnginePool {
 
     private async buildLaneStartDescriptor(): Promise<IDesktopEngineLaneStartDescriptor> {
         const engineDir = this.resolveEngineDirFn();
-        const wasmPath = join(engineDir, 'evb-djvulibre.wasm');
+        const wasmPath = join(engineDir, 'evb-djvu.wasm');
         const expectedFileIdentity = await readWasmFileIdentity(wasmPath).catch(() => null);
         return {
             kind: 'djvu',
@@ -620,7 +620,7 @@ class DjvuEnginePool {
                 cache: true,
             },
             resourceLimits: WORKER_RESOURCE_LIMITS,
-            workerData: { engineDir },
+            workerData: {},
         };
     }
 
@@ -818,7 +818,7 @@ class DjvuEnginePool {
                 }
                 const remainingTimeoutMs = Math.max(0, timeoutMs - (performance.now() - started));
                 if (offset > 0 && remainingTimeoutMs === 0) {
-                    throw new Error('DjVuLibre engine timed out');
+                    throw new Error('DjVu engine timed out');
                 }
                 const pageSlice = pageNumbers.slice(offset, offset + DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST);
                 const sliceOptions = {
@@ -855,7 +855,7 @@ class DjvuEnginePool {
         const scratchProofSink = captureManagedScratchTerminationProofSink();
         const started = performance.now();
         const deadline = new AbortController();
-        const acquisitionTimer = setTimeout(() => deadline.abort(new Error('DjVuLibre engine timed out')), timeoutMs);
+        const acquisitionTimer = setTimeout(() => deadline.abort(new Error('DjVu engine timed out')), timeoutMs);
         acquisitionTimer.unref();
         let entry: IDjvuPoolWorker;
         let responseDir: string | undefined;
@@ -1127,7 +1127,7 @@ class DjvuEnginePool {
                 abortGraceTimer.unref();
             };
             const timer = setTimeout(() => {
-                const timeoutError = new Error('DjVuLibre engine timed out');
+                const timeoutError = new Error('DjVu engine timed out');
                 if (replyReceived) {
                     pendingAbortError ??= timeoutError;
                     if (readingStagedResponse) {
