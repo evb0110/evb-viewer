@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PDFDocument, PDFName } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { renderPdfPageTile } from '@wasm-runtime/pdfPageTile';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const BROWSER_TEST_TIMEOUT_MS = 120_000;
@@ -380,6 +383,285 @@ describe('stencil mask painting in Chromium', () => {
                     // 8-bit premultiplied alpha rounds the two orders differently.
                     expect(maxDiff).toBeLessThanOrEqual(2);
                 }
+            } finally {
+                await closeChromiumBrowser(browser);
+            }
+        },
+        BROWSER_TEST_TIMEOUT_MS,
+    );
+
+    it(
+        'renders a real PDF shared stencil mask via the display-list route matching the Rust tile reference',
+        async () => {
+            const make1BitMaskBytes = (width: number, height: number, predicate: (x: number, y: number) => boolean) => {
+                const rowBytes = Math.ceil(width / 8);
+                const out = new Uint8Array(rowBytes * height);
+                out.fill(0xff);
+                for (let y = 0; y < height; y += 1) {
+                    for (let x = 0; x < width; x += 1) {
+                        if (predicate(x, y)) {
+                            out[y * rowBytes + (x >> 3)]! &= ~(0x80 >> (x & 7));
+                        }
+                    }
+                }
+                return out;
+            };
+            const doc = await PDFDocument.create();
+            const { context } = doc;
+            const sharedBits = make1BitMaskBytes(
+                16,
+                16,
+                (x, y) => x < 3 || x >= 13 || y < 3 || y >= 13 || (x >= 6 && x <= 9) || (y >= 6 && y <= 9),
+            );
+            const blackBits = make1BitMaskBytes(
+                16,
+                16,
+                (x, y) =>
+                    (x >= 2 && x <= 13 && (y === 2 || y === 13)) || (y >= 2 && y <= 13 && (x === 2 || x === 13)) || Math.abs(x - y) <= 1,
+            );
+            const imShared = context.register(
+                context.flateStream(sharedBits, {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 16,
+                    Height: 16,
+                    ImageMask: true,
+                    BitsPerComponent: 1,
+                }),
+            );
+            const imBlack = context.register(
+                context.flateStream(blackBits, {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 16,
+                    Height: 16,
+                    ImageMask: true,
+                    BitsPerComponent: 1,
+                }),
+            );
+            const pdfPage = doc.addPage([240, 160]);
+            pdfPage.node.set(PDFName.of('Resources'), context.obj({ XObject: { ImShared: imShared, ImBlack: imBlack } }));
+            pdfPage.node.set(
+                PDFName.of('Contents'),
+                context.register(
+                    context.flateStream(
+                        [
+                            'q 16 0 0 16 12 120 cm 0 0 0 rg /ImShared Do Q',
+                            'q 32 0 0 32 48 112 cm 0.85 0.1 0.15 rg /ImShared Do Q',
+                            'q 48 0 0 48 104 104 cm 0 0 0 rg /ImShared Do Q',
+                            'q 24 0 0 24 12 24 cm 0 0 0 rg /ImBlack Do Q',
+                            'q 48 0 0 48 64 24 cm 0 0 0 rg /ImBlack Do Q',
+                            'q 0 0 0 rg q 0 0.6 0.2 rg Q 32 0 0 32 140 24 cm /ImBlack Do Q',
+                        ].join('\n'),
+                    ),
+                ),
+            );
+            const pdfBytes = await doc.save();
+
+            const pageOpsWasm = readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
+            const tileWasm = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')));
+            vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (url: string) => new Response(url.endsWith('/evb-pdf-tile.wasm') ? tileWasm : pageOpsWasm)),
+            );
+            vi.stubGlobal(
+                'FileReaderSync',
+                class {
+                    readAsArrayBuffer(blob: { _bytes?: Uint8Array }) {
+                        return (blob._bytes ?? new Uint8Array(0)).slice().buffer;
+                    }
+                },
+            );
+            let commands: Array<Record<string, unknown>>;
+            const decodedImages: Record<string, number[]> = {};
+            try {
+                const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+                const rangeBlob = {
+                    size: pdfBytes.byteLength,
+                    slice: (start = 0, end = pdfBytes.byteLength) => ({ _bytes: pdfBytes.subarray(start, end) }),
+                };
+                const displayListResult = await tryRunBrowserPageOpsWithWasm('readPageDisplayList', {
+                    source: rangeBlob as never,
+                    pageNumber: 1,
+                });
+                if (!displayListResult || !('commands' in displayListResult) || !Array.isArray(displayListResult.commands)) {
+                    throw new Error('Expected display list commands for shared stencil mask PDF');
+                }
+                commands = displayListResult.commands as Array<Record<string, unknown>>;
+                const maskDraws = commands.filter((entry) => entry.op === 'image' && entry.mask === true);
+                expect(maskDraws).toHaveLength(6);
+                for (const resource of ['ImShared', 'ImBlack']) {
+                    const decoded = (await tryRunBrowserPageOpsWithWasm('decodePageImage', {
+                        source: rangeBlob as never,
+                        request: { pageNumber: 1, resource, width: 16, height: 16 },
+                    })) as { pixels: Uint8Array | null };
+                    expect(decoded.pixels).not.toBeNull();
+                    decodedImages[resource] = Array.from(decoded.pixels!);
+                }
+            } finally {
+                vi.unstubAllGlobals();
+            }
+
+            const width = 480;
+            const height = 320;
+            const tilePixels = renderPdfPageTile(new WebAssembly.Module(tileWasm), pdfBytes, {
+                width,
+                height,
+                matrix: [2, 0, 0, -2, 0, height],
+                opaque: true,
+            });
+
+            const bundle = join(temporaryDirectory, 'shared-stencil-painter.js');
+            await build({
+                bundle: true,
+                stdin: {
+                    resolveDir: process.cwd(),
+                    contents: `
+                    import * as Vue from 'vue';
+                    Object.assign(globalThis, Vue);
+                    import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+                    import { recordPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+                    import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+                    import { requireDocumentRef } from '@contracts/documentRef';
+                    import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+
+                    globalThis.runSharedStencilPainter = async (cmds, imgs) => {
+                        const docProxy = {};
+                        const rev = requireDocumentRevisionToken('shared-stencil-rev');
+                        const path = requireDocumentRef('/managed/shared-stencil-mask.pdf');
+                        recordPdfDocumentLoadedRevision(docProxy, rev);
+                        let fallbackCalls = 0;
+                        let imageFetches = 0;
+                        globalThis.__sharedStencilCap = {
+                            getPdfPageDisplayList: async () => ({ commands: cmds }),
+                            getPdfPageImage: async (_p, { request }) => {
+                                imageFetches += 1;
+                                const raw = imgs[request.resource];
+                                return { pixels: raw ? new Uint8Array(raw) : null };
+                            },
+                        };
+                        const canvas = document.createElement('canvas');
+                        canvas.width = 480;
+                        canvas.height = 320;
+                        const paint = createPdfPagePainter(() => ({
+                            document: docProxy,
+                            source: new Blob(['PDF']),
+                            path,
+                            revision: rev,
+                        }));
+                        const pageProxy = {
+                            pageNumber: 1,
+                            render: () => {
+                                fallbackCalls += 1;
+                                return { promise: Promise.resolve(), cancel() {} };
+                            },
+                        };
+                        await paint(pageProxy, {
+                            canvas,
+                            viewport: createPdfPageViewport({ viewBox: [0, 0, 240, 160], scale: 2, rotation: 0 }),
+                        }).promise;
+                        const ctx = canvas.getContext('2d');
+                        return {
+                            fallbackCalls,
+                            imageFetches,
+                            data: Array.from(ctx.getImageData(0, 0, 480, 320).data),
+                        };
+                    };
+                `,
+                },
+                format: 'iife',
+                outfile: bundle,
+                platform: 'browser',
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                plugins: [
+                    {
+                        name: 'mock-platform-documents',
+                        setup(builder) {
+                            builder.onResolve({ filter: /^@app\/utils\/platformDocuments$/ }, () => ({
+                                path: 'mock-platform-documents',
+                                namespace: 'shared-stencil',
+                            }));
+                            builder.onLoad({ filter: /.*/, namespace: 'shared-stencil' }, () => ({
+                                contents: 'export function getDocumentFilesCapability() { return globalThis.__sharedStencilCap; }',
+                            }));
+                        },
+                    },
+                ],
+            });
+
+            const browser = await connectOrLaunchChromium();
+            try {
+                const browserPage = await browser.newPage();
+                await browserPage.route('http://shared-stencil.test/', (route) =>
+                    route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
+                );
+                await browserPage.goto('http://shared-stencil.test/');
+                await browserPage.addScriptTag({ path: bundle });
+                const actual = await browserPage.evaluate(
+                    ({ cmds, imgs }) =>
+                        (
+                            Reflect.get(globalThis, 'runSharedStencilPainter') as (
+                                c: unknown,
+                                i: unknown,
+                            ) => Promise<{ fallbackCalls: number; imageFetches: number; data: number[] }>
+                        )(cmds, imgs),
+                    { cmds: commands, imgs: decodedImages },
+                );
+                expect(actual.fallbackCalls).toBe(0);
+                expect(actual.imageFetches).toBe(2);
+
+                let maxDiff = 0;
+                let redPixels = 0;
+                let blackPixels = 0;
+                for (let i = 0; i < tilePixels.length; i += 4) {
+                    const diff = Math.max(
+                        Math.abs(actual.data[i]! - tilePixels[i]!),
+                        Math.abs(actual.data[i + 1]! - tilePixels[i + 1]!),
+                        Math.abs(actual.data[i + 2]! - tilePixels[i + 2]!),
+                    );
+                    if (diff > maxDiff) {
+                        maxDiff = diff;
+                    }
+                    if (actual.data[i]! > 180 && actual.data[i + 1]! < 60 && actual.data[i + 2]! < 60) {
+                        redPixels += 1;
+                    }
+                    if (actual.data[i]! < 20 && actual.data[i + 1]! < 20 && actual.data[i + 2]! < 20) {
+                        blackPixels += 1;
+                    }
+                }
+                expect(redPixels).toBeGreaterThan(500);
+                expect(blackPixels).toBeGreaterThan(3000);
+                expect(maxDiff).toBeLessThanOrEqual(2);
+
+                // Negative control: altering the red fill color must produce a large pixel diff against tilePixels.
+                const wrongColorCommands = commands.map((entry) =>
+                    entry.op === 'setFillColor' && Array.isArray(entry.rgb) && (entry.rgb[0] as number) > 150
+                        ? { ...entry, rgb: [0, 180, 255] }
+                        : entry,
+                );
+                const negative = await browserPage.evaluate(
+                    ({ cmds, imgs }) =>
+                        (
+                            Reflect.get(globalThis, 'runSharedStencilPainter') as (
+                                c: unknown,
+                                i: unknown,
+                            ) => Promise<{ fallbackCalls: number; imageFetches: number; data: number[] }>
+                        )(cmds, imgs),
+                    { cmds: wrongColorCommands, imgs: decodedImages },
+                );
+                let negativeMaxDiff = 0;
+                for (let i = 0; i < tilePixels.length; i += 4) {
+                    const diff = Math.max(
+                        Math.abs(negative.data[i]! - tilePixels[i]!),
+                        Math.abs(negative.data[i + 1]! - tilePixels[i + 1]!),
+                        Math.abs(negative.data[i + 2]! - tilePixels[i + 2]!),
+                    );
+                    if (diff > negativeMaxDiff) {
+                        negativeMaxDiff = diff;
+                    }
+                }
+                expect(negativeMaxDiff).toBeGreaterThan(150);
             } finally {
                 await closeChromiumBrowser(browser);
             }

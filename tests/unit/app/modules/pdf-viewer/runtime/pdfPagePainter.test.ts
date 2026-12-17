@@ -12,9 +12,20 @@ import { cast } from '@tests/helpers/cast';
 
 const read = vi.hoisted(() => vi.fn());
 const readImage = vi.hoisted(() => vi.fn());
+const decodeBitmapSpy = vi.hoisted(() => vi.fn());
 vi.mock('@app/utils/platformDocuments', () => ({
     getDocumentFilesCapability: () => ({ getPdfPageDisplayList: read, getPdfPageImage: readImage }),
 }));
+vi.mock('@app/modules/pdf-viewer/runtime/rendering/decodePdfPageImageBitmap', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@app/modules/pdf-viewer/runtime/rendering/decodePdfPageImageBitmap')>();
+    return {
+        ...actual,
+        decodePdfPageImageBitmap: (...args: Parameters<typeof actual.decodePdfPageImageBitmap>) => {
+            decodeBitmapSpy(...args);
+            return actual.decodePdfPageImageBitmap(...args);
+        },
+    };
+});
 
 const commands: TPdfPageDisplayList = [
     { op: 'setFillColor', rgb: [255, 0, 0] },
@@ -233,6 +244,7 @@ describe('decoded page images across repaints', () => {
     beforeEach(() => {
         bitmaps.length = 0;
         render.mockClear();
+        decodeBitmapSpy.mockClear();
         read.mockReset().mockImplementation((_path, { pageNumber }: { pageNumber: number }) =>
             Promise.resolve({ commands: imagePage(pageNumber === 9 ? 'Im9' : 'Im0') }),
         );
@@ -495,6 +507,160 @@ describe('decoded page images across repaints', () => {
         await pending;
         expect(maxInFlight).toBe(3);
         expect(view.context.drawImage).toHaveBeenCalledTimes(4);
+        opened.pages.cleanupAll();
+    });
+
+    it('classifies stencil decode hints in one pass across mixed orders, nested save/restore, gray/color/alpha, and normal images', async () => {
+        const opened = openDocument('revision-stencil');
+        const view = createView(opened);
+        const rawCommands: TPdfPageDisplayList = [
+            // Default black fill
+            { op: 'image', resource: 'BlackOnly', width: 64, height: 64, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'image', resource: 'BlackOnly', width: 64, height: 64, matrix: [64, 0, 0, 64, 10, 0], mask: true },
+            // black -> white -> black => white
+            { op: 'image', resource: 'BlackWhiteBlack', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'setFillColor', rgb: [255, 255, 255] },
+            { op: 'image', resource: 'BlackWhiteBlack', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            // white -> black => white
+            { op: 'image', resource: 'WhiteBlack', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'setFillColor', rgb: [0, 0, 0] },
+            { op: 'image', resource: 'BlackWhiteBlack', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'image', resource: 'WhiteBlack', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            // Nested save/restore
+            { op: 'save' },
+            { op: 'setFillColor', rgb: [220, 20, 60] },
+            { op: 'image', resource: 'NestedColorThenBlack', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'save' },
+            { op: 'setFillColor', rgb: [0, 0, 0] },
+            { op: 'image', resource: 'NestedBlackOnly', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'restore' },
+            { op: 'image', resource: 'RestoredColor', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'restore' },
+            { op: 'image', resource: 'NestedColorThenBlack', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            { op: 'image', resource: 'NestedBlackOnly', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            // Gray and color nonblack
+            { op: 'setFillColor', rgb: [128, 128, 128] },
+            { op: 'image', resource: 'GrayMask', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            // Black fill with alpha stays black
+            { op: 'setFillColor', rgb: [0, 0, 0] },
+            { op: 'setFillAlpha', alpha: 0.5 },
+            { op: 'image', resource: 'BlackAlphaMask', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0], mask: true },
+            // Normal image receives no stencil hint
+            { op: 'image', resource: 'NormalImage', width: 32, height: 32, matrix: [32, 0, 0, 32, 0, 0] },
+        ];
+        // Stub OffscreenCanvas 2D context so paintPdfPageImage can tint colored masks in unit tests.
+        vi.stubGlobal(
+            'OffscreenCanvas',
+            class {
+                width: number;
+                height: number;
+                constructor(width: number, height: number) {
+                    this.width = width;
+                    this.height = height;
+                }
+                getContext() {
+                    return {
+                        canvas: this,
+                        drawImage: vi.fn(),
+                        fillRect: vi.fn(),
+                        globalCompositeOperation: 'source-over',
+                        fillStyle: '#000',
+                    };
+                }
+            },
+        );
+        const fetchedOrder: string[] = [];
+        readImage.mockImplementation(
+            (
+                _path,
+                { request }: { request: { resource: string; width: number; height: number; targetWidth?: number; targetHeight?: number } },
+            ) => {
+                fetchedOrder.push(request.resource);
+                const w = request.targetWidth ?? request.width;
+                const h = request.targetHeight ?? request.height;
+                return Promise.resolve({ pixels: new Uint8Array(w * h * 4) });
+            },
+        );
+        read.mockResolvedValueOnce({ commands: rawCommands });
+
+        await view.paint(7, 1);
+
+        const hints = new Map<string, unknown>();
+        fetchedOrder.forEach((resource, index) => {
+            hints.set(resource, decodeBitmapSpy.mock.calls[index]?.[3]);
+        });
+        expect(Object.fromEntries(hints)).toEqual({
+            BlackOnly: 'black',
+            BlackWhiteBlack: 'white',
+            WhiteBlack: 'white',
+            NestedColorThenBlack: 'white',
+            NestedBlackOnly: 'black',
+            RestoredColor: 'white',
+            GrayMask: 'white',
+            BlackAlphaMask: 'black',
+            NormalImage: undefined,
+        });
+        // Max transformed dimensions preserved across multi-draw BlackOnly (32x32 and 64x64).
+        expect(readImage.mock.calls.find(([, opts]) => opts.request.resource === 'BlackOnly')?.[1].request).toEqual({
+            pageNumber: 7,
+            resource: 'BlackOnly',
+            width: 64,
+            height: 64,
+        });
+        opened.pages.cleanupAll();
+    });
+
+    it('scans the command list once during image preparation regardless of cold mask count', async () => {
+        const opened = openDocument('revision-visits');
+        const view = createView(opened);
+        const rawCommands: TPdfPageDisplayList = [{ op: 'setFillColor', rgb: [0, 0, 0] }];
+        for (let i = 0; i < 32; i += 1) {
+            rawCommands.push({ op: 'image', resource: `M${i}`, width: 8, height: 8, matrix: [8, 0, 0, 8, i * 8, 0], mask: true });
+        }
+        for (let i = 0; i < 200; i += 1) {
+            rawCommands.push({ op: 'setLineWidth', width: 1 });
+        }
+        let visits = 0;
+        const counted = new Proxy(rawCommands, {
+            get(target, prop, receiver) {
+                if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+                    visits += 1;
+                }
+                return Reflect.get(target, prop, receiver);
+            },
+        });
+        vi.stubGlobal(
+            'OffscreenCanvas',
+            class {
+                width: number;
+                height: number;
+                constructor(width: number, height: number) {
+                    this.width = width;
+                    this.height = height;
+                }
+                getContext() {
+                    return {
+                        canvas: this,
+                        drawImage: vi.fn(),
+                        fillRect: vi.fn(),
+                        globalCompositeOperation: 'source-over',
+                        fillStyle: '#000',
+                    };
+                }
+            },
+        );
+        read.mockResolvedValueOnce({ commands: counted });
+
+        await view.paint(8, 1);
+        const coldVisits = visits;
+        expect(readImage).toHaveBeenCalledTimes(32);
+
+        // Warm repaint visits the same command count (discovery + playback) with zero extra fetches.
+        visits = 0;
+        readImage.mockClear();
+        await view.paint(8, 1);
+        expect(readImage).not.toHaveBeenCalled();
+        expect(coldVisits).toBe(visits);
         opened.pages.cleanupAll();
     });
 });
