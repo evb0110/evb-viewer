@@ -1,7 +1,7 @@
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import { requireJobId } from '@contracts/shared';
-import type * as TViMockOriginalModule from '@app/modules/document-viewer/public';
+import type * as TViMockOriginalModule from '@app/modules/document-viewer/public/projection';
 import type * as TDjvuConversionPipelineModule from '@app/platform/browser-api/browserDjvuConversionPipeline';
 import type * as TPageOpsWorkerClientModule from '@app/platform/browser-api/browserPageOpsWorkerClient';
 
@@ -83,7 +83,7 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
     };
 });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
-vi.mock('@app/modules/document-viewer/public', async (importOriginal) => ({
+vi.mock('@app/modules/document-viewer/public/projection', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     createDocumentProjectionSession: driverMocks.createDocumentProjectionSession,
     ensurePdfProjection: driverMocks.ensurePdfProjection,

@@ -7,7 +7,6 @@ import type { IPdfPageMetric } from '@app/types/pdfUi';
 import type { TPdfViewMode, TPdfViewRotation } from '@contracts/shared';
 import {
     buildPageLayoutMetrics,
-    getPageRowBoundsForViewMode,
     getIndexedValue,
     getPageMetricMaximum,
     normalizePageMetrics,
@@ -20,6 +19,7 @@ import {
     type IPdfPageLayoutMetrics,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public/layout';
 import {
     getLeadingSpacerHeightForPage,
     getInterSegmentSpacerHeight,

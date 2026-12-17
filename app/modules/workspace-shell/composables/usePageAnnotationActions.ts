@@ -9,7 +9,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import type * as WorkspaceOrchestration from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import type { TPageAnnotationActionsPdfViewer } from '@app/modules/workspace-shell/composables/pageAnnotationActionsPdfViewer';
 import type { IAnnotationCommentSummary, IAnnotationModifiedPayload, TAnnotationTool } from '@app/types/annotations';
-import { annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/public/annotations';
 import { getAnnotationPageNumber } from '@app/modules/workspace-shell/annotations/getAnnotationPageNumber';
 import { withOpenedAnnotationNoteCreationTimestamp } from '@app/modules/workspace-shell/annotations/withOpenedAnnotationNoteCreationTimestamp';
 import { pickPageAnnotationImageFile } from '@app/modules/workspace-shell/annotations/pickPageAnnotationImageFile';

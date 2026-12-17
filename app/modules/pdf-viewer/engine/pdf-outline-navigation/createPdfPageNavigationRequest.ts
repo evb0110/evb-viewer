@@ -1,4 +1,4 @@
-import type { IDocumentNavigationRequest, TDocumentNavigationTarget } from '@app/modules/document-viewer/public';
+import type { IDocumentNavigationRequest, TDocumentNavigationTarget } from '@app/modules/document-viewer/public/navigation';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
 
 function clampRatio(value: number) {

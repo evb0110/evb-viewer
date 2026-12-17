@@ -18,7 +18,7 @@ import {
     captureCanonicalAnnotationRecovery,
     restoreCanonicalAnnotationRecovery,
 } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
-import type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public';
+import type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import {
     asAnnotationId,
     type INoteEntity,

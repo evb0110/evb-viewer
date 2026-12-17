@@ -259,6 +259,25 @@ export default defineNuxtConfig({
           }
         : {}),
 
+    hooks: {
+        // A `new Worker(new URL(...))` bundle is listed as a script asset of the
+        // chunk that starts it, so every route shell would modulepreload it. A
+        // document's module map never serves a worker, so that only downloads
+        // and parses worker code for nothing. scripts/check-web-deploy-assets.mjs
+        // fails a build whose route shells preload a worker script.
+        'build:manifest': (manifest) => {
+            for (const chunk of Object.values(manifest)) {
+                for (const asset of chunk.assets ?? []) {
+                    const resource = manifest[asset];
+                    if (resource?.resourceType === 'script') {
+                        resource.preload = false;
+                        resource.prefetch = false;
+                    }
+                }
+            }
+        },
+    },
+
     // Disable SPA loading template - causes jerky size changes due to scrollbar appearance
     spaLoadingTemplate: false,
 

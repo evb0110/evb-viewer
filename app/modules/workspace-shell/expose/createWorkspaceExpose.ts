@@ -10,8 +10,8 @@ import type {
     IWorkspaceViewerCapabilities,
     TSaveDotState,
 } from '@app/types/workspaceExpose';
-import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import type { TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 import { stepPdfViewRotation } from '@app/utils/pdfViewRotation';

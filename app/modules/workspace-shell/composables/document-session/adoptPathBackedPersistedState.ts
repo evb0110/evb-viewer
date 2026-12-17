@@ -1,7 +1,7 @@
 import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { isPathPdfSource } from '@app/modules/pdf-viewer/public';
+import { isPathPdfSource } from '@app/modules/pdf-viewer/public/documentSession';
 
 export function hasPathBackedSource(state: IDocumentSessionState, path: TDocumentRef) {
     return [state.pdfSrc.value, state.pdfReloadSrc.value].some((source) => isPathPdfSource(source) && source.path === path);

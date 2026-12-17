@@ -1,0 +1,17 @@
+export {
+    clampClientPointToRect,
+    clampKeyboardSelection,
+    createKeyboardSelection,
+    getRectHeight,
+    getRectWidth,
+    intersectClientRects,
+    normalizeClientRect,
+    toClientRect,
+    toLocalRect,
+    unionClientRects,
+    updateKeyboardSelection,
+    type IClientPoint,
+    type IClientRect,
+    type ILocalRect,
+    type IOverlayRect,
+} from '@app/modules/document-viewer/regionGeometry';

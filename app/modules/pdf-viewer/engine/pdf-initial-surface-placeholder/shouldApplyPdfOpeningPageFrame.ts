@@ -1,4 +1,4 @@
-import type { TDocumentOpenSurfacePhase } from '@app/modules/document-viewer/public';
+import type { TDocumentOpenSurfacePhase } from '@app/modules/document-viewer/public/openSurface';
 
 interface IShouldApplyPdfOpeningPageFrameInput {
     activeGeneration: number;

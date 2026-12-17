@@ -41,7 +41,7 @@
 import { useTimeoutFn } from '@vueuse/core';
 import { FLING_BACKDROP_HOLD_MS, FLING_BACKDROP_USER_WHEEL_WINDOW_MS } from '@app/constants/timeouts';
 import DocumentPageSkeleton from '@app/components/document-viewer/DocumentPageSkeleton.vue';
-import { injectDocumentViewerRuntime, resolveDocumentWheelInteraction } from '@app/modules/document-viewer/public';
+import { injectDocumentViewerRuntime, resolveDocumentWheelInteraction } from '@app/modules/document-viewer/public/viewerRuntime';
 
 interface IScrollTimelineOptions {
     source: Element;

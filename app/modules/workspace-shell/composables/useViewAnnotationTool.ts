@@ -1,6 +1,6 @@
 import { ref, watch, type Ref } from 'vue';
 import type { TAnnotationTool } from '@app/types/annotations';
-import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import type { IWorkspacePdfViewerAnnotationToolsPort } from '@app/modules/workspace-shell/types/workspacePdfViewerPorts.types';
 
 /**

@@ -217,7 +217,7 @@
 import { useEventListener } from '@vueuse/core';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { getVisiblePageLabel } from '@app/modules/document-viewer/public';
+import { getVisiblePageLabel } from '@app/modules/document-viewer/public/pageLabels';
 import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 import { loadDocumentTextCatalogWindow } from '@app/utils/ocr/loadOcrText';

@@ -19,7 +19,11 @@ import { findSearchErrorEnvelope, PDF_SEARCH_MIN_QUERY_LENGTH, SEARCH_RESULT_LIM
 import { tryOnScopeDispose } from '@vueuse/core';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getSearchCapability } from '@app/utils/getSearchCapability';
-import { getDocumentSearchQueryError, resolveDocumentSearchQuery, type IDocumentSearchProgress } from '@app/modules/document-viewer/public';
+import {
+    getDocumentSearchQueryError,
+    resolveDocumentSearchQuery,
+    type IDocumentSearchProgress,
+} from '@app/modules/document-viewer/public/search';
 
 interface IUsePdfSearchOptions {
     documentRevisionToken?: MaybeRefOrGetter<TDocumentRevisionToken | null | undefined>;

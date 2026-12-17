@@ -12,7 +12,7 @@ import type { IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability } from
 import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import type { IWorkspaceCommandSink } from '@app/types/workspaceCommand';
-import type { TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public';
+import type { TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public/annotations';
 
 export interface IPdfLoadedState {
     pdfData: Uint8Array | null;

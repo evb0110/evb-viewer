@@ -1,5 +1,6 @@
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
-import type { IPdfSourceJob, TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public';
+import type { IPdfSourceJob } from '@app/modules/pdf-viewer/public/documentSession';
+import type { TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public/annotations';
 import type { IOcrSearchablePdfResult } from '@app/utils/ocr/ocrTypes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { effectScope, ref } from 'vue';

@@ -133,8 +133,8 @@ import type {
     IDocumentBookmarkTreeItem,
     TDocumentBookmarkPersistenceRefusal,
     TDocumentBookmarkStatus,
-} from '@app/modules/document-viewer/public';
-import { toggleDocumentBookmarkExpansion } from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/bookmarks';
+import { toggleDocumentBookmarkExpansion } from '@app/modules/document-viewer/public/bookmarks';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
 import {
     buildOutlineFromBookmarkEntries,

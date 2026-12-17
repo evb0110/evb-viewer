@@ -1,12 +1,7 @@
 import type { Ref } from 'vue';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
-import {
-    getRectHeight,
-    getRectWidth,
-    toClientRect,
-    type IClientRect,
-    type IDocumentNavigationTicket,
-} from '@app/modules/document-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
+import { getRectHeight, getRectWidth, toClientRect, type IClientRect } from '@app/modules/document-viewer/public/regionGeometry';
 import type { IWorkspacePdfViewerAgentPageImageCapturePort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {
     awaitAgentCommandWithAbort,

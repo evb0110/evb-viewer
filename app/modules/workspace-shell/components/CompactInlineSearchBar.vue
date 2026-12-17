@@ -55,7 +55,7 @@
 </template>
 
 <script setup lang="ts">
-import type { IDocumentSearchSession } from '@app/modules/document-viewer/public';
+import type { IDocumentSearchSession } from '@app/modules/document-viewer/public/search';
 
 const { session } = defineProps<{ session: IDocumentSearchSession }>();
 const emit = defineEmits<{ close: [] }>();

@@ -27,7 +27,7 @@ import { createExplicitPageSelection, materializePageSelection, pageSelectionCou
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { readDocumentBytesIfBelowLimit } from '@app/utils/documentBytes';
 import { useFailureToast, type IFailurePresentation } from '@app/composables/useFailureToast';
-import { isPathPdfSource } from '@app/modules/pdf-viewer/public';
+import { isPathPdfSource } from '@app/modules/pdf-viewer/public/documentSession';
 import type {
     IPrintableSourceBlob,
     IPrintableSourcePath,

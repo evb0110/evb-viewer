@@ -51,13 +51,13 @@ import {
     flattenPdfVirtualPageSegments,
     groupPdfVirtualPageItems,
 } from '@app/modules/pdf-viewer/runtime/composables/flattenPdfVirtualPageSegments';
+import type { IDocumentViewportFlingBackdrop } from '@app/modules/document-viewer/public';
 import {
     injectDocumentViewerRuntime,
     resolveDocumentWheelInteraction,
-    type IDocumentViewportFlingBackdrop,
     type IDocumentWheelInteraction,
     type TDocumentLivePagePaintMode,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/viewerRuntime';
 import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
 import type { IPdfVirtualPageSegment } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
 import type { IPdfPageScale } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';

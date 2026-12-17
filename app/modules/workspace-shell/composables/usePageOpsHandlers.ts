@@ -15,7 +15,8 @@ import {
 } from '@pdf-core/pdfPageSelection';
 import { getPageIdentityDeltaNextPageCount, type IPageIdentityDelta } from '@contracts/electronApiPageOps';
 import type { IPageMoveRangeSegment, TPageMoveOperation, TPageSelection } from '@pdf-core/pdfPageSelection';
-import { usePageOperations, type IPdfSourceJob } from '@app/modules/pdf-viewer/public';
+import type { IPdfSourceJob } from '@app/modules/pdf-viewer/public/documentSession';
+import { usePageOperations } from '@app/modules/pdf-viewer/public/viewerState';
 import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
 import { runDetached } from '@app/utils/asyncGuard';
 import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';

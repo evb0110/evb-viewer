@@ -8,7 +8,8 @@ import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState } from '@app/types/evbTestApi';
 import type { IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
-import { isBrowserPlatformActive, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { isBrowserPlatformActive, requestBrowserPdfOpenEnginePrewarm, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { scheduleIdleWork, type TCancelIdleWork } from '@app/utils/scheduleIdleWork';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFatalRuntimeError } from '@app/composables/useFatalRuntimeError';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -424,13 +425,22 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     );
     const lifecycle: { isDisposed: boolean } = { isDisposed: false };
     let desktopViewerWarmupHandle: IDesktopViewerWarmupHandle | null = null;
+    let cancelBrowserEngineWarmup: TCancelIdleWork | null = null;
 
+    // The interactive workspace owns startup warmup: desktop parses its viewer
+    // chunks, the browser fetches the PDF open engines. Informational routes
+    // mount no workspace, so they download neither.
     function notifyRendererReadyAndScheduleViewerWarmup() {
         traceRendererStartup('tabs shell dispatching app:rendererReady');
         getWindowTabsCapability().notifyRendererReady({ phase: 'shell-interactive' });
+        const isDesktopRuntime = shouldPreferDesktopPlatform(route.path);
+        if (!isDesktopRuntime) {
+            cancelBrowserEngineWarmup = scheduleIdleWork(requestBrowserPdfOpenEnginePrewarm, { timeoutMs: 2_000 });
+            return;
+        }
         const profile = resolveStartupWorkProfile();
         desktopViewerWarmupHandle = scheduleDesktopViewerWarmup({
-            isDesktopRuntime: shouldPreferDesktopPlatform(route.path),
+            isDesktopRuntime,
             strategy: profile.desktopViewerWarmupStrategy,
         });
         void desktopViewerWarmupHandle?.completion.catch((error) =>
@@ -677,6 +687,8 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         lifecycle.isDisposed = true;
         desktopViewerWarmupHandle?.cancel();
         desktopViewerWarmupHandle = null;
+        cancelBrowserEngineWarmup?.();
+        cancelBrowserEngineWarmup = null;
         cleanupDirectOpenDelegate?.();
         cleanupDirectOpenDelegate = null;
         if (typeof window !== 'undefined' && (window as Window & { __handleSave?: unknown }).__handleSave === debugHandleSave) {

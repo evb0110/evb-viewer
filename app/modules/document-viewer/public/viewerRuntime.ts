@@ -1,0 +1,18 @@
+export { createDocumentOpeningPageFrame } from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
+export {
+    createDocumentViewerRuntime,
+    documentViewerRuntimeKey,
+    injectDocumentViewerRuntime,
+    type IDocumentViewerRuntime,
+    type TDocumentLivePagePaintMode,
+} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+export {
+    createDocumentWheelZoomHandler,
+    DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
+    resolveDocumentPinchZoomDeltaPx,
+    resolveDocumentWheelInteraction,
+    resolveDocumentWheelZoomTarget,
+    type IDocumentWheelInteraction,
+    type IDocumentWheelSourceEvent,
+} from '@app/modules/document-viewer/input/documentWheelInteraction';
+export { default as DocumentViewportHost } from '@app/modules/document-viewer/runtime/DocumentViewportHost.vue';

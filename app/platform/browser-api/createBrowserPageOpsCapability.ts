@@ -23,7 +23,7 @@ import { isNativeLegacyDocumentRef } from '@contracts/documentRef';
 import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { normalizeCropMargins } from '@contracts/shared';
-import type * as BrowserPageOpsCoreModule from '@app/platform/browser-api/browserPageOpsCore';
+import { getPageGeometryFromPdfBytes } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import { BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
 import { appendPdfMutationsToStoreFile } from '@app/platform/browser/browserStorePort';
@@ -88,15 +88,6 @@ interface ICreateBrowserPageOpsOptions {
     writeBytesToHandle: (handle: FileSystemFileHandle, data: Uint8Array | Blob) => Promise<void>;
     /** Commits the open's qpdf rewrite of a working copy's revision; whether it did. */
     repairWorkingCopy: (workingCopyPath: string, signal: AbortSignal) => Promise<boolean>;
-}
-
-type TBrowserPageOpsCoreModule = typeof BrowserPageOpsCoreModule;
-
-let browserPageOpsCorePromise: Promise<TBrowserPageOpsCoreModule> | null = null;
-
-function loadBrowserPageOpsCore() {
-    browserPageOpsCorePromise ??= import('@app/platform/browser-api/browserPageOpsCore');
-    return browserPageOpsCorePromise;
 }
 
 function assertBrowserPageOpsSource(path: string, operation: string) {
@@ -833,10 +824,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                     { operation: 'page geometry' },
                 );
             }
-            return runDirectPdfOperation(async () => {
-                const { getPageGeometryFromPdfBytes } = await loadBrowserPageOpsCore();
-                return getPageGeometryFromPdfBytes(source, pageNumber);
-            });
+            return runDirectPdfOperation(() => getPageGeometryFromPdfBytes(source, pageNumber));
         },
         async readOutline(workingCopyPath): Promise<IPdfBookmarkEntry[]> {
             assertBrowserPageOpsSource(workingCopyPath, 'Reading the outline');

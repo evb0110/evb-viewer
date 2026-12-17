@@ -3,7 +3,7 @@ import {
     isMobileBrowserUserAgent,
     readNavigatorBrowserMemoryEnvironment,
     type IBrowserMemoryEnvironment,
-} from '@app/utils/performanceProfile';
+} from '@app/utils/browserEngine';
 import { HOST_TIER_LOW_CPU_MAX } from '@contracts/hostResourceProfile';
 import {
     isPrecompiledWasmModuleMessage,

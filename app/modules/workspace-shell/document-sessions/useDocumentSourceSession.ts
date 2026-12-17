@@ -1,5 +1,5 @@
 import type { TDocumentRef } from '@contracts/documentRef';
-import type { IDocumentSourceCapabilities } from '@app/modules/document-viewer/public';
+import type { IDocumentSourceCapabilities } from '@app/modules/document-viewer/public/pageSource';
 
 type TDocumentSessionSourceKind = 'pdf' | 'djvu' | null;
 

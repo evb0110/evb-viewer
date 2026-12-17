@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { readStagedBrowserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
 import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES } from '@scripts/wasm-artifacts.mjs';
+import { assertRouteShellModulePreloads } from '@scripts/lib/routeShellModulePreloads.mjs';
 
 interface IWebDeployAssetsModule {
     REQUIRED_WEB_DEPLOY_ASSETS: Array<{ relativePath: string }>;
@@ -287,6 +288,41 @@ describe('web deploy assets check', () => {
             );
         } finally {
             await rm(tempRoot, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
+    it('rejects a route shell that modulepreloads a worker script or exceeds the preload budget', async () => {
+        const outputRoot = await mkdtemp(path.join(tmpdir(), 'evb-route-shells-'));
+        const shell = (preloads: string[]) =>
+            `<script type="module" src="/_nuxt/entry.js"></script>${preloads.map((href) => `<link rel="modulepreload" href="${href}">`).join('')}`;
+        try {
+            await mkdir(path.join(outputRoot, '_nuxt'), { recursive: true });
+            await mkdir(path.join(outputRoot, 'electron'), { recursive: true });
+            await writeFile(path.join(outputRoot, '_nuxt/entry.js'), 'import "./shared.js";', 'utf8');
+            await writeFile(path.join(outputRoot, '_nuxt/shared.js'), 'export const value = 1;', 'utf8');
+            await writeFile(
+                path.join(outputRoot, '_nuxt/client.js'),
+                'export const start = () => new Worker(new URL(new URL(`search.worker-a1.js`, import.meta.url).href, import.meta.url), {type: `module`});',
+                'utf8',
+            );
+            await writeFile(path.join(outputRoot, '_nuxt/search.worker-a1.js'), 'self.onmessage = () => undefined;', 'utf8');
+
+            await writeFile(path.join(outputRoot, 'index.html'), shell(['/_nuxt/entry.js', '/_nuxt/shared.js']), 'utf8');
+            await writeFile(path.join(outputRoot, 'electron/index.html'), shell(['/_nuxt/entry.js', '/_nuxt/search.worker-a1.js']), 'utf8');
+            await expect(assertRouteShellModulePreloads(outputRoot)).rejects.toThrow(
+                'electron/index.html modulepreloads worker scripts: /_nuxt/search.worker-a1.js',
+            );
+
+            await writeFile(path.join(outputRoot, 'electron/index.html'), shell(['/_nuxt/entry.js', '/_nuxt/shared.js']), 'utf8');
+            await expect(assertRouteShellModulePreloads(outputRoot)).resolves.toHaveLength(2);
+            await expect(assertRouteShellModulePreloads(outputRoot, 10)).rejects.toThrow(
+                'index.html modulepreloads 44 bytes of JS, over the 10 byte budget',
+            );
+        } finally {
+            await rm(outputRoot, {
                 force: true,
                 recursive: true,
             });

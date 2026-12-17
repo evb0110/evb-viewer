@@ -364,7 +364,7 @@ import {
     resolveScanCleanupPageLayout,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
-import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/public';
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
 import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanCleanupThumbnailRail.vue';

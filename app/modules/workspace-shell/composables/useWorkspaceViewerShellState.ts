@@ -17,14 +17,11 @@ import {
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import { useDropdownManager } from '@app/modules/workspace-shell/composables/useDropdownManager';
-import type { IDocumentViewerExpose, IPdfViewerExpose } from '@app/modules/pdf-viewer/public';
+import type { IDocumentViewerExpose, IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { IPdfDocument } from '@app/types/pdfDocument';
-import {
-    resolveDocumentViewportCurrentPage,
-    type IDocumentOpenSurfaceSession,
-    type IDocumentPageSource,
-    type TDocumentSidebarTab,
-} from '@app/modules/document-viewer/public';
+import { resolveDocumentViewportCurrentPage, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import {
     createEmptyPageSelection,

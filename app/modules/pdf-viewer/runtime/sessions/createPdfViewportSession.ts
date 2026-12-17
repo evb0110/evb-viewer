@@ -6,28 +6,28 @@ import { useResizeObserver } from '@vueuse/core';
 import type { IPageRange } from '@app/types/pdfUi';
 import { resolvePdfRasterSourceMaxPixels, type TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 import {
-    consumeDocumentViewportPaneRelocationScrollFence,
-    DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
-    hasCommittedDocumentOpeningLayout,
-    type IDocumentViewerRuntime,
-    createPageNavigationRequest,
     createPdfViewportGeometryFromLayout,
-    getPageRowBoundsForViewMode,
     type IPdfPageLayoutMetrics,
     getLayoutPageScale,
     getLayoutPageTop,
     getLayoutRowHeight,
     getLayoutRowTop,
     resolveBoundedRasterDimensions,
-    resolveFitAvailableWidth,
     resolveLayoutPhysicalScrollOrigin,
     createLayoutPhysicalScrollSession,
     readScrollbarGutterThickness,
     type IPdfSemanticAnchor,
-    type IDocumentNavigationTicket,
-    type TDocumentNavigationTarget,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
+import { getPageRowBoundsForViewMode, resolveFitAvailableWidth } from '@app/modules/document-viewer/public/layout';
+import {
+    createPageNavigationRequest,
+    type IDocumentNavigationTicket,
+    type TDocumentNavigationTarget,
+} from '@app/modules/document-viewer/public/navigation';
+import { hasCommittedDocumentOpeningLayout } from '@app/modules/document-viewer/public/openSurface';
+import { DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS, type IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
+import { consumeDocumentViewportPaneRelocationScrollFence } from '@app/modules/document-viewer/public/viewportWritePort';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import { applyPagePlaceholderStyles } from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';

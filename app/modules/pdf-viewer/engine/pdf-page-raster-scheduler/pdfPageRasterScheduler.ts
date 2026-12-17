@@ -11,8 +11,8 @@ import {
     createPdfRenderSupervisor,
     type IPdfRenderSupervisor,
 } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
-import type { IWorkspaceSurfaceBudgetController, IWorkspaceSurfaceLease } from '@app/modules/document-viewer/public';
-import { RGBA_BYTES_PER_PIXEL, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public';
+import type { IWorkspaceSurfaceBudgetController, IWorkspaceSurfaceLease } from '@app/modules/document-viewer/public/memoryBudget';
+import { RGBA_BYTES_PER_PIXEL, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
 import { PDF_LARGE_CONTENT_RENDER_TIMEOUT_MS, resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
 import { getErrorMessage } from '@app/utils/error';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';

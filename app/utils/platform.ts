@@ -81,6 +81,14 @@ export function getPlatformAPI(): IPlatformApi {
     return platformApi;
 }
 
+/** The workspace fetches the engines a browser PDF open waits on once it is interactive; see `warmBrowserPdfOpenEngines`. */
+export function requestBrowserPdfOpenEnginePrewarm() {
+    if (typeof window === 'undefined' || shouldPreferDesktopPlatform(window.location.pathname)) {
+        return;
+    }
+    void import('@app/platform/browserPlatformApi').then((platform) => platform.warmBrowserPdfOpenEngines()).catch(() => undefined);
+}
+
 export function requestBrowserToolPanelPrewarm(panel: TBrowserToolPanel, signal: AbortSignal) {
     if (typeof window === 'undefined' || shouldPreferDesktopPlatform(window.location.pathname) || signal.aborted) {
         return;

@@ -5,7 +5,7 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computed, defineComponent, h, shallowRef, nextTick } from 'vue';
 import { requireDocumentRef } from '@contracts/documentRef';
-import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/public/pageSource';
 import type { TDocumentSidebarTab } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
 import { useDocumentSidebarCapabilitySession } from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
 import DocumentSourceSidebar from '@app/modules/workspace-shell/components/DocumentSourceSidebar.vue';

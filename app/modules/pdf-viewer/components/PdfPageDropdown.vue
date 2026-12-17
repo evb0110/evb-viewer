@@ -111,7 +111,7 @@
 import { onClickOutside } from '@vueuse/core';
 import type { TPdfViewMode } from '@contracts/shared';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
-import { findPageByPageLabelInput, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import { findPageByPageLabelInput, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 import {
     getPdfPageDropdownDisplayState,
     getPdfPageDropdownInputLabel,

@@ -68,8 +68,10 @@
 </template>
 
 <script setup lang="ts">
-import type { IDocumentPageSource, IDocumentSearchSession, TDocumentSidebarTab } from '@app/modules/document-viewer/public';
-import { useDocumentBookmarkSession } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
+import type { IDocumentSearchSession } from '@app/modules/document-viewer/public/search';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
+import { useDocumentBookmarkSession } from '@app/modules/document-viewer/public/bookmarks';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';

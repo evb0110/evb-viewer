@@ -1,5 +1,5 @@
 import type { TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
-import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import type { TScanCleanupPageOutputMapping } from '@contracts/scan-cleanup/domain';
 
 export type TTabTemperature = 'hot' | 'warm' | 'cold';

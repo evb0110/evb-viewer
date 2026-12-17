@@ -6,7 +6,7 @@ import type {
     TScanCleanupOutputHalf,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { Ref } from 'vue';
-import type { IDocumentPageMetrics, IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IDocumentPageMetrics, IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import { resolvePreviewPlaceholderViewportFrame, resolvePreviewViewportFrame } from '@app/modules/scan-cleanup/geometry/viewport';
 
 interface IUseScanCleanupViewportFrameOptions {

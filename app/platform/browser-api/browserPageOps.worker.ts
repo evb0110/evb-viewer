@@ -1,10 +1,4 @@
 import { createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
-import {
-    getPageGeometryFromPdfBytes,
-    parsePdfAnnotations,
-    readPdfCatalog,
-    readPdfConformance,
-} from '@app/platform/browser-api/browserPageOpsCore';
 import type {
     IBrowserPageOpsWorkerRequest,
     IBrowserPageOpsWorkerResultMap,
@@ -18,10 +12,14 @@ import {
     TILE_RENDER_RELEASE_SCHEMA,
 } from '@contracts/browserPageOpsWorker';
 import {
-    tryRunBrowserPageOpsWithWasm,
+    getPageGeometryFromPdfBytes,
     isBrowserPageOpsWasmFailure,
-    releaseTileRender,
     isTileRenderSource,
+    parsePdfAnnotations,
+    readPdfCatalog,
+    readPdfConformance,
+    releaseTileRender,
+    tryRunBrowserPageOpsWithWasm,
 } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     beginPdfPageOpsRequestTelemetry,

@@ -162,9 +162,9 @@ for (const ownerRoot of ['app/platform/browser-api', 'app/modules/document-viewe
     for (const child of appChildren) {
         if (ownerRoot.startsWith(`app/${child}/`)) {
             const ownerName = ownerRoot.slice(`app/${child}/`.length);
-            addZone(belowExcept(`app/${child}`, [ownerName]), ownerRoot, ['public.ts']);
+            addZone(belowExcept(`app/${child}`, [ownerName]), ownerRoot, ['public.ts', 'public']);
         } else {
-            addZone(`app/${child}`, ownerRoot, ['public.ts']);
+            addZone(`app/${child}`, ownerRoot, ['public.ts', 'public']);
         }
     }
 }
@@ -346,6 +346,33 @@ boundaryRules.push(
         to: { path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$' },
     },
 );
+
+// A worker bundles its whole static graph. The renderer's platform bridge and
+// IPC schema registry would add about 250 KB to every worker for nothing.
+boundaryRules.push({
+    name: 'workers-no-platform-bridge',
+    severity: 'error',
+    from: { path: '\\.worker\\.ts$' },
+    to: {
+        path: '^(?:app/utils/electronPlatformBridge|packages/contracts/platformApiDescriptor)\\.ts$',
+        reachable: true,
+    },
+});
+
+// The workspace shell boots with the entry (app/router.options.ts inlines `/`
+// and `/electron`), so it reaches viewer and browser platform code through
+// narrow public/<facet> entries. The wide barrels re-export runtime that
+// belongs behind the viewer's async boundaries.
+boundaryRules.push({
+    name: 'startup-shell-narrow-entries',
+    severity: 'error',
+    from: { path: '^app/(?:app\\.vue|router\\.options\\.ts|plugins/|pages/|composables/|utils/|modules/workspace-shell/)' },
+    to: {
+        path: '^app/(?:modules/document-viewer|platform/browser-api)/public\\.ts$',
+        // Erased types and `import()` boundaries are fine.
+        dependencyTypesNot: ['type-only', 'dynamic-import'],
+    },
+});
 
 // The retired `evb-pdf-page-ops` argv grammar belongs to its diagnostic CLI alone; every other caller sends typed requests.
 boundaryRules.push({

@@ -8,7 +8,8 @@ import { createBrowserPageOpsCapability } from '@app/platform/browser-api/create
 import { runBrowserQpdfCommand, runBrowserQpdfCompactInterleave } from '@app/platform/browser-api/browserQpdfEngineClient';
 import { repairBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyService';
 import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import { layoutPdfForPrint, readPdfCatalog } from '@app/platform/browser-api/browserPageOpsCore';
+import { layoutPdfForPrint } from '@app/platform/browser-api/browserPageOpsCore';
+import { readPdfCatalog } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import { prepareBrowserPdfPrintAppearances } from '@app/platform/browser-api/public';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { isBrowserPageOpsWasmFailure } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';

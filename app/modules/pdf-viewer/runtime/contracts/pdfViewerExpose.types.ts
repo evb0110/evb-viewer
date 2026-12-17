@@ -14,7 +14,8 @@ import type { IShapeAnnotationConstructionOptions } from '@app/types/shapeAnnota
 import type { ICropSelectionResult } from '@app/types/crop';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
-import type { IPdfSemanticAnchor, TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import type { IBrowserPrintDocument } from '@app/utils/pdfPrintShared';
 import type {
     IPdfViewerNativeMaterializationRequest,

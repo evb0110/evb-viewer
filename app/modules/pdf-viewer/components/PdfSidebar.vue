@@ -147,7 +147,8 @@ import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 import DocumentSidebarPagesPanel from '@app/components/document-viewer/DocumentSidebarPagesPanel.vue';
 import { createPdfDocumentSearchSession } from '@app/modules/pdf-viewer/search/createPdfDocumentSearchSession';
 import { SIDEBAR } from '@app/constants/pdfLayout';
-import type { IDocumentPageSource, TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import type { IPdfThumbnailPageGeometry } from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailComponentContract';
 
 type TPageSelectionInput = number[] | TPageSelection;

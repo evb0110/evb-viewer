@@ -1,7 +1,7 @@
 import type { Ref } from 'vue';
 import type { IAnnotationCommentSummary } from '@app/types/annotations';
-import type { TAgentTextMarkupKind } from '@app/modules/pdf-viewer/public';
-import { markerRectFromPoint, normalizeMarkerRect } from '@app/modules/pdf-viewer/public';
+import type { TAgentTextMarkupKind } from '@app/modules/pdf-viewer/public/viewerTypes';
+import { markerRectFromPoint, normalizeMarkerRect } from '@app/modules/pdf-viewer/public/annotationGeometry';
 import {
     getAgentBooleanInput,
     getAgentNumberInput,

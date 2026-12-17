@@ -774,7 +774,7 @@ tester.run('no-shell-identity-branching', rules['no-shell-identity-branching']!,
     valid: [
         { code: 'if (__EVB_ANDROID_SHELL__) {}', filename: 'app/utils/platform.ts' },
         { code: "import {registerPlugin} from '@capacitor/core';", filename: 'app/platform/android/bridge.ts' },
-        { code: '/Android/u.test(navigator.userAgent);', filename: 'app/utils/performanceProfile.ts' },
+        { code: '/Android/u.test(navigator.userAgent);', filename: 'app/utils/browserEngine.ts' },
         { code: 'platform.updates?.check();', filename: 'app/pages/document.ts' },
     ],
     invalid: [

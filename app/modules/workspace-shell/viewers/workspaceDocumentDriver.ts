@@ -5,8 +5,8 @@ import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IZoomStateAccess, TPdfViewRotation, TPdfViewMode, TPrintOrientation } from '@contracts/shared';
 import { requireJobId, createRequestId } from '@contracts/shared';
 import type { TPdfSource } from '@app/types/pdfUi';
-import type { IAnnotationCreationFailureReport, IDocumentViewerExpose, IPdfViewerExpose } from '@app/modules/pdf-viewer/public';
-import { isPathPdfSource } from '@app/modules/pdf-viewer/public';
+import type { IAnnotationCreationFailureReport, IDocumentViewerExpose, IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
+import { isPathPdfSource } from '@app/modules/pdf-viewer/public/documentSession';
 import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 import type { TDocumentImageExportSourceKind } from '@contracts/imageExportPlatformFeature';
 import type { IWorkspaceViewerCapabilities, TDocumentCommitReceipt } from '@app/types/workspaceExpose';
@@ -21,11 +21,13 @@ import type {
     IWorkspaceViewerLifecycleHooks,
     TWorkspaceDocumentDriverId,
 } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
-import type { IDocumentPageSource, IDocumentSourceCapabilities, IDocumentSearchMatch } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource, IDocumentSourceCapabilities } from '@app/modules/document-viewer/public/pageSource';
+import type { IDocumentSearchMatch } from '@app/modules/document-viewer/public/search';
 import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
 import { getDjvuCapability } from '@app/utils/getDjvuCapability';
 import { getDocumentPdfCapability } from '@app/utils/platformDocuments';
-import { createDocumentProjectionSession, ensurePdfProjection, PDF_SOURCE_CAPABILITIES } from '@app/modules/document-viewer/public';
+import { PDF_SOURCE_CAPABILITIES } from '@app/modules/document-viewer/public/pageSource';
+import { createDocumentProjectionSession, ensurePdfProjection } from '@app/modules/document-viewer/public/projection';
 
 export type { TWorkspaceDocumentDriverId } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
 

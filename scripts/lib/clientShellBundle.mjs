@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { assertRouteShellModulePreloads } from './routeShellModulePreloads.mjs';
 import { BROWSER_WASM_CONTENT_DIRECTORY } from '../stage-browser-wasm.mjs';
 import { REQUIRED_WEB_WASM_ASSETS } from '../wasm-artifacts.mjs';
 import { assertWasmBinaryAbi } from './wasm-binary-abi.mjs';
@@ -48,7 +49,7 @@ export function run(command, args, { cwd = projectRoot, env = process.env } = {}
 }
 
 /** @param {'chrome-extension' | 'android'} target @param {string} appVersion @param {boolean} consumeTransfer */
-export function buildWorkspace(target, appVersion, consumeTransfer) {
+export async function buildWorkspace(target, appVersion, consumeTransfer) {
     const cacheRoot = path.join(projectRoot, '.devkit/cache', target);
     const nuxtOutputRoot = path.join(cacheRoot, 'nuxt-output');
     const nuxtPublicRoot = path.join(nuxtOutputRoot, 'public');
@@ -85,6 +86,7 @@ export function buildWorkspace(target, appVersion, consumeTransfer) {
             rmSync(distLink);
         }
     }
+    await assertRouteShellModulePreloads(nuxtPublicRoot);
     return nuxtPublicRoot;
 }
 

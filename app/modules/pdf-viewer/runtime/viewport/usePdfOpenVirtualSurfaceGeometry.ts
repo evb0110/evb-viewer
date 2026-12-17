@@ -2,7 +2,7 @@ import type { TPageNumber } from '@contracts/pageNumbers';
 
 import type { Ref } from 'vue';
 import type { TPdfViewMode } from '@contracts/shared';
-import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import {
     buildPdfCommittedOpenVirtualSpacerStyle,
     resolvePdfCommittedOpenVirtualExtentMinimumScrollHeight,

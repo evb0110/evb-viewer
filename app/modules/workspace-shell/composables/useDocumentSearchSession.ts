@@ -8,14 +8,14 @@ import {
     DEFAULT_DOCUMENT_SEARCH_OPTIONS,
     getDocumentSearchQueryError,
     resolveDocumentSearchQuery,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/search';
 import type {
     IDocumentSearchBackend,
     IDocumentSearchMatch,
     IDocumentSearchProgress,
     IDocumentSearchSession,
     TDocumentSearchDirection,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/search';
 
 interface IUseDocumentSearchSessionOptions {
     backend: MaybeRefOrGetter<IDocumentSearchBackend | null>;

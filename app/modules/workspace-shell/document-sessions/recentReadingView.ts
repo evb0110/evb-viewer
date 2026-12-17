@@ -1,7 +1,8 @@
 import type { IRecentReadingView } from '@contracts/recentReadingView';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
-import { createPageNavigationRequest, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/public/navigation';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceDocumentIdentity,
