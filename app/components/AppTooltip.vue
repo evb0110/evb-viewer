@@ -26,14 +26,12 @@
         <TooltipPortal :disabled="portal === false">
             <TooltipContent
                 class="app-tooltip-content"
-                data-slot="content"
                 v-bind="contentOptions"
             >
                 <slot name="content">
                     <span
                         v-if="text"
                         class="app-tooltip-text"
-                        data-slot="text"
                         >{{ text }}</span
                     >
                 </slot>
@@ -41,7 +39,6 @@
                     v-if="arrow"
                     class="app-tooltip-arrow"
                     rounded
-                    data-slot="arrow"
                 />
             </TooltipContent>
         </TooltipPortal>

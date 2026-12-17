@@ -17,7 +17,6 @@
             #close
         >
             <AppButton
-                data-slot="close"
                 class="app-task-back"
                 color="neutral"
                 variant="ghost"
@@ -105,6 +104,7 @@
                                 variant="table"
                                 :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                                 indicator="hidden"
+                                block
                                 class="ocr-segmented"
                                 legend-class="app-inspector-title ocr-setting-legend"
                             />
@@ -203,6 +203,7 @@
                                     variant="table"
                                     :orientation="isCompactViewport ? 'vertical' : 'horizontal'"
                                     indicator="hidden"
+                                    block
                                     class="ocr-segmented"
                                     legend-class="app-inspector-title ocr-setting-legend"
                                 >
@@ -227,6 +228,7 @@
                                         variant="table"
                                         orientation="horizontal"
                                         indicator="hidden"
+                                        block
                                         class="ocr-segmented"
                                         legend-class="app-inspector-title ocr-setting-legend"
                                     >
@@ -918,17 +920,14 @@ function getLanguageModelStateIcon(state: string) {
     height: var(--app-control-icon-xs);
 }
 
-:where(.ocr-checkbox) :deep([data-slot='label']),
-:where(.ocr-list-radio) :deep([data-slot='label']) {
-    font-weight: 400;
+.ocr-checkbox {
+    --app-checkbox-label-weight: 400;
 }
 
-.ocr-list-radio :deep([data-slot='fieldset']) {
-    row-gap: var(--app-space-3xl);
-}
-
-.ocr-list-radio :deep([data-slot='container']) {
-    margin-top: var(--app-space-3xs);
+.ocr-list-radio {
+    --app-radio-fieldset-gap: var(--app-space-3xl) var(--app-space-3xl);
+    --app-radio-container-margin-top: var(--app-space-3xs);
+    --app-radio-label-weight: 400;
 }
 
 /* Configure owns a bounded frame from the first paint. The language list
@@ -1020,28 +1019,8 @@ function getLanguageModelStateIcon(state: string) {
     width: 100%;
 }
 
-.ocr-segmented :deep([data-slot='fieldset']) {
-    width: 100%;
-}
-
-.ocr-segmented :deep([data-slot='item']) {
-    flex: 1 1 0%;
-    align-items: center;
-    justify-content: center;
-    min-width: 0;
-    min-block-size: var(--app-control-height-sm);
-    padding: var(--app-space-sm) var(--app-space-3xl);
-}
-
-:where(.ocr-segmented) :deep([data-slot='label']) {
-    width: 100%;
-    text-align: center;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-medium);
-    font-variant-numeric: tabular-nums;
-    line-height: var(--app-line-height-text);
+.ocr-segmented {
+    --app-radio-item-padding: var(--app-space-sm) var(--app-space-3xl);
 }
 
 .custom-range-reveal {
@@ -1090,13 +1069,10 @@ function getLanguageModelStateIcon(state: string) {
     }
 
     /* Share the row according to the longest word in each option. */
-    .ocr-segmented :deep([data-slot='item']) {
-        flex-basis: min-content;
-        padding-inline: var(--app-space-sm);
-    }
-
-    :where(.ocr-segmented) :deep([data-slot='label']) {
-        overflow-wrap: break-word;
+    .ocr-segmented {
+        --app-radio-item-flex: 1 1 min-content;
+        --app-radio-item-padding: var(--app-space-sm);
+        --app-radio-label-overflow-wrap: break-word;
     }
 }
 
@@ -1470,9 +1446,12 @@ function getLanguageModelStateIcon(state: string) {
         .language-chip-toggle,
         .chip-promote-button,
         & :deep(.custom-input input),
-        & :deep(.ocr-layout-select),
-        & .ocr-segmented :deep([data-slot='item']) {
+        & :deep(.ocr-layout-select) {
             min-block-size: var(--app-compact-touch-target);
+        }
+
+        .ocr-segmented {
+            --app-radio-item-min-height: var(--app-compact-touch-target);
         }
 
         .copy-logs {

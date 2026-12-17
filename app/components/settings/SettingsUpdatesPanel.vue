@@ -255,11 +255,8 @@ const statusText = computed(() => {
         line-height: var(--app-line-height-text);
     }
 
-    .settings-updates-actions :deep([data-slot='label']) {
-        white-space: normal;
-        overflow: visible;
-        overflow-wrap: anywhere;
-        text-overflow: clip;
+    .settings-updates-actions {
+        --app-button-label-overflow-wrap: anywhere;
     }
 
     .settings-section :deep(.app-segmented) {

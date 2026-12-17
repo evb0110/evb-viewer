@@ -211,15 +211,12 @@ function step(direction: -1 | 1) {
     min-block-size: var(--app-compact-touch-target);
 }
 
-.compact-page-form :deep(button) {
-    justify-content: center;
+.compact-page-form {
+    --app-button-label-line-height: var(--app-line-height-text);
 }
 
-.compact-page-form :deep(button [data-slot='label']) {
-    white-space: normal;
-    overflow: visible;
-    overflow-wrap: break-word;
-    line-height: var(--app-line-height-text);
+.compact-page-form :deep(button) {
+    justify-content: center;
 }
 
 @media (prefers-reduced-motion: reduce) {

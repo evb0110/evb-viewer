@@ -71,13 +71,14 @@ function handleClick() {
 </script>
 
 <style scoped>
-.toolbar-btn__icon,
-.toolbar-btn :deep([data-slot='leadingIcon']) {
+.toolbar-btn__icon {
     width: var(--app-toolbar-icon-size);
     height: var(--app-toolbar-icon-size);
 }
 
 .toolbar-btn {
+    --app-button-icon-size: var(--app-toolbar-icon-size);
+
     display: flex;
     align-items: center;
     justify-content: center;
