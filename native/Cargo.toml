@@ -6,6 +6,7 @@ members = [
     "evb-native-support",
     "evb-raster-io",
     "jbig2-codec",
+    "ocr-policy",
     "pdf-image-combine",
     "pdf-page-ops",
     "pdf-search",

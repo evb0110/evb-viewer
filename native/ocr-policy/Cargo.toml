@@ -1,0 +1,20 @@
+[package]
+name = "evb-ocr-policy"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+evb-ml = { path = "../evb-ml" }
+serde = { workspace = true, features = ["rc"] }
+unicode-normalization = "0.1"
+unicode-properties = "0.1"
+unicode-script = "0.5"
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }

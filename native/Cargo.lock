@@ -387,6 +387,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "evb-ocr-policy"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "evb-ml",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "unicode-properties",
+ "unicode-script",
+]
+
+[[package]]
 name = "evb-pdf-image-combine"
 version = "0.1.0"
 dependencies = [

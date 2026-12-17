@@ -1,0 +1,201 @@
+use super::*;
+use unicode_normalization::UnicodeNormalization;
+
+const GROUPS: &[&str] = &[
+    "AАΑа",
+    "aа",
+    "BВΒвЬь",
+    "bЬь",
+    "CСϹcсϲ",
+    "EЕΕе",
+    "eе",
+    "ëё",
+    "HНΗни",
+    "IІΙlӀӏ",
+    "iі",
+    "JЈ",
+    "jј",
+    "KКΚк",
+    "kкκ",
+    "MМΜм",
+    "NΝ",
+    "nп",
+    "OОΟoоο",
+    "PРΡр",
+    "pрρ",
+    "rг",
+    "SЅsѕ",
+    "TТΤт",
+    "uи",
+    "vνυ",
+    "XХΧxхχ",
+    "YУΥу",
+    "yу",
+    "ZΖ",
+];
+fn alike(a: char, b: char) -> bool {
+    a == b || GROUPS.iter().any(|g| g.contains(a) && g.contains(b))
+}
+
+fn pair(c: char, s: &[char]) -> bool {
+    let [a, b, ..] = *s else { return false };
+    match c {
+        'л' | 'Л' => alike('J', a) && alike('I', b),
+        'ы' | 'Ы' => (alike('b', a) || c == 'Ы' && alike('B', a)) && alike('I', b),
+        'ю' | 'Ю' => alike('I', a) && alike('O', b),
+        _ => false,
+    }
+}
+
+fn similar(a: &[char], b: &[char]) -> bool {
+    // Follow only reachable positions. A glyph can match one or two letters.
+    let mut todo = vec![(0, 0)];
+    let mut seen = HashSet::new();
+    while let Some((i, j)) = todo.pop() {
+        if i == a.len() && j == b.len() {
+            return true;
+        }
+        if i == a.len() || j == b.len() || !seen.insert((i, j)) {
+            continue;
+        }
+        if alike(a[i], b[j]) {
+            todo.push((i + 1, j + 1))
+        }
+        if pair(a[i], &b[j..]) {
+            todo.push((i + 1, j + 2))
+        }
+        if pair(b[j], &a[i..]) {
+            todo.push((i + 2, j + 1))
+        }
+    }
+    false
+}
+
+fn pieces(s: &Span, id: usize) -> Vec<&Piece> {
+    let mut ps: Vec<_> = s.pieces.iter().filter(|p| p.pass == id).collect();
+    ps.sort_by_key(|p| p.order);
+    ps
+}
+
+fn reading(s: &Span, id: usize) -> Option<Vec<char>> {
+    let mut t = String::new();
+    for p in pieces(s, id) {
+        if !p.owned() && p.word.text.chars().any(letter) {
+            return None;
+        }
+        t.push_str(&p.word.text)
+    }
+    t.chars()
+        .any(letter)
+        .then(|| t.nfc().filter(|c| !c.is_whitespace()).collect())
+}
+
+pub(super) fn candidates(s: &Span) -> Vec<usize> {
+    let Some(id) = s.winner else { return vec![] };
+    if s.scores.len() < 2 {
+        return vec![];
+    }
+    let Some(a) = reading(s, id) else {
+        return vec![];
+    };
+    let mut ids = vec![id];
+    for &j in s.scores.keys() {
+        if j != id && reading(s, j).is_some_and(|b| similar(&a, &b)) {
+            ids.push(j)
+        }
+    }
+    if ids.len() == 1 {
+        ids.clear()
+    }
+    ids
+}
+
+fn roman(s: &str) -> bool {
+    if s.len() < 2 {
+        return false;
+    }
+    let tail = s.trim_start_matches('X');
+    s.len() - tail.len() <= 3
+        && matches!(
+            tail,
+            "" | "I" | "II" | "III" | "IV" | "V" | "VI" | "VII" | "VIII" | "IX"
+        )
+}
+
+fn known(d: &HashSet<String>, word: &str) -> bool {
+    let lower = word.to_lowercase();
+    let mut chars = lower.chars();
+    d.contains(word)
+        || d.contains(&lower)
+        || chars
+            .next()
+            .is_some_and(|first| d.contains(&(first.to_uppercase().to_string() + chars.as_str())))
+}
+
+fn dictionary(s: &Span, passes: &[Reading]) -> Option<usize> {
+    let mut found = None;
+    let mut ambiguous = false;
+    for &id in &s.alike {
+        let words: Vec<_> = pieces(s, id)
+            .into_iter()
+            .map(|p| {
+                p.word
+                    .text
+                    .nfc()
+                    .collect::<String>()
+                    .trim_matches(|c| !letter(c))
+                    .to_owned()
+            })
+            .filter(|w| !w.is_empty())
+            .collect();
+        let joined = words.concat();
+        if passes[id].script == Script::Latin && roman(&joined) {
+            return Some(id);
+        }
+        if let Some(d) = &passes[id].lexicon {
+            if letters(&joined) >= 4 && (known(d, &joined) || words.iter().all(|w| known(d, w))) {
+                ambiguous |= found.is_some();
+                found = Some(id)
+            }
+        } else {
+            ambiguous = true
+        }
+    }
+    if ambiguous {
+        None
+    } else {
+        found
+    }
+}
+
+pub(super) fn resolve(spans: &mut [Span], dominant: Option<usize>, passes: &[Reading]) {
+    let mut before = None;
+    let mut next = vec![None; spans.len()];
+    let mut after = None;
+    for (i, s) in spans.iter().enumerate().rev() {
+        next[i] = after;
+        if s.winner.is_some() && s.alike.is_empty() {
+            after = s.winner
+        }
+    }
+    for (i, s) in spans.iter_mut().enumerate() {
+        if s.alike.is_empty() {
+            before = s.winner.or(before);
+            continue;
+        }
+        if let Some(id) = dictionary(s, passes) {
+            s.winner = Some(id);
+            continue;
+        }
+        if before.is_some() && next[i].is_some() && before != next[i] {
+            continue;
+        }
+        if let Some(id) = [before.or(next[i]), dominant]
+            .into_iter()
+            .flatten()
+            .find(|id| s.alike.contains(id))
+        {
+            s.winner = Some(id)
+        }
+    }
+}
