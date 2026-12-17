@@ -1667,7 +1667,7 @@ fn resolve_with_prior(gray: &GrayImage, prior: DocumentPrior) -> SplitResult {
 
 #[test]
 fn a_cohort_cut_stays_in_the_sheets_own_gutter_instead_of_the_median() {
-    // CPA page 48: the right leaf starts before the cohort's median
+    // Cohort page 48: the right leaf starts before the cohort's median
     // cutter. Cutting at the median would slice its first column.
     let mut gray = GrayImage::new(980, 684, 245);
     add_text_lines(&mut gray, 60, 436);
@@ -1801,7 +1801,7 @@ fn a_prior_band_outside_the_cuttable_middle_leaves_the_sheet_whole() {
 
 #[test]
 fn a_cohort_admits_a_one_sided_leaf_only_when_its_corridor_passed_the_gate() {
-    // CPA page 72: two columns on the left leaf, nothing on the right.
+    // Cohort page 72: two columns on the left leaf, nothing on the right.
     let mut gray = GrayImage::new(980, 684, 245);
     add_text_lines(&mut gray, 66, 228);
     add_text_lines(&mut gray, 262, 440);
@@ -1876,7 +1876,7 @@ fn content_across_the_corridor_is_single_page_proof_and_sparse_content_a_conflic
 
 #[test]
 fn an_unobserved_spread_cue_is_never_single_page_certainty() {
-    // CPA page 54: the widest quiet run sits outside the central gate, so
+    // Cohort page 54: the widest quiet run sits outside the central gate, so
     // the spread gates never measure anything. The fallback abstains.
     let mut gray = GrayImage::new(980, 684, 245);
     for x in 704..772 {

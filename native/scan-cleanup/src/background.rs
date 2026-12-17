@@ -362,7 +362,7 @@ mod tests {
 
     fn gutter_fixture() -> GrayImage {
         crate::io::png::decode_image(
-            include_bytes!("../tests/fixtures/split/spread-luther-soft-gutter-p00001.png"),
+            include_bytes!("../tests/fixtures/split/spread-soft-gutter-01.png"),
             crate::DEFAULT_MAX_PIXELS,
             crate::DEFAULT_MAX_DIMENSION,
         )

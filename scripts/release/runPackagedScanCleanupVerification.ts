@@ -595,9 +595,9 @@ async function runArtifactAudit(args: IArguments, sourcePath: string, outputPath
 }
 
 export async function runPackagedScanCleanupVerification(args: IArguments) {
-    const sourceCopyPath = path.join(args.artifactDir, 'rome-packaged-source.pdf');
-    const geometryCopyPath = path.join(args.artifactDir, 'rome-pane-geometry-source.pdf');
-    const outputCopyPath = path.join(args.artifactDir, 'rome-packaged-cleaned.pdf');
+    const sourceCopyPath = path.join(args.artifactDir, 'packaged-cleanup-source.pdf');
+    const geometryCopyPath = path.join(args.artifactDir, 'packaged-pane-geometry-source.pdf');
+    const outputCopyPath = path.join(args.artifactDir, 'packaged-cleanup-output.pdf');
     const nativeMetadataPath = path.join(args.artifactDir, 'native-metadata');
     // The supplied payload's identity, recorded before launch. On macOS the
     // app runs from a per-run LSUIElement copy; this hash is of the original.
