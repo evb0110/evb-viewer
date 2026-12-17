@@ -14,7 +14,7 @@ const publicDir = path.join(assets, 'public');
 const version =
     process.env.EVB_APP_VERSION?.trim().replace(/^v/u, '') || JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 const consumeTransfer = process.argv.includes('--consume-wasm-transfer') || process.env.EVB_CONSUME_WASM_TRANSFER === '1';
-const nuxtPublic = buildWorkspace('android', version, consumeTransfer);
+const nuxtPublic = await buildWorkspace('android', version, consumeTransfer);
 if (consumeTransfer) {
     assertTransferredWasmOutput(root, nuxtPublic);
 }

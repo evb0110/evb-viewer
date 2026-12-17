@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/public';
+import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/public/viewerTypes';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { SerializableError } from '@contracts/serializableError';
 import { formatFailurePresentationCopy } from '@app/composables/useFailureToast';

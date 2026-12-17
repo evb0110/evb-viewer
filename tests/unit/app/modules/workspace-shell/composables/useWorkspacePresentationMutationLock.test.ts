@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createApp, ref, shallowRef } from 'vue';
-import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import type { TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 import { useWorkspacePresentation } from '@app/modules/workspace-shell/composables/useWorkspacePresentation';

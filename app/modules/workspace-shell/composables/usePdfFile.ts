@@ -1,5 +1,6 @@
 import { tryOnScopeDispose } from '@vueuse/core';
-import { useOcrTextContent, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
+import type { IPdfSourceJob, TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public/documentSession';
+import { useOcrTextContent } from '@app/modules/pdf-viewer/public/viewerState';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { createDocumentConformance } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';

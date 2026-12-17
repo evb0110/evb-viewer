@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as BrowserImageApi from '@app/platform/browser-api/public';
+import type * as BrowserImageApi from '@app/platform/browser-api/public/imageResources';
 import type { IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
 import { preparePdfAnnotationRaster } from '@app/modules/pdf-viewer/runtime/annotations/preparePdfAnnotationRaster';
 
 const { createPreview } = vi.hoisted(() => ({
     createPreview: vi.fn(async () => new Blob([Uint8Array.of(4, 5, 6)], { type: 'image/png' })),
 }));
-vi.mock('@app/platform/browser-api/public', async (importOriginal) => ({
+vi.mock('@app/platform/browser-api/public/imageResources', async (importOriginal) => ({
     ...(await importOriginal<typeof BrowserImageApi>()),
     createStaticBrowserImagePreview: createPreview,
 }));

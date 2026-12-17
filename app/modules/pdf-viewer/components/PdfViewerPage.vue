@@ -72,7 +72,7 @@ import { shouldClearPdfPageSelection } from '@app/modules/pdf-viewer/engine/anno
 import { usePdfSkeletonContext } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
 import type { TPageNumber } from '@contracts/pageNumbers';
-import type { TDocumentLivePagePaintMode } from '@app/modules/document-viewer/public';
+import type { TDocumentLivePagePaintMode } from '@app/modules/document-viewer/public/viewerRuntime';
 import { buildPdfPageScaleStyle, type IPdfPageScale } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import { syncPdfTextLayerTransformFromPageContainer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';

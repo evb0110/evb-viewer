@@ -91,7 +91,7 @@
 
 <script setup lang="ts">
 import { groupBy } from 'es-toolkit/array';
-import { formatPageIndicatorWithOptions } from '@app/modules/document-viewer/public';
+import { formatPageIndicatorWithOptions } from '@app/modules/document-viewer/public/pageLabels';
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
 import { usePageDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop';
 import { usePdfThumbnailSelection } from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';

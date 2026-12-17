@@ -17,17 +17,19 @@ import type {
 import { normalizeDjvuPdfSubsample, resolveDjvuPdfExportStrategy } from '@contracts/djvuConversionPolicy';
 import { didOpenDocument, type TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
 import type { IPdfRasterDisplayProfileOpenOptions, TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import {
+    PDF_SOURCE_CAPABILITIES,
+    resolveDjvuPageSizeInPoints,
+    type IDocumentPageSource,
+    type IDocumentSourceCapabilities,
+} from '@app/modules/document-viewer/public/pageSource';
 import {
     createDocumentProjectionSession,
     ensurePdfProjection,
-    PDF_SOURCE_CAPABILITIES,
-    resolveDjvuPageSizeInPoints,
-    type IDocumentOpenSurfaceSession,
-    type IDocumentPageSource,
     type IDocumentProjectionSession,
-    type IDocumentSourceCapabilities,
     type TPdfProjectionReason,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/projection';
 import {
     normalizePdfRasterSourcePagePixels,
     registerPdfRasterDisplayProfile,

@@ -1,3 +1,4 @@
+import { findIndirectDjvuSelection, openPickedIndirectDjvu } from '@app/platform/browser-api/browserDjvuComponents';
 import type { IExternalDocuments } from '@app/platform/browser/externalDocuments';
 import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import type {
@@ -353,8 +354,6 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 return null;
             }
             if (pickedFiles.length > 1) {
-                const { findIndirectDjvuSelection, openPickedIndirectDjvu } =
-                    await import('@app/platform/browser-api/browserDjvuComponents');
                 const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
                 if (indirectDjvu) {
                     notifyDocumentPickerSelection({ fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length });

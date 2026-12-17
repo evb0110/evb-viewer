@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { computed, effectScope, nextTick, ref } from 'vue';
 import type { Ref } from 'vue';
 import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
-import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { useWorkspaceViewerDefaults } from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';

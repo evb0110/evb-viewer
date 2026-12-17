@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import {
     BROWSER_OCR_CANONICAL_RASTER_MISSING_CODE,
     parseBrowserOcrEngineRequest,

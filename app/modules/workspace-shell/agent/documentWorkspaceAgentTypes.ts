@@ -1,4 +1,4 @@
-import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type { Ref } from 'vue';
@@ -18,8 +18,9 @@ import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWi
 import type { IOcrPopupAgentExpose } from '@app/types/ocrPopupAgentExpose';
 import type { IWorkspacePdfViewerAgentPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import type { IWorkspaceViewerCapabilities, TDocumentCommitReceipt } from '@app/types/workspaceExpose';
-import type { IDocumentNavigationTicket, IDocumentPageLabelModel } from '@app/modules/document-viewer/public';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
+import type { IDocumentPageLabelModel } from '@app/modules/document-viewer/public/pageLabels';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
 
 export type { IAgentOcrRunOptions } from '@contracts/agentOcr';
 export type { IOcrPopupAgentExpose } from '@app/types/ocrPopupAgentExpose';

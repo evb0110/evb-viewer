@@ -8,9 +8,9 @@ import {
     createPageNavigationRequest,
     type IDocumentNavigationRequest,
     type IDocumentNavigationTicket,
-    type IDocumentOpenSurfaceSession,
-} from '@app/modules/document-viewer/public';
-import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
+} from '@app/modules/document-viewer/public/navigation';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import { getSpreadStartForPage } from '@app/utils/pdfViewMode';
 
 export const MAX_VIEW_NAVIGATION_HISTORY_ENTRIES = 50;

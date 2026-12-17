@@ -1,3 +1,4 @@
+import '@app/platform/legacyBrowserBuiltins';
 import { assertNever } from '@contracts/assertNever';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import {

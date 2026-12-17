@@ -5,13 +5,9 @@ import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/ch
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
-import {
-    createPdfDocumentAnnotations,
-    createPdfSourceDataReader,
-    createPdfDocumentSessionSlot,
-    useOcrTextContent,
-    usePdfHistory,
-} from '@app/modules/pdf-viewer/public';
+import { createPdfSourceDataReader, createPdfDocumentSessionSlot } from '@app/modules/pdf-viewer/public/documentSession';
+import { useOcrTextContent, usePdfHistory } from '@app/modules/pdf-viewer/public/viewerState';
+import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public/annotations';
 import { useWorkspaceSaveService } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import { hasViewerShapeChanges } from '@app/modules/workspace-shell/annotations/hasViewerShapeChanges';
 import { useUnencryptedSaveNotice } from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
@@ -36,7 +32,7 @@ import {
     useWorkspaceDocumentDriver,
     type IWorkspaceDriverPrintRequest,
 } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
-import type { IDocumentSourceCapabilities } from '@app/modules/document-viewer/public';
+import type { IDocumentSourceCapabilities } from '@app/modules/document-viewer/public/pageSource';
 import { EMPTY_SOURCE_CAPABILITIES } from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
 import {
     discardScanCleanupDocumentState,

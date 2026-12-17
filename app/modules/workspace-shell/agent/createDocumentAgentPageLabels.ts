@@ -22,7 +22,7 @@ import {
     PAGE_LABEL_SMALL_COMPATIBILITY_MAX_PAGES,
     type IDocumentPageLabelModel,
     type TDocumentPageLabelLookup,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/pageLabels';
 
 type TAgentMetadataIssueSeverity = 'error' | 'warning' | 'info';
 type TAgentPageLabelInputMode = 'ranges' | 'segments' | 'labels';

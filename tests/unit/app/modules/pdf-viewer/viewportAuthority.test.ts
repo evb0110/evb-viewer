@@ -1,5 +1,5 @@
 import { createViewportAuthority } from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
-import { createPageNavigationRequest } from '@app/modules/document-viewer/public';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/public/navigation';
 import type { IPdfViewportIntent } from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
 import { describe, expect, it, vi } from 'vitest';
 

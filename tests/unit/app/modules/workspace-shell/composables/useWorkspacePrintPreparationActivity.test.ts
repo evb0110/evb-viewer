@@ -30,7 +30,7 @@ vi.mock('@app/utils/platformDocuments', () => ({
     }),
     isNativePrintCapabilityUnavailable: () => false,
 }));
-vi.mock('@app/modules/pdf-viewer/public', () => ({
+vi.mock('@app/modules/pdf-viewer/public/documentSession', () => ({
     isPathPdfSource: (source: unknown) => typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'path',
 }));
 

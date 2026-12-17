@@ -18,9 +18,11 @@ import type {
 import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
 import type { IWorkspaceDocumentRecoveryPort } from '@app/types/workspaceDocumentRecovery';
 import type { TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
-import type { IDocumentNavigationTicket, TDocumentPageLabelLookup, TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import type { TOcrPopupPresenter } from '@app/modules/ocr-panel/public/runtime';
-import type { IPdfSemanticAnchor, IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { IPdfSemanticAnchor, IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
 import type { IDocumentOperationOwnership } from '@app/types/documentOperationKind';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';

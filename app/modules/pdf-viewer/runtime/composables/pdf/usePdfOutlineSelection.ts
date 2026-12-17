@@ -1,6 +1,6 @@
 import type { IBookmarkItem, TBookmarkDisplayMode } from '@app/types/pdfOutline';
 import { useMultiSelection } from '@app/composables/useMultiSelection';
-import { isDocumentBookmarkExpanded } from '@app/modules/document-viewer/public';
+import { isDocumentBookmarkExpanded } from '@app/modules/document-viewer/public/bookmarks';
 
 export const usePdfOutlineSelection = (
     bookmarks: Ref<IBookmarkItem[]>,

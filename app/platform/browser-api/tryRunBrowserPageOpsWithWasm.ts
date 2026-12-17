@@ -37,7 +37,11 @@ import {
     type IBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWorkerRequestMap,
     type IBrowserPageOpsWorkerResultMap,
+    type IBrowserPdfCombineCatalog,
+    type IBrowserPdfConformanceFacts,
 } from '@contracts/browserPageOpsWorker';
+import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
+import type { IPageGeometry } from '@contracts/shared';
 import { decodeBrowserPdfCatalog } from '@contracts/browserPdfCatalog';
 import { isRecord } from '@contracts/runtimeGuards';
 import { resolvePdfPageCropStatus, type IPdfRectBox, type TPdfPageCropStatus } from '@pdf-core/pdfPageText';
@@ -1208,4 +1212,52 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         tileRenderId,
         viewerSourceId,
     ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
+}
+
+/** Runs a page-ops WASM request in this thread and throws its failure as a capability error. */
+export async function requireBrowserPageOpsWasmResult<T>(operation: string, run: () => Promise<unknown>): Promise<T> {
+    const result = await run();
+    if (!isBrowserPageOpsWasmFailure(result)) {
+        return result as T;
+    }
+    throw new PdfPageOpsCapabilityError(result.error.code === 'too-large' ? 'too-large' : 'native-failure', result.error.message, {
+        operation,
+    });
+}
+
+export function parsePdfAnnotations(source: Blob, observeIdentity?: TObserveWasmIdentity) {
+    return requireBrowserPageOpsWasmResult<{ data: Uint8Array }>('annotation parsing', () =>
+        tryRunBrowserPageOpsWithWasm('parseAnnotations', { source }, undefined, observeIdentity),
+    );
+}
+
+export function getPageGeometryFromPdfBytes(
+    source: Uint8Array | Blob,
+    pageNumber: number,
+    observeIdentity?: TObserveWasmIdentity,
+): Promise<IPageGeometry> {
+    const blob = source instanceof Blob ? source : new Blob([source as BlobPart]);
+    return requireBrowserPageOpsWasmResult('page geometry', () =>
+        tryRunBrowserPageOpsWithWasm(
+            'getPageGeometry',
+            {
+                source: blob,
+                pageNumber,
+            },
+            undefined,
+            observeIdentity,
+        ),
+    );
+}
+
+export function readPdfCatalog(source: Blob, observeIdentity?: TObserveWasmIdentity): Promise<IBrowserPdfCombineCatalog> {
+    return requireBrowserPageOpsWasmResult('catalog inspection', () =>
+        tryRunBrowserPageOpsWithWasm('readCatalog', { source }, undefined, observeIdentity),
+    );
+}
+
+export function readPdfConformance(source: Blob, observeIdentity?: TObserveWasmIdentity): Promise<IBrowserPdfConformanceFacts> {
+    return requireBrowserPageOpsWasmResult('conformance inspection', () =>
+        tryRunBrowserPageOpsWithWasm('conformance', { source }, undefined, observeIdentity),
+    );
 }

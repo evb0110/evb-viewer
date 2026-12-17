@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createPageNavigationRequest } from '@app/modules/document-viewer/public';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/public/navigation';
 import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 import { createPdfOpenSurfaceViewportCallbacks } from '@app/modules/pdf-viewer/runtime/viewport/createPdfOpenSurfaceViewportCallbacks';
 

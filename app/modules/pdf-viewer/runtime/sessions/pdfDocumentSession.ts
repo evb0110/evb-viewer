@@ -26,13 +26,13 @@ import { runGuardedTask } from '@app/utils/asyncGuard';
 import {
     createDocumentTransitionChannel,
     type IDocumentTransition,
-    type IDocumentViewerRuntime,
     cloneSparsePageMetrics,
     forEachKnownPageMetric,
     markSparsePageMetrics,
     PDF_PAGE_METRICS_DENSE_LIMIT,
-    resolveDocumentViewportCurrentPage,
 } from '@app/modules/document-viewer/public';
+import { resolveDocumentViewportCurrentPage } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import { isPathPdfSource } from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
 import { buildTrustedPdfGeometrySeed } from '@app/modules/pdf-viewer/runtime/lifecycle/buildTrustedPdfGeometrySeed';
 import { commitPdfLoadedOpeningPageGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfLoadedOpeningPageGeometry';

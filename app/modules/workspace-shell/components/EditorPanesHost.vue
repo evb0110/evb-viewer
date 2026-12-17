@@ -86,11 +86,11 @@ import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@
 import type { ITabLifecycleState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import { resolveHostedDocumentControllers } from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { placeDocumentThumbnailRailsWithin } from '@app/modules/document-viewer/public/thumbnails';
 import {
     clearDocumentViewportPaneRelocationScrollFence,
     fenceDocumentViewportPaneRelocationScroll,
-    placeDocumentThumbnailRailsWithin,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/viewportWritePort';
 
 defineOptions({ name: 'EditorPanesHost' });
 

@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import {
     BROWSER_OCR_ENGINE_WASM_PATH,
     BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH,

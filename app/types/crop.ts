@@ -1,4 +1,4 @@
-import type { ILocalRect } from '@app/modules/document-viewer/public';
+import type { ILocalRect } from '@app/modules/document-viewer/public/regionGeometry';
 import type { ICropMargins, TPdfViewRotation } from '@contracts/shared';
 import type { TPageSelection } from '@contracts/pageNumbers';
 

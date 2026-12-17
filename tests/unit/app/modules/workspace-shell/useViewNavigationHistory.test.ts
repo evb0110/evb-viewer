@@ -3,8 +3,9 @@ import { computed, effectScope, nextTick, ref, shallowRef } from 'vue';
 import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
 import type { TPdfViewMode } from '@contracts/shared';
 import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
-import { createDocumentOpenSurfaceSession, createPageNavigationRequest } from '@app/modules/document-viewer/public';
-import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/public/navigation';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import {
     MAX_VIEW_NAVIGATION_HISTORY_ENTRIES,
     VIEW_NAVIGATION_HISTORY_SETTLE_MS,

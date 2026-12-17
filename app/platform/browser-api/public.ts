@@ -4,9 +4,6 @@ import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 export { isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
 export { storeHostLaunch } from '@app/platform/browser-api/storeHostLaunch';
 export { getBrowserHostPrinter } from '@app/platform/browser/externalDocuments';
-export { isBrowserFullReadTooLargeError } from '@app/platform/browser/browserDocumentReadError';
-export { isBrowserQpdfEngineUnavailableError } from '@app/utils/browserOpenErrors';
-export { isBrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
 export { browserAgentCapability } from '@app/platform/browser-api/browserAgentCapability';
 export { browserDjvuCapability } from '@app/platform/browser-api/browserDjvuCapability';
 export { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
@@ -22,19 +19,9 @@ export {
 export type { IScanCleanupRendererPreviewOwner } from '@app/platform/browser-api/createScanCleanupRendererPreview';
 export { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
 export { createBrowserDocumentsCapability } from '@app/platform/browser-api/createBrowserDocumentsCapability';
-export { isBrowserFilePickerSetupDeniedError } from '@app/utils/browserOpenErrors';
 export { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/matchBrowserSearchPageWindow';
 export { createBrowserSearchCapability } from '@app/platform/browser-api/createBrowserSearchCapability';
 export { createDjvuPagePreviewSourceFromPath } from '@app/platform/browser-api/createDjvuWorkerFromPath';
-export {
-    ASSISTANT_IMAGE_RESOURCE_LIMITS,
-    createStaticBrowserImagePreview,
-    PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
-    probeBrowserImageFile,
-    readBlobAsDataUrl,
-} from '@app/platform/browser-api/browserImageResourcePolicy';
-export type { IProbedBrowserImage } from '@app/platform/browser-api/browserImageResourcePolicy';
-export { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
 export {
     createBrowserPdfBoxRaster,
     streamBrowserPdfRasterTiles,

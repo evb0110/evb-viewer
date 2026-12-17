@@ -3,7 +3,7 @@ import {
     workspaceSurfaceBudgetController,
     type IWorkspaceSurfaceBudgetSnapshot,
     type TMemoryPressureLevel,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/memoryBudget';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 
 interface IAppShellE2EHookBindings {

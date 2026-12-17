@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import { createNativeWasmLineWriter, createNativeWasmThreadImports, reportNativeWasmThreadFault } from '@contracts/nativeWasmThreadHost';
 
 /**

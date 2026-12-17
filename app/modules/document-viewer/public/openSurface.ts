@@ -1,0 +1,15 @@
+export {
+    createDocumentOpenSurfaceSession,
+    documentOpenSurfaceSessionKey,
+    hasCommittedDocumentOpeningLayout,
+    injectDocumentOpenSurfaceSession,
+    isDocumentOpenEmptySurfaceTransition,
+    resolveDocumentOpenSurfaceViewportPolicy,
+    resolveDocumentViewportCurrentPage,
+    type IDocumentOpenSurfaceRenderOwner,
+    type IDocumentOpenSurfaceSession,
+    type IDocumentOpenSurfaceSnapshot,
+    type TDocumentOpenSurfacePhase,
+    type TDocumentViewportVisualOwner,
+    whenDocumentOpeningPlaced,
+} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';

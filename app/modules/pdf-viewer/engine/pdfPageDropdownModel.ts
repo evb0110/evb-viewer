@@ -1,6 +1,10 @@
 import type { TPdfViewMode } from '@contracts/shared';
 import { stepBySpread } from '@app/utils/pdfViewMode';
-import { getPageIndicatorLayoutMetrics, getVisiblePageLabel, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import {
+    getPageIndicatorLayoutMetrics,
+    getVisiblePageLabel,
+    type TDocumentPageLabelLookup,
+} from '@app/modules/document-viewer/public/pageLabels';
 
 export interface IPdfPageDropdownDisplayPageOptions {
     currentPage: number;

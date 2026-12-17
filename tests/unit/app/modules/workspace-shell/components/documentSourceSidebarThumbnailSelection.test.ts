@@ -7,7 +7,7 @@ import { defineComponent, h, nextTick, shallowRef } from 'vue';
 import type { PropType } from 'vue';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { IDocumentBookmarkTreeItem } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
-import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/public/pageSource';
 import type { TDocumentSidebarTab } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
 import type { IDocumentThumbnailCommittedState } from '@app/modules/document-viewer/thumbnails/createDocumentThumbnailScheduler';
 import type { IDocumentThumbnailVirtualItem } from '@app/modules/document-viewer/thumbnails/useDocumentThumbnailController';

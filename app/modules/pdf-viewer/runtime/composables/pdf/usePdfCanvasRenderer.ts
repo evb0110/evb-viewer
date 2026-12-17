@@ -5,7 +5,8 @@ import type {
     IPdfAnnotationRenderInput,
     IPdfLayerRenderResult,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import { DEFAULT_MAX_RASTER_DIMENSION, RGBA_BYTES_PER_PIXEL, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
+import { DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
+import { RGBA_BYTES_PER_PIXEL } from '@app/modules/document-viewer/public/memoryBudget';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPdfPageRenderContentIntent } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import type { MaybeRefOrGetter } from 'vue';

@@ -14,7 +14,7 @@ import { assertNever } from '@contracts/assertNever';
 import { isAbortError } from '@contracts/isAbortError';
 import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
 import type { IZoomStateAccess } from '@contracts/shared';
-import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import {
     createDocumentWheelZoomHandler,
     type IDocumentWheelInteraction,

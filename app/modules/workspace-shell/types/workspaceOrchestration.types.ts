@@ -1,4 +1,4 @@
-export type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public';
+export type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 export type { TDocumentSidebarTab as TPdfSidebarTab } from '@app/modules/document-viewer/public';
 export type {
     IWorkspacePdfViewerAgentAnnotationNotePort,

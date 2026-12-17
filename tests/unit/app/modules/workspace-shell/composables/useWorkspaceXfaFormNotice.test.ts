@@ -2,7 +2,7 @@ import type { IPdfConformanceProfile } from '@contracts/pdfConformance';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IPdfDocument } from '@app/types/pdfDocument';
-import type { TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public';
+import type { TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public/annotations';
 import type { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { effectScope, nextTick, ref, shallowRef } from 'vue';

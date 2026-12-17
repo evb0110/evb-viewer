@@ -4,7 +4,7 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import type { IWindowCloseRequest, TWindowCloseDecision, TWindowCloseRequestHandler } from '@contracts/systemPlatformFeature';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type * as TRecentReadingViewModule from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import { createPdfDocumentSessionSlot, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
+import { createPdfDocumentSessionSlot, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public/documentSession';
 import { settlePdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 import {
     createWorkspaceDocumentController,

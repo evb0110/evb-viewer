@@ -8,7 +8,6 @@ import type {
     TBrowserPdfCombineWasmPageKind,
 } from '@contracts/browserPdfCombineWorker';
 import { getBrowserFileExtension } from '@app/platform/browser-api/browserPlatformHelpers';
-import { BrowserLogger } from '@app/utils/browserLogger';
 import { callImageCombineInMemory, loadImageCombineHostWasm } from '@app/platform/browser-api/browserPdfImageCombineHost';
 import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
 import { PDF_COMBINE_OUTPUT_POLICY } from '@contracts/pdfCombineOutputPolicy';
@@ -590,7 +589,9 @@ export async function tryCombineImageInputsWithWasm(
             error: createBrowserPdfCombineOutputErrorEnvelope(),
         };
     }
-    BrowserLogger.warn('browser-wasm', 'PDF image combine WASM failed', {
+    // This runs in the combine worker, where BrowserLogger has no renderer log
+    // sink and would bundle the platform bridge into the worker.
+    console.warn('[browser-wasm] PDF image combine WASM failed', {
         error: called.error.message,
         code: called.error.code,
     });

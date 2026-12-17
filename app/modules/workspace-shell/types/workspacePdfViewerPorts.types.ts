@@ -6,7 +6,7 @@ import type {
     IPdfViewerExpose,
     IPdfViewerSaveExpose,
     IPdfViewerShapeExpose,
-} from '@app/modules/pdf-viewer/public';
+} from '@app/modules/pdf-viewer/public/viewerTypes';
 
 export type IWorkspacePdfViewerCropPort = IPdfViewerCropExpose;
 

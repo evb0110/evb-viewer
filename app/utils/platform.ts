@@ -1,5 +1,6 @@
 import type { IPlatformApi } from '@contracts/platformApi';
 import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
+import { detectBrowserOnlyPlatform } from '@releaseSelection';
 
 import type { TBrowserToolPanel } from '@app/platform/browser/browserToolWasmPaths';
 
@@ -25,9 +26,10 @@ export function usesSystemUpdateInstaller() {
 }
 
 // The installed Android shell shares the browser backend, but isn't a
-// distribution page for the desktop app. Hosted browsers keep the offer.
+// distribution page for the desktop app. Hosted browsers keep the offer,
+// except on Windows before 10, which the desktop app does not support.
 export function canOfferDesktopInstall() {
-    return !isInstalledAndroidApp();
+    return !isInstalledAndroidApp() && detectBrowserOnlyPlatform(navigator.userAgent) !== 'legacy-windows';
 }
 
 export async function notifyBrowserWorkspaceMounted() {
@@ -79,6 +81,14 @@ export function getPlatformAPI(): IPlatformApi {
         throw new Error('The browser platform API is used before the browser-platform plugin loaded it');
     }
     return platformApi;
+}
+
+/** The workspace fetches the engines a browser PDF open waits on once it is interactive; see `warmBrowserPdfOpenEngines`. */
+export function requestBrowserPdfOpenEnginePrewarm() {
+    if (typeof window === 'undefined' || shouldPreferDesktopPlatform(window.location.pathname)) {
+        return;
+    }
+    void import('@app/platform/browserPlatformApi').then((platform) => platform.warmBrowserPdfOpenEngines()).catch(() => undefined);
 }
 
 export function requestBrowserToolPanelPrewarm(panel: TBrowserToolPanel, signal: AbortSignal) {

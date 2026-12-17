@@ -15,7 +15,7 @@ import {
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 import { createDocumentViewerRuntime, documentViewerRuntimeKey } from '@app/modules/document-viewer/public';
 import { createPageNavigationRequest, type IDocumentPageSource } from '@app/modules/document-viewer/public';
-import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 
 const mocks = vi.hoisted(() => ({
     createDjvuPagePreviewSourceFromPath: vi.fn(),

@@ -570,7 +570,7 @@ import type {
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { CSSProperties, MaybeRefOrGetter } from 'vue';
-import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
 import ScanCleanupStableWidthText from '@app/modules/scan-cleanup/components/ScanCleanupStableWidthText.vue';

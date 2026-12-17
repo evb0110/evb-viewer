@@ -12,10 +12,18 @@ const ANDROID_PATTERN = /\bandroid\b/iu;
 const CHROME_OS_PATTERN = /\b(chrome\s*os|cros)\b/iu;
 const IOS_PATTERN = /\b(ios|ipados|ipad|iphone|ipod)\b/iu;
 const MOBILE_PATTERN = /\bmobile\b/iu;
+// Windows XP to 8.1 report NT 5.x to 6.3. The desktop app needs Windows 10, so
+// these use the web app; Firefox 115 ESR is the last Firefox for 7, 8 and 8.1.
+const LEGACY_WINDOWS_PATTERN = /\bwindows nt (?:5\.\d|6\.[0-3])\b/iu;
 
-export function detectBrowserOnlyPlatform(value: string): 'ios' | 'chromeos' | null {
+export type TBrowserOnlyPlatform = 'ios' | 'chromeos' | 'legacy-windows';
+
+export function detectBrowserOnlyPlatform(value: string): TBrowserOnlyPlatform | null {
     if (ANDROID_PATTERN.test(value)) {
         return null;
+    }
+    if (LEGACY_WINDOWS_PATTERN.test(value)) {
+        return 'legacy-windows';
     }
     if (CHROME_OS_PATTERN.test(value)) {
         return 'chromeos';

@@ -7,7 +7,7 @@ import {
     DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
     resolveDocumentWheelInteraction,
     resolveDocumentWheelZoomTarget,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/viewerRuntime';
 import type { IScanCleanupDragRect } from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
 
 interface IPreviewPanGesture {

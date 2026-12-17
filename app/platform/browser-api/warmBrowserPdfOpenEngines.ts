@@ -6,7 +6,7 @@ let prefetch: AbortController | null = null;
 
 /**
  * Downloads the engines every PDF open runs before its first page shows, the page engine and qpdf, into the HTTP
- * cache once the site or extension has started, so an open's workers read them from the cache instead of the network.
+ * cache once the workspace is interactive, so an open's workers read them from the cache instead of the network.
  * Viewer chunks stay cold on the web (`warmupDesktopViewerChunks`); these engines are fetched on the owner's request.
  */
 export function warmBrowserPdfOpenEngines() {

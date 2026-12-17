@@ -97,8 +97,9 @@
 
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue';
-import type { IDocumentPageSource, IDocumentThumbnailListEmits } from '@app/modules/document-viewer/public';
-import { useDocumentThumbnailController } from '@app/modules/document-viewer/public';
+import type { IDocumentThumbnailListEmits } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
+import { useDocumentThumbnailController } from '@app/modules/document-viewer/public/thumbnails';
 import DocumentThumbnailItem from '@app/components/document-viewer/DocumentThumbnailItem.vue';
 import DocumentThumbnailRail from '@app/components/document-viewer/DocumentThumbnailRail.vue';
 

@@ -1,9 +1,9 @@
+import type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import {
     CANONICAL_ANNOTATION_RECOVERY_VERSION,
     isAnnotationRecoveryWritten,
-    type IPdfViewerExpose,
     type TPdfDocumentAnnotations,
-} from '@app/modules/pdf-viewer/public';
+} from '@app/modules/pdf-viewer/public/annotations';
 import type { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
 import type { useWorkspaceAnnotationSession } from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';

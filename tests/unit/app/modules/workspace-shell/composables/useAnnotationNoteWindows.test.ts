@@ -3,7 +3,7 @@ import { effectScope, computed, ref, nextTick } from 'vue';
 import { useWorkspaceAnnotationSession } from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
 import { ANNOTATION_NOTE_SAVE_DEBOUNCE_MS } from '@app/constants/timeouts';
 import { requireEpochMs } from '@contracts/timestamps';
-import { asAnnotationId } from '@app/modules/pdf-viewer/public';
+import { asAnnotationId } from '@app/modules/pdf-viewer/public/annotations';
 import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePageIndex } from '@contracts/pageNumbers';

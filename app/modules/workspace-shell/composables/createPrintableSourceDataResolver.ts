@@ -1,8 +1,8 @@
 import type { Ref } from 'vue';
-import { NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/public';
+import { NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/public/save';
 import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import type { INativePdfSaveTransactionOptions } from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
-import type { IPdfViewerNativeMaterializationRequest, IPdfViewerSaveTransactionResult } from '@app/modules/pdf-viewer/public';
+import type { IPdfViewerNativeMaterializationRequest, IPdfViewerSaveTransactionResult } from '@app/modules/pdf-viewer/public/save';
 import { isBrowserLegacyDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IDocumentOperationOwnership, TDocumentOperationKind } from '@app/types/documentOperationKind';

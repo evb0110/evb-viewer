@@ -1,5 +1,6 @@
 import type { TPdfViewRotation } from '@contracts/shared';
-import { projectPdfPageMetricForView, type IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public';
+import { projectPdfPageMetricForView } from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public/openSurface';
 
 export function resolvePdfPreparedOpeningFitScale(
     snapshot: IDocumentOpenSurfaceSnapshot,

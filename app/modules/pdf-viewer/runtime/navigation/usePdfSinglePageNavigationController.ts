@@ -22,11 +22,13 @@ import {
     canScrollWithinPageBounds,
     resolveWheelDirection,
     resolveWheelTargetPage,
-    type IDocumentNavigationRequest,
-    type IDocumentNavigationTicket,
-    type TDocumentNavigationReport,
-    type IDocumentViewerRuntime,
 } from '@app/modules/document-viewer/public';
+import type {
+    IDocumentNavigationRequest,
+    IDocumentNavigationTicket,
+    TDocumentNavigationReport,
+} from '@app/modules/document-viewer/public/navigation';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import {
     createViewportAuthority as createViewportAuthorityService,
     type IPdfViewportIntent,

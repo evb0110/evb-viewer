@@ -1,5 +1,5 @@
 import type { TFitMode, TZoomMode } from '@contracts/shared';
-import { clampDocumentFitScale, clampDocumentManualZoom, type IDocumentZoomLimits } from '@app/modules/document-viewer/public';
+import { clampDocumentFitScale, clampDocumentManualZoom, type IDocumentZoomLimits } from '@app/modules/document-viewer/public/zoom';
 
 type IZoomLimits = IDocumentZoomLimits;
 

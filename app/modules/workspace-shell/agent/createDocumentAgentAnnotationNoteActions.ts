@@ -3,7 +3,8 @@ import { parseAgentAnnotationRef } from '@contracts/agent';
 import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
 import type { IAnnotationCommentSummary } from '@app/types/annotations';
 import type { IWorkspaceAgentCommandContext } from '@app/types/workspaceExpose';
-import { isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import { normalizeMarkerRect } from '@app/modules/pdf-viewer/public/annotationGeometry';
+import { isNoteEligibleComment, annotationIdForSummary } from '@app/modules/pdf-viewer/public/annotations';
 import type { IWorkspacePdfViewerAgentAnnotationNotePort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import { getAgentRawStringInput, getAgentStringInput } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {

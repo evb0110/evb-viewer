@@ -1,3 +1,4 @@
+import { splitGraphemes } from '@contracts/graphemes';
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 
 /** A repeated ASCII character stays compact until somebody requests its full label. */
@@ -136,17 +137,10 @@ export function pageLabelValuesMatch(
 }
 
 const DISPLAY_GRAPHEMES = 64;
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 function shorten(text: string, limit: number): string {
-    let count = 0;
-    for (const { index } of graphemes.segment(text)) {
-        if (count === limit) {
-            return `${text.slice(0, index)}…`;
-        }
-        count += 1;
-    }
-    return text;
+    const graphemes = splitGraphemes(text);
+    return graphemes.length > limit ? `${graphemes.slice(0, limit).join('')}…` : text;
 }
 
 /** Presentation only. Preserve short numbering suffixes so long prefixes still name distinct pages. */

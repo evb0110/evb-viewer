@@ -1,5 +1,5 @@
 import { watch, type Ref } from 'vue';
-import type { IPdfSourceJob, TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
+import type { IPdfSourceJob, TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public/documentSession';
 import type { TPdfSource } from '@app/types/pdfUi';
 
 /** Stops ending a document's jobs; `true` publishes the revision again when one was ended. */

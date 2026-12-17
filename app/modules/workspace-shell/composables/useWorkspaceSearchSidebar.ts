@@ -1,7 +1,7 @@
 import type { Ref } from 'vue';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
-import { usePdfSearch } from '@app/modules/pdf-viewer/public';
+import { usePdfSearch } from '@app/modules/pdf-viewer/public/viewerState';
 import { usePageSearch, type IPageSearchSidebarTabs } from '@app/modules/workspace-shell/composables/usePageSearch';
 import { useSidebarResize } from '@app/modules/workspace-shell/composables/useSidebarResize';
 import type { TPdfSidebarTab } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';

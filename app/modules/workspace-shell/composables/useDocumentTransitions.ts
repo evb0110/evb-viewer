@@ -3,7 +3,7 @@ import type { IAnnotationCommentSummary, IAnnotationEditorState } from '@app/typ
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
-import { annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/public/annotations';
 
 export interface IDocumentTransitionDeps {
     pdfSrc: Ref<TPdfSource | null>;

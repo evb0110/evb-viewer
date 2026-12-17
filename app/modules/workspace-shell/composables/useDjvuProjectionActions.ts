@@ -1,6 +1,6 @@
 import type { Ref } from 'vue';
 import { until } from '@vueuse/core';
-import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 
 const PROJECTION_PLACEMENT_TIMEOUT_MS = 30000;
 

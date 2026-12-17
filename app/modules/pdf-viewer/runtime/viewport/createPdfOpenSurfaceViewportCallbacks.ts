@@ -1,4 +1,5 @@
-import { reportDocumentViewportPlacement, type IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
+import { reportDocumentViewportPlacement } from '@app/modules/document-viewer/public';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import type { IPdfViewportPositionCommit } from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
 
 type IPdfNavigationRuntime = Pick<IDocumentViewerRuntime, 'openSurface' | 'observePage'>;

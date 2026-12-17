@@ -1,12 +1,8 @@
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import { clamp } from 'es-toolkit/math';
 import type { IAnnotationMarkerRect } from '@app/types/annotations';
-import type {
-    IPdfSemanticAnchor,
-    IPdfViewportGeometry,
-    IDocumentNavigationRequest,
-    TDocumentNavigationTarget,
-} from '@app/modules/document-viewer/public';
+import type { IPdfSemanticAnchor, IPdfViewportGeometry } from '@app/modules/document-viewer/public';
+import type { IDocumentNavigationRequest, TDocumentNavigationTarget } from '@app/modules/document-viewer/public/navigation';
 import {
     createTextLayerRangesForSearchMatch,
     createTextLayerRangesForSearchOccurrence,

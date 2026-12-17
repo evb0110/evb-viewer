@@ -1,5 +1,5 @@
 import type { MaybeRefOrGetter } from 'vue';
-import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 interface IUseWorkspaceToolbarPageModelOptions {
