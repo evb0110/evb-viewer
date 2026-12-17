@@ -1,7 +1,21 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import * as v from 'valibot';
+import { PDFDocument, PDFName, PDFString, degrees, rgb } from 'pdf-lib';
+import { compileWasmBinary, createPdfEngineWorkerController, openDocument, type TPdfEngineWorkerToMainMessage } from 'evb-pdf-rs';
+import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest } from '@node-runtime/pdfPageOpsWasmRunner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AnnotationMode, type IPdfNativeAnnotationAppearance, type TPdfPageRenderOptions } from '@app/types/pdfDocument';
+import type {
+    IPdfNativeAnnotationAppearance,
+    TPdfPagePaintAnnotations,
+    TPdfPagePaintIntent,
+    TPdfPageRenderOptions,
+} from '@app/types/pdfDocument';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import { openPdfEngineDocument } from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
 import { renderPdfPageTiles, type TPdfTileReader } from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
 import {
     PDF_PAGE_IMAGE_MAX_PIXELS,
@@ -9,6 +23,8 @@ import {
     type TPdfPageImageResult,
     type TPdfPageTileRequest,
 } from '@contracts/pdfPageImage';
+import { PDF_RASTER_ANNOTATION_MODES, type TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
+import { PDF_VIEWER_DATA_SCHEMA } from '@contracts/pdfViewerData';
 import { isAbortError } from '@contracts/isAbortError';
 import { cast } from '@tests/helpers/cast';
 
@@ -205,7 +221,6 @@ describe('renderPdfPageTiles', () => {
                 {
                     canvas: fixture.canvas,
                     viewport,
-                    background: 'rgb(255,255,255)',
                 },
                 async (request) => {
                     assertValidTileRequest(request);
@@ -323,7 +338,7 @@ describe('renderPdfPageTiles', () => {
     describe('annotation selection and captured edits', () => {
         const viewport = createPdfPageViewport({ viewBox: [0, 0, 100, 100], scale: 1, rotation: 0 });
 
-        it('maps annotationMode and snapshots hiddenAnnotationIds while omitting empty sets', async () => {
+        it('maps annotations axis and snapshots hiddenAnnotationIds while omitting empty sets', async () => {
             const hidden = new Set(['10R', '25R']);
             const requests: TPdfPageTileRequest[] = [];
             const runWith = async (overrides: Partial<TPdfPageRenderOptions>) => {
@@ -348,9 +363,9 @@ describe('renderPdfPageTiles', () => {
                 await task.promise;
             };
 
-            await runWith({ annotationMode: AnnotationMode.ENABLE, hiddenAnnotationIds: hidden });
-            await runWith({ annotationMode: AnnotationMode.ENABLE_STORAGE, hiddenAnnotationIds: new Set() });
-            await runWith({ annotationMode: AnnotationMode.DISABLE });
+            await runWith({ annotations: 'include', hiddenAnnotationIds: hidden });
+            await runWith({ annotations: 'include', hiddenAnnotationIds: new Set() });
+            await runWith({ annotations: 'exclude' });
 
             expect(requests[0]!.intent).toBe('display');
             expect(requests[0]!.hiddenAnnotationIds).toEqual(['10R', '25R']);
@@ -488,17 +503,17 @@ describe('renderPdfPageTiles', () => {
                 omitted: Array<'layerPolicy' | 'layerIntent' | 'box'>;
             }> = [
                 {
-                    options: { annotationMode: AnnotationMode.DISABLE, intent: 'print', layerPolicy: 'intent-usage', box: 'media' },
+                    options: { annotations: 'exclude', intent: 'print', layerPolicy: 'intent-usage', box: 'media' },
                     expected: { intent: 'none', layerIntent: 'print', layerPolicy: 'intent-usage', box: 'media' },
                     omitted: [],
                 },
                 {
-                    options: { annotationMode: AnnotationMode.DISABLE, intent: 'display', layerPolicy: 'pdf-default', box: 'view' },
+                    options: { annotations: 'exclude', intent: 'display', layerPolicy: 'pdf-default', box: 'view' },
                     expected: { intent: 'none', layerPolicy: 'pdf-default', box: 'view' },
                     omitted: ['layerIntent'],
                 },
                 {
-                    options: { annotationMode: AnnotationMode.ENABLE, intent: 'print', layerPolicy: 'intent-usage' },
+                    options: { annotations: 'include', intent: 'print', layerPolicy: 'intent-usage' },
                     expected: { intent: 'print', layerPolicy: 'intent-usage' },
                     omitted: ['layerIntent', 'box'],
                 },
@@ -992,6 +1007,392 @@ describe('renderPdfPageTiles', () => {
                 ).promise,
             ).rejects.toBe(workerError);
             expect(single.putImageData).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('R04 paint-axis matrix and real Rust-backed pixel parity', () => {
+        const repoRoot = resolve(import.meta.dirname, '../../../../../..');
+        const sha256 = (bytes: Uint8Array | Uint8ClampedArray) =>
+            createHash('sha256')
+                .update(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+                .digest('hex');
+
+        it('matches all 45 legacy annotationMode/intent/layerPolicy combinations and v2 raster-job annotation variants', async () => {
+            // Pre-R04 PDF.js AnnotationMode values: undefined (default=include), DISABLE(0), ENABLE(1), ENABLE_FORMS(2), ENABLE_STORAGE(3).
+            const legacyModes: ReadonlyArray<number | undefined> = [undefined, 0, 1, 2, 3];
+            const intents: ReadonlyArray<TPdfPagePaintIntent | undefined> = [undefined, 'display', 'print'];
+            const layerPolicies: ReadonlyArray<TPdfRasterLayerPolicy | undefined> = [undefined, 'intent-usage', 'pdf-default'];
+            const viewport = createPdfPageViewport({ viewBox: [0, 0, 100, 100], scale: 1, rotation: 0 });
+
+            const capture = async (overrides: Partial<TPdfPageRenderOptions>): Promise<TPdfPageTileRequest> => {
+                const captured: TPdfPageTileRequest[] = [];
+                await renderPdfPageTiles(
+                    1,
+                    {
+                        canvas: null,
+                        rasterTarget: { width: 2, height: 2, write: () => {} },
+                        viewport,
+                        ...overrides,
+                    },
+                    async (request) => {
+                        assertValidTileRequest(request);
+                        captured.push(request);
+                        return { pixels: makeSolidPixels(request.width, request.height, [255, 255, 255, 255]) };
+                    },
+                    new AbortController().signal,
+                ).promise;
+                return captured[0]!;
+            };
+
+            let combinations = 0;
+            for (const legacyMode of legacyModes) {
+                for (const intent of intents) {
+                    for (const layerPolicy of layerPolicies) {
+                        combinations += 1;
+                        const mappedAnnotations: TPdfPagePaintAnnotations | undefined =
+                            legacyMode === undefined ? undefined : legacyMode === 0 ? 'exclude' : 'include';
+                        const legacyInclude = legacyMode !== 0;
+                        const legacyPaintIntent: TPdfPagePaintIntent = intent === 'print' ? 'print' : 'display';
+                        const expectedLegacyRequest: TPdfPageTileRequest = {
+                            pageNumber: 1,
+                            width: 2,
+                            height: 2,
+                            matrix: [1, 0, 0, -1, 0, 100],
+                            opaque: true,
+                            intent: legacyInclude ? legacyPaintIntent : 'none',
+                            ...(!legacyInclude && legacyPaintIntent === 'print' ? { layerIntent: 'print' as const } : {}),
+                            ...(layerPolicy !== undefined ? { layerPolicy } : {}),
+                        };
+                        const axisReq = await capture({
+                            ...(mappedAnnotations !== undefined ? { annotations: mappedAnnotations } : {}),
+                            ...(intent !== undefined ? { intent } : {}),
+                            ...(layerPolicy !== undefined ? { layerPolicy } : {}),
+                        });
+                        expect(axisReq, `mode=${String(legacyMode)} intent=${String(intent)} policy=${String(layerPolicy)}`).toEqual(
+                            expectedLegacyRequest,
+                        );
+                        if (mappedAnnotations === 'exclude' && intent === 'print') {
+                            expect(axisReq.intent).toBe('none');
+                            expect(axisReq.layerIntent).toBe('print');
+                        }
+                    }
+                }
+            }
+            expect(combinations).toBe(45);
+
+            // Verify all 4 v2 raster-job annotation modes map identically through the new axis.
+            for (const v2Mode of PDF_RASTER_ANNOTATION_MODES) {
+                const expectedAnnotations: TPdfPagePaintAnnotations = v2Mode === 'disable' ? 'exclude' : 'include';
+                const req = await capture({ annotations: expectedAnnotations, intent: 'print', layerPolicy: 'intent-usage' });
+                expect(req.intent).toBe(v2Mode === 'disable' ? 'none' : 'print');
+                if (v2Mode === 'disable') {
+                    expect(req.layerIntent).toBe('print');
+                } else {
+                    expect('layerIntent' in req).toBe(false);
+                }
+            }
+        });
+
+        it('renders real Rust pixels across OCG view/print policies, shifted CropBox/MediaBox, rotation/UserUnit, and opaque page vs transparent stamp', async () => {
+            const [readerWasm, pageOpsWasm, tileWasm] = await Promise.all([
+                compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-reader.wasm'))),
+                compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-page-ops.wasm'))),
+                compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-tile.wasm'))),
+            ]);
+
+            const openLocalEngineDoc = async (bytes: Uint8Array) => {
+                const pending = new Map<number, { resolve: (msg: TPdfEngineWorkerToMainMessage) => void; reject: (err: Error) => void }>();
+                let nextId = 1;
+                const workerController = createPdfEngineWorkerController((msg) => {
+                    if ('id' in msg) {
+                        const waiter = pending.get(msg.id);
+                        if (waiter) {
+                            pending.delete(msg.id);
+                            if ('ok' in msg && !msg.ok) {
+                                waiter.reject(new Error(msg.error));
+                            } else {
+                                waiter.resolve(msg);
+                            }
+                        }
+                    }
+                });
+                const send = (payload: Record<string, unknown>) => {
+                    const id = nextId++;
+                    return new Promise<TPdfEngineWorkerToMainMessage>((resolveMsg, rejectMsg) => {
+                        pending.set(id, { resolve: resolveMsg, reject: rejectMsg });
+                        void workerController.handleMessage({ ...payload, id });
+                    });
+                };
+                await workerController.handleMessage({ type: 'init-bytes', data: new Uint8Array(bytes), readerWasm, tileWasm });
+                const controller = new AbortController();
+                const doc = await openPdfEngineDocument({
+                    controller,
+                    read: async (query) => {
+                        const reply = await send({ type: 'query', query });
+                        if (reply.type !== 'query-result' || !reply.ok) {
+                            throw new Error(`Unexpected worker reply ${reply.type}`);
+                        }
+                        return v.parse(PDF_VIEWER_DATA_SCHEMA, reply.data);
+                    },
+                    readTile: async (request) => {
+                        const reply = await send({ type: 'tile', request });
+                        if (reply.type !== 'tile-result' || !reply.ok) {
+                            throw new Error(`Unexpected worker tile reply ${reply.type}`);
+                        }
+                        return { pixels: reply.pixels };
+                    },
+                });
+                return {
+                    doc,
+                    async close() {
+                        await doc.loadingTask.destroy();
+                        workerController.dispose();
+                    },
+                };
+            };
+
+            const renderViaLocalFacade = async (
+                bytes: Uint8Array,
+                options: {
+                    intent?: TPdfPagePaintIntent;
+                    annotations?: TPdfPagePaintAnnotations;
+                    layerPolicy?: TPdfRasterLayerPolicy;
+                    box?: 'view' | 'media';
+                    scale?: number;
+                    rotation?: number;
+                },
+            ) => {
+                const { doc, close } = await openLocalEngineDoc(bytes);
+                try {
+                    const page = await doc.getPage(1);
+                    const vp = page.getViewport({
+                        scale: options.scale ?? 1,
+                        ...(options.rotation !== undefined ? { rotation: options.rotation } : {}),
+                    });
+                    const width = Math.max(1, Math.ceil(vp.width));
+                    const height = Math.max(1, Math.ceil(vp.height));
+                    let painted: Uint8ClampedArray<ArrayBuffer> | null = null;
+                    await page.render({
+                        canvas: null,
+                        rasterTarget: {
+                            width,
+                            height,
+                            write(rgba) {
+                                painted = new Uint8ClampedArray(rgba);
+                            },
+                        },
+                        viewport: vp,
+                        ...(options.intent !== undefined ? { intent: options.intent } : {}),
+                        ...(options.annotations !== undefined ? { annotations: options.annotations } : {}),
+                        ...(options.layerPolicy !== undefined ? { layerPolicy: options.layerPolicy } : {}),
+                        ...(options.box !== undefined ? { box: options.box } : {}),
+                    }).promise;
+                    expect(painted).not.toBeNull();
+                    return { width, height, pixels: painted!, sha: sha256(painted!) };
+                } finally {
+                    await close();
+                }
+            };
+
+            // 1. Real OCG + annotation fixture (policy.pdf): compare against direct evb-pdf-rs reference + negative controls.
+            const policyBytes = readFileSync(resolve(repoRoot, 'tests/fixtures/pdf-raster/policy.pdf'));
+            const refPolicyDoc = await openDocument({ data: policyBytes, readerWasm, tileWasm });
+            try {
+                const refPage = await refPolicyDoc.getPage(1);
+                const refVp = refPage.getViewport({ scale: 1 });
+                const matrixCases = [
+                    {
+                        name: 'display+include',
+                        intent: 'display' as const,
+                        annotations: 'include' as const,
+                        legacyMode: 1,
+                        layerPolicy: 'intent-usage' as const,
+                    },
+                    {
+                        name: 'display+exclude',
+                        intent: 'display' as const,
+                        annotations: 'exclude' as const,
+                        legacyMode: 0,
+                        layerPolicy: 'intent-usage' as const,
+                    },
+                    {
+                        name: 'print+include',
+                        intent: 'print' as const,
+                        annotations: 'include' as const,
+                        legacyMode: 1,
+                        layerPolicy: 'intent-usage' as const,
+                    },
+                    {
+                        name: 'print+exclude',
+                        intent: 'print' as const,
+                        annotations: 'exclude' as const,
+                        legacyMode: 0,
+                        layerPolicy: 'intent-usage' as const,
+                    },
+                    {
+                        name: 'display+exclude+pdf-default',
+                        intent: 'display' as const,
+                        annotations: 'exclude' as const,
+                        legacyMode: 0,
+                        layerPolicy: 'pdf-default' as const,
+                    },
+                ];
+                const hashes: Record<string, string> = {};
+                for (const c of matrixCases) {
+                    const actual = await renderViaLocalFacade(policyBytes, {
+                        intent: c.intent,
+                        annotations: c.annotations,
+                        layerPolicy: c.layerPolicy,
+                    });
+                    const expected = await refPage.renderToRGBA({
+                        viewport: refVp,
+                        intent: c.intent,
+                        annotationMode: c.legacyMode,
+                        layerPolicy: c.layerPolicy,
+                    });
+                    expect(actual.sha, c.name).toBe(sha256(expected.data));
+                    hashes[c.name] = actual.sha;
+                }
+                // Negative controls: view-only vs print-only OCGs and annotations genuinely change rendered pixels,
+                // and suppressed-annotation print still keeps print-only OCGs distinct from display-exclude.
+                expect(hashes['print+exclude']).not.toBe(hashes['display+exclude']);
+                expect(hashes['display+include']).not.toBe(hashes['display+exclude']);
+                expect(hashes['print+include']).not.toBe(hashes['print+exclude']);
+            } finally {
+                await refPolicyDoc.loadingTask.destroy();
+            }
+
+            // 2. Shifted CropBox/MediaBox fixture (crop.pdf): pixel parity against evb-pdf-rs reference + distinct view vs media clipping.
+            const cropBytes = readFileSync(resolve(repoRoot, 'tests/fixtures/pdf-raster/crop.pdf'));
+            const refCropDoc = await openDocument({ data: cropBytes, readerWasm, tileWasm });
+            try {
+                const refCropPage = await refCropDoc.getPage(1);
+                const refCropVp = refCropPage.getViewport({ scale: 1 });
+                const cropView = await renderViaLocalFacade(cropBytes, { annotations: 'exclude', box: 'view' });
+                const refCropRgba = await refCropPage.renderToRGBA({ viewport: refCropVp, annotationMode: 0, box: 'view' });
+                expect(cropView.sha).toBe(sha256(refCropRgba.data));
+            } finally {
+                await refCropDoc.loadingTask.destroy();
+            }
+
+            // 3. Rotation + non-unit UserUnit + shifted CropBox synthetic PDF:
+            // - opaque white background without `background` option
+            // - distinct `box: 'view'` vs `box: 'media'` clipping on outside-CropBox ink
+            // - transparent Stamp annotation fetched via getStampImage (opaque: false).
+            const synthDoc = await PDFDocument.create();
+            const synthPage = synthDoc.addPage([200, 100]);
+            synthPage.node.set(PDFName.of('UserUnit'), synthDoc.context.obj(2));
+            synthPage.setCropBox(20, 10, 140, 80);
+            synthPage.setRotation(degrees(90));
+            // Rectangle inside CropBox
+            synthPage.drawRectangle({ x: 30, y: 20, width: 40, height: 30, color: rgb(0.1, 0.4, 0.8) });
+            // Rectangle strictly outside CropBox (in MediaBox left margin x=[2..14])
+            synthPage.drawRectangle({ x: 2, y: 20, width: 12, height: 30, color: rgb(0.1, 0.7, 0.2) });
+            const stampImgAttrs = { Type: 'XObject', Subtype: 'Image', Width: 2, Height: 1, BitsPerComponent: 8 };
+            const stampMaskRef = synthDoc.context.register(
+                synthDoc.context.flateStream(Uint8Array.of(255, 128), { ...stampImgAttrs, ColorSpace: 'DeviceGray' }),
+            );
+            const stampImageRef = synthDoc.context.register(
+                synthDoc.context.flateStream(Uint8Array.of(255, 0, 0, 0, 255, 0), {
+                    ...stampImgAttrs,
+                    ColorSpace: 'DeviceRGB',
+                    SMask: stampMaskRef,
+                    EVBImageSourceLength: 64,
+                }),
+            );
+            const stampStreamRef = synthDoc.context.register(
+                synthDoc.context.flateStream('q 40 0 0 40 0 0 cm /Photo Do Q', {
+                    Type: 'XObject',
+                    Subtype: 'Form',
+                    BBox: [0, 0, 40, 40],
+                    Resources: { XObject: { Photo: stampImageRef } },
+                }),
+            );
+            const stampAnnotRef = synthDoc.context.register(
+                synthDoc.context.obj({
+                    Type: 'Annot',
+                    Subtype: 'Stamp',
+                    Rect: [80, 20, 120, 60],
+                    F: 4,
+                    EVBPlacedImage: true,
+                    NM: PDFString.of('placed-image-native:r04-test'),
+                    AP: { N: stampStreamRef },
+                }),
+            );
+            synthPage.node.set(PDFName.of('Annots'), synthDoc.context.obj([stampAnnotRef]));
+            const synthBytes = await synthDoc.save();
+            const synthRendered = await renderViaLocalFacade(synthBytes, { annotations: 'include', intent: 'display' });
+            // 140x80 crop * UserUnit 2 rotated 90deg => 160x280 pixels.
+            expect([synthRendered.width, synthRendered.height]).toEqual([160, 280]);
+            // Corner pixel outside the drawn blue rectangle must be opaque white (255, 255, 255, 255) without a `background` option.
+            expect([...synthRendered.pixels.subarray(0, 4)]).toEqual([255, 255, 255, 255]);
+            // Verify actual non-white painted rectangle pixels exist (negative control against blank render).
+            let bluePixels = 0;
+            for (let offset = 0; offset < synthRendered.pixels.length; offset += 4) {
+                if (synthRendered.pixels[offset + 2]! > 180 && synthRendered.pixels[offset]! < 60) {
+                    bluePixels += 1;
+                }
+            }
+            expect(bluePixels).toBeGreaterThan(500);
+
+            // MediaBox viewport renders green outside-CropBox ink when box:'media', and clips it to white when box:'view'.
+            const boxEngine = await openLocalEngineDoc(synthBytes);
+            try {
+                const boxPage = await boxEngine.doc.getPage(1);
+                const mediaVp = createPdfPageViewport({ viewBox: [0, 0, 200, 100], userUnit: 2, scale: 1, rotation: 90 });
+                const renderWithBox = async (box: 'view' | 'media') => {
+                    let pixels: Uint8ClampedArray<ArrayBuffer> | null = null;
+                    await boxPage.render({
+                        canvas: null,
+                        rasterTarget: {
+                            width: Math.ceil(mediaVp.width),
+                            height: Math.ceil(mediaVp.height),
+                            write(rgba) {
+                                pixels = new Uint8ClampedArray(rgba);
+                            },
+                        },
+                        viewport: mediaVp,
+                        annotations: 'exclude',
+                        box,
+                    }).promise;
+                    return sha256(pixels!);
+                };
+                expect(await renderWithBox('view')).not.toBe(await renderWithBox('media'));
+            } finally {
+                await boxEngine.close();
+            }
+
+            // Transparent stamp raster keeps exact SMask alpha (255 on pixel 0, 128 on pixel 1) while page paint stays opaque white.
+            const scratch = await mkdtemp(join(tmpdir(), 'r04-stamp-'));
+            const pageOpsRunner = createPdfPageOpsWasmRunner(pageOpsWasm);
+            try {
+                const inputPath = join(scratch, 'stamp.pdf');
+                await writeFile(inputPath, synthBytes);
+                const desktopDoc = await openPdfEngineDocument({
+                    controller: new AbortController(),
+                    read: async (query) => executeDesktopPageOpsRequest(pageOpsRunner, { kind: 'readViewerData', inputPath, query }),
+                    readTile: async (request) =>
+                        executeDesktopPageOpsRequest(
+                            pageOpsRunner,
+                            { kind: 'decodePageImage', inputPath, request },
+                            { tileWasmModule: tileWasm },
+                        ),
+                });
+                try {
+                    const stampPage = await desktopDoc.getPage(1);
+                    const stampImg = await stampPage.getStampImage(
+                        { num: stampImageRef.objectNumber, gen: stampImageRef.generationNumber },
+                        new AbortController().signal,
+                    );
+                    expect(stampImg).not.toBeNull();
+                    expect([stampImg!.width, stampImg!.height]).toEqual([2, 1]);
+                    expect([...stampImg!.pixels]).toEqual([255, 0, 0, 255, 0, 255, 0, 128]);
+                } finally {
+                    await desktopDoc.loadingTask.destroy();
+                }
+            } finally {
+                await rm(scratch, { recursive: true, force: true });
+            }
         });
     });
 });

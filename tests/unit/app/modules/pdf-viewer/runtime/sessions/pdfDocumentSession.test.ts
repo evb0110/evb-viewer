@@ -1408,9 +1408,7 @@ describe('PdfDocumentSession document loading', () => {
         });
         const renderTask: IPdfRenderTask = {
             cancel,
-            imageCoordinates: null,
             onContinue: vi.fn(),
-            onError: vi.fn(),
             promise: render.promise,
         };
         scheduler.setDemand({

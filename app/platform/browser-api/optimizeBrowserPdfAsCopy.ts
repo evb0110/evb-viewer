@@ -42,7 +42,6 @@ import {
     type IResolvedPdfOptimizeSettings,
     type TRasterPageEncoding,
 } from '@pdf-core/pdfOptimization';
-import { AnnotationMode } from '@app/types/pdfDocument';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
 import {
@@ -302,7 +301,7 @@ async function encodePage(pdf: IPdfDocument, pageNumber: number, dpi: number, en
             AbortSignal.any([run.signal, AbortSignal.timeout(PDF_OPTIMIZE_RENDER_TIMEOUT_MS)]),
             {
                 netpbm: grayscale ? 'gray' : 'rgb',
-                annotationMode: AnnotationMode.DISABLE,
+                annotations: 'exclude',
                 // Tiles bound every canvas, so only desktop's per-image pixel limit bounds the page.
                 maxPixels: BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS,
                 maxDimensionPx: Number.POSITIVE_INFINITY,
@@ -1080,7 +1079,7 @@ function encodeCanvasPng(canvas: HTMLCanvasElement) {
 async function renderPreviewPage(page: IPdfPage, scale: number, width: number, height: number, signal: AbortSignal) {
     const encoded: { png: Uint8Array | null } = { png: null };
     await streamBrowserPdfRasterTiles(page, page.getViewport({ scale }), signal, {
-        annotationMode: AnnotationMode.DISABLE,
+        annotations: 'exclude',
         // The exact pixel size, so a scale's rounding cannot ask for one pixel past the cap.
         region: { x: 0, y: 0, width, height },
         maxPixels: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION * PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,

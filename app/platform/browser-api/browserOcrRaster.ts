@@ -1,9 +1,9 @@
-import { AnnotationMode, type IPdfPage } from '@app/types/pdfDocument';
+import type { IPdfPage, TPdfPagePaintAnnotations } from '@app/types/pdfDocument';
 import { renderBrowserPdfRaster } from '@app/platform/browser-api/browserPdfRaster';
 import { BROWSER_OCR_MAX_RASTER_PIXELS, BROWSER_OCR_MAX_RASTER_DIMENSION_PX, type TBrowserOcrImage } from '@contracts/browserOcrEngine';
 
 // Poppler paints every annotation's appearance into an OCR raster.
-export const BROWSER_OCR_ANNOTATION_MODE: number = AnnotationMode.ENABLE;
+export const BROWSER_OCR_ANNOTATIONS: TPdfPagePaintAnnotations = 'include';
 
 /** Transfer painted tiles; workers perform readback and RGB packing. */
 export interface IBrowserOcrRaster {
@@ -56,7 +56,7 @@ export function renderBrowserOcrRaster(page: IPdfPage, dpi: number, signal: Abor
             y: 0,
             ...getViewportRasterSize(viewport),
         },
-        annotationMode: BROWSER_OCR_ANNOTATION_MODE,
+        annotations: BROWSER_OCR_ANNOTATIONS,
         maxPixels: BROWSER_OCR_MAX_RASTER_PIXELS,
         maxDimensionPx: BROWSER_OCR_MAX_RASTER_DIMENSION_PX,
         tooLarge: (width, height) => new BrowserOcrRasterTooLargeError(width, height),

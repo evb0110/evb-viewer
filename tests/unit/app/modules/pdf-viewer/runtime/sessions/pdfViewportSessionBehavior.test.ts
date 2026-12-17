@@ -692,8 +692,8 @@ describe('PdfViewportSession behavior', () => {
                     pageHeight: 900,
                 },
             }),
-            render: ({ canvas, annotationMode }: { canvas: HTMLCanvasElement; annotationMode: number }) => {
-                canvas.dataset.annotations = String(annotationMode !== 0);
+            render: ({ canvas, annotations }: { canvas: HTMLCanvasElement; annotations?: 'include' | 'exclude' }) => {
+                canvas.dataset.annotations = String(annotations !== 'exclude');
                 preparationStarted.resolve(undefined);
                 return {
                     promise: Promise.resolve(),

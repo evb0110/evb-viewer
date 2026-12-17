@@ -10,7 +10,6 @@ import { RGBA_BYTES_PER_PIXEL } from '@app/modules/document-viewer/public/memory
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPdfPageRenderContentIntent } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import type { MaybeRefOrGetter } from 'vue';
-import { AnnotationMode } from '@app/types/pdfDocument';
 import { toPdfHiddenAnnotationIds } from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
 import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
 import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
@@ -333,7 +332,7 @@ export const usePdfCanvasRenderer = (deps: {
             const excludedIds = annotationInput?.excludedIds ?? toValue(options.hiddenAnnotationIds);
             return {
                 annotationInput,
-                annotationMode: AnnotationMode.ENABLE,
+                annotations: 'include' as const,
                 hiddenAnnotationIds: toPdfHiddenAnnotationIds(excludedIds),
             };
         }
@@ -348,7 +347,7 @@ export const usePdfCanvasRenderer = (deps: {
                       excludedIds: hiddenAnnotationIds ?? new Set<string>(),
                   })
                 : undefined,
-            annotationMode: AnnotationMode.ENABLE,
+            annotations: 'include' as const,
             hiddenAnnotationIds,
         };
     }
@@ -544,7 +543,7 @@ export const usePdfCanvasRenderer = (deps: {
                       ]
                     : undefined,
             viewport,
-            annotationMode: annotationOptions.annotationMode,
+            annotations: annotationOptions.annotations,
             nativeAnnotationAppearance: annotationOptions.annotationInput?.nativeAnnotationAppearance,
             ...(annotationOptions.hiddenAnnotationIds ? { hiddenAnnotationIds: annotationOptions.hiddenAnnotationIds } : {}),
         };

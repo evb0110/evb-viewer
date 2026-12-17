@@ -51,6 +51,8 @@ function createViewport(): IPdfViewport {
         offsetY: 0,
         transform: [1, 0, 0, 1, 0, 0],
         rawDims: {
+            pageX: 0,
+            pageY: 0,
             pageWidth: 100,
             pageHeight: 100,
         },

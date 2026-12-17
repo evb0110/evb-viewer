@@ -1,7 +1,7 @@
 import { tryRenderBrowserOcrRustRaster } from '@app/platform/browser-api/browserOcrRustRaster';
 import * as worker from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {
-    BROWSER_OCR_ANNOTATION_MODE,
+    BROWSER_OCR_ANNOTATIONS,
     BrowserOcrRasterTooLargeError,
     readBrowserOcrPageSourceDpi,
 } from '@app/platform/browser-api/browserOcrRaster';
@@ -9,8 +9,8 @@ import { cast } from '@tests/helpers/cast';
 import { describe, expect, it, vi } from 'vitest';
 
 describe('browserOcrRaster source DPI queries', () => {
-    it('exports AnnotationMode.ENABLE without loading the PDF.js runtime', () => {
-        expect(BROWSER_OCR_ANNOTATION_MODE).toBe(1);
+    it('exports include annotation policy without loading the PDF.js runtime', () => {
+        expect(BROWSER_OCR_ANNOTATIONS).toBe('include');
     });
 
     it('delegates source DPI lookup to page.getSourceDpi without calling getOperatorList', async () => {

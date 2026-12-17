@@ -2,7 +2,6 @@ import type { TPageNumber } from '@contracts/pageNumbers';
 import type { IPdfViewport } from '@app/types/pdfDocument';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
-import type { IPdfRawDims } from '@app/types/pdfUi';
 import type { IOcrWord } from '@contracts/shared';
 import { isRtlOcrLanguage } from '@contracts/ocrLanguages';
 import { resolveDocxParagraphDirection } from '@app/utils/docxStreaming';
@@ -140,7 +139,9 @@ export const useOcrTextContent = () => {
         }
 
         // Use the unscaled page dimensions when available.
-        const rawDims = (viewport.rawDims as IPdfRawDims | undefined) ?? {
+        const rawDims = viewport.rawDims ?? {
+            pageX: 0,
+            pageY: 0,
             pageWidth: viewport.width / viewport.scale,
             pageHeight: viewport.height / viewport.scale,
         };

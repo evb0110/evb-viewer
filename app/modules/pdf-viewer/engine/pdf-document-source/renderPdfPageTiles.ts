@@ -53,9 +53,11 @@ export function renderPdfPageTiles(
     const cancelled = new AbortController();
     const signal = AbortSignal.any([lifetime, cancelled.signal]);
     const hiddenAnnotationIds = options.hiddenAnnotationIds ? Array.from(options.hiddenAnnotationIds) : undefined;
-    const intent = options.annotationMode === 0 ? 'none' : options.intent === 'print' ? 'print' : 'display';
+    const includeAnnotations = options.annotations !== 'exclude';
+    const paintIntent = options.intent === 'print' ? 'print' : 'display';
+    const intent = includeAnnotations ? paintIntent : 'none';
     const { box, layerPolicy, rasterTarget } = options;
-    const layerIntent = intent === 'none' && options.intent === 'print' ? 'print' : undefined;
+    const layerIntent = !includeAnnotations && paintIntent === 'print' ? 'print' : undefined;
     const viewport = options.viewport.transform;
     const matrix = options.transform ? concat(options.transform, viewport) : ([...viewport] as TMatrix);
     const context = options.canvasContext ?? options.canvas?.getContext('2d', { alpha: false });

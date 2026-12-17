@@ -91,11 +91,6 @@ export interface IPdfUiPageRange {
 
 export type IPdfPageRange = IPdfUiPageRange;
 
-export interface IPdfRawDims {
-    pageWidth: number;
-    pageHeight: number;
-}
-
 export interface IPdfSaveResult {
     finalBytes: Uint8Array;
     saveMode: TPdfSaveMode;

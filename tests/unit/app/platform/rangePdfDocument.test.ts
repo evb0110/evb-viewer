@@ -1103,7 +1103,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                     canvasContext: context,
                     viewport,
                     transform: [1, 0, 0, 1, -spec.x, -spec.y],
-                    annotationMode: 1,
+                    annotations: 'include',
                     intent: 'display',
                 }).promise;
                 const elapsedMs = performance.now() - startedAt;
