@@ -95,7 +95,7 @@ function onSave() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .status-bar {
     height: var(--app-statusbar-height);
     min-height: var(--app-statusbar-height);
@@ -109,8 +109,10 @@ function onSave() {
     color: var(--ui-text-dimmed);
     font-size: var(--app-statusbar-font-size);
     line-height: var(--app-line-height-snug);
-
-    @include transition-properties($ease-standard, background-color, border-color, color);
+    transition:
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard),
+        color var(--app-transition-standard);
 }
 
 .status-bar-path {
@@ -118,8 +120,9 @@ function onSave() {
     min-width: 0;
     max-width: var(--app-statusbar-path-max-width);
     letter-spacing: 0.01em;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .status-bar-file {
@@ -197,8 +200,10 @@ function onSave() {
     padding: 0;
     border-radius: var(--app-statusbar-folder-radius);
     cursor: default;
-
-    @include transition-properties($ease-standard, color, background-color, border-color);
+    transition:
+        color var(--app-transition-standard),
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard);
 }
 
 .status-folder-icon {
@@ -226,8 +231,10 @@ function onSave() {
     border-radius: var(--app-radius-full);
     background: var(--app-status-save-dot-idle-bg);
     box-shadow: 0 0 0 1px var(--app-status-save-dot-idle-ring);
-
-    @include transition-properties($ease-standard, transform, background-color, box-shadow);
+    transition:
+        transform var(--app-transition-standard),
+        background-color var(--app-transition-standard),
+        box-shadow var(--app-transition-standard);
 }
 
 .status-save-dot-button.is-dirty .status-save-dot {

@@ -1,6 +1,6 @@
 import { getCliErrorMessage } from './lib/cli-error.mjs';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -184,20 +184,16 @@ export async function restoreCachedNativeTool({ cacheDir, cacheKey, plan, toolch
     }
     const stageDir = path.dirname(plan.destinationPath);
     try {
-        await rm(stageDir, {
-            recursive: true,
-            force: true,
-        });
         await mkdir(stageDir, { recursive: true });
-        const temporaryPath = `${plan.destinationPath}.${process.pid}.tmp`;
+        const temporaryPath = `${plan.destinationPath}.${process.pid}.${randomUUID()}.tmp`;
         try {
             await writeFile(temporaryPath, bytes);
+            if (plan.platform !== 'win32') {
+                await chmod(temporaryPath, 0o755);
+            }
             await rename(temporaryPath, plan.destinationPath);
         } finally {
             await rm(temporaryPath, { force: true });
-        }
-        if (plan.platform !== 'win32') {
-            await chmod(plan.destinationPath, 0o755);
         }
         await writeCargoBuildReceipt({
             artifact: {
@@ -213,10 +209,6 @@ export async function restoreCachedNativeTool({ cacheDir, cacheKey, plan, toolch
         return true;
     } catch (error) {
         console.warn(`Ignoring unusable cached ${plan.binaryName}: ${getCliErrorMessage(error)}`);
-        await rm(stageDir, {
-            recursive: true,
-            force: true,
-        }).catch(() => undefined);
         return false;
     }
 }
@@ -239,7 +231,9 @@ export function storeCachedNativeTool({ cacheDir, cacheKey, plan, sha256Hex }) {
     if (!bytes) {
         return;
     }
-    if (writeLocalCacheFileAtomic(binPath, bytes) && writeLocalCacheFileAtomic(shaPath, `${sha256Hex}\n`)) {
+    // Publish the digest before the payload so concurrent readers never observe
+    // a newly written `.bin` without its companion `.sha256` file.
+    if (writeLocalCacheFileAtomic(shaPath, `${sha256Hex}\n`) && writeLocalCacheFileAtomic(binPath, bytes)) {
         pruneLocalCacheDirectory(toolCacheDir, {
             keepCount: 3,
             relatedExtensions: ['.sha256'],
@@ -266,9 +260,13 @@ async function writeNativeBuildManifest(plans, target) {
         })),
     };
     await mkdir(path.dirname(manifestPath), { recursive: true });
-    const temporaryPath = `${manifestPath}.${process.pid}.tmp`;
-    await writeFile(temporaryPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    await rename(temporaryPath, manifestPath);
+    const temporaryPath = `${manifestPath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        await writeFile(temporaryPath, `${JSON.stringify(manifest, null, 2)}\n`);
+        await rename(temporaryPath, manifestPath);
+    } finally {
+        await rm(temporaryPath, { force: true });
+    }
 }
 
 function readPinnedToolchainChannel(root) {
@@ -669,15 +667,10 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
             targetDirectory: cargoTargetDirectory,
         });
         const stageDir = path.dirname(plan.destinationPath);
-        await rm(stageDir, {
-            recursive: true,
-            force: true,
-        });
         await mkdir(stageDir, { recursive: true });
-        const stagedArtifact = await copyCargoArtifactVerified(sourcePath, plan.destinationPath);
-        if (plan.platform !== 'win32') {
-            await chmod(plan.destinationPath, 0o755);
-        }
+        const stagedArtifact = await copyCargoArtifactVerified(sourcePath, plan.destinationPath, {
+            ...(plan.platform !== 'win32' ? { mode: 0o755 } : {}),
+        });
         await writeCargoBuildReceipt({
             artifact: stagedArtifact,
             binaryPath: plan.destinationPath,

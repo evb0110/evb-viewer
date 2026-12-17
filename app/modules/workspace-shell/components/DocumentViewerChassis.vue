@@ -394,7 +394,7 @@ defineExpose(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .document-viewer-chassis {
     position: relative;
     display: flex;
@@ -417,16 +417,23 @@ defineExpose(
        scroll anchoring must not move the track while an async feature pack
        replaces provisional geometry with its live page layout. */
     overflow-anchor: none;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] [data-document-viewer-chassis-viewport] {
         padding-block-start: var(--app-compact-topbar-inset);
         scroll-padding-block-start: var(--app-compact-topbar-inset);
     }
-}
 
-[data-document-viewer-chassis-viewport]:focus-visible {
-    @include app.compact-browser {
-        @include app.focus-ring-inset;
+    html[data-shell-runtime='browser'] [data-document-viewer-chassis-viewport]:focus-visible {
+        outline: none;
+        box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+        @media (forced-colors: active) {
+            outline: 2px solid Highlight;
+            outline-offset: -2px;
+        }
     }
 }
 

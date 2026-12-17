@@ -177,6 +177,18 @@ pub(crate) fn validate_bookmark_items(items: &[BookmarkEntry], depth: usize) -> 
     Ok(())
 }
 
+pub(crate) fn validate_opening_page_mutation(opening_page: &OpeningPageMutation) -> Result<()> {
+    if opening_page.total_pages == 0 {
+        return Err("Invalid opening-page page count".into());
+    }
+    if let Some(page_index) = opening_page.page_index {
+        if page_index >= opening_page.total_pages {
+            return Err("Invalid opening-page index".into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_bookmarks_mutation(bookmarks: &BookmarksMutation) -> Result<()> {
     if bookmarks.total_pages == 0 {
         return Err("Invalid bookmark page count".into());
@@ -538,6 +550,7 @@ pub(crate) fn validate_native_mutations(
         && parsed.page_crop_removals.is_empty()
         && parsed.page_labels.is_none()
         && parsed.bookmarks.is_none()
+        && parsed.opening_page.is_none()
         && parsed.shapes.is_none()
         && parsed.markup.is_none()
         && parsed.placed_images.is_empty()
@@ -596,6 +609,9 @@ pub(crate) fn validate_native_mutations(
     }
     if let Some(bookmarks) = &parsed.bookmarks {
         validate_bookmarks_mutation(bookmarks)?;
+    }
+    if let Some(opening_page) = &parsed.opening_page {
+        validate_opening_page_mutation(opening_page)?;
     }
     if let Some(shapes) = &parsed.shapes {
         validate_shapes_mutation(shapes)?;
@@ -670,6 +686,9 @@ fn count_native_mutation_items(mutations: &NativeMutationsFile) -> usize {
     }
     if let Some(bookmarks) = &mutations.bookmarks {
         add(count_bookmark_items(&bookmarks.items));
+    }
+    if mutations.opening_page.is_some() {
+        add(1);
     }
     if let Some(shapes) = &mutations.shapes {
         add(shapes.shapes.len());

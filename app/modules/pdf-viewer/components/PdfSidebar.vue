@@ -41,6 +41,7 @@
                 :current-page="currentPage"
                 :total-pages="totalPages"
                 :page-labels="pageLabels"
+                :opening-page="openingPage"
                 :selected-pages="selectedThumbnailPages"
                 :selected-page-selection="selectedPageSelectionProp"
                 :invalidation-request="thumbnailInvalidationRequest"
@@ -79,8 +80,11 @@
                     :selected-page-selection="selectedPageSelectionProp ?? null"
                     :page-labels="pageLabels"
                     :page-label-ranges="pageLabelRanges"
+                    :opening-page="openingPage"
+                    :is-djvu-mode="isDjvuMode"
                     @update:selected-page-selection="handleSelectedPageSelectionUpdate"
                     @update:page-label-ranges="updatePageLabelRanges"
+                    @update:opening-page="updateOpeningPage"
                     @clear="clearPageSelection"
                 />
             </template>
@@ -161,6 +165,7 @@ interface IProps {
     totalPages: number;
     pageLabels?: TDocumentPageLabelLookup | undefined;
     pageLabelRanges?: IPdfPageLabelRange[] | undefined;
+    openingPage?: number | null | undefined;
     searchResults: IPdfSearchMatch[];
     currentResultIndex: number;
     currentResultNavigationId: number;
@@ -237,6 +242,7 @@ const {
     isSearching,
     isTruncated = undefined,
     minQueryLength = undefined,
+    openingPage = null,
     pageGeometry = undefined,
     pageLabelRanges = undefined,
     pageLabels = undefined,
@@ -267,6 +273,7 @@ const emit = defineEmits<{
     'update:annotation-keep-active': [value: boolean];
     'update:bookmark-edit-mode': [value: boolean];
     'update:pageLabelRanges': [ranges: IPdfPageLabelRange[]];
+    'update:openingPage': [page: number | null];
     search: [];
     'cancel-search': [];
     next: [];
@@ -465,6 +472,10 @@ function updatePageLabelRanges(ranges: IPdfPageLabelRange[]) {
     emit('update:pageLabelRanges', ranges);
 }
 
+function updateOpeningPage(page: number | null) {
+    emit('update:openingPage', page);
+}
+
 function updateBookmarks(payload: IPdfBookmarkChangePayload) {
     emit('bookmarks-change', payload);
 }
@@ -520,12 +531,13 @@ function handleShellTabUpdate(value: string) {
 const sidebarWidth = computed(() => width ?? SIDEBAR.DEFAULT_WIDTH);
 </script>
 
-<style lang="scss" scoped>
-.pdf-sidebar-pages {
-    @include app.touch-browser {
+<style scoped>
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .pdf-sidebar-pages {
         overflow-y: auto;
 
-        :deep(.document-sidebar-pages-panel__rail) {
+        & :deep(.document-sidebar-pages-panel__rail) {
             min-block-size: var(--app-compact-touch-target);
         }
     }

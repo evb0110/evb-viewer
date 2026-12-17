@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { BROWSER_WASM_ENGINES } from './wasm-artifacts.mjs';
 
@@ -52,6 +52,53 @@ export function assertBrowserWasmMap(root, cohorts = readStagedBrowserWasmCohort
     return cohorts;
 }
 
+/**
+ * Checks whether the staged `public/wasm/by-content` tree and generated map
+ * already match the expected cohorts byte-for-byte so repeated invocations are
+ * read-only and never delete files out from under concurrent readers.
+ * @param {string} root
+ * @param {ReturnType<typeof browserWasmCohorts>} cohorts
+ * @param {string} serializedMap
+ */
+function isStagedBrowserWasmCurrent(root, cohorts, serializedMap) {
+    const mapFile = path.join(root, mapPath);
+    const directory = path.join(root, 'public', BROWSER_WASM_CONTENT_DIRECTORY);
+    try {
+        if (readFileSync(mapFile, 'utf8') !== serializedMap) {
+            return false;
+        }
+        const expectedKeys = new Set();
+        for (const { members } of cohorts) {
+            for (const { key, sha256: expectedSha } of members) {
+                const rel = key.slice(BROWSER_WASM_CONTENT_DIRECTORY.length + 1);
+                expectedKeys.add(rel);
+                const filePath = path.join(directory, rel);
+                if (sha256(readFileSync(filePath)) !== expectedSha) {
+                    return false;
+                }
+            }
+        }
+        /** @type {string[]} */
+        const actualFiles = [];
+        /** @param {string} currentDir @param {string} prefix */
+        const walk = (currentDir, prefix) => {
+            for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+                const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+                const fullPath = path.join(currentDir, entry.name);
+                if (entry.isDirectory()) {
+                    walk(fullPath, rel);
+                } else {
+                    actualFiles.push(rel);
+                }
+            }
+        };
+        walk(directory, '');
+        return actualFiles.length === expectedKeys.size && actualFiles.every((file) => expectedKeys.has(file));
+    } catch {
+        return false;
+    }
+}
+
 /** @param {string} root */
 export function stageBrowserWasmCohorts(root) {
     const stagedBytes = new Map();
@@ -60,11 +107,16 @@ export function stageBrowserWasmCohorts(root) {
         stagedBytes.set(sourcePath, bytes);
         return sha256(bytes);
     });
+    const serializedMap = serializeBrowserMap(cohorts);
+    if (isStagedBrowserWasmCurrent(root, cohorts, serializedMap)) {
+        return;
+    }
     const directory = path.join(root, 'public', BROWSER_WASM_CONTENT_DIRECTORY);
     const scratchRoot = path.join(root, '.tmp');
     mkdirSync(scratchRoot, { recursive: true });
     const scratch = mkdtempSync(path.join(scratchRoot, 'browser-wasm-'));
     const staged = path.join(scratch, 'by-content');
+    const previous = path.join(scratch, 'previous');
     const map = path.join(scratch, 'map.json');
     try {
         for (const { members } of cohorts) {
@@ -74,11 +126,34 @@ export function stageBrowserWasmCohorts(root) {
                 writeFileSync(destination, stagedBytes.get(sourcePath));
             }
         }
-        writeFileSync(map, serializeBrowserMap(cohorts));
-        rmSync(directory, { recursive: true, force: true });
-        renameSync(staged, directory);
-        mkdirSync(path.dirname(path.join(root, mapPath)), { recursive: true });
-        renameSync(map, path.join(root, mapPath));
+        writeFileSync(map, serializedMap);
+        mkdirSync(path.dirname(directory), { recursive: true });
+        let movedPrevious = false;
+        if (existsSync(directory)) {
+            try {
+                renameSync(directory, previous);
+                movedPrevious = true;
+            } catch (error) {
+                if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+                    throw error;
+                }
+            }
+        }
+        try {
+            renameSync(staged, directory);
+        } catch (error) {
+            if (movedPrevious && !existsSync(directory)) {
+                try {
+                    renameSync(previous, directory);
+                } catch {
+                    // Leave best-effort restore failure to original error.
+                }
+            }
+            throw error;
+        }
+        const mapDestination = path.join(root, mapPath);
+        mkdirSync(path.dirname(mapDestination), { recursive: true });
+        renameSync(map, mapDestination);
     } finally {
         rmSync(scratch, { recursive: true, force: true });
     }

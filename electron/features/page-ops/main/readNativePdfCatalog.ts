@@ -40,3 +40,22 @@ export async function readNativePdfCatalogPart(
     }
     return value as unknown[];
 }
+
+export async function readNativePdfOpeningPageIndex(
+    binaryPath: string,
+    inputPath: string,
+    options: INativePdfCatalogReadOptions,
+): Promise<number | null> {
+    const catalog = await readCatalog(binaryPath, inputPath, options);
+    if (typeof catalog.openingPageIndexError === 'string') {
+        throw new Error(catalog.openingPageIndexError);
+    }
+    const value = catalog.openingPageIndex;
+    if (value === undefined || value === null) {
+        return null;
+    }
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        throw new Error('Native PDF catalog read returned an invalid openingPageIndex');
+    }
+    return value;
+}

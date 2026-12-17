@@ -2996,9 +2996,9 @@ exit 1
         });
 
         it('records fallback_reasons when broad patterns or unknown paths widen selection', () => {
-            const appCss = selectLocalPrelandChecks(['app/assets/css/toolbar-menu.scss']);
+            const appCss = selectLocalPrelandChecks(['app/assets/css/toolbar-menu.css']);
             expect(appCss.fallback_reasons).toEqual([
-                { file: 'app/assets/css/toolbar-menu.scss', pattern: 'APP_PATTERNS', selected: 'all_real_app_tests' },
+                { file: 'app/assets/css/toolbar-menu.css', pattern: 'APP_PATTERNS', selected: 'all_real_app_tests' },
             ]);
 
             const unknown = selectLocalPrelandChecks(['unknown-folder/new-file.txt']);

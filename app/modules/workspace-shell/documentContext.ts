@@ -241,7 +241,8 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             // Set with the working copy, before history reports a restored document dirty.
             file.recoveryDirtyBaseline.value ||
             metadata.pageLabelState.pageLabelsDirty.value ||
-            metadata.bookmarkState.bookmarksDirty.value,
+            metadata.bookmarkState.bookmarksDirty.value ||
+            metadata.openingPageState.openingPageDirty.value,
     );
 
     // Close and window close end the document's jobs so no reader holds their decision (#1598),
@@ -305,11 +306,15 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 pageLabelRanges: metadata.pageLabelState.pageLabelRanges,
                 bookmarksDirty: metadata.bookmarkState.bookmarksDirty,
                 bookmarkItems: metadata.bookmarkState.bookmarkItems,
+                openingPageDirty: metadata.openingPageState.openingPageDirty,
+                openingPage: metadata.openingPageState.openingPage,
                 untitledBookmarkLabel: t('bookmarks.untitled'),
                 markPageLabelsSaved: metadata.pageLabelState.markPageLabelsSaved,
                 getPageLabelsSaveStateToken: metadata.pageLabelState.getPageLabelsRevision,
                 markBookmarksSaved: metadata.bookmarkState.markBookmarksSaved,
                 getBookmarksSaveStateToken: metadata.bookmarkState.getBookmarksRevision,
+                markOpeningPageSaved: metadata.openingPageState.markOpeningPageSaved,
+                getOpeningPageSaveStateToken: metadata.openingPageState.getOpeningPageRevision,
             },
             pdf: {
                 document: pdfDocument,

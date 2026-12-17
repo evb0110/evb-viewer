@@ -1,4 +1,4 @@
-import { useBookmarkState, usePageLabelState, type createPdfReloadWaiter } from '@app/modules/pdf-viewer/public';
+import { useBookmarkState, useOpeningPageState, usePageLabelState, type createPdfReloadWaiter } from '@app/modules/pdf-viewer/public';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import type { Ref } from 'vue';
 import { isEqual } from 'es-toolkit/predicate';
@@ -26,7 +26,7 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
     let metadataHistory: ReturnType<typeof useWorkspaceMetadataHistory> | null = null;
     const workspaceUndoTimeline = useWorkspaceCommandLedger();
     // What the working bytes hold of each field, as last read from them or written to them.
-    const workingMetadata: { bookmarkItems?: unknown; pageLabelRanges?: unknown } = {};
+    const workingMetadata: { bookmarkItems?: unknown; pageLabelRanges?: unknown; openingPage?: unknown } = {};
     // This reload scope holds the existing owner, never a second metadata copy.
     let preservedReload: {
         prepareReload: (() => ReturnType<typeof createPdfReloadWaiter>) | undefined;
@@ -44,7 +44,7 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
         };
         try {
             const result = await operation();
-            await pageLabelState.whenPageLabelsSettled();
+            await Promise.all([pageLabelState.whenPageLabelsSettled(), openingPageState.whenOpeningPageSettled()]);
             return result;
         } finally {
             // Keep same-document admission for late views; file reset admits Open.
@@ -68,7 +68,7 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
                 const changed = await operation();
                 if (changed) {
                     await reload?.promise;
-                    await pageLabelState.whenPageLabelsSettled();
+                    await Promise.all([pageLabelState.whenPageLabelsSettled(), openingPageState.whenOpeningPageSettled()]);
                     restoreCleanState?.();
                     restoreCleanState = inverse;
                 }
@@ -99,20 +99,21 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
     };
     setWorkspaceCommandSink?.(commandSink);
 
+    type TMetadataField = 'bookmarkItems' | 'pageLabelRanges' | 'openingPage';
     // The owners read their first state while they are being created, before these exist.
-    let currentMetadata: (field: 'bookmarkItems' | 'pageLabelRanges') => unknown = () => undefined;
+    let currentMetadata: (field: TMetadataField) => unknown = () => undefined;
     /** The field's value as written to the working bytes, or as read from them when `written` is absent. */
-    function acknowledgeWorkingMetadata<T>(field: 'bookmarkItems' | 'pageLabelRanges', written?: T) {
+    function acknowledgeWorkingMetadata<T>(field: TMetadataField, written?: T) {
         const value = written ?? currentMetadata(field);
         if (value !== undefined) {
             workingMetadata[field] = structuredClone(toRaw(value));
         }
         return written;
     }
-    const differsFromWorkingBytes = (field: 'bookmarkItems' | 'pageLabelRanges', value: unknown) =>
+    const differsFromWorkingBytes = (field: TMetadataField, value: unknown) =>
         field in workingMetadata && !isEqual(workingMetadata[field], toRaw(value));
 
-    function synchronizeMetadata(field: 'bookmarkItems' | 'pageLabelRanges') {
+    function synchronizeMetadata(field: TMetadataField) {
         acknowledgeWorkingMetadata(field);
         if (preservesSourceReload()) {
             return;
@@ -159,7 +160,36 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
     });
     const { pageLabelRanges, pageLabelsDirty } = pageLabelState;
 
-    currentMetadata = (field) => (field === 'bookmarkItems' ? bookmarkItems.value : pageLabelRanges.value);
+    const openingPageState = useOpeningPageState({
+        pdfDocument,
+        totalPages,
+        markDirty,
+        workingCopyPath,
+        ...(documentRevisionToken !== undefined ? { documentRevisionToken } : {}),
+        readOpeningPage: async (): Promise<number | null> => {
+            const path = workingCopyPath.value;
+            if (!path) {
+                throw new Error('Cannot read PDF opening page without a working copy');
+            }
+            return getDocumentFilesCapability().readPdfOpeningPage(path);
+        },
+        preservesSourceReload,
+        onOpeningPageSynchronized: () => synchronizeMetadata('openingPage'),
+        onOpeningPageDirty: () => metadataHistory?.recordCurrentState(),
+        onOpeningPageSaved: (written) =>
+            metadataHistory?.markCurrentStateClean('openingPage', acknowledgeWorkingMetadata('openingPage', written)),
+    });
+    const { openingPage, openingPageDirty } = openingPageState;
+
+    currentMetadata = (field) => {
+        if (field === 'bookmarkItems') {
+            return bookmarkItems.value;
+        }
+        if (field === 'pageLabelRanges') {
+            return pageLabelRanges.value;
+        }
+        return openingPage.value;
+    };
     metadataHistory = useWorkspaceMetadataHistory({
         bookmarkItems,
         restoreBookmarks: bookmarkState.restoreBookmarks,
@@ -167,6 +197,9 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
         pageLabelRanges,
         restorePageLabelRanges: pageLabelState.restorePageLabelRanges,
         pageLabelsDirty,
+        openingPage,
+        restoreOpeningPage: openingPageState.restoreOpeningPage,
+        openingPageDirty,
         commandSink,
     });
     metadataHistory.resetToCurrentState();
@@ -174,6 +207,7 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
     return {
         pageLabelState,
         bookmarkState,
+        openingPageState,
         metadataHistory,
         consumePreservedSourceReloadMetadata: preservesSourceReload,
         runWithPreservedMetadataReload,
@@ -183,9 +217,11 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
         captureRecovery: (): IWorkspaceMetadataRecovery => {
             const bookmarks = bookmarkState.captureRecovery(differsFromWorkingBytes('bookmarkItems', bookmarkItems.value));
             const labels = pageLabelState.captureRecovery(differsFromWorkingBytes('pageLabelRanges', pageLabelRanges.value));
+            const opening = openingPageState.captureRecovery(differsFromWorkingBytes('openingPage', openingPage.value));
             return {
                 ...(bookmarks ? { bookmarks } : {}),
                 ...(labels ? { pageLabels: labels } : {}),
+                ...(opening ? { openingPage: opening } : {}),
             };
         },
         restoreRecovery: (recovery: IWorkspaceMetadataRecovery) => {
@@ -196,6 +232,9 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
                 }
                 if (recovery.pageLabels) {
                     pageLabelState.restoreRecovery(recovery.pageLabels);
+                }
+                if (recovery.openingPage) {
+                    openingPageState.restoreRecovery(recovery.openingPage);
                 }
             });
         },

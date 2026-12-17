@@ -609,7 +609,7 @@ function runContextCommand(command: TTabContextCommand) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 :global(.tab-context-menu) {
     min-width: min(var(--app-tab-context-menu-min-width), var(--app-floating-panel-viewport-width));
 }
@@ -628,7 +628,10 @@ function runContextCommand(command: TTabContextCommand) {
 }
 
 .tab-bar.is-split-pane {
-    @include transition-properties($ease-quick, background-color, border-bottom-color, box-shadow);
+    transition:
+        background-color var(--app-transition-quick),
+        border-bottom-color var(--app-transition-quick),
+        box-shadow var(--app-transition-quick);
 }
 
 .tab-bar.is-split-active-pane {
@@ -676,8 +679,9 @@ function runContextCommand(command: TTabContextCommand) {
     position: relative;
     touch-action: pan-x;
     -webkit-app-region: no-drag;
-
-    @include transition-properties($ease-quick, color, background-color);
+    transition:
+        color var(--app-transition-quick),
+        background-color var(--app-transition-quick);
 }
 
 .tab:not(.is-active):hover {
@@ -711,7 +715,7 @@ function runContextCommand(command: TTabContextCommand) {
     width: var(--app-divider-width);
     background: var(--app-tab-divider);
     pointer-events: none;
-    transition: opacity $ease-quick;
+    transition: opacity var(--app-transition-quick);
 }
 
 .tab.is-active::before,
@@ -726,8 +730,9 @@ function runContextCommand(command: TTabContextCommand) {
     flex: 1;
     line-height: var(--app-line-height-body);
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .tab-close {
@@ -743,8 +748,9 @@ function runContextCommand(command: TTabContextCommand) {
     background: transparent;
     color: var(--ui-text-dimmed);
     opacity: 0;
-
-    @include transition-properties($ease-fast, opacity, background-color);
+    transition:
+        opacity var(--app-transition-fast),
+        background-color var(--app-transition-fast);
 }
 
 .tab.is-dirty .tab-close {
@@ -837,7 +843,10 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     outline: 2px solid var(--app-toolbar-focus-ring);
     outline-offset: 2px;
 
-    @include app.focus-ring-forced-colors(2px);
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
 }
 
 .tab.is-dirty .tab-close:disabled,
@@ -872,8 +881,9 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     background: transparent;
     color: var(--ui-text-dimmed);
     -webkit-app-region: no-drag;
-
-    @include transition-properties($ease-quick, background-color, color);
+    transition:
+        background-color var(--app-transition-quick),
+        color var(--app-transition-quick);
 }
 
 .tab-new:hover {
@@ -891,7 +901,10 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
 
 .tab:focus-visible,
 .tab-new:focus-visible {
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .tab-bar:has(.is-dragging) .tab-list {
@@ -913,8 +926,9 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     pointer-events: none;
 }
 
-.tab-bar {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .tab-bar {
         display: none;
     }
 }

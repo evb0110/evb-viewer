@@ -115,7 +115,7 @@ it('expands the page field for document labels instead of truncating page number
     expect(dropdown).toMatch(/\.page-controls-display \{[^}]*min-inline-size: var\(--pdf-toolbar-page-field-width\);/u);
     expect(dropdown).toMatch(/\.page-controls-display \{[^}]*inline-size: max-content;/u);
     expect(dropdown).toMatch(/\.page-controls-display \{[^}]*font-size: var\(--app-text-size-body\);/u);
-    expect(dropdown).not.toMatch(/truncate-single-line/u);
+    expect(dropdown).not.toMatch(/text-overflow: ellipsis/u);
     expect(toolbar).toMatch(/\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 8rem;/u);
     expect(toolbar).toMatch(/@container \(max-width: 520px\) \{\s*\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 4\.5rem;/u);
 });
@@ -135,7 +135,9 @@ it('bounds the compact app menu panel independently of the current submenu conte
     expect(source).toMatch(
         /@media \(max-width: 640px\), \(pointer: coarse\) and \(max-height: 500px\) \{\s*:global\(html\[data-shell-runtime=\x27browser\x27\] \.app-menu\.toolbar-menu-panel\) \{\s*inline-size: min\([^;]+;/u,
     );
-    expect(source).toMatch(/(?::global\()?\.app-menu \.app-menu-label\)? \{\s*@include app\.truncate-single-line;/u);
+    expect(source).toMatch(
+        /(?::global\()?\.app-menu \.app-menu-label\)? \{\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/u,
+    );
 });
 
 it('shows a loading spinner instead of swapping the DOCX export toolbar button to a stop icon', () => {

@@ -227,7 +227,7 @@ defineExpose({
 });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .picker-trigger {
     display: flex;
     min-width: 0;
@@ -251,8 +251,9 @@ defineExpose({
 
 .trigger-model {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .trigger-traits {

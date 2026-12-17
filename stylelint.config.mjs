@@ -8,7 +8,7 @@ const IMPORTANT_POLICY_RULE = 'evb/important-policy';
 const STYLE_ASSET_RULE = 'evb/style-asset-conventions';
 const CHROME_VALUE_RULE = 'evb/chrome-values';
 const IMPORTANT_ALLOWANCE_WINDOW_LINES = 8;
-const STYLE_ASSET_FILE_PATTERN = /^_?[a-z0-9]+(?:-[a-z0-9]+)*\.(?:css|scss)$/u;
+const STYLE_ASSET_FILE_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*\.css$/u;
 const CUSTOM_PROPERTY_DECLARATION_PATTERN = /(?:^|[^A-Za-z0-9_-])['"]?(--[A-Za-z0-9_-]+)['"]?\s*:/gu;
 const VALIDATED_CUSTOM_PROPERTY_PATTERN = /^(?:--app-|--ui-|--radius-|--toolbar-control-height$)/u;
 // Nuxt UI's base stylesheet and runtime color plugin supply these tokens.
@@ -170,10 +170,7 @@ const styleAssetConventionsRule = () => (root, result) => {
     const fileName = path.posix.basename(relativePath);
     const messages = [];
     if (!STYLE_ASSET_FILE_PATTERN.test(fileName)) {
-        messages.push('Style asset filenames must be lower kebab-case with an optional Sass partial underscore.');
-    }
-    if (fileName.endsWith('.css') && relativePath !== 'main.css') {
-        messages.push('App-owned asset styles should use .scss; keep .css for main.css and vendor/generated CSS.');
+        messages.push('Style asset filenames must be lower kebab-case .css files.');
     }
 
     for (const message of messages) {
@@ -258,7 +255,7 @@ const RAW_STYLE_VALUE_RULES = {
 };
 
 export default {
-    extends: ['stylelint-config-standard-scss', 'stylelint-config-recommended-vue/scss'],
+    extends: ['stylelint-config-standard', 'stylelint-config-recommended-vue'],
     plugins: stylelintCustomPlugins,
     rules: {
         [CUSTOM_PROPERTY_RULE]: true,
@@ -266,15 +263,25 @@ export default {
         [STYLE_ASSET_RULE]: true,
         [CHROME_VALUE_RULE]: true,
         'declaration-property-value-disallowed-list': RAW_STYLE_VALUE_RULES,
-        // Disallow SCSS parent selector concatenation (&- and &_)
-        // Vue scoped styles eliminate the need for BEM - use flat class names
+        // Disallow parent selector concatenation (&- and &_), which native CSS
+        // nesting does not support. Vue scoped styles use flat class names.
         'selector-nested-pattern': '^(?!&[-_])',
 
         // Allow any class naming pattern
         'selector-class-pattern': null,
 
-        // Allow SCSS partials with leading underscore
-        'scss/load-no-partial-leading-underscore': null,
+        // Keep the layout conventions the stylesheets were written to.
+        'at-rule-empty-line-before': [
+            'always',
+            {
+                except: ['blockless-after-blockless', 'first-nested'],
+                ignore: ['after-comment'],
+            },
+        ],
+        'import-notation': 'string',
+        'length-zero-no-unit': [true, { ignore: ['custom-properties'] }],
+        'no-descending-specificity': null,
+        'no-duplicate-selectors': null,
 
         // Don't enforce modern color notation (rgba -> rgb)
         'color-function-notation': null,
@@ -286,7 +293,7 @@ export default {
     },
     overrides: [
         {
-            files: ['landing/app/**/*.{css,scss,vue}'],
+            files: ['landing/app/**/*.{css,vue}'],
             rules: {
                 [CUSTOM_PROPERTY_RULE]: null,
                 [CHROME_VALUE_RULE]: null,
@@ -303,9 +310,9 @@ export default {
         {
             // Both entry stylesheets are hand-written Tailwind 4 token sheets
             // (`@theme`, `#__nuxt`), so they share one exception list.
-            files: ['app/assets/css/**/*.{css,scss}', 'landing/app/assets/css/**/*.{css,scss}'],
+            files: ['app/assets/css/**/*.css', 'landing/app/assets/css/**/*.css'],
             rules: {
-                'scss/at-rule-no-unknown': null,
+                'at-rule-no-unknown': null,
                 'hue-degree-notation': null,
                 'custom-property-empty-line-before': null,
                 'color-hex-length': null,

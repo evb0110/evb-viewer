@@ -140,7 +140,7 @@ watch(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .update-status {
     display: flex;
     align-items: center;
@@ -171,12 +171,20 @@ watch(
     line-height: var(--app-line-height-snug);
     white-space: nowrap;
     outline: none;
-
-    @include transition-properties($ease-standard, color, background-color, border-color);
+    transition:
+        color var(--app-transition-standard),
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard);
 }
 
 .update-status-control:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .update-status-check-button {
@@ -212,7 +220,9 @@ watch(
 
 .update-status-version,
 .update-status-label {
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .update-status-percent {

@@ -64,6 +64,8 @@ interface IWorkspaceDocumentLifecycleEffectsOptions extends Omit<
     | 'pageLabels'
     | 'pageLabelRanges'
     | 'pageLabelsDirty'
+    | 'openingPage'
+    | 'openingPageDirty'
     | 'consumePreservedSourceReloadMetadata'
 > {
     documentAnnotations: TPdfDocumentAnnotations;
@@ -114,8 +116,11 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     const {
         bookmarkState: { bookmarkItems, bookmarksDirty, bookmarkEditMode },
         pageLabelState: { pageLabels, pageLabelRanges, pageLabelsDirty },
+        openingPageState,
         consumePreservedSourceReloadMetadata,
     } = metadata;
+    const openingPage = openingPageState?.openingPage;
+    const openingPageDirty = openingPageState?.openingPageDirty;
 
     const documentFiles = getDocumentFilesCapability();
     const { t } = useTypedI18n();
@@ -242,6 +247,8 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         pageLabels,
         pageLabelRanges,
         pageLabelsDirty,
+        ...(openingPage ? { openingPage } : {}),
+        ...(openingPageDirty ? { openingPageDirty } : {}),
         resetAnnotationTracking,
         resetSearchCache,
         closeSearch,

@@ -159,7 +159,7 @@ function onDeselect() {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .page-selection-bar {
     display: flex;
     align-items: center;
@@ -177,8 +177,9 @@ function onDeselect() {
     font-weight: var(--app-font-weight-semibold);
     color: var(--ui-text);
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .page-selection-bar-actions {
@@ -199,8 +200,9 @@ function onDeselect() {
     flex-shrink: 0;
 }
 
-.page-selection-bar {
-    @include app.touch-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .page-selection-bar {
         .page-selection-bar-label {
             flex: 1 0 100%;
             overflow: visible;

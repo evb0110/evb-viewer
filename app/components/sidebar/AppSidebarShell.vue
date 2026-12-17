@@ -127,7 +127,7 @@ watch(
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .app-sidebar-shell {
     position: relative;
     display: flex;
@@ -183,17 +183,16 @@ watch(
 /* The phone's tabs are 48px targets with icons the size of the top bar's. The
    :deep() rule hangs off the shell, so the scope attribute lands on the shell
    and not on <html>, where it never matched. */
-.app-sidebar-shell {
-    @include app.compact-browser {
-        :deep(.app-sidebar-shell__tabs-trigger) {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .app-sidebar-shell {
+        & :deep(.app-sidebar-shell__tabs-trigger) {
             min-inline-size: var(--app-compact-touch-target);
             min-block-size: var(--app-compact-touch-target);
         }
     }
-}
 
-.app-sidebar-shell__tab-icon {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .app-sidebar-shell__tab-icon {
         inline-size: var(--app-compact-topbar-icon-size);
         block-size: var(--app-compact-topbar-icon-size);
     }

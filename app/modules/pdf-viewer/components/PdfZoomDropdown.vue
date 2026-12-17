@@ -363,7 +363,7 @@ function selectCustomZoomInput(event: FocusEvent) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .zoom-controls {
     --zoom-control-side-width: var(--toolbar-control-height, var(--app-toolbar-control-size));
     --toolbar-segmented-button-width: var(--zoom-control-side-width);
@@ -392,8 +392,10 @@ function selectCustomZoomInput(event: FocusEvent) {
     border-radius: var(--pdf-toolbar-zoom-display-radius, 0);
     cursor: pointer;
     color: var(--ui-text);
-
-    @include transition-properties($ease-fast, background-color, border-color, box-shadow);
+    transition:
+        background-color var(--app-transition-fast),
+        border-color var(--app-transition-fast),
+        box-shadow var(--app-transition-fast);
 }
 
 .zoom-controls-display:disabled {
@@ -405,7 +407,13 @@ function selectCustomZoomInput(event: FocusEvent) {
 }
 
 .zoom-controls-display:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .zoom-controls-display:hover:not(:disabled) {
@@ -423,8 +431,9 @@ function selectCustomZoomInput(event: FocusEvent) {
     font-family: var(--app-font-mono);
     font-variant-numeric: tabular-nums;
     color: var(--ui-text);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .zoom-dropdown {
@@ -461,8 +470,10 @@ function selectCustomZoomInput(event: FocusEvent) {
     font-size: var(--app-text-size-body-sm);
     font-variant-numeric: tabular-nums;
     cursor: pointer;
-
-    @include transition-properties($ease-fast, background-color, border-color, color);
+    transition:
+        background-color var(--app-transition-fast),
+        border-color var(--app-transition-fast),
+        color var(--app-transition-fast);
 }
 
 .zoom-chip:hover,
@@ -488,7 +499,13 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-chip:focus-visible,
 .zoom-toggle-btn:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .zoom-chip-custom {
@@ -507,8 +524,13 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-chip-custom:focus-within {
     border-color: var(--app-toolbar-focus-ring);
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
 
-    @include app.focus-ring-inset;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .zoom-chip-custom-input {
@@ -618,7 +640,9 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-controls-skeleton {
     width: var(--app-control-height-md);
-
-    @include app.toolbar-skeleton;
+    max-width: 100%;
+    height: var(--app-space-lg);
+    border-radius: var(--app-radius-xs);
+    background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
 }
 </style>

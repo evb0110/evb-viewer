@@ -418,7 +418,7 @@ const options = computed(() => ({
 }));
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .gallery-heading {
     color: var(--ui-text-highlighted);
     font-size: var(--app-text-size-panel-title);

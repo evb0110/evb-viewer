@@ -44,7 +44,7 @@
   "ignorePatterns": [
     "app/types/*.d.ts",
     "electron/types/semver.d.ts",
-    "app/assets/css/*.scss",
+    "app/assets/css/*.css",
     "landing/**",
     "nuxt-output/**",
     "public/**",
@@ -80,7 +80,6 @@
     "nuxt",
     "pdfjs-dist-codex-preview",
     "puppeteer-core",
-    "sass-embedded",
     "typescript7",
     "unhead"
   ],

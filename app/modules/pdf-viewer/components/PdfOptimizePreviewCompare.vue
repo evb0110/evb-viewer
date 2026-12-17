@@ -333,7 +333,7 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .optimize-preview {
     container-type: inline-size;
     display: flex;

@@ -38,6 +38,19 @@ export interface IBrowserPdfCatalog {
     bookmarksError?: string;
     pageLabels?: IBrowserPdfCatalogPageLabelRange[];
     pageLabelsError?: string;
+    openingPageIndex?: number | null;
+    openingPageIndexError?: string;
+}
+
+export function readBrowserPdfCatalogOpeningPage(catalog: IBrowserPdfCatalog): number | null {
+    if (catalog.openingPageIndexError !== undefined) {
+        throw new Error(catalog.openingPageIndexError);
+    }
+    const index = catalog.openingPageIndex;
+    if (index === undefined || index === null || index <= 0) {
+        return null;
+    }
+    return index + 1;
 }
 
 export function readBrowserPdfCatalogPart<K extends 'bookmarks' | 'pageLabels'>(
@@ -111,11 +124,19 @@ function decodeBookmark(value: unknown, depth: number, state: { count: number })
     };
 }
 
+function isOptionalOpeningPagePart(part: unknown, error: unknown) {
+    if (error !== undefined) {
+        return part === undefined && typeof error === 'string';
+    }
+    return part === undefined || part === null || isNonNegativeInteger(part);
+}
+
 export function decodeBrowserPdfCatalog(value: unknown): IBrowserPdfCatalog | null {
     if (
         !isRecord(value) ||
         !isCatalogPart(value.bookmarks, value.bookmarksError, BROWSER_PDF_CATALOG_MAX_BOOKMARK_ITEMS) ||
-        !isCatalogPart(value.pageLabels, value.pageLabelsError, BROWSER_PDF_CATALOG_MAX_PAGE_LABELS)
+        !isCatalogPart(value.pageLabels, value.pageLabelsError, BROWSER_PDF_CATALOG_MAX_PAGE_LABELS) ||
+        !isOptionalOpeningPagePart(value.openingPageIndex, value.openingPageIndexError)
     ) {
         return null;
     }
@@ -149,5 +170,10 @@ export function decodeBrowserPdfCatalog(value: unknown): IBrowserPdfCatalog | nu
     return {
         ...(typeof value.bookmarksError === 'string' ? { bookmarksError: value.bookmarksError } : { bookmarks }),
         ...(typeof value.pageLabelsError === 'string' ? { pageLabelsError: value.pageLabelsError } : { pageLabels }),
+        ...(typeof value.openingPageIndexError === 'string'
+            ? { openingPageIndexError: value.openingPageIndexError }
+            : value.openingPageIndex === undefined
+              ? {}
+              : { openingPageIndex: value.openingPageIndex === null ? null : (value.openingPageIndex as number) }),
     };
 }

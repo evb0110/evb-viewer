@@ -307,7 +307,7 @@ const detectionCancelLabel = computed(() =>
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .scan-cleanup-toolbar {
     display: grid;
 
@@ -369,7 +369,13 @@ const detectionCancelLabel = computed(() =>
 .scan-cleanup-toolbar-cancel-detection:focus-visible,
 .scan-cleanup-toolbar-dismiss-error:focus-visible,
 .scan-cleanup-toolbar-error:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .scan-cleanup-toolbar-cancel-detection,
@@ -391,8 +397,9 @@ const detectionCancelLabel = computed(() =>
     color: var(--ui-text);
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-semibold);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .scan-cleanup-toolbar-main-slot {
@@ -489,8 +496,9 @@ const detectionCancelLabel = computed(() =>
 .scan-cleanup-toolbar-status-placeholder {
     min-width: 0;
     font-size: var(--app-text-size-body-sm);
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .scan-cleanup-toolbar-estimate,

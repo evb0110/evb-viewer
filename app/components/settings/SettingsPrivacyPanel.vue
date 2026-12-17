@@ -57,7 +57,7 @@ const settingsControlUi = { label: 'settings-control-label' } as const;
 const settingsFormFieldUi = { help: 'settings-field-hint app-inspector-note mt-1' } as const;
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .settings-privacy-link {
     width: fit-content;
     color: var(--ui-text);
@@ -79,7 +79,10 @@ const settingsFormFieldUi = { help: 'settings-field-hint app-inspector-note mt-1
     outline: 2px solid var(--ui-primary);
     outline-offset: 2px;
 
-    @include app.focus-ring-forced-colors(2px);
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
 }
 
 @media (pointer: coarse) {

@@ -208,6 +208,9 @@ function countNativeChunkItems(mutations: IPdfNativeMutationSet): number {
     add(mutations.pageCropRemovals?.length ?? 0);
     add(mutations.pageLabels?.ranges.length ?? 0);
     add(mutations.bookmarks ? countBookmarkItems(mutations.bookmarks.items) : 0);
+    if (mutations.openingPage) {
+        add(1);
+    }
     if (mutations.shapes) {
         add(mutations.shapes.deletedAnnotationIds.length);
         add(mutations.shapes.deletedStableKeys.length);
@@ -446,7 +449,10 @@ export function splitPdfNativeMutationSetIntoBoundedChunks(mutations: IPdfNative
         imageChunkBytes += encodedBytes;
     }
 
-    const base: TPdfNativeMutationChunk = mutations.ocrCorrection ? { ocrCorrection: mutations.ocrCorrection } : {};
+    const base: TPdfNativeMutationChunk = {
+        ...(mutations.ocrCorrection ? { ocrCorrection: mutations.ocrCorrection } : {}),
+        ...(mutations.openingPage ? { openingPage: mutations.openingPage } : {}),
+    };
     const chunks: TPdfNativeMutationChunk[] = [base];
 
     const appendFamilyChunks = <T>(

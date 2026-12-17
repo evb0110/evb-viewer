@@ -108,7 +108,7 @@ function submit() {
 defineExpose({ focusInput });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .compact-search {
     display: flex;
     flex: 1;
@@ -215,6 +215,12 @@ defineExpose({ focusInput });
 }
 
 .compact-search button:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 </style>

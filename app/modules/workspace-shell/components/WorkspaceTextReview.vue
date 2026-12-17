@@ -419,7 +419,7 @@ async function apply() {
     }
 }
 </script>
-<style lang="scss" scoped>
+<style scoped>
 :global(::highlight(review-paragraph)) {
     background-color: color-mix(in srgb, var(--ui-primary) 24%, transparent);
 }
@@ -521,14 +521,13 @@ async function apply() {
     text-align: center;
 }
 
-.review {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .review {
         padding-block-start: var(--app-compact-topbar-inset);
     }
-}
 
-.review-header :deep(button) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .review-header :deep(button) {
         justify-content: center;
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);

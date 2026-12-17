@@ -899,7 +899,7 @@ function getLanguageModelStateIcon(state: string) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 /* Configure owns a bounded frame from the first paint. The language list
    loads and filters inside it; progress and results still size to content. */
 :global(.ocr-dialog-content) {
@@ -1174,8 +1174,9 @@ function getLanguageModelStateIcon(state: string) {
     border-radius: var(--app-control-radius);
     background: var(--ui-bg);
     overflow: hidden;
-
-    @include transition-properties($ease-quick, border-color, background-color);
+    transition:
+        border-color var(--app-transition-quick),
+        background-color var(--app-transition-quick);
 }
 
 .language-chip:hover:not(.is-disabled, .is-selected) {
@@ -1238,7 +1239,10 @@ function getLanguageModelStateIcon(state: string) {
     outline: var(--app-drop-indicator-height) solid var(--ui-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
 
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .chip-primary-badge {
@@ -1271,8 +1275,9 @@ function getLanguageModelStateIcon(state: string) {
     white-space: normal;
     overflow-wrap: anywhere;
     cursor: pointer;
-
-    @include transition-properties($ease-quick, color, background-color);
+    transition:
+        color var(--app-transition-quick),
+        background-color var(--app-transition-quick);
 }
 
 .chip-promote-button:hover {
@@ -1284,7 +1289,10 @@ function getLanguageModelStateIcon(state: string) {
     outline: var(--app-drop-indicator-height) solid var(--ui-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
 
-    @include app.focus-ring-forced-colors;
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .chip-code {
@@ -1404,15 +1412,16 @@ function getLanguageModelStateIcon(state: string) {
     flex: none;
 }
 
-.ocr-body {
-    @include app.touch-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) {
+    html[data-shell-runtime='browser'] .ocr-body {
         .supersession-advanced-toggle,
         .copy-logs,
         .language-chip-toggle,
         .chip-promote-button,
-        :deep(.custom-input input),
-        :deep(.ocr-layout-select),
-        :deep(.ocr-segmented-item) {
+        & :deep(.custom-input input),
+        & :deep(.ocr-layout-select),
+        & :deep(.ocr-segmented-item) {
             min-block-size: var(--app-compact-touch-target);
         }
 
@@ -1425,8 +1434,11 @@ function getLanguageModelStateIcon(state: string) {
             align-items: stretch;
         }
     }
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .ocr-body {
         .language-picker-header {
             padding-block: var(--app-space-sm);
             background: var(--ui-bg);

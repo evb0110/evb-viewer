@@ -1047,13 +1047,13 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 :global(.overflow-menu) {
     min-width: min(var(--app-toolbar-overflow-menu-min-width), var(--app-floating-panel-viewport-width));
 }
 
-// A rule, not a separator entry, divides a shown section from the one before
-// it, so no entry's position depends on which sections are shown.
+/* A rule, not a separator entry, divides a shown section from the one before
+   it, so no entry's position depends on which sections are shown. */
 :global(.overflow-menu-section:not(:empty) ~ .overflow-menu-section:not(:empty)) {
     margin-top: var(--app-space-sm);
     padding-top: var(--app-space-sm);
@@ -1077,8 +1077,11 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     border: 1px solid transparent;
     border-radius: var(--app-toolbar-button-radius);
     color: var(--app-toolbar-control-inactive-fg);
-
-    @include transition-properties($ease-fast, background-color, border-color, color, box-shadow);
+    transition:
+        background-color var(--app-transition-fast),
+        border-color var(--app-transition-fast),
+        color var(--app-transition-fast),
+        box-shadow var(--app-transition-fast);
 }
 
 .toolbar-icon-button:hover,
@@ -1118,6 +1121,7 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 .toolbar-popover-trigger {
     display: inline-flex;
 }
+
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
     :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel) {
@@ -1146,10 +1150,8 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
         color: var(--ui-primary);
         font-weight: var(--app-font-weight-semibold);
     }
-}
 
-.toolbar-popover-trigger :deep(.toolbar-icon-button) {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .toolbar-popover-trigger :deep(.toolbar-icon-button) {
         min-inline-size: var(--app-compact-touch-target);
         min-block-size: var(--app-compact-touch-target);
     }

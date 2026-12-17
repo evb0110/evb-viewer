@@ -63,7 +63,7 @@ const { t } = useTypedI18n();
 const shortcutsOpen = defineModel<boolean>('open', { required: true });
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .settings-section-title.is-toggle {
     cursor: pointer;
     display: inline-flex;
@@ -83,7 +83,10 @@ const shortcutsOpen = defineModel<boolean>('open', { required: true });
     outline: 2px solid var(--ui-primary);
     outline-offset: 2px;
 
-    @include app.focus-ring-forced-colors(2px);
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
 }
 
 .settings-toggle-icon {

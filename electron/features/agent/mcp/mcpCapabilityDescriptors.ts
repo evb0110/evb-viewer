@@ -21,6 +21,11 @@ export const AGENT_INPUT_JSON_SCHEMA_CONFIG: ConversionConfig = { ignoreActions:
 
 const AGENT_CAPABILITY_ALIASES: Record<string, string> = {
     'document.screenshot_page': 'document.capture_page_image',
+    'document.opening_page': 'document.read_opening_page',
+    'document.reset_opening_page': 'document.clear_opening_page',
+    'opening_page.read': 'document.read_opening_page',
+    'opening_page.set': 'document.set_opening_page',
+    'opening_page.clear': 'document.clear_opening_page',
     'page_numbering.read': 'page_labels.read',
     'page_numbering.preview': 'page_labels.preview',
     'page_numbering.apply_plan': 'page_labels.apply_plan',

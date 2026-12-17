@@ -199,6 +199,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
             metadata: {
                 pageLabels: request.documentStructure?.pageLabelsDirty ? request.documentStructure.pageLabelRanges : null,
                 bookmarks: request.documentStructure?.bookmarksDirty ? request.documentStructure.bookmarkItems : null,
+                ...(request.documentStructure?.openingPageDirty ? { openingPage: request.documentStructure.openingPage ?? null } : {}),
             },
             routeConstraints: {
                 forceRewrite: request.forceRewrite === true,
@@ -305,6 +306,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
                     globalSerializationPlan.ocrOperations.length === 0 &&
                     globalSerializationPlan.metadata.pageLabels === null &&
                     globalSerializationPlan.metadata.bookmarks === null &&
+                    globalSerializationPlan.metadata.openingPage === undefined &&
                     !request.dirtyState?.shapeStateDirty,
                 fallbackDecision: decision,
                 annotationSavePlan,

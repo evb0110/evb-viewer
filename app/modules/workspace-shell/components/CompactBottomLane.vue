@@ -40,11 +40,14 @@ watch([isCompactViewport, () => inertOverlay, height], ([compact, obscured, bloc
 onScopeDispose(() => style?.removeProperty(inset));
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .compact-bottom-lane {
     display: none;
+}
 
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .compact-bottom-lane {
         position: absolute;
         z-index: var(--app-z-floating-chrome);
         left: env(safe-area-inset-left, 0);

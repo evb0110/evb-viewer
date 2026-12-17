@@ -17,6 +17,7 @@ export interface IPdfThumbnailsProps {
     currentPage: number;
     totalPages: number;
     pageLabels?: TDocumentPageLabelLookup | undefined;
+    openingPage?: number | null | undefined;
     selectedPages?: number[] | undefined;
     selectedPageSelection?: TPageSelection | null | undefined;
     invalidationRequest?:

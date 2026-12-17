@@ -206,7 +206,7 @@ it('#1609 reports a corrupt orphan manifest through the existing recovery notice
             .toContain('Unsaved changes not found');
         expect(readFileSync(manifest, 'utf8')).toBe('{corrupt recovery manifest');
         expect(readFileSync(original)).toEqual(originalBytes);
-        await session.page.screenshot({ path: join(process.env.TMPDIR ?? tmpdir(), 'recovery-notice.png') });
+        await session.page.screenshot({ path: join(directory, 'recovery-notice.png') });
         expect(
             await session.page.evaluate(() =>
                 Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'), (tab) => tab.innerText).join('\n'),

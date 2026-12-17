@@ -512,7 +512,10 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
                 request.command.arguments.id === 'bookmarks.preview_tree' ||
                 request.command.arguments.id === 'page_labels.preview' ||
                 request.command.arguments.id === 'toc.preview_tree' ||
-                request.command.arguments.id === 'page_numbering.preview';
+                request.command.arguments.id === 'page_numbering.preview' ||
+                request.command.arguments.id === 'document.read_opening_page' ||
+                request.command.arguments.id === 'document.opening_page' ||
+                request.command.arguments.id === 'opening_page.read';
             const scoped = request.scope !== undefined;
             if (scoped && !passive) {
                 const actionId = request.command.arguments.id;

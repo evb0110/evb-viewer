@@ -1,5 +1,3 @@
-@use './transitions' as *;
-
 .toolbar-menu-panel {
     padding: var(--app-space-sm);
     background: var(--app-toolbar-menu-popover-bg);
@@ -41,7 +39,10 @@
     text-align: left;
     cursor: pointer;
 
-    @include transition-properties($ease-standard, background-color, border-color, color);
+    transition:
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard),
+        color var(--app-transition-standard);
 }
 
 .toolbar-menu-item:disabled {
@@ -90,7 +91,7 @@
     font-size: var(--app-text-size-kicker);
 }
 
-// A touch screen has no keyboard to press the shortcut on, and fingers need taller rows.
+/* A touch screen has no keyboard to press the shortcut on, and fingers need taller rows. */
 @media (hover: none) and (pointer: coarse) {
     .toolbar-menu-shortcut {
         display: none;
@@ -103,7 +104,7 @@
     }
 }
 
-// Facing pages with the first page single: the facing icon badged with a 1.
+/* Facing pages with the first page single: the facing icon badged with a 1. */
 .toolbar-menu-icon--facing-first-single {
     position: relative;
 }

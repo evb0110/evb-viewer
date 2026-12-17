@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +66,18 @@ export function computeNuxtPrepareKey({ workspaceDir, target = 'root' }) {
     }
 
     return hash.digest('hex');
+}
+
+/** @param {string} filePath @param {string} content */
+function writeTextFileAtomic(filePath, content) {
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tempPath, content, 'utf8');
+        renameSync(tempPath, filePath);
+    } finally {
+        rmSync(tempPath, { force: true });
+    }
 }
 
 /** @param {string} keyPath @returns {string | null} */
@@ -212,14 +224,20 @@ async function runTypecheck() {
         if (prepareResult.code !== 0) {
             return prepareResult;
         }
-        writeFileSync(prepareKeyPath, `${prepareKey}\n`, 'utf8');
+        writeTextFileAtomic(prepareKeyPath, `${prepareKey}\n`);
     }
     if (hasLandingWorkspace && !skipLandingPrepare) {
         const landingPrepareResult = await runNode([nuxtBin, 'prepare'], landingDir, landingEnv);
         if (landingPrepareResult.code !== 0) {
             return landingPrepareResult;
         }
-        writeFileSync(landingPrepareKeyPath, `${landingPrepareKey}\n`, 'utf8');
+        writeTextFileAtomic(landingPrepareKeyPath, `${landingPrepareKey}\n`);
+    }
+    if (process.argv.includes('--prepare-only')) {
+        return {
+            code: 0,
+            signal: null,
+        };
     }
 
     // All compilers read Nuxt declarations, so start them after generation.

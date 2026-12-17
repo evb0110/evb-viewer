@@ -964,7 +964,7 @@ function getMenuShortcut(item: unknown) {
 }
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 :global(.app-menu) {
     z-index: var(--app-z-menu);
     min-width: min(var(--app-toolbar-app-menu-min-width), var(--app-floating-panel-viewport-width));
@@ -979,7 +979,9 @@ function getMenuShortcut(item: unknown) {
     }
 
     :global(.app-menu .app-menu-label) {
-        @include app.truncate-single-line;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }
 
@@ -1019,14 +1021,18 @@ function getMenuShortcut(item: unknown) {
     font-size: var(--app-text-size-body);
     font-weight: var(--app-font-weight-medium);
     cursor: pointer;
-
-    @include transition-properties($ease-standard, background-color, border-color, color, box-shadow);
+    transition:
+        background-color var(--app-transition-standard),
+        border-color var(--app-transition-standard),
+        color var(--app-transition-standard),
+        box-shadow var(--app-transition-standard);
 }
 
 .app-menu-trigger-label {
     min-width: 0;
-
-    @include app.truncate-single-line;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .app-menu-trigger-icon {
@@ -1061,7 +1067,13 @@ function getMenuShortcut(item: unknown) {
 }
 
 .app-menu-trigger:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 
 .app-menu-trigger-chevron {
@@ -1069,7 +1081,7 @@ function getMenuShortcut(item: unknown) {
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
     color: var(--ui-text-muted);
-    transition: transform $ease-standard;
+    transition: transform var(--app-transition-standard);
 }
 
 .app-menu-trigger.is-open .app-menu-trigger-chevron {
@@ -1095,8 +1107,9 @@ function getMenuShortcut(item: unknown) {
     }
 }
 
-.app-menu-trigger {
-    @include app.compact-browser {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .app-menu-trigger {
         position: relative;
         justify-content: center;
         min-inline-size: var(--app-compact-touch-target);
@@ -1104,19 +1117,15 @@ function getMenuShortcut(item: unknown) {
         block-size: var(--app-compact-touch-target);
         padding: 0;
     }
-}
 
-.app-menu-trigger-icon {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .app-menu-trigger-icon {
         display: inline-block;
         inline-size: var(--app-compact-topbar-icon-size);
         block-size: var(--app-compact-topbar-icon-size);
     }
-}
 
-.app-menu-trigger-label,
-.app-menu-trigger-chevron {
-    @include app.compact-browser {
+    html[data-shell-runtime='browser'] .app-menu-trigger-label,
+    html[data-shell-runtime='browser'] .app-menu-trigger-chevron {
         display: none;
     }
 }
@@ -1151,6 +1160,12 @@ function getMenuShortcut(item: unknown) {
 }
 
 .compact-tab-close:focus-visible {
-    @include app.focus-ring-inset;
+    outline: none;
+    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
 }
 </style>

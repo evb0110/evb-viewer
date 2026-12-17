@@ -21,7 +21,7 @@
 <script setup lang="ts">
 import { useEventListener, useTimeoutFn } from '@vueuse/core';
 
-import '@app/assets/css/pdf-context-menu.scss';
+import '@app/assets/css/pdf-context-menu.css';
 
 type TVariant = 'grid' | 'panel';
 

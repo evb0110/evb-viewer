@@ -82,7 +82,7 @@ const performanceModeItems = computed(() =>
 );
 </script>
 
-<style lang="scss" scoped>
+<style scoped>
 .settings-performance-status {
     min-block-size: calc(var(--app-line-height-text) * 1em);
     font-size: var(--app-text-size-kicker);
