@@ -281,7 +281,6 @@ describe('catalog recovery on an explicit send', () => {
             );
         } finally {
             await service.shutdownAgentAssistant();
-            await service.preserveAssistantStateForShutdown();
             for (const module of [
                 'electron',
                 '@electron/settings',
