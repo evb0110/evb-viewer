@@ -137,7 +137,9 @@ fn preview_returns_an_encoded_composite_and_page_metadata() {
         ("ocr-polarity-only", ocr_options(true)),
         (
             "grayscale",
-            options(json!({"outputMode": "grayscale", "layout": "force-single", "matchPageSize": false})),
+            options(
+                json!({"outputMode": "grayscale", "layout": "force-single", "matchPageSize": false}),
+            ),
         ),
         (
             "auto",

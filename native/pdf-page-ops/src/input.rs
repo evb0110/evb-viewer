@@ -1141,9 +1141,9 @@ impl<'de> serde::Deserialize<'de> for MutationPayload {
                     mutations
                 } else {
                     fields.pending = first;
-                    NativeMutationsFile::deserialize(
-                        serde::de::value::MapAccessDeserializer::new(&mut fields),
-                    )?
+                    NativeMutationsFile::deserialize(serde::de::value::MapAccessDeserializer::new(
+                        &mut fields,
+                    ))?
                 };
                 Ok(MutationPayload(
                     mutations,

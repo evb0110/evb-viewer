@@ -188,9 +188,7 @@ pub(crate) fn validate_page_options(
         .validate()
         .map_err(|error| invalid(format!("Page {page_number}: {error}")))?;
     if options.render_crop.is_some() && !preview_render {
-        return Err(invalid(
-            "Render crop is supported only by preview renders",
-        ));
+        return Err(invalid("Render crop is supported only by preview renders"));
     }
     if options.render_crop.is_some() && options.match_page_size {
         return Err(invalid(

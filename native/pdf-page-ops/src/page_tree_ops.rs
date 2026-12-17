@@ -68,8 +68,7 @@ pub(crate) fn appended_revision_bytes(incremental: &mut IncrementalDocument) -> 
 /// Decrypts an encrypted PDF into plaintext bytes.
 #[cfg(test)]
 pub(crate) fn decrypt_browser_pdf_bytes(data: &[u8], password: &[u8]) -> Result<PageMutationBytes> {
-    let password =
-        std::str::from_utf8(password).map_err(|_| "PDF password must be UTF-8 text")?;
+    let password = std::str::from_utf8(password).map_err(|_| "PDF password must be UTF-8 text")?;
     // An empty password is an empty-password attempt: lopdf then fails with
     // InvalidPassword instead of returning a partially-loaded document, so the
     // classification below reports needs-password.

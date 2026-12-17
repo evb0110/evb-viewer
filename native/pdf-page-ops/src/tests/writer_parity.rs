@@ -218,9 +218,10 @@ fn split_pages_returns_the_file_the_file_writer_writes() {
             None,
         )
         .unwrap();
-        let in_memory: Reported = run_bytes(FileOperation::SplitPagesFile, &source, &instructions, &[])
-            .unwrap()
-            .into();
+        let in_memory: Reported =
+            run_bytes(FileOperation::SplitPagesFile, &source, &instructions, &[])
+                .unwrap()
+                .into();
         assert!(
             mask_trailer_ids(&in_memory.data) == mask_trailer_ids(&desktop),
             "split-pages bytes differ: {instructions}"
@@ -273,9 +274,10 @@ fn split_pages_with_a_source_clip_returns_the_file_the_file_writer_writes() {
             None,
         )
         .unwrap();
-        let in_memory: Reported = run_bytes(FileOperation::SplitPagesFile, &source, &instructions, &[])
-            .unwrap()
-            .into();
+        let in_memory: Reported =
+            run_bytes(FileOperation::SplitPagesFile, &source, &instructions, &[])
+                .unwrap()
+                .into();
         assert!(
             mask_trailer_ids(&in_memory.data) == mask_trailer_ids(&desktop),
             "split-pages bytes differ: {instructions}"
@@ -522,10 +524,14 @@ fn recompress_images_appends_the_revision_the_file_writer_appends() {
             &instructions,
             None,
         );
-        let in_memory: Reported =
-            run_bytes(FileOperation::RecompressImagesFile, &input, &instructions, &[])
-                .unwrap()
-                .into();
+        let in_memory: Reported = run_bytes(
+            FileOperation::RecompressImagesFile,
+            &input,
+            &instructions,
+            &[],
+        )
+        .unwrap()
+        .into();
         assert_eq!(in_memory.page_count, 2);
         assert_eq!(!in_memory.data.is_empty(), changed);
         assert_eq!(
@@ -594,10 +600,14 @@ fn recompress_images_leaves_jpegs_without_usable_dimensions_alone() {
         }
         let input = save(&mut document);
         let instructions = r#"{"targetDpi":150,"quality":75,"maxByteRatio":1,"skipPages":[]}"#;
-        let in_memory: Reported =
-            run_bytes(FileOperation::RecompressImagesFile, &input, instructions, &[])
-                .unwrap()
-                .into();
+        let in_memory: Reported = run_bytes(
+            FileOperation::RecompressImagesFile,
+            &input,
+            instructions,
+            &[],
+        )
+        .unwrap()
+        .into();
         assert!(in_memory.data.is_empty(), "{width:?}");
         // An image without /Width is not a candidate at all; one that no u32 holds is unsupported.
         let outcome = &in_memory.report["images"][0]["outcome"];

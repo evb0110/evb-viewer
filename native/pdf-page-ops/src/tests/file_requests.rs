@@ -1,10 +1,11 @@
 use crate::{
-    append_native_mutations_to_bytes, collect_parsed_annotations, get_browser_page_geometry_from_bytes,
-    get_page_annots, hydrate_text_box_original_appearances_from_source, parse_mutation_payload,
-    pdf_string_to_text, read_annotation_name, sha256_hex, validate_pdf_date,
-    validate_recovery_image, ByteSource, FileOperation, FileRequest, FileRequestIo,
-    FileRequestRunner, NativeMutationBytesResult, PdfAnnotationParseEntry, PdfObjectSource, Result,
-    SourcePdf, ANNOTATION_PARSE_FORMAT, ANNOTATION_PARSE_SCHEMA_VERSION, MAX_PASSWORD_BYTES,
+    append_native_mutations_to_bytes, collect_parsed_annotations,
+    get_browser_page_geometry_from_bytes, get_page_annots,
+    hydrate_text_box_original_appearances_from_source, parse_mutation_payload, pdf_string_to_text,
+    read_annotation_name, sha256_hex, validate_pdf_date, validate_recovery_image, ByteSource,
+    FileOperation, FileRequest, FileRequestIo, FileRequestRunner, NativeMutationBytesResult,
+    PdfAnnotationParseEntry, PdfObjectSource, Result, SourcePdf, ANNOTATION_PARSE_FORMAT,
+    ANNOTATION_PARSE_SCHEMA_VERSION, MAX_PASSWORD_BYTES,
 };
 use base64::Engine;
 use evb_native_support::NativeErrorCode;
@@ -298,13 +299,8 @@ fn ocr_base_pdf() -> Vec<u8> {
 
 fn ocr_text_visibility(saved: &[u8], with_evb_ocr_text: bool) -> serde_json::Value {
     serde_json::from_slice(
-        &crate::ocr_text_visibility_from_source(
-            saved,
-            saved.len() as u64,
-            &[1],
-            with_evb_ocr_text,
-        )
-        .unwrap(),
+        &crate::ocr_text_visibility_from_source(saved, saved.len() as u64, &[1], with_evb_ocr_text)
+            .unwrap(),
     )
     .unwrap()
 }
@@ -344,8 +340,7 @@ fn ocr_text_layer_replaces_the_previous_evb_layer() {
     let first = ocr_base_pdf();
     let layer = |base: &[u8], words: &str| {
         let page = word_page_layer(words);
-        ocr_text_layer_bytes(base, r#"{"pages":[{"pageNumber":1,"source":0}]}"#, &[&page])
-            .unwrap()
+        ocr_text_layer_bytes(base, r#"{"pages":[{"pageNumber":1,"source":0}]}"#, &[&page]).unwrap()
     };
     let second = layer(&layer(&first, "Earlier"), "Later");
     assert_eq!(evb_layer_text(&second), "Later");

@@ -465,14 +465,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     &serde_json::json!({ "sha256": sha256, "byteLength": len }),
                 )?)
             }
-            _ => FileReport::json(
-                crate::ocr_layer::visibility::dispatch_ocr_text_visibility(
-                    self.source(0),
-                    len,
-                    pages,
-                    tail,
-                )?,
-            ),
+            _ => FileReport::json(crate::ocr_layer::visibility::dispatch_ocr_text_visibility(
+                self.source(0),
+                len,
+                pages,
+                tail,
+            )?),
         }
     }
 
@@ -544,10 +542,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             return Err("Decrypt takes one source and optional password bytes".into());
         }
         if tail.len() > MAX_PASSWORD_BYTES {
-            return Err(format!(
-                "PDF password exceeds the {MAX_PASSWORD_BYTES}-byte ceiling"
-            )
-            .into());
+            return Err(
+                format!("PDF password exceeds the {MAX_PASSWORD_BYTES}-byte ceiling").into(),
+            );
         }
         let password = if tail.is_empty() {
             None

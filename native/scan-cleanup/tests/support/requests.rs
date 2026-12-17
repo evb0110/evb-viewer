@@ -111,7 +111,8 @@ fn capture_render(fixture: &Value, page: &Value) -> Result<()> {
             serde_json::to_vec(&output.metadata)?,
         )?;
         for (plane_key, path_key) in PLANE_KEYS {
-            if let (Some(bytes), Some(path)) = (output.planes.get(plane_key), dest[path_key].as_str())
+            if let (Some(bytes), Some(path)) =
+                (output.planes.get(plane_key), dest[path_key].as_str())
             {
                 fs::write(path, bytes)?;
             }

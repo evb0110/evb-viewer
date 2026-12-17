@@ -155,9 +155,8 @@ fn run_persistent(
         }
         DecodePageImageFile => {
             let mut sink = Vec::new();
-            pdf_source::viewer::evb_decode_page_image(session, payload, &mut sink).and_then(
-                |report| Ok((serde_json::to_vec(&report)?, sink)),
-            )
+            pdf_source::viewer::evb_decode_page_image(session, payload, &mut sink)
+                .and_then(|report| Ok((serde_json::to_vec(&report)?, sink)))
         }
         _ => Err("unsupported persistent viewer read".into()),
     }
