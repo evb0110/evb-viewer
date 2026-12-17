@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import esbuild from 'esbuild';
-import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -255,7 +254,7 @@ async function buildInheritedRotateRealZeroFixture(outputPath: string) {
  * Builds a 2-page fixture mixing one host-eligible page with one page exceeding
  * the 40,000 px Optimize dimension cap (7500x10 pt at UserUnit=2 => 41,667x56 px at
  * 200 DPI) plus a live annotation on the oversized page so Optimize replaces page 1
- * on `pdfRasterHost` and skips page 2 keeping its original content and annotation
+ * on `evb-engine` and skips page 2 keeping its original content and annotation
  * intact with ZERO `pdftoppm` invocations.
  */
 async function buildMixedHostAndFallbackFixture(outputPath: string) {
@@ -331,7 +330,6 @@ async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness
         format: 'esm',
         outfile: bundledHarnessPath,
         tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-        define: desktopWasmDefines(REPO_ROOT),
         external: ['electron'],
         plugins: [
             {

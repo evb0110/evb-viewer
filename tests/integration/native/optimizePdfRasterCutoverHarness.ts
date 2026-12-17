@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import type { IPdfOptimizeOptions, IPdfOptimizeProgress, TPdfOptimizePreset } from '@contracts/electronApiDocuments';
 import { requireRequestId } from '@contracts/shared';
+import { shutdownDesktopEngine } from '@electron/engine';
 import { optimizePdfToFile } from '@electron/features/documents/main/pdfOptimization';
 import { initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
 import { configureMainJobBroker, mainJobBroker } from '@electron/resources/jobBroker';
@@ -247,6 +248,7 @@ async function runHarness() {
         );
     } finally {
         globalThis.__evbObserveOptimizeChild = undefined;
+        await shutdownDesktopEngine().catch(() => undefined);
         if (!siblingWindow.isDestroyed()) {
             siblingWindow.destroy();
         }

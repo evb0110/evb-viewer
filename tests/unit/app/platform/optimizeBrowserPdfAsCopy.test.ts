@@ -2,67 +2,124 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-
-const NativeWebAssembly = WebAssembly;
+import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
 
 const state = vi.hoisted(() => ({
     sourceBytes: new Uint8Array(),
+    revision: 'rev-1',
+    conformance: {
+        isSigned: false,
+        isEncrypted: false,
+        isTagged: false,
+        hasAcroForm: false,
+        hasXfa: false,
+        hasAcroFormFields: false,
+        needsRendering: false,
+        pdfaLevel: null,
+        pdfaMetadataReason: 'absent',
+    } as IPdfConformanceFactsWire,
+    engineCalls: [] as Array<{ kind: string; operation?: string }>,
+    assertRevisionCalls: 0,
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
     browserDocumentStore: {
-        readableRevision: async () => ({ blob: new Blob([state.sourceBytes as Uint8Array<ArrayBuffer>]), token: 'rev-1' }),
-        assertDocumentRevisionCurrent: async () => undefined,
+        readableRevision: async () => ({ blob: new Blob([state.sourceBytes as Uint8Array<ArrayBuffer>]), token: state.revision }),
+        assertDocumentRevisionCurrent: async (_path: string, token: string) => {
+            state.assertRevisionCalls += 1;
+            if (token !== state.revision) {
+                throw new Error('stale revision');
+            }
+        },
     },
 }));
 
-const unsignedConformance = vi.hoisted(() => ({
-    isSigned: false,
-    isEncrypted: false,
-    isTagged: false,
-    hasAcroForm: false,
-    hasXfa: false,
-    pdfaLevel: null,
-    pdfaMetadataReason: 'absent',
+vi.mock('@app/platform/browser/browserStagedArtifact', () => ({
+    createBrowserStoreStagedArtifact: vi.fn(),
 }));
 
-vi.mock('@app/platform/browser-api/browserPdfValidation', () => ({
-    analyzeBrowserPdfConformance: async () => unsignedConformance,
+vi.mock('@app/platform/browser-api/browserSaveTargets', () => ({
+    savePdfAsFromWorkingCopy: vi.fn(),
 }));
 
-async function runWasmRead<K extends 'readPageSizes' | 'inspectPdfOptimize'>(type: K, source: Blob) {
-    const result = await tryRunBrowserPageOpsWithWasm(type, { source });
-    if (isBrowserPageOpsWasmFailure(result)) {
-        throw new Error(result.error.message);
-    }
-    return result;
-}
-
-vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
-    inspectPdfOptimize: (source: Blob) => runWasmRead('inspectPdfOptimize', source),
+vi.mock('@app/platform/browser-api/browserFilePickerAdapter', () => ({
+    BrowserFileWriteOutcomeError: class extends Error {
+        externalWriteCommitted = false;
+    },
+    pickSaveTarget: vi.fn(),
 }));
 
-function toArrayBuffer(data: Uint8Array): ArrayBuffer {
-    const copy = new ArrayBuffer(data.byteLength);
-    new Uint8Array(copy).set(data);
-    return copy;
-}
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
+    runBrowserEngine: async (job: { kind: string; options?: { operation?: string } }) => {
+        const operation = job.options?.operation;
+        state.engineCalls.push({ kind: job.kind, ...(operation === undefined ? {} : { operation }) });
+        if (job.kind === 'pdf-operation' && operation === 'conformance') {
+            return {
+                output: null,
+                report: { pageCount: 1, bytes: 0, appended: false, data: state.conformance },
+            };
+        }
+        if (job.kind === 'pdf-operation' && operation === 'inspectPdfOptimize') {
+            return {
+                output: null,
+                report: {
+                    pageCount: 1,
+                    bytes: 0,
+                    appended: false,
+                    data: {
+                        format: 'evb-pdf-inspect-optimize',
+                        pageCount: 1,
+                        samplePageNumber: 1,
+                        bytesBreakdown: {
+                            jpegImages: 42_000,
+                            flateOrRawImages: 0,
+                            monochromeImages: 0,
+                            otherImages: 0,
+                            fonts: 1200,
+                            contentStreams: 300,
+                            thumbnails: 0,
+                            other: 800,
+                        },
+                        isPartial: false,
+                        imageSummary: {
+                            imageCount: 1,
+                            jpegCount: 1,
+                            flateOrRawCount: 0,
+                            monochromeCount: 0,
+                            minDpi: 300,
+                            maxDpi: 300,
+                            medianDpi: 300,
+                        },
+                        pageSummary: { scannedEligiblePages: 0, mixedPages: 1, vectorOrTextOnlyPages: 0 },
+                    },
+                },
+            };
+        }
+        throw new Error(`Unexpected browser engine call: ${job.kind}/${String(operation)}`);
+    },
+}));
 
 describe('optimizeBrowserPdfAsCopy preflight', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
-        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
-        vi.stubGlobal('WebAssembly', NativeWebAssembly);
-        const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => new Response(toArrayBuffer(wasmBytes))),
-        );
+        state.revision = 'rev-1';
+        state.engineCalls = [];
+        state.assertRevisionCalls = 0;
+        state.conformance = {
+            isSigned: false,
+            isEncrypted: false,
+            isTagged: false,
+            hasAcroForm: false,
+            hasXfa: false,
+            hasAcroFormFields: false,
+            needsRendering: false,
+            pdfaLevel: null,
+            pdfaMetadataReason: 'absent',
+        };
+        state.sourceBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
     });
 
-    it('inspects a document by range for choosing a preset', async () => {
-        state.sourceBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
+    it('inspects a document through evb-engine for choosing a preset', async () => {
         const { inspectBrowserPdfForOptimization } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
 
         const inspection = await inspectBrowserPdfForOptimization(requireDocumentRef('/browser/source.pdf'));
@@ -72,6 +129,27 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         expect(inspection.samplePageNumber).toBe(1);
         expect(inspection.imageSummary.imageCount).toBeGreaterThan(0);
         expect(inspection.bytesBreakdown.jpegImages).toBeGreaterThan(0);
+        expect(inspection.pdfaLevel).toBeNull();
         expect('format' in inspection).toBe(false);
+        expect(state.engineCalls).toEqual([
+            { kind: 'pdf-operation', operation: 'conformance' },
+            { kind: 'pdf-operation', operation: 'inspectPdfOptimize' },
+        ]);
+        expect(state.assertRevisionCalls).toBe(1);
+    });
+
+    it('refuses signed PDFs before inspection and returns pdfaLevel for PDF/A consent', async () => {
+        const { inspectBrowserPdfForOptimization } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
+
+        state.conformance = { ...state.conformance, isSigned: true };
+        await expect(inspectBrowserPdfForOptimization(requireDocumentRef('/browser/source.pdf'))).rejects.toThrow(
+            'Optimize PDF does not rewrite a signed PDF',
+        );
+        expect(state.engineCalls).toEqual([{ kind: 'pdf-operation', operation: 'conformance' }]);
+
+        state.engineCalls = [];
+        state.conformance = { ...state.conformance, isSigned: false, pdfaLevel: 'PDF/A-2B', pdfaMetadataReason: 'present' };
+        const pdfaInspection = await inspectBrowserPdfForOptimization(requireDocumentRef('/browser/source.pdf'));
+        expect(pdfaInspection.pdfaLevel).toBe('PDF/A-2B');
     });
 });

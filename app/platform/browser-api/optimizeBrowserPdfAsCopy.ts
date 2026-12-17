@@ -1,3 +1,7 @@
+import * as v from 'valibot';
+import { createPdfPageViewport } from 'evb-pdf-rs';
+import { INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA } from '@contracts/browserPageOpsWriters';
+import { decodePageGeometry } from '@contracts/decodePageGeometry';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfOptimizeCandidateResult,
@@ -13,23 +17,22 @@ import {
     PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
     PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
 } from '@contracts/electronApiDocuments';
+import type { FileOperation } from '@contracts/engine.generated';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { createRequestId, type TRequestId } from '@contracts/shared';
-import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 import { isAbortError } from '@contracts/isAbortError';
-import { getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
-import { optimizeProgress, optimizeValidation, PDF_OPTIMIZE_PASS_TIMEOUT_MS } from '@pdf-core/pdfOptimization';
+import { createPdfConformanceProfile, getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
+import { optimizeProgress, optimizeValidation } from '@pdf-core/pdfOptimization';
+import { normalizePdfPageRotation, type TPdfPageQuarterRotation } from '@pdf-core/popplerPageGeometry';
 import { runBrowserEngine } from './runBrowserEngine';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
-import { analyzeBrowserPdfConformance } from '@app/platform/browser-api/browserPdfValidation';
 import { savePdfAsFromWorkingCopy, type IBrowserFinalizedPublication } from '@app/platform/browser-api/browserSaveTargets';
 import { BrowserFileWriteOutcomeError, pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapter';
-import { BrowserOcrRasterTooLargeError } from '@app/platform/browser-api/browserOcrRaster';
-import { streamBrowserPdfRasterTiles } from '@app/platform/browser-api/browserPdfRaster';
-import { inspectPdfOptimize, sha256PdfSourceFile } from '@app/platform/browser-api/browserPageOpsCore';
-import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { encodeRgbPngFallback } from '@app/platform/browser-api/encodeRgbPngFallback';
 import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
 import { ensurePdfExtension, getOptimizedPdfName } from '@app/platform/browser-api/browserFileName';
 import { emitBrowserPdfOptimizeProgress } from '@app/platform/browser-api/documentsMenuCapability';
@@ -80,6 +83,20 @@ interface IStagedCandidate {
 /** A preview pair over the byte cap is rendered again this much smaller, a few times at most. */
 const PREVIEW_SHRINK_FACTOR = 0.75;
 const PREVIEW_MAX_ATTEMPTS = 4;
+/** Pending generated FileOperation union member added alongside this cutover. */
+const RENDER_PAGE_TILE_OPERATION = String('renderPageTile') as FileOperation;
+const PREVIEW_SKIPPABLE_ENGINE_CODES = new Set<string>(['invalid-request', 'too-large', 'no-pages']);
+const PDF_CONFORMANCE_FACTS_SCHEMA = v.object({
+    isSigned: v.boolean(),
+    isEncrypted: v.boolean(),
+    isTagged: v.boolean(),
+    hasAcroForm: v.boolean(),
+    hasXfa: v.boolean(),
+    hasAcroFormFields: v.nullable(v.boolean()),
+    needsRendering: v.nullable(v.boolean()),
+    pdfaLevel: v.nullable(v.string()),
+    pdfaMetadataReason: v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']),
+}) satisfies v.GenericSchema<unknown, IPdfConformanceFactsWire>;
 const TRANSIENT_PDF_OUTPUT = {
     mimeType: 'application/pdf',
     saveKind: 'pdf',
@@ -127,9 +144,10 @@ async function optimizeWorkingCopy(
     return { outcome, revision, sourceRef, stagedRef, validation, sizes };
 }
 
-/** The SHA-256 of a staged candidate, read by range in a worker. */
+/** The SHA-256 of a staged candidate, read by range in the document engine. */
 async function sha256OfStaged(stagedRef: TDocumentRef, signal: AbortSignal) {
-    return (await sha256PdfSourceFile(await browserDocumentStore.readableBlob(stagedRef), { signal })).sha256;
+    const { report } = await runBrowserEngine({ kind: 'fingerprint' }, [await browserDocumentStore.readableBlob(stagedRef)], { signal });
+    return report.sha256;
 }
 
 async function publishStaged(
@@ -439,6 +457,33 @@ export async function saveBrowserOptimizedPdfCandidate(
     }
 }
 
+async function readBrowserPdfConformance(blob: Blob) {
+    const { report } = await runBrowserEngine(
+        {
+            kind: 'pdf-operation',
+            options: {
+                operation: 'conformance',
+                afterPage: 0,
+            },
+        },
+        [blob],
+    );
+    return createPdfConformanceProfile(v.parse(PDF_CONFORMANCE_FACTS_SCHEMA, report.data));
+}
+
+async function readBrowserPdfOptimizeInspection(blob: Blob) {
+    const { report } = await runBrowserEngine(
+        {
+            kind: 'pdf-operation',
+            options: {
+                operation: 'inspectPdfOptimize',
+            },
+        },
+        [blob],
+    );
+    return v.parse(INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, report.data);
+}
+
 /**
  * Where the document's bytes are and what its images and pages are like, read
  * by range from its current revision: no copy of the whole document is made.
@@ -449,17 +494,62 @@ export async function inspectBrowserPdfForOptimization(
     revisionOptions?: IDocumentMutationRevisionOptions,
 ): Promise<IPdfOptimizeInspection> {
     const { blob, token } = await browserDocumentStore.readableRevision(path, expectedRevision(revisionOptions));
-    const conformance = await analyzeBrowserPdfConformance(path);
+    const conformance = await readBrowserPdfConformance(blob);
     const skipReason = getPdfOptimizeRefusalReason(conformance, { allowRemovePdfa: true });
     if (skipReason) {
         throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
     }
-    const { format: _format, ...report } = await inspectPdfOptimize(blob, { timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS });
+    const { format: _format, ...report } = await readBrowserPdfOptimizeInspection(blob);
     await browserDocumentStore.assertDocumentRevisionCurrent(path, token);
     return {
         ...report,
         fileBytes: blob.size,
         pdfaLevel: conformance.pdfaLevel,
+    };
+}
+
+interface IBrowserPreviewGeometry {
+    viewBox: [number, number, number, number];
+    rotation: TPdfPageQuarterRotation;
+    userUnit: number;
+}
+
+function isSkippablePreviewEngineError(error: unknown) {
+    return hasNativeErrorCode(error) && PREVIEW_SKIPPABLE_ENGINE_CODES.has(error.code);
+}
+
+async function readBrowserPageGeometry(blob: Blob, pageNumber: number, signal: AbortSignal): Promise<IBrowserPreviewGeometry | null> {
+    if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
+        return null;
+    }
+    const { report } = await runBrowserEngine(
+        {
+            kind: 'pdf-operation',
+            options: {
+                operation: 'getPageGeometry',
+                pages: [pageNumber],
+            },
+        },
+        [blob],
+        { signal },
+    );
+    const geometry = decodePageGeometry(report.data);
+    if (geometry === null) {
+        return null;
+    }
+    const view = geometry.cropBox ?? geometry.mediaBox;
+    if (
+        ![view.x, view.y, view.width, view.height, geometry.userUnit, geometry.rotation].every(Number.isFinite) ||
+        view.width <= 0 ||
+        view.height <= 0 ||
+        geometry.userUnit <= 0
+    ) {
+        return null;
+    }
+    return {
+        viewBox: [view.x, view.y, view.x + view.width, view.y + view.height],
+        rotation: normalizePdfPageRotation(geometry.rotation),
+        userUnit: geometry.userUnit,
     };
 }
 
@@ -475,30 +565,82 @@ function encodeCanvasPng(canvas: HTMLCanvasElement) {
     });
 }
 
+async function encodeRgbaTilePng(rgba: Uint8Array, width: number, height: number): Promise<Uint8Array> {
+    if (rgba.byteLength !== width * height * 4) {
+        throw new Error('Optimize preview rendered unexpected pixel dimensions');
+    }
+    if (typeof document !== 'undefined') {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        try {
+            const context = canvas.getContext('2d', { alpha: false });
+            if (context && typeof ImageData !== 'undefined') {
+                const pixels = new Uint8ClampedArray(width * height * 4);
+                pixels.set(rgba);
+                context.putImageData(new ImageData(pixels, width, height), 0, 0);
+                return await encodeCanvasPng(canvas);
+            }
+        } finally {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
+    }
+    const rgb = new Uint8Array(width * height * 3);
+    for (let src = 0, dst = 0; src < rgba.byteLength; src += 4, dst += 3) {
+        rgb[dst] = rgba[src]!;
+        rgb[dst + 1] = rgba[src + 1]!;
+        rgb[dst + 2] = rgba[src + 2]!;
+    }
+    return encodeRgbPngFallback(width, height, rgb);
+}
+
 /**
- * The page on white at exactly `width` × `height`, so a page a few points off
- * is cropped or padded with white, encoded by the browser from its canvas.
- * The preview's dimension cap is under the render tile edge: one tile holds it.
+ * The page on white at exactly `width` × `height`, rendered without annotations
+ * by the shared document engine and encoded as PNG.
  */
-async function renderPreviewPage(page: IPdfPage, scale: number, width: number, height: number, signal: AbortSignal) {
-    const encoded: { png: Uint8Array | null } = { png: null };
-    await streamBrowserPdfRasterTiles(page, page.getViewport({ scale }), signal, {
-        annotations: 'exclude',
-        // The exact pixel size, so a scale's rounding cannot ask for one pixel past the cap.
-        region: { x: 0, y: 0, width, height },
-        maxPixels: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION * PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
-        maxDimensionPx: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
-        tileSizePx: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
-        tooLarge: (tooWide, tooHigh) =>
-            new BrowserOcrRasterTooLargeError(tooWide, tooHigh, PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION * PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION),
-        onTile: async (_tile, canvas) => {
-            encoded.png = await encodeCanvasPng(canvas);
-        },
+async function renderPreviewPage(
+    blob: Blob,
+    pageNumber: number,
+    geometry: IBrowserPreviewGeometry,
+    scale: number,
+    width: number,
+    height: number,
+    signal: AbortSignal,
+) {
+    const viewport = createPdfPageViewport({
+        viewBox: geometry.viewBox,
+        userUnit: geometry.userUnit,
+        scale,
+        rotation: geometry.rotation,
     });
-    if (encoded.png === null) {
+    const { output } = await runBrowserEngine(
+        {
+            kind: 'pdf-operation',
+            options: {
+                operation: RENDER_PAGE_TILE_OPERATION,
+                pages: [pageNumber],
+                payload: {
+                    width,
+                    height,
+                    matrix: viewport.transform,
+                    opaque: true,
+                    slice: {
+                        intent: 'none',
+                    },
+                },
+            },
+        },
+        [blob],
+        { signal },
+    );
+    signal.throwIfAborted();
+    if (output === null) {
         throw new Error('Optimize preview rendered no page');
     }
-    return encoded.png;
+    const rgba = new Uint8Array(await output.arrayBuffer());
+    signal.throwIfAborted();
+    return encodeRgbaTilePng(rgba, width, height);
 }
 
 /** Captures a single page of the checked source without staging a PDF. */
@@ -509,26 +651,29 @@ export async function captureBrowserPdfOptimizeDraftSample(
     signal: AbortSignal,
 ): Promise<IPdfOptimizeDraftSample | null> {
     const { blob } = await browserDocumentStore.readableRevision(path, { token: revisionToken });
-    const pdf = await loadBrowserPdfDocument(blob, { signal });
     let sample: IPdfOptimizeDraftSample;
     try {
-        if (pageNumber > pdf.numPages) {
+        const geometry = await readBrowserPageGeometry(blob, pageNumber, signal);
+        if (geometry === null) {
             return null;
         }
-        const page = await pdf.getPage(pageNumber);
-        try {
-            const base = page.getViewport({ scale: 1 });
-            const cap = PDF_OPTIMIZE_DRAFT_MAX_DIMENSION;
-            const scale = Math.min(300 / 72, cap / Math.max(base.width, base.height, 1));
-            const width = Math.max(1, Math.min(cap, Math.floor(base.width * scale)));
-            const height = Math.max(1, Math.min(cap, Math.floor(base.height * scale)));
-            const png = await renderPreviewPage(page, scale, width, height, signal);
-            sample = { pageNumber, dpi: scale * 72, width, height, png };
-        } finally {
-            page.cleanup();
+        const base = createPdfPageViewport({
+            viewBox: geometry.viewBox,
+            userUnit: geometry.userUnit,
+            scale: 1,
+            rotation: geometry.rotation,
+        });
+        const cap = PDF_OPTIMIZE_DRAFT_MAX_DIMENSION;
+        const scale = Math.min(300 / 72, cap / Math.max(base.width, base.height, 1));
+        const width = Math.max(1, Math.min(cap, Math.floor(base.width * scale)));
+        const height = Math.max(1, Math.min(cap, Math.floor(base.height * scale)));
+        const png = await renderPreviewPage(blob, pageNumber, geometry, scale, width, height, signal);
+        sample = { pageNumber, dpi: scale * 72, width, height, png };
+    } catch (error) {
+        if (!signal.aborted && isSkippablePreviewEngineError(error)) {
+            return null;
         }
-    } finally {
-        await pdf.loadingTask.destroy().catch(() => undefined);
+        throw error;
     }
     signal.throwIfAborted();
     await browserDocumentStore.assertDocumentRevisionCurrent(path, revisionToken);
@@ -554,40 +699,58 @@ export async function renderBrowserOptimizedPdfPreviewPair(
         return null;
     }
     const signal = candidate.previews.signal;
+    if (signal.aborted) {
+        return null;
+    }
     const { blob: sourceBlob } = await browserDocumentStore.readableRevision(path, { token: candidate.revision });
     const candidateBlob = await browserDocumentStore.readableBlob(candidate.stagedRef);
-    const documents: IPdfDocument[] = [];
     try {
-        const original = await loadBrowserPdfDocument(sourceBlob, { signal });
-        documents.push(original);
-        const optimized = await loadBrowserPdfDocument(candidateBlob, { signal });
-        documents.push(optimized);
-        if (pageNumber > original.numPages || pageNumber > optimized.numPages) {
+        const originalGeometry = await readBrowserPageGeometry(sourceBlob, pageNumber, signal);
+        const candidateGeometry = await readBrowserPageGeometry(candidateBlob, pageNumber, signal);
+        if (originalGeometry === null || candidateGeometry === null) {
             return null;
         }
-        const originalPage = await original.getPage(pageNumber);
-        const optimizedPage = await optimized.getPage(pageNumber);
-        try {
-            const base = originalPage.getViewport({ scale: 1 });
-            const candidateBase = optimizedPage.getViewport({ scale: 1 });
-            let scale = PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION / Math.max(base.width, base.height, 1);
-            for (let attempt = 0; attempt < PREVIEW_MAX_ATTEMPTS; attempt += 1) {
-                const width = Math.max(1, Math.min(PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION, Math.floor(base.width * scale)));
-                const height = Math.max(1, Math.min(PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION, Math.floor(base.height * scale)));
-                const candidateScale = Math.min(width / candidateBase.width, height / candidateBase.height);
-                const originalPng = await renderPreviewPage(originalPage, scale, width, height, signal);
-                const optimizedPng = await renderPreviewPage(optimizedPage, candidateScale, width, height, signal);
-                if (originalPng.byteLength + optimizedPng.byteLength <= PDF_OPTIMIZE_PREVIEW_MAX_BYTES) {
-                    return { pageNumber, width, height, originalPng, optimizedPng };
-                }
-                scale *= PREVIEW_SHRINK_FACTOR;
+        const base = createPdfPageViewport({
+            viewBox: originalGeometry.viewBox,
+            userUnit: originalGeometry.userUnit,
+            scale: 1,
+            rotation: originalGeometry.rotation,
+        });
+        const candidateBase = createPdfPageViewport({
+            viewBox: candidateGeometry.viewBox,
+            userUnit: candidateGeometry.userUnit,
+            scale: 1,
+            rotation: candidateGeometry.rotation,
+        });
+        if (base.width <= 0 || base.height <= 0 || candidateBase.width <= 0 || candidateBase.height <= 0) {
+            return null;
+        }
+        let scale = PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION / Math.max(base.width, base.height, 1);
+        for (let attempt = 0; attempt < PREVIEW_MAX_ATTEMPTS; attempt += 1) {
+            signal.throwIfAborted();
+            const width = Math.max(1, Math.min(PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION, Math.floor(base.width * scale)));
+            const height = Math.max(1, Math.min(PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION, Math.floor(base.height * scale)));
+            const candidateScale = Math.min(width / candidateBase.width, height / candidateBase.height);
+            const originalPng = await renderPreviewPage(sourceBlob, pageNumber, originalGeometry, scale, width, height, signal);
+            const optimizedPng = await renderPreviewPage(
+                candidateBlob,
+                pageNumber,
+                candidateGeometry,
+                candidateScale,
+                width,
+                height,
+                signal,
+            );
+            if (originalPng.byteLength + optimizedPng.byteLength <= PDF_OPTIMIZE_PREVIEW_MAX_BYTES) {
+                return { pageNumber, width, height, originalPng, optimizedPng };
             }
-            return null;
-        } finally {
-            originalPage.cleanup();
-            optimizedPage.cleanup();
+            scale *= PREVIEW_SHRINK_FACTOR;
         }
-    } finally {
-        await Promise.all(documents.map((document) => document.loadingTask.destroy().catch(() => undefined)));
+        return null;
+    } catch (error) {
+        if (signal.aborted || isAbortError(error) || isSkippablePreviewEngineError(error)) {
+            return null;
+        }
+        throw error;
     }
 }

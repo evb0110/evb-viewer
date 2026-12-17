@@ -1,11 +1,20 @@
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import {
     cancelBrowserPdfOptimize,
+    captureBrowserPdfOptimizeDraftSample,
+    inspectBrowserPdfForOptimization,
     prepareBrowserOptimizedPdfCandidate,
+    renderBrowserOptimizedPdfPreviewPair,
     saveBrowserOptimizedPdfCandidate,
 } from '@app/platform/browser-api/optimizeBrowserPdfAsCopy';
 import { browserDocumentsMenuCapability } from '@app/platform/browser-api/documentsMenuCapability';
 import { createRequestId } from '@contracts/shared';
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+function isPngBytes(bytes: Uint8Array) {
+    return bytes.byteLength >= PNG_MAGIC.length && PNG_MAGIC.every((byte, index) => bytes[index] === byte);
+}
 
 /** A PDF the fixture worker writes into the origin private file system; zeros are holes it never writes. */
 export interface IOptimizeFixtureLayout {
@@ -200,6 +209,46 @@ const scenarios = {
                 clearInterval(watch);
             }
         }
+    },
+    async inspect(ref: string) {
+        wholeReads.length = 0;
+        const inspection = await inspectBrowserPdfForOptimization(ref as never);
+        return { inspection, wholeReads: [...wholeReads] };
+    },
+    async captureDraft(ref: string, pageNumber: number) {
+        wholeReads.length = 0;
+        const { token } = await browserDocumentStore.readableRevision(ref as never);
+        const sample = await captureBrowserPdfOptimizeDraftSample(ref as never, pageNumber, token as never, new AbortController().signal);
+        return {
+            sample: sample
+                ? {
+                      pageNumber: sample.pageNumber,
+                      width: sample.width,
+                      height: sample.height,
+                      bytes: sample.png.byteLength,
+                      isPng: isPngBytes(sample.png),
+                  }
+                : null,
+            wholeReads: [...wholeReads],
+        };
+    },
+    async previewPair(ref: string, candidateId: string, pageNumber: number) {
+        wholeReads.length = 0;
+        const pair = await renderBrowserOptimizedPdfPreviewPair(ref as never, candidateId, pageNumber);
+        return {
+            pair: pair
+                ? {
+                      pageNumber: pair.pageNumber,
+                      width: pair.width,
+                      height: pair.height,
+                      originalBytes: pair.originalPng.byteLength,
+                      optimizedBytes: pair.optimizedPng.byteLength,
+                      originalIsPng: isPngBytes(pair.originalPng),
+                      optimizedIsPng: isPngBytes(pair.optimizedPng),
+                  }
+                : null,
+            wholeReads: [...wholeReads],
+        };
     },
     /** Saves a ready candidate as a copy into the OPFS file `name`, as Save Copy does into a picked file. */
     async save(ref: string, candidateId: string, name: string) {

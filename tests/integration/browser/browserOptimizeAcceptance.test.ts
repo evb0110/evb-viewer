@@ -14,7 +14,6 @@ let temporaryDirectory = '';
 // The page loads the entry as a module; the workers it starts resolve beside it, as in the app.
 const SERVED = {
     '/entry.js': 'entry.js',
-    '/browserPageOps.worker.ts': 'page-ops-worker.js',
     '/engine.worker.ts': 'engine-worker.js',
     '/opfsStore.worker.ts': 'opfs-store-worker.js',
 } as const;
@@ -34,7 +33,6 @@ beforeAll(async () => {
         });
     await Promise.all([
         bundle('tests/integration/browser/browserOptimizeAcceptanceEntry.ts', SERVED['/entry.js']),
-        bundle('app/platform/browser-api/browserPageOps.worker.ts', SERVED['/browserPageOps.worker.ts']),
         bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
         bundle('app/platform/browser/opfsStore.worker.ts', SERVED['/opfsStore.worker.ts']),
     ]);
@@ -42,10 +40,6 @@ beforeAll(async () => {
         ...Object.fromEntries(
             Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
-        [browserWasmPath('evb-pdf-page-ops.wasm')]: {
-            path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
-            type: 'application/wasm',
-        },
         [browserWasmPath('evb-engine.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-engine.wasm'), type: 'application/wasm' },
     };
     server = createServer((request, response) => {
@@ -144,8 +138,24 @@ describe('browser Optimize PDF over store files in Chromium', () => {
             } finally {
                 await cdp.send('Storage.overrideQuotaForOrigin', { origin });
             }
-            // With room again the same document optimizes.
-            await expect(call(page, 'prepare', ref, 'lossless')).resolves.toMatchObject({ result: { outcome: 'ready' } });
+            // With room again the same document optimizes and renders previews purely through evb-engine.
+            const ready = (await call(page, 'prepare', ref, 'lossless')) as IPrepared;
+            expect(ready).toMatchObject({ result: { outcome: 'ready' }, wholeReads: [] });
+            const candidateId = ready.result?.candidateId;
+            expect(typeof candidateId).toBe('string');
+
+            await expect(call(page, 'inspect', ref)).resolves.toMatchObject({
+                inspection: { pageCount: 1, pdfaLevel: null },
+                wholeReads: [],
+            });
+            await expect(call(page, 'captureDraft', ref, 1)).resolves.toMatchObject({
+                sample: { pageNumber: 1, width: 593, height: 768, isPng: true },
+                wholeReads: [],
+            });
+            await expect(call(page, 'previewPair', ref, candidateId, 1)).resolves.toMatchObject({
+                pair: { pageNumber: 1, width: 927, height: 1200, originalIsPng: true, optimizedIsPng: true },
+                wholeReads: [],
+            });
         });
     });
 });

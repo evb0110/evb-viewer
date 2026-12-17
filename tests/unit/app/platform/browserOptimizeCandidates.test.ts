@@ -1,11 +1,68 @@
+import { crc32, inflateSync } from 'node:zlib';
+import { createPdfPageViewport } from 'evb-pdf-rs';
+import type { IPageGeometry } from '@contracts/decodePageGeometry';
 import type { IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
-import { decodePng, encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createRequestId } from '@contracts/shared';
 
+function decodeRgbPng(bytes: Uint8Array) {
+    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(buf.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    let offset = 8;
+    let width = 0;
+    let height = 0;
+    let depth = 0;
+    let colorType = 0;
+    const idatParts: Buffer[] = [];
+    while (offset < buf.byteLength) {
+        const length = buf.readUInt32BE(offset);
+        const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+        const payload = buf.subarray(offset + 8, offset + 8 + length);
+        const expectedCrc = buf.readUInt32BE(offset + 8 + length);
+        expect(crc32(buf.subarray(offset + 4, offset + 8 + length))).toBe(expectedCrc);
+        if (type === 'IHDR') {
+            width = payload.readUInt32BE(0);
+            height = payload.readUInt32BE(4);
+            depth = payload[8]!;
+            colorType = payload[9]!;
+        } else if (type === 'IDAT') {
+            idatParts.push(payload);
+        } else if (type === 'IEND') {
+            break;
+        }
+        offset += 12 + length;
+    }
+    const channels = colorType === 2 ? 3 : colorType === 6 ? 4 : colorType === 0 ? 1 : 0;
+    const inflated = inflateSync(Buffer.concat(idatParts));
+    const rowBytes = width * channels;
+    const data = new Uint8Array(rowBytes * height);
+    for (let row = 0; row < height; row += 1) {
+        const start = row * (rowBytes + 1);
+        expect(inflated[start]).toBe(0);
+        data.set(inflated.subarray(start + 1, start + 1 + rowBytes), row * rowBytes);
+    }
+    return { width, height, channels, depth, data };
+}
+
 const WORKING = requireDocumentRef('/browser/working.pdf');
+
+interface IBrowserRenderCall {
+    page: number;
+    width: number;
+    height: number;
+    matrix: [number, number, number, number, number, number];
+    opaque: boolean;
+    slice: { intent: string; box?: string };
+}
+
+const DEFAULT_PAGE_GEOMETRY: IPageGeometry = {
+    mediaBox: { x: 0, y: 0, width: 612, height: 792 },
+    cropBox: null,
+    rotation: 0,
+    userUnit: 1,
+};
 
 const state = vi.hoisted(() => ({
     revision: 'rev-1',
@@ -29,13 +86,16 @@ const state = vi.hoisted(() => ({
     pickCalls: 0,
     pickCanceled: false,
     valid: true,
+    pageCount: 2,
+    pageGeometry: {
+        mediaBox: { x: 0, y: 0, width: 612, height: 792 },
+        cropBox: null,
+        rotation: 0,
+        userUnit: 1,
+    } as IPageGeometry,
     holdPreview: null as null | ((signal: AbortSignal) => Promise<void>),
-    cleanedPages: 0,
-    openedDocuments: 0,
-    destroyedDocuments: 0,
-    renders: [] as Array<{ scale: number; annotations: 'include' | 'exclude'; width?: number; height?: number }>,
-    /** Bytes the canvas encoder returns for a preview of this size; a real PNG when null. */
-    previewPngBytes: null as null | ((width: number, height: number) => number),
+    renders: [] as IBrowserRenderCall[],
+    previewPixelFill: 200,
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
@@ -71,16 +131,75 @@ vi.mock('@app/platform/browser/browserStagedArtifact', () => ({
 }));
 
 vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
-    runBrowserEngine: async ({ options }: { options: IPdfOptimizeOptions }, [source]: [Blob], { signal }: { signal: AbortSignal }) => {
-        state.runs.push({ source, options });
-        await state.holdRun?.(signal);
+    runBrowserEngine: async (
+        job:
+            | { kind: 'optimize'; options: IPdfOptimizeOptions }
+            | { kind: 'fingerprint' }
+            | { kind: 'pdf-operation'; options: { operation: string; pages?: number[]; payload?: unknown } },
+        [source]: [Blob],
+        { signal }: { signal?: AbortSignal } = {},
+    ) => {
+        signal?.throwIfAborted();
+        if (job.kind === 'fingerprint') {
+            state.hashed.push(source);
+            return { output: null, report: { bytes: source.size, sha256: '0'.repeat(64) } };
+        }
+        if (job.kind === 'pdf-operation') {
+            const page = job.options.pages?.[0] ?? 0;
+            if (job.options.operation === 'getPageGeometry') {
+                if (page < 1 || page > state.pageCount) {
+                    throw Object.assign(new Error(`Page ${String(page)} is out of range`), { code: 'invalid-request' });
+                }
+                return {
+                    output: null,
+                    report: { pageCount: state.pageCount, bytes: 0, appended: false, data: state.pageGeometry },
+                };
+            }
+            if (job.options.operation === 'renderPageTile') {
+                const payload = job.options.payload as {
+                    width: number;
+                    height: number;
+                    matrix: [number, number, number, number, number, number];
+                    opaque: boolean;
+                    slice: { intent: string; box?: string };
+                };
+                state.renders.push({
+                    page,
+                    width: payload.width,
+                    height: payload.height,
+                    matrix: payload.matrix,
+                    opaque: payload.opaque,
+                    slice: payload.slice,
+                });
+                if (signal) {
+                    await state.holdPreview?.(signal);
+                    signal.throwIfAborted();
+                }
+                const rgba = new Uint8Array(payload.width * payload.height * 4);
+                for (let index = 0; index < rgba.byteLength; index += 4) {
+                    rgba[index] = state.previewPixelFill;
+                    rgba[index + 1] = state.previewPixelFill;
+                    rgba[index + 2] = state.previewPixelFill;
+                    rgba[index + 3] = 255;
+                }
+                return {
+                    output: new Blob([rgba]),
+                    report: { pageCount: 1, bytes: rgba.byteLength, appended: false, data: null },
+                };
+            }
+            throw new Error(`Unexpected browser pdf-operation: ${job.options.operation}`);
+        }
+        state.runs.push({ source, options: job.options });
+        if (signal) {
+            await state.holdRun?.(signal);
+        }
         const outcome = state.compacted.length >= source.size ? 'not-smaller' : state.valid ? 'ready' : 'invalid';
         return {
             output: outcome === 'ready' ? new Blob([state.compacted.slice()]) : null,
             report: {
                 outcome,
-                preset: options.preset,
-                pageCount: 2,
+                preset: job.options.preset,
+                pageCount: state.pageCount,
                 optimizedPages: 1,
                 originalBytes: source.size,
                 optimizedBytes: state.compacted.length,
@@ -132,78 +251,6 @@ vi.mock('@app/platform/browser-api/browserFilePickerAdapter', () => ({
 
 vi.mock('@app/platform/browser-api/documentsMenuCapability', () => ({ emitBrowserPdfOptimizeProgress: () => undefined }));
 
-vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
-    sha256PdfSourceFile: async (source: Blob) => {
-        state.hashed.push(source);
-        return { sha256: '0'.repeat(64), byteLength: source.size };
-    },
-}));
-
-vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
-    loadBrowserPdfDocument: async () => {
-        state.openedDocuments += 1;
-        return {
-            numPages: 2,
-            loadingTask: {
-                destroy: async () => {
-                    state.destroyedDocuments += 1;
-                },
-            },
-            getPage: async () => ({
-                getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale, scale }),
-                cleanup: () => {
-                    state.cleanedPages += 1;
-                },
-            }),
-        };
-    },
-}));
-
-vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
-    renderBrowserPdfRaster: async (
-        _page: unknown,
-        viewport: { width: number; height: number; scale: number },
-        _signal: AbortSignal,
-        options: { annotations: 'include' | 'exclude'; region?: { width: number; height: number } },
-    ) => {
-        state.renders.push({ scale: viewport.scale, annotations: options.annotations });
-        const width = options.region?.width ?? Math.ceil(viewport.width);
-        const height = options.region?.height ?? Math.ceil(viewport.height);
-        const header = new TextEncoder().encode(`P6\n${width} ${height}\n255\n`);
-        const image = new Uint8Array(header.byteLength + width * height * 3).fill(200);
-        image.set(header);
-        return { image };
-    },
-    streamBrowserPdfRasterTiles: async (
-        _page: unknown,
-        viewport: { scale: number },
-        signal: AbortSignal,
-        options: {
-            annotations: 'include' | 'exclude';
-            region: { width: number; height: number };
-            onTile: (tile: unknown, canvas: HTMLCanvasElement) => Promise<void>;
-        },
-    ) => {
-        const { width, height } = options.region;
-        state.renders.push({ scale: viewport.scale, annotations: options.annotations, width, height });
-        await state.holdPreview?.(signal);
-        signal.throwIfAborted();
-        const canvas = {
-            width,
-            height,
-            toBlob(callback: (blob: Blob | null) => void, type: string) {
-                const bytes =
-                    state.previewPngBytes === null
-                        ? encodePng({ width, height, data: new Uint8Array(width * height * 3).fill(200), channels: 3, depth: 8 })
-                        : new Uint8Array(state.previewPngBytes(width, height));
-                callback(new Blob([bytes as Uint8Array<ArrayBuffer>], { type }));
-            },
-        };
-        await options.onTile({}, canvas as unknown as HTMLCanvasElement);
-        return { width, height, tileCount: 1 };
-    },
-}));
-
 async function loadOptimizer() {
     return import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
 }
@@ -221,10 +268,9 @@ describe('browser Optimize PDF candidates', () => {
     beforeEach(() => {
         vi.resetModules();
         state.revision = 'rev-1';
+        state.pageCount = 2;
+        state.pageGeometry = { ...DEFAULT_PAGE_GEOMETRY };
         state.holdPreview = null;
-        state.cleanedPages = 0;
-        state.openedDocuments = 0;
-        state.destroyedDocuments = 0;
         state.source = new Uint8Array(1000).fill(7);
         state.sourceBlob = null;
         state.compacted = new Uint8Array(400).fill(3);
@@ -240,7 +286,7 @@ describe('browser Optimize PDF candidates', () => {
         state.pickCalls = 0;
         state.pickCanceled = false;
         state.renders = [];
-        state.previewPngBytes = null;
+        state.previewPixelFill = 200;
     });
 
     it('stages one transient candidate per document, bound to its revision, with what changed', async () => {
@@ -260,7 +306,8 @@ describe('browser Optimize PDF candidates', () => {
             },
         });
         expect([...state.stored.values()]).toEqual([{ bytes: state.compacted, retention: 'transient' }]);
-        expect(state.openedDocuments).toBe(0);
+        expect(state.renders).toEqual([]);
+        expect(state.hashed).toHaveLength(1);
 
         const second = await prepareReady();
         // Preparing again replaces the document's candidate.
@@ -351,10 +398,18 @@ describe('browser Optimize PDF candidates', () => {
 
         const sample = await methods.capturePdfOptimizeDraftSample(WORKING, 2, request, revision);
         expect(sample).toMatchObject({ pageNumber: 2, height: 768, width: 593 });
-        expect(decodePng(sample!.png)).toMatchObject({ height: 768, width: 593 });
-        expect(state.renders).toEqual([expect.objectContaining({ height: 768, annotations: 'exclude' })]);
-        expect(state.cleanedPages).toBe(1);
-        expect(state.destroyedDocuments).toBe(1);
+        const decoded = decodeRgbPng(sample!.png);
+        expect([decoded.width, decoded.height, decoded.channels, decoded.depth]).toEqual([593, 768, 3, 8]);
+        expect(decoded.data[0]).toBe(200);
+        expect(state.renders).toEqual([
+            expect.objectContaining({
+                page: 2,
+                width: 593,
+                height: 768,
+                opaque: true,
+                slice: { intent: 'none' },
+            }),
+        ]);
 
         state.revision = 'rev-2';
         await expect(methods.capturePdfOptimizeDraftSample(WORKING, 2, request, revision)).rejects.toThrow('stale revision');
@@ -364,7 +419,44 @@ describe('browser Optimize PDF candidates', () => {
         expect(state.pickCalls).toBe(0);
     });
 
-    it('cancels only the matching source capture and disposes the raster page and loading task', async () => {
+    it('renders preview pairs through renderPageTile with exact geometry, rotation, UserUnit, and annotation exclusion', async () => {
+        state.pageGeometry = {
+            mediaBox: { x: -100, y: -50, width: 300, height: 300 },
+            cropBox: { x: -64, y: -14, width: 228, height: 192 },
+            rotation: 90,
+            userUnit: 2,
+        };
+        const ready = await prepareReady();
+        const { renderBrowserOptimizedPdfPreviewPair, discardBrowserOptimizedPdfCandidate } = await loadOptimizer();
+
+        const pair = await renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 1);
+        expect(pair).not.toBeNull();
+        expect(pair!.pageNumber).toBe(1);
+        expect(pair!.originalPng.byteLength + pair!.optimizedPng.byteLength).toBeLessThanOrEqual(4 * 1024 * 1024);
+        const originalDecoded = decodeRgbPng(pair!.originalPng);
+        const optimizedDecoded = decodeRgbPng(pair!.optimizedPng);
+        expect([originalDecoded.width, originalDecoded.height]).toEqual([pair!.width, pair!.height]);
+        expect([optimizedDecoded.width, optimizedDecoded.height]).toEqual([pair!.width, pair!.height]);
+        // First render attempt uses scale = 1200 / (228 * 2) = 1200 / 456 with exact CropBox + rotation 90 + UserUnit 2.
+        const firstAttemptExpected = createPdfPageViewport({
+            viewBox: [-64, -14, 164, 178],
+            userUnit: 2,
+            scale: 1200 / (228 * 2),
+            rotation: 90,
+        });
+        expect(state.renders[0]).toMatchObject({
+            page: 1,
+            opaque: true,
+            slice: { intent: 'none' },
+            matrix: firstAttemptExpected.transform,
+        });
+
+        // Out-of-range page skips cleanly.
+        await expect(renderBrowserOptimizedPdfPreviewPair(WORKING, ready.candidateId, 5)).resolves.toBeNull();
+        await discardBrowserOptimizedPdfCandidate(ready.candidateId);
+    });
+
+    it('cancels only the matching source capture and aborts the engine call', async () => {
         const { browserOptimizeMethods: methods } = await import('@app/platform/browser-api/browserOptimizeMethods');
         const request = createRequestId('draft');
         const revision = requireDocumentRevisionToken(state.revision);
@@ -383,8 +475,6 @@ describe('browser Optimize PDF candidates', () => {
         expect(signal.aborted).toBe(true);
         release.resolve();
         await expect(capture).resolves.toBeNull();
-        expect(state.cleanedPages).toBe(1);
-        expect(state.destroyedDocuments).toBe(1);
     });
 });
 

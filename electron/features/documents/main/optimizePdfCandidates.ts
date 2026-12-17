@@ -1,9 +1,12 @@
-import { randomUUID } from 'crypto';
-import { constants } from 'fs';
-import { copyFile, rm, stat } from 'fs/promises';
-import { join } from 'path';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, open, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { crc32, createDeflate } from 'node:zlib';
 import { omit } from 'es-toolkit';
-import { encodePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { createPdfPageViewport } from 'evb-pdf-rs';
+import { decodePageGeometry } from '@contracts/decodePageGeometry';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfOptimizeCandidateResult,
@@ -20,13 +23,15 @@ import {
     PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
     PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
 } from '@contracts/electronApiDocuments';
+import type { FileOperation } from '@contracts/engine.generated';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
-import type { IPdfRasterBox, TPdfRasterQuarterRotation } from '@contracts/pdfRasterJob';
 import { createRequestId, parseRequestId, type TRequestId } from '@contracts/shared';
-import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import { normalizePdfPageRotation, resolvePdfRasterDimensions, type TPdfPageQuarterRotation } from '@pdf-core/popplerPageGeometry';
+import { runDesktopEngine } from '@electron/engine';
 import {
     assertWorkingCopyRevisionCurrent,
     ensureWorkingCopyDirectory,
@@ -48,13 +53,11 @@ import { assertDestinationWritable } from '@electron/file-access/documentPublica
 import { addRecentFile } from '@electron/recentFiles';
 import { updateRecentFilesMenu } from '@electron/menu';
 import { te } from '@electron/te';
-import { openPdfRasterJob, PdfRasterHostError, type IPdfRasterJob } from '@electron/pdf/pdfRasterHost';
 import { isAbortError } from '@electron/utils/abort';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
-import { readFileIdentity } from '@electron/utils/fileIdentity';
 import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
 import { createManagedScratchTempDir, removeManagedScratchTempDir, usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
 import { isReservedTempPath } from '@electron/utils/pathValidator';
@@ -80,8 +83,12 @@ const PREVIEW_MAX_DPI = 300;
 /** Level 6 keeps scanned preview pair bytes within a few percent of the former encoder, so the 4 MiB cap trips as often as before. */
 const PREVIEW_PNG_DEFLATE_LEVEL = 6;
 const PREVIEW_RENDER_TIMEOUT_MS = 2 * 60 * 1000;
-/** Host refusals after which the preview has nothing to show, rather than failing. */
-const PREVIEW_SKIPPABLE_HOST_CODES = new Set(['PAGE_OUT_OF_RANGE', 'RASTER_TOO_LARGE', 'DIMENSION_MISMATCH']);
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_ENCODE_BLOCK_BYTES = 1024 * 1024;
+/** Pending generated FileOperation union member added alongside this cutover. */
+const RENDER_PAGE_TILE_OPERATION = String('renderPageTile') as FileOperation;
+/** Engine refusals after which the preview has nothing to show, rather than failing. */
+const PREVIEW_SKIPPABLE_ENGINE_CODES = new Set<string>(['invalid-request', 'too-large', 'no-pages']);
 
 interface IStagedOptimizeCandidate {
     candidateId: string;
@@ -510,9 +517,16 @@ export async function saveOptimizedPdfCandidate(
     }
 }
 
+interface IPreviewBox {
+    xPoints: number;
+    yPoints: number;
+    widthPoints: number;
+    heightPoints: number;
+}
+
 interface IPreviewGeometry {
-    box: IPdfRasterBox;
-    rotation: TPdfRasterQuarterRotation;
+    box: IPreviewBox;
+    rotation: TPdfPageQuarterRotation;
     userUnit: number;
 }
 
@@ -520,6 +534,115 @@ interface IPreviewRaster {
     width: number;
     height: number;
     png: Uint8Array;
+}
+
+function isSkippablePreviewEngineError(error: unknown) {
+    return hasNativeErrorCode(error) && PREVIEW_SKIPPABLE_ENGINE_CODES.has(error.code);
+}
+
+function pngChunk(type: string, data: Uint8Array) {
+    const chunk = Buffer.alloc(12 + data.byteLength);
+    chunk.writeUInt32BE(data.byteLength, 0);
+    chunk.write(type, 4, 'ascii');
+    chunk.set(data, 8);
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + data.byteLength)), 8 + data.byteLength);
+    return chunk;
+}
+
+/** Streams a raw opaque RGBA8 tile through Node's zlib thread pool into an 8-bit RGB PNG. */
+async function encodeRgbPngFromRgbaFile(
+    rgbaPath: string,
+    width: number,
+    height: number,
+    options: { deflateLevel: number; signal?: AbortSignal },
+): Promise<Uint8Array> {
+    const expectedBytes = width * height * 4;
+    const handle = await open(rgbaPath, 'r');
+    try {
+        const fileStats = await handle.stat();
+        if (fileStats.size !== expectedBytes) {
+            throw new Error(`Optimize preview tile size ${String(fileStats.size)} does not match ${String(width)}x${String(height)} RGBA8`);
+        }
+        const rgbaRowBytes = width * 4;
+        const rgbRowBytes = width * 3;
+        const rowsPerBlock = Math.max(1, Math.floor(PNG_ENCODE_BLOCK_BYTES / rgbaRowBytes));
+        const header = Buffer.alloc(13);
+        header.writeUInt32BE(width, 0);
+        header.writeUInt32BE(height, 4);
+        header[8] = 8;
+        header[9] = 2;
+        const chunks: Buffer[] = [PNG_SIGNATURE, pngChunk('IHDR', header)];
+        let totalBytes = chunks[0]!.byteLength + chunks[1]!.byteLength;
+        await pipeline(
+            async function* scanlines() {
+                for (let row = 0; row < height; row += rowsPerBlock) {
+                    options.signal?.throwIfAborted();
+                    const rows = Math.min(rowsPerBlock, height - row);
+                    const rgba = Buffer.allocUnsafe(rows * rgbaRowBytes);
+                    let readOffset = 0;
+                    while (readOffset < rgba.byteLength) {
+                        const { bytesRead } = await handle.read(
+                            rgba,
+                            readOffset,
+                            rgba.byteLength - readOffset,
+                            row * rgbaRowBytes + readOffset,
+                        );
+                        if (bytesRead === 0) {
+                            throw new Error('Truncated Optimize preview RGBA8 tile');
+                        }
+                        readOffset += bytesRead;
+                    }
+                    // Every PNG scanline starts with its filter type; 0 stores the RGB row as is.
+                    const block = Buffer.alloc(rows * (rgbRowBytes + 1));
+                    for (let rowIndex = 0; rowIndex < rows; rowIndex += 1) {
+                        const srcRow = rowIndex * rgbaRowBytes;
+                        const dstRow = rowIndex * (rgbRowBytes + 1) + 1;
+                        for (let x = 0; x < width; x += 1) {
+                            const src = srcRow + x * 4;
+                            const dst = dstRow + x * 3;
+                            block[dst] = rgba[src]!;
+                            block[dst + 1] = rgba[src + 1]!;
+                            block[dst + 2] = rgba[src + 2]!;
+                        }
+                    }
+                    yield block;
+                }
+            },
+            createDeflate({
+                level: options.deflateLevel,
+                chunkSize: PNG_ENCODE_BLOCK_BYTES,
+            }),
+            async (compressed: AsyncIterable<Buffer>) => {
+                for await (const chunk of compressed) {
+                    const idat = pngChunk('IDAT', chunk);
+                    chunks.push(idat);
+                    totalBytes += idat.byteLength;
+                }
+            },
+        );
+        const iend = pngChunk('IEND', new Uint8Array());
+        chunks.push(iend);
+        totalBytes += iend.byteLength;
+        return Buffer.concat(chunks, totalBytes);
+    } finally {
+        await handle.close();
+    }
+}
+
+async function withPreviewTimeout<T>(signal: AbortSignal, run: (renderSignal: AbortSignal) => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+        controller.abort(new DOMException('Optimize preview render timed out', 'TimeoutError'));
+    }, PREVIEW_RENDER_TIMEOUT_MS);
+    try {
+        return await run(controller.signal);
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+    }
 }
 
 /** The DPI that keeps the page's longer side within `maxDimensionPx`, never above `PREVIEW_MAX_DPI`. */
@@ -548,74 +671,116 @@ export function resolvePreviewDpi(geometry: IPreviewGeometry, maxDimensionPx: nu
     return dpi;
 }
 
-async function withPreviewRasterJob<T>(
+async function renderPreviewRaster(
     sourcePath: string,
+    pageNumber: number,
+    geometry: IPreviewGeometry,
+    dpi: number,
     scratchRoot: string,
-    ownerId: string,
     signal: AbortSignal,
-    run: (job: IPdfRasterJob) => Promise<T>,
-): Promise<T> {
-    const witness = await readFileIdentity(sourcePath);
-    let job: IPdfRasterJob | null = await openPdfRasterJob({
-        sourcePath,
-        ...(witness === null ? {} : { expectedSourceWitness: witness }),
-        limitPreset: 'default',
-        scratchRoot,
-        ownerId,
-        priority: 'user',
-        signal,
-    });
-    try {
-        const result = await run(job);
-        const closing = job;
-        job = null;
-        await closing.close({ keepStagedOutputs: false, reason: 'Optimize preview rendered' });
-        return result;
-    } catch (error) {
-        if (job !== null) {
-            const closing = job;
-            job = null;
-            // An unproven renderer exit outranks the render's own failure.
-            await closing.close({ keepStagedOutputs: false, reason: getErrorMessage(error) });
-        }
-        throw error;
-    }
-}
-
-async function renderPreviewRaster(job: IPdfRasterJob, pageNumber: number, geometry: IPreviewGeometry, dpi: number, signal: AbortSignal) {
-    const rendered = await job.renderPage({
-        page: pageNumber,
-        box: geometry.box,
-        rotation: geometry.rotation,
-        userUnit: geometry.userUnit,
+): Promise<IPreviewRaster> {
+    const { widthPx, heightPx } = resolvePdfRasterDimensions(
+        {
+            widthPoints: geometry.box.widthPoints,
+            heightPoints: geometry.box.heightPoints,
+            rotation: geometry.rotation,
+            userUnit: geometry.userUnit,
+        },
         dpi,
-        intent: 'display',
-        annotations: 'disable',
-        channels: 3,
-        timeoutMs: PREVIEW_RENDER_TIMEOUT_MS,
-        signal,
+    );
+    if (widthPx < 1 || heightPx < 1 || widthPx > PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION || heightPx > PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION) {
+        throw Object.assign(new Error(`Optimize preview dimensions ${String(widthPx)}x${String(heightPx)} exceed preview bounds`), {
+            code: 'too-large',
+        });
+    }
+    const { box, rotation, userUnit } = geometry;
+    const viewport = createPdfPageViewport({
+        viewBox: [box.xPoints, box.yPoints, box.xPoints + box.widthPoints, box.yPoints + box.heightPoints],
+        userUnit,
+        scale: dpi / 72,
+        rotation,
     });
-    const { bytes, width, height } = await encodePngFromPpm(rendered.outputPath, {
-        maxDimensionPx: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
-        maxPixels: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION * PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION,
-        deflateLevel: PREVIEW_PNG_DEFLATE_LEVEL,
-        signal,
-    });
-    return { width, height, png: bytes };
+    const outputPath = join(scratchRoot, `tile-${randomUUID()}.rgba`);
+    let writtenPath: string | null = null;
+    try {
+        const { output } = await withPreviewTimeout(signal, (renderSignal) =>
+            runDesktopEngine(
+                {
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: RENDER_PAGE_TILE_OPERATION,
+                        pages: [pageNumber],
+                        payload: {
+                            width: widthPx,
+                            height: heightPx,
+                            matrix: viewport.transform,
+                            opaque: true,
+                            slice: {
+                                intent: 'none',
+                            },
+                        },
+                    },
+                },
+                [sourcePath],
+                { outputPath, signal: renderSignal },
+            ),
+        );
+        writtenPath = output;
+        if (output === null) {
+            throw new Error('Optimize preview rendered no tile');
+        }
+        const png = await encodeRgbPngFromRgbaFile(output, widthPx, heightPx, {
+            deflateLevel: PREVIEW_PNG_DEFLATE_LEVEL,
+            signal,
+        });
+        return { width: widthPx, height: heightPx, png };
+    } finally {
+        await rm(outputPath, { force: true }).catch(() => undefined);
+        if (writtenPath !== null && writtenPath !== outputPath) {
+            await rm(writtenPath, { force: true }).catch(() => undefined);
+        }
+    }
 }
 
-async function probePreviewGeometry(job: IPdfRasterJob, pageNumber: number, signal: AbortSignal): Promise<IPreviewGeometry | null> {
-    if (typeof job.probePage !== 'function') {
+async function probePreviewGeometry(sourcePath: string, pageNumber: number, signal: AbortSignal): Promise<IPreviewGeometry | null> {
+    if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
         return null;
     }
-    const probed = await job.probePage({ page: pageNumber, timeoutMs: PREVIEW_RENDER_TIMEOUT_MS, signal });
-    const [x0, y0, x1, y1] = probed.view;
-    const box = { xPoints: x0, yPoints: y0, widthPoints: x1 - x0, heightPoints: y1 - y0 };
-    const finite = [box.xPoints, box.yPoints, box.widthPoints, box.heightPoints, probed.userUnit].every(Number.isFinite);
-    if (!finite || box.widthPoints <= 0 || box.heightPoints <= 0 || probed.userUnit <= 0) {
+    const { report } = await withPreviewTimeout(signal, (renderSignal) =>
+        runDesktopEngine(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'getPageGeometry',
+                    pages: [pageNumber],
+                },
+            },
+            [sourcePath],
+            { signal: renderSignal },
+        ),
+    );
+    const geometry = decodePageGeometry(report.data);
+    if (geometry === null) {
         return null;
     }
-    return { box, rotation: probed.rotate, userUnit: probed.userUnit };
+    const view = geometry.cropBox ?? geometry.mediaBox;
+    const box = {
+        xPoints: view.x,
+        yPoints: view.y,
+        widthPoints: view.width,
+        heightPoints: view.height,
+    };
+    const finite = [box.xPoints, box.yPoints, box.widthPoints, box.heightPoints, geometry.userUnit, geometry.rotation].every(
+        Number.isFinite,
+    );
+    if (!finite || box.widthPoints <= 0 || box.heightPoints <= 0 || geometry.userUnit <= 0) {
+        return null;
+    }
+    return {
+        box,
+        rotation: normalizePdfPageRotation(geometry.rotation),
+        userUnit: geometry.userUnit,
+    };
 }
 
 /** Both pages rendered at most `maxDimensionPx` on a side, the candidate in the document page's own viewport. */
@@ -625,27 +790,19 @@ async function renderPreviewPairAt(
     pageNumber: number,
     maxDimensionPx: number,
     scratchRoot: string,
-    ownerId: string,
     signal: AbortSignal,
 ): Promise<{ original: IPreviewRaster; optimized: IPreviewRaster } | null> {
-    const original = await withPreviewRasterJob(sourcePath, scratchRoot, ownerId, signal, async (job) => {
-        const geometry = await probePreviewGeometry(job, pageNumber, signal);
-        if (geometry === null) {
-            return null;
-        }
-        const dpi = resolvePreviewDpi(geometry, maxDimensionPx);
-        return { geometry, dpi, raster: await renderPreviewRaster(job, pageNumber, geometry, dpi, signal) };
-    });
-    if (original === null) {
+    const geometry = await probePreviewGeometry(sourcePath, pageNumber, signal);
+    if (geometry === null) {
         return null;
     }
-    const optimized = await withPreviewRasterJob(candidatePath, scratchRoot, ownerId, signal, (job) =>
-        renderPreviewRaster(job, pageNumber, original.geometry, original.dpi, signal),
-    );
-    if (optimized.width !== original.raster.width || optimized.height !== original.raster.height) {
+    const dpi = resolvePreviewDpi(geometry, maxDimensionPx);
+    const original = await renderPreviewRaster(sourcePath, pageNumber, geometry, dpi, scratchRoot, signal);
+    const optimized = await renderPreviewRaster(candidatePath, pageNumber, geometry, dpi, scratchRoot, signal);
+    if (optimized.width !== original.width || optimized.height !== original.height) {
         throw new Error('Optimize preview pages rendered at different sizes');
     }
-    return { original: original.raster, optimized };
+    return { original, optimized };
 }
 
 function previewBytes(pair: { original: IPreviewRaster; optimized: IPreviewRaster }) {
@@ -672,7 +829,7 @@ export async function renderOptimizedPdfPreviewPair(
     if (entry?.ref !== candidate.documentRef) {
         return null;
     }
-    // One preview at a time per candidate: each runs two hidden renderers.
+    // One preview at a time per candidate.
     const render = candidate.previewTail.then(() => renderCandidatePreview(candidate, pageNumber));
     candidate.previewTail = render.catch(() => undefined);
     return render;
@@ -683,7 +840,6 @@ async function renderCandidatePreview(candidate: IStagedOptimizeCandidate, pageN
     if (candidate.dropped || signal.aborted) {
         return null;
     }
-    const ownerId = `pdf-optimize-preview:${candidate.candidateId}`;
     try {
         return await readCandidate(candidate, () =>
             runWithWorkingCopyReadBacking(
@@ -697,7 +853,6 @@ async function renderCandidatePreview(candidate: IStagedOptimizeCandidate, pageN
                             pageNumber,
                             maxDimension,
                             scratchRoot,
-                            ownerId,
                             signal,
                         );
                         if (pair !== null && previewBytes(pair) > PDF_OPTIMIZE_PREVIEW_MAX_BYTES) {
@@ -712,7 +867,6 @@ async function renderCandidatePreview(candidate: IStagedOptimizeCandidate, pageN
                                 pageNumber,
                                 maxDimension,
                                 scratchRoot,
-                                ownerId,
                                 signal,
                             );
                         }
@@ -734,15 +888,15 @@ async function renderCandidatePreview(candidate: IStagedOptimizeCandidate, pageN
         if (signal.aborted || candidate.dropped) {
             return null;
         }
-        if (error instanceof PdfRasterHostError && PREVIEW_SKIPPABLE_HOST_CODES.has(error.code)) {
-            logger.debug('Optimize preview page refused by the raster host', { pageNumber, code: error.code });
+        if (hasNativeErrorCode(error) && PREVIEW_SKIPPABLE_ENGINE_CODES.has(error.code)) {
+            logger.debug('Optimize preview page refused by the document engine', { pageNumber, code: error.code });
             return null;
         }
         throw error;
     }
 }
 
-/** Renders one pinned source page, releasing the pin only after the raster job closes. */
+/** Renders one pinned source page, releasing the pin only after the engine finishes. */
 export async function capturePdfOptimizeDraftSample(
     { senderId }: Pick<IDocumentsWebContentsContext, 'senderId'>,
     workingPath: string,
@@ -765,17 +919,15 @@ export async function capturePdfOptimizeDraftSample(
             pinnedRef,
             (sourcePath) => {
                 signal.throwIfAborted();
-                return usingManagedScratchScope('pdfExport-scope-', getAppTempDir(), (scratchRoot) =>
-                    withPreviewRasterJob(sourcePath, scratchRoot, `pdf-optimize-draft:${key}`, signal, async (job) => {
-                        const geometry = await probePreviewGeometry(job, pageNumber, signal);
-                        if (geometry === null) {
-                            return null;
-                        }
-                        const dpi = resolvePreviewDpi(geometry, PDF_OPTIMIZE_DRAFT_MAX_DIMENSION);
-                        const raster = await renderPreviewRaster(job, pageNumber, geometry, dpi, signal);
-                        return { ...raster, pageNumber, dpi };
-                    }),
-                );
+                return usingManagedScratchScope('pdfExport-scope-', getAppTempDir(), async (scratchRoot) => {
+                    const geometry = await probePreviewGeometry(sourcePath, pageNumber, signal);
+                    if (geometry === null) {
+                        return null;
+                    }
+                    const dpi = resolvePreviewDpi(geometry, PDF_OPTIMIZE_DRAFT_MAX_DIMENSION);
+                    const raster = await renderPreviewRaster(sourcePath, pageNumber, geometry, dpi, scratchRoot, signal);
+                    return { ...raster, pageNumber, dpi };
+                });
             },
             { ownerWebContentsId: senderId },
         ).finally(() => releasePin(pinnedRef, senderId));
@@ -788,7 +940,7 @@ export async function capturePdfOptimizeDraftSample(
             ? null
             : sample;
     } catch (error) {
-        if (signal.aborted || (error instanceof PdfRasterHostError && PREVIEW_SKIPPABLE_HOST_CODES.has(error.code))) {
+        if (signal.aborted || isSkippablePreviewEngineError(error)) {
             return null;
         }
         if (error instanceof WorkingCopyMaterializationError && error.code === 'SOURCE_BACKING_CHANGED') {
