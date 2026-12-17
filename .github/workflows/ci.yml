@@ -553,6 +553,9 @@ jobs:
           restore-keys: |
             vitest-modules-unit-app-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
 
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
+
       - name: Unit app, core, and policy tests
         run: pnpm exec vitest run --project unit-core --project unit-app --project unit-policy
 
@@ -667,6 +670,9 @@ jobs:
           restore-keys: |
             vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
 
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
+
       - name: Unit electron and script tests
         env:
           EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
@@ -770,8 +776,6 @@ jobs:
               for crate in "${crates[@]}"; do
                 case "$crate" in
                   evb-windows-job-launcher) continue ;;
-                  evb-pdf-image-combine) wasm_features+=(evb-pdf-image-combine/wasm-host-io) ;;
-                  evb-raster-io) wasm_features+=(evb-raster-io/wasm) ;;
                   scan-primitives) wasm_features+=(scan-primitives/wasm-simd-oracle) ;;
                   evb-ml) wasm_features+=(evb-ml/wasm-simd-oracle) ;;
                 esac
@@ -783,8 +787,6 @@ jobs:
                 wasm_pkg_args+=(--exclude "$crate")
               done
               wasm_features=(
-                evb-pdf-image-combine/wasm-host-io
-                evb-raster-io/wasm
                 scan-primitives/wasm-simd-oracle
                 evb-ml/wasm-simd-oracle
               )
@@ -1005,6 +1007,9 @@ jobs:
             .tmp/evb-engine
           key: ${{ steps.electron_native_cache.outputs.cache-primary-key }}
 
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
+
       - name: Electron bundle static integrity
         run: pnpm run test:electron-bundle-static-integrity:no-build
 
@@ -1013,7 +1018,7 @@ jobs:
         run: >-
           tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
           .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/evb-engine app/platform/browser/browserWasmAssets.generated.json
-          .nuxt/tsconfig.json
+          .nuxt/tsconfig.json native/target/test-fast/examples/fixture-codec
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -1058,7 +1063,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: pdf-poppler
+          ubuntu-package-group: pdf
           electron: 'true'
           skip-install-scripts: 'true'
           stage-tessdata: 'true'
@@ -1130,7 +1135,7 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
-      - name: Restore Windows launcher build
+      - name: Restore Windows native tools
         id: windows_launcher_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1139,10 +1144,10 @@ jobs:
             .tmp/evb-engine
           key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
-      - name: Build Windows Job Object launcher
+      - name: Build Windows native tools
         run: node scripts/build-native-tool.mjs --all
 
-      - name: Save Windows launcher build on main
+      - name: Save Windows native tools on main
         if: ${{ github.ref == 'refs/heads/main' && steps.windows_launcher_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1155,6 +1160,9 @@ jobs:
         run: >-
           cargo test --manifest-path native/Cargo.toml --package evb-windows-job-launcher
           --package evb-native-support --locked
+
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
 
       - name: Run document publication and save witness unit tests
         run: >-
@@ -1242,6 +1250,9 @@ jobs:
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
 
       - name: Browser integration esbuild tests
         timeout-minutes: 12
@@ -1339,6 +1350,9 @@ jobs:
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
 
       - name: Browser integration tests
         timeout-minutes: 12

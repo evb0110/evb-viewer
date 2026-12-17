@@ -239,6 +239,13 @@ export function buildVerifyPlan({
             args: ['scripts/ensure-wasm-artifacts.mjs'],
         });
     }
+    if (!noTests && plan.unit_projects.length > 0) {
+        prerequisites.push({
+            name: 'fixture-codec',
+            command: 'pnpm',
+            args: ['run', 'build:fixture-codec'],
+        });
+    }
     if (!noTests && plan.unit_projects.includes('integration-wasm')) {
         prerequisites.push({
             name: 'simd-oracle',
