@@ -92,6 +92,11 @@ useHead(() => ({
 
 <style scoped>
 .privacy-page {
+    --app-privacy-document-max-width: 50rem;
+    --app-privacy-measure: 42rem;
+}
+
+.privacy-page {
     min-height: 100dvh;
     padding: var(--app-privacy-page-padding) var(--app-privacy-inline-padding) var(--app-privacy-responsive-padding);
     background: var(--app-bg);

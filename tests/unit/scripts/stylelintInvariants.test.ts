@@ -68,4 +68,13 @@ describe('Stylelint invariants', () => {
         });
         expect(tokenSheet.results.flatMap((result) => result.warnings)).toEqual([]);
     });
+
+    it('rejects body:has() selectors in app stylesheets', async () => {
+        await expect(
+            lintStyle('evb/no-body-has', 'body:has([role="dialog"]) { --app-z-toast: auto; }', 'app/assets/css/main.css'),
+        ).resolves.toMatchObject([{ rule: 'evb/no-body-has' }]);
+        await expect(
+            lintStyle('evb/no-body-has', 'html[data-modal-open] { --app-z-toast: auto; }', 'app/assets/css/main.css'),
+        ).resolves.toHaveLength(0);
+    });
 });

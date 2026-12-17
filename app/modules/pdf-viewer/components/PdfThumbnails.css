@@ -1,3 +1,8 @@
+.pdf-thumbnails {
+    --app-thumbnail-selection-offset: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
+    --app-thumbnail-drop-radius: 1px;
+}
+
 .pdf-thumbnail-selection-cell {
     position: absolute;
     z-index: var(--app-z-local-overlay);
@@ -88,9 +93,8 @@
 
 /* The real button is the touch target; its visible box stays compact and
    anchored in the corner so the page preview remains tappable. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-toggle {
+html[data-shell-layout='compact'] {
+    .pdf-thumbnail-selection-toggle {
         width: var(--app-compact-touch-target);
         height: var(--app-compact-touch-target);
         align-items: flex-start;
@@ -100,7 +104,7 @@
         box-shadow: none;
     }
 
-    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-toggle::before {
+    .pdf-thumbnail-selection-toggle::before {
         position: absolute;
         top: 0;
         left: 0;
@@ -113,12 +117,12 @@
         content: '';
     }
 
-    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-toggle.is-selected::before {
+    .pdf-thumbnail-selection-toggle.is-selected::before {
         border-color: var(--app-primary);
         background: var(--app-primary);
     }
 
-    html[data-shell-runtime='browser'] .pdf-thumbnail-selection-icon {
+    .pdf-thumbnail-selection-icon {
         position: absolute;
         top: calc((var(--app-sidebar-action-size) - var(--app-icon-size-sm)) / 2);
         left: calc((var(--app-sidebar-action-size) - var(--app-icon-size-sm)) / 2);
@@ -131,8 +135,8 @@
 .pdf-thumbnail-drop {
     position: absolute;
     z-index: var(--app-z-local-overlay);
-    left: var(--app-thumbnail-drop-inset);
-    right: var(--app-thumbnail-drop-inset);
+    left: var(--app-space-3xl);
+    right: var(--app-space-3xl);
     height: var(--app-drop-indicator-height);
     background: var(--app-primary);
     border-radius: var(--app-thumbnail-drop-radius);

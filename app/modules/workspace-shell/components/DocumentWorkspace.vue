@@ -777,19 +777,16 @@ defineExpose(workspaceExpose);
     min-height: 0;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    :global(html[data-shell-runtime='browser'] .workspace-viewer-host:has(.djvu-banner-anchor)) {
-        display: flex;
-        flex-direction: column;
-    }
+:global(html[data-shell-layout='compact'] .workspace-viewer-host:has(.djvu-banner-anchor)) {
+    display: flex;
+    flex-direction: column;
+}
 
-    :global(html[data-shell-runtime='browser'] .workspace-viewer-host:has(.djvu-banner-anchor) .document-viewer-chassis) {
-        --app-compact-topbar-inset: 0px;
+:global(html[data-shell-layout='compact'] .workspace-viewer-host:has(.djvu-banner-anchor) .document-viewer-chassis) {
+    --app-compact-topbar-inset: 0px;
 
-        flex: 1;
-        min-height: 0;
-    }
+    flex: 1;
+    min-height: 0;
 }
 
 .is-stacked .workspace-viewer-host {

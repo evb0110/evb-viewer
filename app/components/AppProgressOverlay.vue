@@ -291,9 +291,13 @@ const formattedPercent = computed(() =>
 
 <style scoped>
 .app-progress-overlay {
+    --app-progress-card-padding: 2rem 3rem;
+}
+
+.app-progress-overlay {
     position: absolute;
     inset: 0;
-    z-index: var(--app-progress-overlay-z-index);
+    z-index: var(--app-z-progress);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -306,9 +310,9 @@ const formattedPercent = computed(() =>
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: var(--app-progress-card-gap);
+    gap: var(--app-space-9xl);
     padding: var(--app-progress-card-padding);
-    border-radius: var(--app-progress-card-radius);
+    border-radius: var(--app-radius-3xl);
     background: var(--app-bg);
     border: 1px solid var(--app-border);
     box-shadow: var(--app-shadow-popup);
@@ -318,14 +322,11 @@ const formattedPercent = computed(() =>
     box-sizing: border-box;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .app-progress-overlay-card {
-        gap: var(--app-space-sm);
-        padding: var(--app-space-md);
-        inline-size: min(var(--app-content-width-xs), calc(100% - 2 * var(--app-space-md)));
-        max-inline-size: calc(100% - 2 * var(--app-space-md));
-    }
+html[data-shell-layout='compact'] .app-progress-overlay-card {
+    gap: var(--app-space-sm);
+    padding: var(--app-space-md);
+    inline-size: min(var(--app-content-width-xs), calc(100% - 2 * var(--app-space-md)));
+    max-inline-size: calc(100% - 2 * var(--app-space-md));
 }
 
 .app-progress-overlay-body {
@@ -343,13 +344,10 @@ const formattedPercent = computed(() =>
     flex-shrink: 0;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .app-progress-overlay-cancel {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        white-space: normal;
-    }
+html[data-shell-layout='compact'] .app-progress-overlay-cancel {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    white-space: normal;
 }
 
 @container progress-overlay (max-height: 12rem) {
@@ -374,12 +372,9 @@ const formattedPercent = computed(() =>
     text-align: center;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .app-progress-overlay-detail,
-    html[data-shell-runtime='browser'] .app-progress-overlay-sub-detail {
-        overflow-wrap: anywhere;
-    }
+html[data-shell-layout='compact'] .app-progress-overlay-detail,
+html[data-shell-layout='compact'] .app-progress-overlay-sub-detail {
+    overflow-wrap: anywhere;
 }
 
 .app-progress-overlay-sub-detail {

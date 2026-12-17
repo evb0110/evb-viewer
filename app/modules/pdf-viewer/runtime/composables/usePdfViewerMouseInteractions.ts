@@ -15,11 +15,7 @@ interface IUsePdfViewerMouseInteractionsOptions {
     handleViewerContextMenuAnnotation: (event: MouseEvent) => void;
 }
 
-const COMMENT_TARGET_SELECTOR = [
-    '.pdf-annotation-editor-layer [data-annotation-id]',
-    '.annotationLayer .popupTriggerArea',
-    '.annotation-layer .popupTriggerArea',
-].join(', ');
+const COMMENT_TARGET_SELECTOR = ['.pdf-annotation-editor-layer [data-annotation-id]', '.annotation-layer .popupTriggerArea'].join(', ');
 
 function isImagePlacementTarget(target: EventTarget | null) {
     return target instanceof HTMLElement && Boolean(target.closest('.pdf-image-placement'));

@@ -159,20 +159,17 @@ function updateLayer(value: string | number) {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Match compact browser support for older Safari. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .zone-editor-controls :deep(button) {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-        height: auto;
-        white-space: normal;
-        line-height: var(--app-line-height-text);
-    }
+html[data-shell-layout='compact'] .zone-editor-controls :deep(button) {
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+    height: auto;
+    white-space: normal;
+    line-height: var(--app-line-height-text);
+}
 
-    html[data-shell-runtime='browser'] .zone-editor-controls :deep([data-slot='label']) {
-        overflow: visible;
-        white-space: normal;
-        text-overflow: clip;
-    }
+html[data-shell-layout='compact'] .zone-editor-controls :deep([data-slot='label']) {
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
 }
 </style>

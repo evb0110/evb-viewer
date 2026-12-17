@@ -39,7 +39,7 @@ export function readReadingView(page: Page) {
         return {
             indicator: document.querySelector('.page-controls-current-primary')?.textContent?.trim(),
             zoom: document.querySelector('.zoom-controls-display-value')?.textContent?.trim(),
-            visibleText: visible?.querySelector('.textLayer')?.textContent?.trim(),
+            visibleText: visible?.querySelector('.text-layer')?.textContent?.trim(),
             landscape: rect ? rect.width > rect.height : null,
         };
     });

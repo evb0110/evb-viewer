@@ -870,7 +870,7 @@ async function readRendererPlacementSampling(page: Page) {
         return {
             animationFrameSampleCount: state.animationFrameSampleCount,
             annotationEditorLayerCount: document.querySelectorAll('.annotation-editor-layer, .annotationEditorLayer').length,
-            annotationLayerCount: document.querySelectorAll('.annotation-layer, .annotationLayer').length,
+            annotationLayerCount: document.querySelectorAll('.annotation-layer').length,
             domMutationCount: state.domMutationCount,
             maxAnimationFrameGapMs: Math.round(state.maxAnimationFrameGapMs * 10) / 10,
         } satisfies IRendererPlacementSampling;

@@ -132,7 +132,7 @@ async function collectVisiblePageState(session: IElectronE2ESession) {
                     renderedClass: container.classList.contains('page_container--rendered'),
                     hasCanvas: Boolean(container.querySelector('.page_canvas canvas')),
                     canvasCount: container.querySelectorAll('.page_canvas canvas').length,
-                    textSpanCount: container.querySelectorAll('.text-layer span, .textLayer span').length,
+                    textSpanCount: container.querySelectorAll('.text-layer span').length,
                     noteCount: container.querySelectorAll('.pdf-annotation-editor-note').length,
                     linkOverlayCount: container.querySelectorAll('.annotation-layer .linkAnnotation a').length,
                     shapeCount: container.querySelectorAll('.pdf-annotation-editor-layer [data-annotation-kind="shape"]').length,

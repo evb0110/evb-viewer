@@ -72,7 +72,7 @@ export const useAnnotationTextSelectionCache = ({ viewerContainer, allowCrossPag
     }
 
     function getTextLayerFromRangeNode(node: Node) {
-        return getElementFromRangeNode(node)?.closest<HTMLElement>('.text-layer, .textLayer') ?? null;
+        return getElementFromRangeNode(node)?.closest<HTMLElement>('.text-layer') ?? null;
     }
 
     function isRangeWithinViewerTextLayer(range: Range) {
@@ -247,8 +247,8 @@ export const useAnnotationTextSelectionCache = ({ viewerContainer, allowCrossPag
      */
     function doesRangeSpanTextLayers(activeRange: Range) {
         const container = viewerContainer.value;
-        const startLayer = getElementFromRangeNode(activeRange.startContainer)?.closest<HTMLElement>('.text-layer, .textLayer');
-        const endLayer = getElementFromRangeNode(activeRange.endContainer)?.closest<HTMLElement>('.text-layer, .textLayer');
+        const startLayer = getElementFromRangeNode(activeRange.startContainer)?.closest<HTMLElement>('.text-layer');
+        const endLayer = getElementFromRangeNode(activeRange.endContainer)?.closest<HTMLElement>('.text-layer');
         return Boolean(
             container &&
             startLayer &&

@@ -27,7 +27,7 @@ describe('pdf page selection policy', () => {
 
     it('clears selection when clicking a navigable native PDF link inside an annotation section', () => {
         const annotationLayer = document.createElement('div');
-        annotationLayer.className = 'annotation-layer annotationLayer';
+        annotationLayer.className = 'annotation-layer';
 
         const internalSection = document.createElement('section');
         internalSection.className = 'linkAnnotation';

@@ -642,16 +642,13 @@ async function apply() {
     text-align: center;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .review {
-        padding-block-start: var(--app-compact-topbar-inset);
-    }
+html[data-shell-layout='compact'] .review {
+    padding-block-start: var(--app-compact-topbar-inset);
+}
 
-    html[data-shell-runtime='browser'] .review-header :deep(button) {
-        justify-content: center;
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-    }
+html[data-shell-layout='compact'] .review-header :deep(button) {
+    justify-content: center;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
 }
 </style>

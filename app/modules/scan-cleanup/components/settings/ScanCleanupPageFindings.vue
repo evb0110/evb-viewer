@@ -352,11 +352,6 @@ async function answer(run: () => void) {
 .scan-cleanup-page-findings-summary:focus-visible {
     outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-xs);
-    }
 }
 
 .scan-cleanup-page-findings-summary-icon {
@@ -387,11 +382,6 @@ async function answer(run: () => void) {
     border-radius: var(--app-radius-md);
     outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-xs);
-    }
 }
 
 /* Flat quiet warning rows separated by hairlines, no nested box frames. */
@@ -460,11 +450,6 @@ async function answer(run: () => void) {
 .scan-cleanup-page-findings-technical > summary:focus-visible {
     outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-xs);
-    }
 }
 
 .scan-cleanup-page-findings-caret {

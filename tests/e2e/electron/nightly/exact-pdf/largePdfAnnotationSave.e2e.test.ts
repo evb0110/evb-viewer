@@ -378,7 +378,7 @@ async function dragIssue139FreeTextResizeHandle(page: Page, sentinel: string) {
                         }
                       : null,
                   hitStack,
-                  textLayerClassName: editor?.parentElement?.parentElement?.querySelector('.textLayer, .text-layer')?.className ?? '',
+                  textLayerClassName: editor?.parentElement?.parentElement?.querySelector('.text-layer')?.className ?? '',
                   x: handleRect.left + handleRect.width / 2,
                   y: handleRect.top + handleRect.height / 2,
               }
