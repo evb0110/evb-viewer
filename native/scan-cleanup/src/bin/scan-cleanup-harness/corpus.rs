@@ -159,8 +159,8 @@ fn load_glyph_fixtures() -> Result<Vec<CorpusEntry>, String> {
     let root = fixture_root().join("glyphs");
     let cases = [
         (
-            "real-glyph-arabic-wright-p82-dots",
-            "arabic-wright-p82-dots-input.png",
+            "real-glyph-arabic-dots",
+            "arabic-dots-input.png",
             150.0,
             vec![
                 marker(189, 75, 5),
@@ -172,15 +172,15 @@ fn load_glyph_fixtures() -> Result<Vec<CorpusEntry>, String> {
             vec!["glyph".into(), "glyph/punctuation".into()],
         ),
         (
-            "real-glyph-bedjan-p2-speckles",
-            "bedjan-p2-speckles-input.png",
+            "real-glyph-toc-speckles",
+            "toc-speckles-input.png",
             150.0,
             Vec::new(),
             vec!["glyph".into(), "glyph/speckle".into()],
         ),
         (
-            "real-glyph-hebrew-bhs-p126-niqqud",
-            "hebrew-bhs-p126-niqqud-input.png",
+            "real-glyph-pointed-diacritics",
+            "pointed-diacritics-input.png",
             300.0,
             vec![
                 marker(380, 44, 3),
@@ -491,7 +491,7 @@ fn synthetic_spread() -> CorpusEntry {
 }
 
 fn synthetic_manuscript_palimpsest() -> CorpusEntry {
-    // Models a palimpsest manuscript plate (e.g. Mueller-Kessler Tafel V):
+    // Models a palimpsest manuscript plate (a dark palimpsest plate):
     // mottled continuous-tone parchment with faint horizontal underwriting and
     // darker vertical overwriting whose dense strokes produce high local edge
     // density alongside rich continuous tone.
@@ -541,7 +541,7 @@ fn synthetic_manuscript_palimpsest() -> CorpusEntry {
 }
 
 fn synthetic_manuscript_light_parchment() -> CorpusEntry {
-    // Models a light-parchment manuscript plate (e.g. Mueller-Kessler Tafel
+    // Models a light-parchment manuscript plate (a light parchment plate
     // XII): uniform light-gray parchment (~22 levels below page paper, above
     // the halftone depth ceiling) carrying bold handwritten lines.
     let mut canvas = SyntheticCanvas::new(SYNTHETIC_WIDTH, SYNTHETIC_HEIGHT, 253);
@@ -578,7 +578,7 @@ fn synthetic_manuscript_light_parchment() -> CorpusEntry {
 
 fn synthetic_manuscript_faded_ink() -> CorpusEntry {
     // Models a shaded parchment manuscript leaf with faded midtone lines and
-    // corner shading (e.g. Mueller-Kessler Tafel XIV).
+    // corner shading (a corner-shaded plate).
     let mut canvas = SyntheticCanvas::new(SYNTHETIC_WIDTH, SYNTHETIC_HEIGHT, 253);
     for y in 96..840 {
         for x in 68..648 {

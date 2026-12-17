@@ -8,12 +8,12 @@ use crate::sub_page_progress::{
 use scan_primitives::RgbImage;
 use std::{fs, path::Path};
 
-const GLYPH_FIXTURE: &str = "tests/fixtures/glyphs/bedjan-p2-speckles-input.png";
+const GLYPH_FIXTURE: &str = "tests/fixtures/glyphs/toc-speckles-input.png";
 const SPREAD_FIXTURES: [&str; 4] = [
-    "tests/fixtures/split/spread-luther-soft-gutter-p00001.png",
-    "tests/fixtures/split/spread-luther-soft-gutter-p00002.png",
-    "tests/fixtures/split/spread-luther-soft-gutter-p00003.png",
-    "tests/fixtures/split/spread-luther-soft-gutter-p00004.png",
+    "tests/fixtures/split/spread-soft-gutter-01.png",
+    "tests/fixtures/split/spread-soft-gutter-02.png",
+    "tests/fixtures/split/spread-soft-gutter-03.png",
+    "tests/fixtures/split/spread-soft-gutter-04.png",
 ];
 
 fn fixture(path: &str) -> Vec<u8> {

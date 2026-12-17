@@ -5,9 +5,9 @@
   "inputs": {
     "dpi": 300,
     "images": [
-      ".devkit/tmp/stroke-weight-oracle/diyarbakir-clean.png",
-      ".devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.png",
-      ".devkit/tmp/stroke-weight-oracle/handschrift-clean.png"
+      ".devkit/tmp/stroke-weight-oracle/line-01-clean.png",
+      ".devkit/tmp/stroke-weight-oracle/line-03-clean.png",
+      ".devkit/tmp/stroke-weight-oracle/line-02-clean.png"
     ],
     "pdf": null,
     "summary": null
@@ -28,8 +28,8 @@
   "pages": [
     {
       "source": "image",
-      "imagePath": ".devkit/tmp/stroke-weight-oracle/diyarbakir-clean.png",
-      "imageName": "diyarbakir-clean.png",
+      "imagePath": ".devkit/tmp/stroke-weight-oracle/line-01-clean.png",
+      "imageName": "line-01-clean.png",
       "status": "measured",
       "raster": {
         "width": 1830,
@@ -123,8 +123,8 @@
     },
     {
       "source": "image",
-      "imagePath": ".devkit/tmp/stroke-weight-oracle/wahrscheinlich-clean.png",
-      "imageName": "wahrscheinlich-clean.png",
+      "imagePath": ".devkit/tmp/stroke-weight-oracle/line-03-clean.png",
+      "imageName": "line-03-clean.png",
       "status": "measured",
       "raster": {
         "width": 1830,
@@ -151,8 +151,8 @@
     },
     {
       "source": "image",
-      "imagePath": ".devkit/tmp/stroke-weight-oracle/handschrift-clean.png",
-      "imageName": "handschrift-clean.png",
+      "imagePath": ".devkit/tmp/stroke-weight-oracle/line-02-clean.png",
+      "imageName": "line-02-clean.png",
       "status": "measured",
       "raster": {
         "width": 1710,

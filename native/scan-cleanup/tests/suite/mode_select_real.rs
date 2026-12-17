@@ -619,7 +619,7 @@ fn auto_verso_and_rail_isolation_note_plus_small_verso() {
 // The original 1915 title leaf has a looping word and a separate digit 5.
 fn assert_real_1915_title_leaf_pencil_kept(crop_content: bool) {
     let real = decode_image(
-        include_bytes!("../fixtures/pencil/prym-title-p00005-150dpi.png"),
+        include_bytes!("../fixtures/pencil/title-page-pencil-150dpi.png"),
         10_000_000,
         3_000,
     )
@@ -658,9 +658,9 @@ fn auto_keeps_real_1915_title_leaf_pencil_cropped() {
     assert_real_1915_title_leaf_pencil_kept(true);
 }
 
-fn assert_luther_low_resolution_page_stays_grayscale(page: usize) {
+fn assert_soft_gutter_low_resolution_page_stays_grayscale(page: usize) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
-    let name = format!("spread-luther-soft-gutter-p{page:05}.png");
+    let name = format!("spread-soft-gutter-{page:02}.png");
     let decoded = decode_image(&fs::read(root.join(&name)).unwrap(), 10_000_000, 3_000).unwrap();
     let result = analyze_page_with_color_and_document_prior(
         &decoded.gray,
@@ -702,29 +702,29 @@ fn assert_luther_low_resolution_page_stays_grayscale(page: usize) {
 }
 
 #[test]
-fn luther_low_resolution_scan_p00001_keeps_soft_text_in_grayscale() {
-    assert_luther_low_resolution_page_stays_grayscale(1);
+fn soft_gutter_low_resolution_scan_01_keeps_soft_text_in_grayscale() {
+    assert_soft_gutter_low_resolution_page_stays_grayscale(1);
 }
 
 #[test]
-fn luther_low_resolution_scan_p00002_keeps_soft_text_in_grayscale() {
-    assert_luther_low_resolution_page_stays_grayscale(2);
+fn soft_gutter_low_resolution_scan_02_keeps_soft_text_in_grayscale() {
+    assert_soft_gutter_low_resolution_page_stays_grayscale(2);
 }
 
 #[test]
-fn luther_low_resolution_scan_p00003_keeps_soft_text_in_grayscale() {
-    assert_luther_low_resolution_page_stays_grayscale(3);
+fn soft_gutter_low_resolution_scan_03_keeps_soft_text_in_grayscale() {
+    assert_soft_gutter_low_resolution_page_stays_grayscale(3);
 }
 
 #[test]
-fn luther_low_resolution_scan_p00004_keeps_soft_text_in_grayscale() {
-    assert_luther_low_resolution_page_stays_grayscale(4);
+fn soft_gutter_low_resolution_scan_04_keeps_soft_text_in_grayscale() {
+    assert_soft_gutter_low_resolution_page_stays_grayscale(4);
 }
 
 #[test]
 fn a_book_fore_edge_strip_does_not_make_a_text_page_color() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/leaf-edge/prym-p00063-fore-edge-150dpi.png");
+        .join("tests/fixtures/leaf-edge/fore-edge-strip-150dpi.png");
     let decoded = decode_image(&fs::read(path).unwrap(), 10_000_000, 3_000).unwrap();
     // The same soft edges can stand for quite different stroke widths.
     // The original ~420 dpi book supports a stencil. At 2x the analysis
@@ -765,7 +765,7 @@ fn a_book_fore_edge_strip_stays_outside_the_content_crop() {
     // raster where the page's own lighter edge lies beyond it. Kept in the
     // crop, a B&W render published it as a black bar beside the text.
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/leaf-edge/prym-p00063-fore-edge-150dpi.png");
+        .join("tests/fixtures/leaf-edge/fore-edge-strip-150dpi.png");
     let decoded = decode_image(&fs::read(path).unwrap(), 10_000_000, 3_000).unwrap();
     let result = analyze_page_with_color_and_document_prior(
         &decoded.gray,

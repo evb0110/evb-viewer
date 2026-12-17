@@ -1,7 +1,7 @@
 # Content-box detection fixtures
 
-`luther-p1-right-leaf-speck-top.png` is the top 400 rows of the right leaf of
-source spread 1 of `003319_luther_syr_chronik_josua_styllites.djvu`, taken from
+`right-leaf-speck-top.png` is the top 400 rows of the right leaf of the
+first spread of a scanned book, taken from
 the 150-DPI detection raster the app builds before it renders (rows 0..400,
 columns 1231..2203 of the 2203x1573 raster).
 
