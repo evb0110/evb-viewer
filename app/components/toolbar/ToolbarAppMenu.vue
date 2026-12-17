@@ -972,7 +972,7 @@ function getMenuShortcut(item: unknown) {
     overflow-y: auto;
 }
 
-:global(.app-menu [data-slot='itemLabel']) {
+:global(.app-menu .app-dropdown-item__label) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

@@ -15,12 +15,8 @@
             v-if="icon"
             :name="icon"
             class="app-toast__icon"
-            data-slot="icon"
         />
-        <div
-            class="app-toast__wrapper"
-            data-slot="wrapper"
-        >
+        <div class="app-toast__wrapper">
             <ToastTitle
                 v-if="title"
                 class="app-toast__title"
@@ -42,7 +38,6 @@
             <div
                 v-if="actions?.length"
                 class="app-toast__actions"
-                data-slot="actions"
             >
                 <ToastAction
                     v-for="(action, index) in actions"
@@ -54,6 +49,8 @@
                     <AppButton
                         size="xs"
                         :color="color ?? 'primary'"
+                        class="app-toast__action"
+                        wrap-label
                         v-bind="action"
                     />
                 </ToastAction>
@@ -62,7 +59,6 @@
         <div
             v-if="close"
             class="app-toast__close-cell"
-            data-slot="actions"
         >
             <ToastClose as-child>
                 <AppButton
@@ -76,22 +72,24 @@
                 />
             </ToastClose>
         </div>
-        <ProgressRoot
+        <div
             v-if="progress && isOpen && remaining > 0 && totalDuration"
-            :model-value="(remaining / totalDuration) * 100"
+            role="progressbar"
+            :aria-valuenow="Math.round((remaining / totalDuration) * 100)"
+            aria-valuemin="0"
+            aria-valuemax="100"
             class="app-toast__progress"
-            data-slot="progress"
         >
-            <ProgressIndicator
+            <div
                 class="app-toast__progress-indicator"
                 :style="{ transform: `translateX(-${100 - (remaining / totalDuration) * 100}%)` }"
             />
-        </ProgressRoot>
+        </div>
     </ToastRoot>
 </template>
 
 <script setup lang="ts">
-import { ProgressIndicator, ProgressRoot, ToastAction, ToastClose, ToastDescription, ToastRoot, ToastTitle } from 'reka-ui';
+import { ToastAction, ToastClose, ToastDescription, ToastRoot, ToastTitle } from 'reka-ui';
 import type { VNode } from 'vue';
 import type { IAppToastAction } from '@app/composables/useToast';
 import type { TControlColor } from '@app/types/controls';
@@ -204,22 +202,46 @@ defineExpose({ height });
         line-height: var(--app-line-height-sm);
     }
 
+    /* Toasts name files, and file names often have no break opportunity; a long
+       path scrolls inside a toast of bounded height instead of growing it. */
     .app-toast__description {
         color: var(--app-text-muted);
         font-size: var(--app-font-size-sm);
-        line-height: var(--app-line-height-sm);
+        line-height: var(--app-line-height-body);
+        max-block-size: 6lh;
+        overflow-wrap: anywhere;
+        overflow-y: auto;
+        scrollbar-color: var(--app-scrollbar-thumb) var(--app-scrollbar-track);
+    }
+
+    html[data-shell-layout='compact'] .app-toast__description {
+        max-block-size: 10lh;
+    }
+
+    @media (pointer: coarse) and (orientation: landscape) {
+        html[data-shell-layout='compact'] .app-toast__description {
+            max-block-size: 4lh;
+        }
     }
 
     .app-toast__description--after-title {
         margin-top: var(--app-space-sm);
     }
 
+    /* Toast actions are full sentences in some languages: wrap them instead of truncating. */
     .app-toast__actions {
+        --app-button-label-align: start;
+
         display: flex;
         flex-shrink: 0;
         align-items: flex-start;
         gap: var(--app-space-lg);
         margin-top: var(--app-space-6xl);
+    }
+
+    .app-toast__action {
+        max-inline-size: 100%;
+        block-size: auto;
     }
 
     .app-toast__close-cell {
@@ -231,6 +253,12 @@ defineExpose({ height });
 
     .app-toast .app-toast__close {
         padding: 0;
+    }
+
+    html[data-shell-layout='compact'] .app-toast__action,
+    html[data-shell-layout='compact'] .app-toast__close {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
     }
 
     .app-toast__progress {

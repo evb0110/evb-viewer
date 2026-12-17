@@ -11,18 +11,13 @@
             `app-radio-group--indicator-${indicator}`,
             { 'app-radio-group--block': block, 'app-radio-group--compact': compact },
         ]"
-        data-slot="root"
         @update:model-value="select"
     >
-        <fieldset
-            class="app-radio-group__fieldset"
-            data-slot="fieldset"
-        >
+        <fieldset class="app-radio-group__fieldset">
             <legend
                 v-if="legend || slots.legend"
                 class="app-radio-group__legend"
                 :class="[legendClass, { 'app-visually-hidden': hideLegend }]"
-                data-slot="legend"
             >
                 <slot name="legend">{{ legend }}</slot>
             </legend>
@@ -36,10 +31,7 @@
                 :data-disabled="item.disabled === true || disabled ? '' : undefined"
                 data-slot="item"
             >
-                <div
-                    class="app-radio-group__container"
-                    data-slot="container"
-                >
+                <div class="app-radio-group__container">
                     <!-- A card or table item is one big <label>; naming the radio by its
                          label alone keeps the description out of its name. -->
                     <RadioGroupItem
@@ -50,24 +42,18 @@
                         :disabled="item.disabled === true || disabled"
                         class="app-radio-group__base"
                         :class="{ 'app-radio': indicator !== 'hidden' }"
-                        data-slot="base"
                     >
-                        <RadioGroupIndicator
-                            class="app-radio-group__indicator"
-                            data-slot="indicator"
-                        />
+                        <RadioGroupIndicator class="app-radio-group__indicator" />
                     </RadioGroupItem>
                 </div>
                 <div
                     v-if="item.icon || item.label || slots.label || item.description || slots.description"
                     class="app-radio-group__wrapper"
-                    data-slot="wrapper"
                 >
                     <AppIcon
                         v-if="item.icon"
                         :name="item.icon"
                         class="app-radio-group__icon"
-                        data-slot="icon"
                     />
                     <component
                         :is="variant === 'list' ? 'label' : 'span'"
@@ -88,7 +74,6 @@
                         v-if="item.description || slots.description"
                         :id="`${item.id}-description`"
                         class="app-radio-group__description"
-                        data-slot="description"
                     >
                         <slot
                             name="description"

@@ -2,22 +2,16 @@
     <div
         class="app-form-field"
         :class="`app-form-field--${orientation}`"
-        data-slot="root"
     >
-        <div
-            class="app-form-field__wrapper"
-            data-slot="wrapper"
-        >
+        <div class="app-form-field__wrapper">
             <div
                 v-if="label || slots.label || hint"
                 class="app-form-field__label-wrapper"
-                data-slot="labelWrapper"
             >
                 <label
                     :id="`${fieldId}-label`"
                     :for="controlId"
                     class="app-form-field__label"
-                    data-slot="label"
                 >
                     <slot name="label">{{ label }}</slot>
                 </label>
@@ -25,15 +19,11 @@
                     v-if="hint"
                     :id="`${fieldId}-hint`"
                     class="app-form-field__hint"
-                    data-slot="hint"
                     >{{ hint }}</span
                 >
             </div>
         </div>
-        <div
-            class="app-form-field__container"
-            data-slot="container"
-        >
+        <div class="app-form-field__container">
             <slot :error="error" />
             <div
                 v-if="error || slots.error"

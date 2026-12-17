@@ -2,7 +2,6 @@
     <div
         class="app-input"
         :class="[`app-input--${size}`, `app-input--${color}`, { 'app-input--highlight': highlight }, rootClass]"
-        data-slot="root"
     >
         <input
             :id="field.id.value"
@@ -14,25 +13,21 @@
             :aria-invalid="field.invalid.value || undefined"
             class="app-input__base"
             :class="{ 'app-input__base--leading': Boolean(icon), 'app-input__base--trailing': Boolean(slots.trailing) }"
-            data-slot="base"
             v-bind="$attrs"
             @input="onInput"
         />
         <span
             v-if="icon"
             class="app-input__leading"
-            data-slot="leading"
         >
             <AppIcon
                 :name="icon"
                 class="app-input__icon"
-                data-slot="leadingIcon"
             />
         </span>
         <span
             v-if="slots.trailing"
             class="app-input__trailing"
-            data-slot="trailing"
         >
             <slot name="trailing" />
         </span>

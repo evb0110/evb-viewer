@@ -2,7 +2,6 @@
     <div
         class="app-collapsible"
         :data-state="state"
-        data-slot="root"
     >
         <TriggerSlot v-if="slots.default" />
         <div
@@ -13,7 +12,6 @@
             :hidden.attr="hiddenAttr"
             :data-state="state"
             :style="contentStyle"
-            data-slot="content"
             @animationend="handleAnimationEnd"
             @beforematch="handleBeforeMatch"
         >
@@ -59,7 +57,7 @@ const hiddenAttr = computed<'' | 'until-found' | undefined>(() => {
 });
 
 const contentStyle = computed(() =>
-    measuredHeight.value === null ? undefined : { '--reka-collapsible-content-height': `${measuredHeight.value}px` },
+    measuredHeight.value === null ? undefined : { '--app-collapsible-content-height': `${measuredHeight.value}px` },
 );
 
 function setOpen(next: boolean) {

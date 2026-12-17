@@ -5,12 +5,8 @@
         class="app-checkbox"
         :class="[...sizeClasses, `app-checkbox--${variant}`, `app-checkbox--${color}`, { 'is-disabled': disabled }, rootClass]"
         :data-state="state"
-        data-slot="root"
     >
-        <div
-            class="app-checkbox__container"
-            data-slot="container"
-        >
+        <div class="app-checkbox__container">
             <button
                 :id="field.id.value"
                 type="button"
@@ -31,7 +27,6 @@
                 :data-disabled="disabled ? '' : undefined"
                 :disabled="disabled"
                 class="app-checkbox__base"
-                data-slot="base"
                 v-bind="$attrs"
                 @click="toggle"
                 @keydown.enter.prevent
@@ -41,12 +36,10 @@
                     class="app-checkbox__indicator"
                     :data-state="state"
                     :data-disabled="disabled ? '' : undefined"
-                    data-slot="indicator"
                 >
                     <AppIcon
                         :name="modelValue === 'indeterminate' ? 'i-ph-minus' : 'i-ph-check'"
                         class="app-checkbox__icon"
-                        data-slot="icon"
                     />
                 </span>
             </button>
@@ -54,7 +47,6 @@
         <div
             v-if="label || slots.label || description"
             class="app-checkbox__wrapper"
-            data-slot="wrapper"
         >
             <component
                 :is="variant === 'card' ? 'span' : 'label'"
@@ -62,7 +54,6 @@
                 :id="`${field.id.value}-label`"
                 :for="variant === 'card' ? undefined : field.id.value"
                 class="app-checkbox__label"
-                data-slot="label"
             >
                 <slot name="label">{{ label }}</slot>
             </component>
@@ -70,7 +61,6 @@
                 v-if="description"
                 :id="`${field.id.value}-description`"
                 class="app-checkbox__description"
-                data-slot="description"
             >
                 {{ description }}
             </p>

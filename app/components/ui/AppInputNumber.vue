@@ -11,7 +11,6 @@
             { 'app-input-number--compact': density === 'compact', 'app-input-number--plain': !increment && !decrement },
             rootClass,
         ]"
-        data-slot="root"
         @update:model-value="emit('update:modelValue', Number.isNaN($event) ? null : $event)"
     >
         <NumberFieldInput
@@ -19,7 +18,6 @@
             :aria-describedby="field.describedBy.value"
             :aria-invalid="field.invalid.value || undefined"
             :placeholder="placeholder"
-            data-slot="base"
             v-bind="$attrs"
         />
         <div
@@ -44,7 +42,6 @@
         <div
             v-if="decrement"
             class="app-input-number__step app-input-number__step--decrement"
-            data-slot="decrement"
         >
             <NumberFieldDecrement
                 as-child

@@ -9,7 +9,6 @@
             { 'app-button--square': isSquare(), 'app-button--block': block, 'app-button--wrap': wrapLabel },
         ]"
         :disabled="disabled || loading"
-        data-slot="base"
     >
         <slot name="leading">
             <AppIcon
@@ -17,7 +16,6 @@
                 :name="leadingIconName"
                 class="app-button__icon"
                 :class="[iconClass, { 'app-spin': loading }]"
-                data-slot="leadingIcon"
             />
         </slot>
         <slot>
@@ -34,7 +32,6 @@
                 :name="trailingIconName"
                 class="app-button__icon app-button__icon--trailing"
                 :class="[iconClass, { 'app-spin': loading && !leadingIconName }]"
-                data-slot="trailingIcon"
             />
         </slot>
     </button>

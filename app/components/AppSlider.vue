@@ -7,22 +7,14 @@
         :step="step"
         :disabled="disabled"
         :model-value="[modelValue]"
-        data-slot="root"
         v-bind="omit($attrs, THUMB_ATTRIBUTES)"
         @update:model-value="setValue"
     >
-        <SliderTrack
-            class="app-slider__track"
-            data-slot="track"
-        >
-            <SliderRange
-                class="app-slider__range"
-                data-slot="range"
-            />
+        <SliderTrack class="app-slider__track">
+            <SliderRange class="app-slider__range" />
         </SliderTrack>
         <SliderThumb
             class="app-slider__thumb"
-            data-slot="thumb"
             v-bind="pick($attrs, THUMB_ATTRIBUTES)"
         />
     </SliderRoot>

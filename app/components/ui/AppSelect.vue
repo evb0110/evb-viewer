@@ -11,18 +11,15 @@
             :class="[`app-select--${size}`, { 'app-select--leading': Boolean(icon), 'app-select--wrap': wrapValue }]"
             :aria-describedby="field.describedBy.value"
             :aria-invalid="field.invalid.value || undefined"
-            data-slot="base"
             v-bind="$attrs"
         >
             <span
                 v-if="icon"
                 class="app-select__leading"
-                data-slot="leading"
             >
                 <AppIcon
                     :name="icon"
                     class="app-select__icon"
-                    data-slot="leadingIcon"
                 />
             </span>
             <SelectValue
@@ -31,14 +28,10 @@
             >
                 {{ selectedLabel ?? placeholder ?? '\u00a0' }}
             </SelectValue>
-            <span
-                class="app-select__trailing"
-                data-slot="trailing"
-            >
+            <span class="app-select__trailing">
                 <AppIcon
                     name="i-ph-caret-down"
                     class="app-select__icon"
-                    data-slot="trailingIcon"
                 />
             </span>
         </SelectTrigger>
@@ -46,7 +39,6 @@
             <SelectContent
                 class="app-select-content"
                 :class="[`app-select-content--${size}`, contentClass]"
-                data-slot="content"
                 position="popper"
                 side="bottom"
                 :side-offset="8"
@@ -56,12 +48,8 @@
                 <div
                     role="presentation"
                     class="app-select-content__viewport app-scrollbar app-scroll-region--balanced"
-                    data-slot="viewport"
                 >
-                    <SelectGroup
-                        class="app-select-content__group"
-                        data-slot="group"
-                    >
+                    <SelectGroup class="app-select-content__group">
                         <SelectItem
                             v-for="item in items"
                             :key="String(item.value)"
@@ -69,39 +57,25 @@
                             :disabled="item.disabled === true"
                             class="app-select-content__item"
                             :class="item.class"
-                            data-slot="item"
                         >
                             <AppIcon
                                 v-if="item.icon"
                                 :name="item.icon"
                                 class="app-select-content__item-icon"
-                                data-slot="itemLeadingIcon"
                             />
-                            <span
-                                class="app-select-content__item-wrapper"
-                                data-slot="itemWrapper"
-                            >
-                                <SelectItemText
-                                    class="app-select-content__item-label"
-                                    data-slot="itemLabel"
-                                    >{{ item.label }}</SelectItemText
-                                >
+                            <span class="app-select-content__item-wrapper">
+                                <SelectItemText class="app-select-content__item-label">{{ item.label }}</SelectItemText>
                                 <span
                                     v-if="item.description"
                                     class="app-select-content__item-description"
-                                    data-slot="itemDescription"
                                     >{{ item.description }}</span
                                 >
                             </span>
-                            <span
-                                class="app-select-content__item-trailing"
-                                data-slot="itemTrailing"
-                            >
+                            <span class="app-select-content__item-trailing">
                                 <SelectItemIndicator as-child>
                                     <AppIcon
                                         name="i-ph-check"
                                         class="app-select-content__item-icon app-select-content__item-check"
-                                        data-slot="itemTrailingIcon"
                                     />
                                 </SelectItemIndicator>
                             </span>
@@ -429,6 +403,18 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         align-items: center;
         gap: var(--app-space-lg);
         margin-inline-start: auto;
+    }
+
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-select-content__item {
+            min-block-size: var(--app-compact-touch-target);
+        }
+
+        html[data-shell-runtime='browser'] .app-select-content__item-label {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
     }
 }
 </style>

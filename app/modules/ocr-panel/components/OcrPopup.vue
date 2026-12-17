@@ -17,7 +17,6 @@
             #close
         >
             <AppButton
-                data-slot="close"
                 class="app-task-back"
                 color="neutral"
                 variant="ghost"
