@@ -1,21 +1,34 @@
 #!/usr/bin/env node
 
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
-import { decodePng as decodePngImage } from '../lib/raster-io-codec.mjs';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tsImport } from 'tsx/esm/api';
-import { isExternalPdfOracleTool, resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
+import { inflateSync } from 'node:zlib';
+import {
+    findExternalExecutableOnPath,
+    isBundledPopplerResourcePath,
+    isExternalPdfOracleTool,
+    resolveExternalPdfOracle,
+} from '../externalPdfOracle.mjs';
 import { runDiagnosticCommand } from './scan-cleanup-command.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const { sha256ScanCleanupFile, verifyScanCleanupProvenanceStampHex } = await tsImport(
-    '../../packages/scan-cleanup/core/index.ts',
-    import.meta.url,
-);
-const { resolveCliNativeToolPath } = await tsImport('../pdfOracleTools.ts', import.meta.url);
 const auditToolPaths = new Map();
+function resolveExternalQpdf() {
+    const rawOverride = process.env.EVB_QPDF_PATH?.trim();
+    if (rawOverride) {
+        if (isBundledPopplerResourcePath(rawOverride)) {
+            throw new Error(`External PDF oracle 'qpdf' must not point into app-bundled resources: ${rawOverride}`);
+        }
+        if (existsSync(rawOverride)) {
+            return rawOverride;
+        }
+    }
+    return findExternalExecutableOnPath('qpdf') ?? 'qpdf';
+}
 function resolveAuditTool(command) {
     if (!isExternalPdfOracleTool(command) && command !== 'qpdf') {
         return command;
@@ -25,7 +38,7 @@ function resolveAuditTool(command) {
         if (isExternalPdfOracleTool(command)) {
             resolved = resolveExternalPdfOracle(command);
         } else {
-            resolved = resolveCliNativeToolPath('qpdf', 'qpdf', projectRoot, process.env.EVB_QPDF_PATH) ?? command;
+            resolved = resolveExternalQpdf();
         }
         if (process.platform === 'win32' && command === 'pdfimages' && resolved.toLowerCase().endsWith('.mjs')) {
             // CreateProcess does not dispatch .mjs files when shell execution is disabled.
@@ -318,6 +331,125 @@ async function extractPngMask({ includeGray = false, pageNumber, pdfPath, row, r
     } finally {
         await Promise.all(extractedNames.map((name) => rm(join(workDirectory, name), { force: true })));
     }
+}
+
+const PNG_SIGNATURE = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function paethPredictor(left, up, upLeft) {
+    const estimate = left + up - upLeft;
+    const distanceLeft = Math.abs(estimate - left);
+    const distanceUp = Math.abs(estimate - up);
+    const distanceUpLeft = Math.abs(estimate - upLeft);
+    if (distanceLeft <= distanceUp && distanceLeft <= distanceUpLeft) {
+        return left;
+    }
+    return distanceUp <= distanceUpLeft ? up : upLeft;
+}
+
+function decodePngImage(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (bytes.byteLength < 33 || PNG_SIGNATURE.some((value, index) => bytes[index] !== value)) {
+        throw new Error('Invalid PNG signature');
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let offset = 8;
+    let width = 0;
+    let height = 0;
+    let depth = 0;
+    let colorType = -1;
+    let interlace = 0;
+    const idatChunks = [];
+    while (offset + 12 <= bytes.byteLength) {
+        const length = view.getUint32(offset, false);
+        const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+        const dataStart = offset + 8;
+        const dataEnd = dataStart + length;
+        if (dataEnd + 4 > bytes.byteLength) {
+            throw new Error(`Truncated PNG chunk ${type}`);
+        }
+        if (type === 'IHDR') {
+            if (length !== 13) {
+                throw new Error('Invalid PNG IHDR chunk length');
+            }
+            width = view.getUint32(dataStart, false);
+            height = view.getUint32(dataStart + 4, false);
+            depth = bytes[dataStart + 8];
+            colorType = bytes[dataStart + 9];
+            const compression = bytes[dataStart + 10];
+            const filter = bytes[dataStart + 11];
+            interlace = bytes[dataStart + 12];
+            if (compression !== 0 || filter !== 0) {
+                throw new Error(`Unsupported PNG compression/filter method: ${String(compression)}/${String(filter)}`);
+            }
+        } else if (type === 'IDAT') {
+            idatChunks.push(bytes.subarray(dataStart, dataEnd));
+        } else if (type === 'IEND') {
+            break;
+        }
+        offset = dataEnd + 4;
+    }
+    if (width < 1 || height < 1 || colorType < 0) {
+        throw new Error('PNG is missing IHDR metadata');
+    }
+    if (interlace !== 0) {
+        throw new Error(`Unsupported interlaced PNG (${String(interlace)})`);
+    }
+    const channelsByColorType = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+    const channels = channelsByColorType[colorType];
+    if (channels === undefined) {
+        throw new Error(`Unsupported PNG color type ${String(colorType)}`);
+    }
+    const palette = colorType === 3;
+    const rowBytes = Math.ceil((width * channels * depth) / 8);
+    const bytesPerPixel = Math.max(1, Math.ceil((channels * depth) / 8));
+    const compressedLength = idatChunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+    const compressed = new Uint8Array(compressedLength);
+    let cursor = 0;
+    for (const chunk of idatChunks) {
+        compressed.set(chunk, cursor);
+        cursor += chunk.byteLength;
+    }
+    const inflated = inflateSync(compressed);
+    const expectedInflated = height * (rowBytes + 1);
+    if (inflated.byteLength < expectedInflated) {
+        throw new Error(`Truncated PNG image data: expected ${String(expectedInflated)} bytes, got ${String(inflated.byteLength)}`);
+    }
+    const data = new Uint8Array(height * rowBytes);
+    for (let y = 0; y < height; y += 1) {
+        const srcOffset = y * (rowBytes + 1);
+        const dstOffset = y * rowBytes;
+        const prevOffset = (y - 1) * rowBytes;
+        const filterType = inflated[srcOffset];
+        for (let x = 0; x < rowBytes; x += 1) {
+            const raw = inflated[srcOffset + 1 + x];
+            const left = x >= bytesPerPixel ? data[dstOffset + x - bytesPerPixel] : 0;
+            const up = y > 0 ? data[prevOffset + x] : 0;
+            const upLeft = y > 0 && x >= bytesPerPixel ? data[prevOffset + x - bytesPerPixel] : 0;
+            let value;
+            if (filterType === 0) {
+                value = raw;
+            } else if (filterType === 1) {
+                value = (raw + left) & 0xff;
+            } else if (filterType === 2) {
+                value = (raw + up) & 0xff;
+            } else if (filterType === 3) {
+                value = (raw + ((left + up) >> 1)) & 0xff;
+            } else if (filterType === 4) {
+                value = (raw + paethPredictor(left, up, upLeft)) & 0xff;
+            } else {
+                throw new Error(`Unsupported PNG scanline filter ${String(filterType)}`);
+            }
+            data[dstOffset + x] = value;
+        }
+    }
+    return {
+        channels,
+        data,
+        depth,
+        height,
+        palette,
+        width,
+    };
 }
 
 function decodePng(buffer, includeGray = false) {
@@ -3088,6 +3220,238 @@ function stampMappingMismatch(payload, pageMapping, from, to) {
         }
     }
     return null;
+}
+
+const STAMP_SHA256_PATTERN = /^[0-9a-f]{64}$/u;
+const STAMP_GIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const STAMP_OUTPUT_HALVES = new Set(['full', 'left', 'right']);
+const STAMP_ROTATIONS = new Set([0, 90, 180, 270]);
+const STAMP_ASSEMBLER_BACKENDS = new Set([
+    'native-pdf-image-combine',
+    'host-wasm-pdf-image-combine',
+    'native-pdf-page-ops',
+    'cli-wasm-pdf-image-combine',
+    'cli-fallback-img2pdf-qpdf',
+    'cli-fallback-wasm-or-img2pdf-qpdf',
+    'cli-fallback-qpdf-page-ops',
+    'source-preserved',
+    'browser-wasm-pdf-image-combine',
+    'browser-wasm-pdf-page-ops',
+]);
+const STAMP_TRANSPORT_MODES = new Set(['engine', 'file-ppm', 'file-png', 'source-preserved', 'browser-wasm-encoded']);
+
+function isPlainRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function assertExactKeys(record, allowedKeys, label) {
+    if (!isPlainRecord(record)) {
+        throw new Error(`${label} must be an object`);
+    }
+    const keys = Object.keys(record);
+    if (keys.length !== allowedKeys.length || keys.some((key) => !allowedKeys.includes(key))) {
+        throw new Error(`${label} has unexpected or missing fields`);
+    }
+}
+
+function sortJsonValue(value) {
+    if (Array.isArray(value)) {
+        return value.map(sortJsonValue);
+    }
+    if (isPlainRecord(value)) {
+        return Object.fromEntries(
+            Object.keys(value)
+                .sort()
+                .map((key) => [key, sortJsonValue(value[key])]),
+        );
+    }
+    if (value === undefined) {
+        throw new Error('Cannot canonicalize undefined');
+    }
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new Error('Cannot canonicalize non-finite number');
+    }
+    return value;
+}
+
+function canonicalStampJson(value) {
+    return JSON.stringify(sortJsonValue(value));
+}
+
+function sha256Utf8Hex(text) {
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+async function sha256ScanCleanupFile(filePath) {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(filePath)) {
+        hash.update(chunk);
+    }
+    return hash.digest('hex');
+}
+
+function validateProvenanceStampPayload(parsed) {
+    assertExactKeys(
+        parsed,
+        ['schemaVersion', 'sourceSha256', 'resolvedPlanSha256', 'effectiveOptions', 'outputMappings', 'pagePlanDigests', 'buildIds'],
+        'provenance stamp',
+    );
+    const isV1 = parsed.schemaVersion === 1;
+    const isV2 = parsed.schemaVersion === 2;
+    if (!isV1 && !isV2) {
+        throw new Error('unsupported provenance stamp schemaVersion');
+    }
+    if (typeof parsed.sourceSha256 !== 'string' || !STAMP_SHA256_PATTERN.test(parsed.sourceSha256)) {
+        throw new Error('invalid sourceSha256 in provenance stamp');
+    }
+    if (typeof parsed.resolvedPlanSha256 !== 'string' || !STAMP_SHA256_PATTERN.test(parsed.resolvedPlanSha256)) {
+        throw new Error('invalid resolvedPlanSha256 in provenance stamp');
+    }
+    assertExactKeys(parsed.effectiveOptions, ['perSourcePage'], 'effectiveOptions');
+    if (!Array.isArray(parsed.effectiveOptions.perSourcePage) || parsed.effectiveOptions.perSourcePage.length === 0) {
+        throw new Error('effectiveOptions.perSourcePage must be a non-empty array');
+    }
+    const optionsBySourcePage = new Map();
+    for (const item of parsed.effectiveOptions.perSourcePage) {
+        assertExactKeys(item, ['sourcePage', 'options'], 'effectiveOptions.perSourcePage entry');
+        if (!Number.isSafeInteger(item.sourcePage) || item.sourcePage < 1 || !isPlainRecord(item.options)) {
+            throw new Error('invalid effectiveOptions.perSourcePage entry');
+        }
+        if (!optionsBySourcePage.has(item.sourcePage)) {
+            optionsBySourcePage.set(item.sourcePage, item);
+        }
+    }
+    if (!Array.isArray(parsed.outputMappings) || parsed.outputMappings.length === 0) {
+        throw new Error('outputMappings must be a non-empty array');
+    }
+    for (const mapping of parsed.outputMappings) {
+        assertExactKeys(mapping, ['sourcePage', 'half', 'outputOrdinal', 'rotationDegrees', 'excluded', 'blank'], 'outputMapping');
+        if (
+            !Number.isSafeInteger(mapping.sourcePage) ||
+            mapping.sourcePage < 1 ||
+            !STAMP_OUTPUT_HALVES.has(mapping.half) ||
+            (mapping.outputOrdinal !== null && (!Number.isSafeInteger(mapping.outputOrdinal) || mapping.outputOrdinal < 1)) ||
+            !STAMP_ROTATIONS.has(mapping.rotationDegrees) ||
+            typeof mapping.excluded !== 'boolean' ||
+            typeof mapping.blank !== 'boolean'
+        ) {
+            throw new Error('invalid outputMapping in provenance stamp');
+        }
+    }
+    if (!Array.isArray(parsed.pagePlanDigests)) {
+        throw new Error('pagePlanDigests must be an array');
+    }
+    const planShaBySourcePage = new Map();
+    for (const digest of parsed.pagePlanDigests) {
+        assertExactKeys(digest, ['sourcePage', 'planSha256', 'evidenceSha256'], 'pagePlanDigest');
+        if (
+            !Number.isSafeInteger(digest.sourcePage) ||
+            digest.sourcePage < 1 ||
+            typeof digest.planSha256 !== 'string' ||
+            !STAMP_SHA256_PATTERN.test(digest.planSha256) ||
+            typeof digest.evidenceSha256 !== 'string' ||
+            !STAMP_SHA256_PATTERN.test(digest.evidenceSha256)
+        ) {
+            throw new Error('invalid pagePlanDigest in provenance stamp');
+        }
+        const record = optionsBySourcePage.get(digest.sourcePage);
+        if (record === undefined) {
+            throw new Error('pagePlanDigests do not match effective options');
+        }
+        let planSha256 = planShaBySourcePage.get(digest.sourcePage);
+        if (planSha256 === undefined) {
+            planSha256 = sha256Utf8Hex(canonicalStampJson(record.options));
+            planShaBySourcePage.set(digest.sourcePage, planSha256);
+        }
+        if (planSha256 !== digest.planSha256) {
+            throw new Error('pagePlanDigests do not match effective options');
+        }
+    }
+    const expectedBuildIdKeys = isV1
+        ? ['coreSchemaId', 'coreBuildId', 'nativeBinarySha256s', 'assemblerBackend', 'transportMode']
+        : ['coreSchemaId', 'coreBuildId', 'nativeBinarySha256s', 'assemblerBackend', 'transportMode', 'gitSha'];
+    assertExactKeys(parsed.buildIds, expectedBuildIdKeys, 'buildIds');
+    const expectedSchemaId = isV1 ? 'urn:evb:scan-cleanup:stamp:v1' : 'urn:evb:scan-cleanup:stamp:v2';
+    if (
+        parsed.buildIds.coreSchemaId !== expectedSchemaId ||
+        typeof parsed.buildIds.coreBuildId !== 'string' ||
+        parsed.buildIds.coreBuildId.length === 0 ||
+        !STAMP_ASSEMBLER_BACKENDS.has(parsed.buildIds.assemblerBackend) ||
+        !STAMP_TRANSPORT_MODES.has(parsed.buildIds.transportMode) ||
+        !isPlainRecord(parsed.buildIds.nativeBinarySha256s) ||
+        Object.values(parsed.buildIds.nativeBinarySha256s).some((sha) => typeof sha !== 'string' || !STAMP_SHA256_PATTERN.test(sha))
+    ) {
+        throw new Error('invalid buildIds in provenance stamp');
+    }
+    if (isV2 && (typeof parsed.buildIds.gitSha !== 'string' || !STAMP_GIT_SHA_PATTERN.test(parsed.buildIds.gitSha))) {
+        throw new Error('invalid gitSha in provenance stamp');
+    }
+    const resolvedPlanBuildIds = {
+        coreSchemaId: 'urn:evb:scan-cleanup:stamp:v1',
+        coreBuildId: parsed.buildIds.coreBuildId,
+        nativeBinarySha256s: { ...parsed.buildIds.nativeBinarySha256s },
+        assemblerBackend: parsed.buildIds.assemblerBackend,
+        transportMode: parsed.buildIds.transportMode,
+    };
+    const expectedResolvedPlanSha256 = sha256Utf8Hex(
+        canonicalStampJson({
+            sourceSha256: parsed.sourceSha256,
+            effectiveOptions: parsed.effectiveOptions,
+            outputMappings: parsed.outputMappings,
+            pagePlanDigests: parsed.pagePlanDigests,
+            buildIds: resolvedPlanBuildIds,
+        }),
+    );
+    if (expectedResolvedPlanSha256 !== parsed.resolvedPlanSha256) {
+        throw new Error('resolved plan digest does not match the stamp payload');
+    }
+    return parsed;
+}
+
+function verifyScanCleanupProvenanceStampHex(hex, options = {}) {
+    if (hex === undefined || hex === null || hex === '') {
+        return {
+            status: 'unstamped',
+            reason: 'missing provenance stamp',
+        };
+    }
+    try {
+        if (typeof hex !== 'string' || !/^[0-9a-f]+$/u.test(hex) || hex.length % 2 !== 0) {
+            throw new Error('provenance stamp must be lowercase hexadecimal');
+        }
+        const bytes = new Uint8Array(hex.length / 2);
+        for (let index = 0; index < bytes.length; index += 1) {
+            bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+        }
+        let json;
+        try {
+            json = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        } catch {
+            throw new Error('provenance stamp is not valid UTF-8');
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(json);
+        } catch {
+            throw new Error('provenance stamp is not valid JSON');
+        }
+        if (canonicalStampJson(parsed) !== json) {
+            throw new Error('provenance stamp JSON is not canonical sorted-key JSON');
+        }
+        const payload = validateProvenanceStampPayload(parsed);
+        if (options.expectedSourceSha256 !== undefined && payload.sourceSha256 !== options.expectedSourceSha256) {
+            throw new Error('source hash does not match the provenance stamp');
+        }
+        return {
+            status: 'valid',
+            payload,
+        };
+    } catch (error) {
+        return {
+            status: 'invalid',
+            reason: getCliErrorMessage(error),
+        };
+    }
 }
 
 async function verifyCleanedStamp(options, pageMapping, from, to) {
