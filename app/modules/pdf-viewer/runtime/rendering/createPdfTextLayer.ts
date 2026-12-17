@@ -50,6 +50,22 @@ const WORD_SPACING_EPSILON_PX = 1e-4;
 const MAX_STANDALONE_SPACE_WIDTH_RATIO = 1.5;
 const ANGLE_EPSILON_DEG = 0.25;
 const MAX_ASPECT_SCALE_X = 100;
+const TEXT_ZOOM_PROBE_PX = 200;
+const TEXT_ZOOM_EPSILON = 1e-3;
+const MIN_VALID_TEXT_ZOOM = 0.25;
+const MAX_VALID_TEXT_ZOOM = 5;
+const MIN_FONT_FLOOR_EPSILON = 1e-2;
+const ANDROID_TEXT_ZOOM_CHANGE_EVENT = 'evb:text-zoom-change';
+
+interface IBrowserFontMetrics {
+    readonly minFontSizePx: number;
+    readonly textZoom: number;
+}
+
+const DEFAULT_BROWSER_FONT_METRICS: IBrowserFontMetrics = {
+    minFontSizePx: 0,
+    textZoom: 1,
+};
 const TEXT_LAYER_ITEM_BATCH_SIZE = 128;
 
 function createCancellationError(): DOMException {
@@ -236,7 +252,44 @@ function formatCssNumber(value: number, decimals: number): string {
     return fixed.replace(/\.?0+$/u, '') || '0';
 }
 
-const cachedBrowserMinFontSizeByDoc = new WeakMap<Document, { getComputedStyle: Window['getComputedStyle']; value: number }>();
+const cachedBrowserFontMetricsByDoc = new WeakMap<Document, { getComputedStyle: Window['getComputedStyle']; value: IBrowserFontMetrics }>();
+const textZoomListenersByDoc = new WeakMap<Document, { view: Window; callbacks: Set<() => void>; onTextZoomChange: () => void }>();
+
+function invalidateBrowserFontMetricsCache(doc: Document): void {
+    cachedBrowserFontMetricsByDoc.delete(doc);
+}
+
+function registerTextZoomListener(doc: Document, callback: () => void): () => void {
+    const view = doc.defaultView;
+    if (!view || typeof view.addEventListener !== 'function' || typeof view.removeEventListener !== 'function') {
+        return () => {};
+    }
+    let entry = textZoomListenersByDoc.get(doc);
+    if (!entry) {
+        const callbacks = new Set<() => void>();
+        const onTextZoomChange = () => {
+            invalidateBrowserFontMetricsCache(doc);
+            for (const notify of Array.from(callbacks)) {
+                notify();
+            }
+        };
+        entry = { view, callbacks, onTextZoomChange };
+        textZoomListenersByDoc.set(doc, entry);
+        view.addEventListener(ANDROID_TEXT_ZOOM_CHANGE_EVENT, onTextZoomChange);
+    }
+    entry.callbacks.add(callback);
+    return () => {
+        const current = textZoomListenersByDoc.get(doc);
+        if (!current) {
+            return;
+        }
+        current.callbacks.delete(callback);
+        if (current.callbacks.size === 0) {
+            current.view.removeEventListener(ANDROID_TEXT_ZOOM_CHANGE_EVENT, current.onTextZoomChange);
+            textZoomListenersByDoc.delete(doc);
+        }
+    };
+}
 
 function hasInheritedTotalScale(container: HTMLElement): boolean {
     let ancestor = container.parentElement;
@@ -260,28 +313,58 @@ function hasInheritedTotalScale(container: HTMLElement): boolean {
     return raw.length > 0;
 }
 
-function detectBrowserMinFontSize(container: HTMLElement): number {
+function detectBrowserFontMetrics(container: HTMLElement): IBrowserFontMetrics {
     const doc = container.ownerDocument;
     if (!doc || !container.isConnected) {
-        return 0;
+        return DEFAULT_BROWSER_FONT_METRICS;
     }
     const view = doc.defaultView;
     if (!view || typeof view.getComputedStyle !== 'function') {
-        return 0;
+        return DEFAULT_BROWSER_FONT_METRICS;
     }
-    const cached = cachedBrowserMinFontSizeByDoc.get(doc);
+    const cached = cachedBrowserFontMetricsByDoc.get(doc);
     if (cached && cached.getComputedStyle === view.getComputedStyle) {
         return cached.value;
     }
     const probeHost = doc.body ?? container;
-    const probe = doc.createElement('span');
-    probe.style.cssText = 'position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;font-size:1px;';
-    probe.textContent = 'x';
-    probeHost.appendChild(probe);
-    const computed = Number.parseFloat(view.getComputedStyle(probe).fontSize);
-    probe.remove();
-    const resolved = isFiniteNumber(computed) && computed > 1 ? computed : 0;
-    cachedBrowserMinFontSizeByDoc.set(doc, { getComputedStyle: view.getComputedStyle, value: resolved });
+    const minProbe = doc.createElement('span');
+    minProbe.style.cssText = 'position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;font-size:1px;';
+    minProbe.textContent = 'x';
+    const zoomProbe = doc.createElement('span');
+    zoomProbe.style.cssText = `position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;font-size:${String(TEXT_ZOOM_PROBE_PX)}px;`;
+    zoomProbe.textContent = 'x';
+    probeHost.append(minProbe, zoomProbe);
+    const computedMin = Number.parseFloat(view.getComputedStyle(minProbe).fontSize);
+    const computedZoom = Number.parseFloat(view.getComputedStyle(zoomProbe).fontSize);
+    minProbe.remove();
+    zoomProbe.remove();
+
+    let textZoom = 1;
+    if (
+        isFiniteNumber(computedZoom) &&
+        computedZoom > 0 &&
+        (!isFiniteNumber(computedMin) || computedZoom > computedMin + MIN_FONT_FLOOR_EPSILON)
+    ) {
+        const candidateZoom = computedZoom / TEXT_ZOOM_PROBE_PX;
+        if (
+            candidateZoom >= MIN_VALID_TEXT_ZOOM &&
+            candidateZoom <= MAX_VALID_TEXT_ZOOM &&
+            Math.abs(candidateZoom - 1) > TEXT_ZOOM_EPSILON
+        ) {
+            textZoom = candidateZoom;
+        }
+    }
+
+    // Android WebView applies its minimum font size floor (e.g. 8px) before
+    // multiplying by WebSettings.textZoom, so `computedMin` already includes
+    // `textZoom`. Divide by `textZoom` only to confirm a floor above 1px, and
+    // keep the post-zoom `computedMin` as the threshold because `--text-zoom`
+    // pre-divides span font sizes before Blink applies the floor.
+    const unzoomedMin = isFiniteNumber(computedMin) ? computedMin / textZoom : 0;
+    const minFontSizePx = isFiniteNumber(computedMin) && unzoomedMin > 1 + MIN_FONT_FLOOR_EPSILON ? computedMin : 0;
+
+    const resolved: IBrowserFontMetrics = { minFontSizePx, textZoom };
+    cachedBrowserFontMetricsByDoc.set(doc, { getComputedStyle: view.getComputedStyle, value: resolved });
     return resolved;
 }
 
@@ -393,6 +476,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
     const cancelController = new AbortController();
     let ownsScaleCssVars = false;
     let minFontHeight = Number.POSITIVE_INFINITY;
+    let unregisterTextZoomListener: (() => void) | null = null;
     const acquiredMetricsFonts: ILoadedPdfMetricsFont[] = [];
 
     function releaseAcquiredMetricsFonts(): void {
@@ -400,6 +484,29 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
             const font = acquiredMetricsFonts.pop();
             font?.release();
         }
+    }
+
+    function detachTextZoomListener(): void {
+        const unregister = unregisterTextZoomListener;
+        unregisterTextZoomListener = null;
+        unregister?.();
+    }
+
+    function ensureTextZoomListener(): void {
+        if (unregisterTextZoomListener || cancelled) {
+            return;
+        }
+        const doc = container.ownerDocument;
+        if (!doc) {
+            return;
+        }
+        unregisterTextZoomListener = registerTextZoomListener(doc, () => {
+            if (cancelled || !container.isConnected) {
+                detachTextZoomListener();
+                return;
+            }
+            syncFontMetricsVars(currentViewport);
+        });
     }
 
     function syncContainerViewport(viewport: IPdfViewport, detectOwnership: boolean) {
@@ -431,25 +538,26 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
             }
         }
 
-        syncMinFontSizeVar(viewport);
+        syncFontMetricsVars(viewport);
     }
 
-    function syncMinFontSizeVar(viewport: IPdfViewport) {
-        if (!Number.isFinite(minFontHeight) || minFontHeight <= 0) {
-            container.style.removeProperty('--min-font-size');
-            delete container.dataset.hasMinFontSize;
-            return;
+    function syncFontMetricsVars(viewport: IPdfViewport) {
+        const { minFontSizePx, textZoom } = detectBrowserFontMetrics(container);
+        if (Math.abs(textZoom - 1) > TEXT_ZOOM_EPSILON) {
+            container.style.setProperty('--text-zoom', formatCssNumber(textZoom, 4));
+        } else {
+            container.style.removeProperty('--text-zoom');
         }
-        const browserMinFontSize = detectBrowserMinFontSize(container);
-        if (browserMinFontSize <= 1) {
+
+        if (!Number.isFinite(minFontHeight) || minFontHeight <= 0 || minFontSizePx <= 1) {
             container.style.removeProperty('--min-font-size');
             delete container.dataset.hasMinFontSize;
             return;
         }
         const effectiveScale = container.dataset.textLayerTransformScale === 'true' ? 1 : resolveTotalScale(viewport).totalScaleFactor;
         const smallestRenderedPx = minFontHeight * effectiveScale;
-        if (smallestRenderedPx > 0 && smallestRenderedPx < browserMinFontSize) {
-            const factor = Math.ceil((browserMinFontSize / smallestRenderedPx) * 100) / 100;
+        if (smallestRenderedPx > 0 && smallestRenderedPx < minFontSizePx) {
+            const factor = Math.ceil((minFontSizePx / smallestRenderedPx) * 100) / 100;
             container.style.setProperty('--min-font-size', String(Math.max(1, factor)));
             container.dataset.hasMinFontSize = '1';
         } else {
@@ -476,6 +584,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         const assignedMarkedContentDomIds = new Set<string>();
 
         releaseAcquiredMetricsFonts();
+        ensureTextZoomListener();
         textDivs.length = 0;
         textContentItemsStr.length = 0;
         renderedTextItems.length = 0;
@@ -744,8 +853,9 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 if (sessionFragment.childNodes.length > 0) {
                     container.appendChild(sessionFragment);
                 }
-                syncMinFontSizeVar(currentViewport);
+                syncFontMetricsVars(currentViewport);
             } catch (error) {
+                detachTextZoomListener();
                 releaseAcquiredMetricsFonts();
                 textDivs.length = 0;
                 textContentItemsStr.length = 0;
@@ -770,6 +880,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         }
         cancelled = true;
         cancelController.abort(createCancellationError());
+        detachTextZoomListener();
         releaseAcquiredMetricsFonts();
     }
 

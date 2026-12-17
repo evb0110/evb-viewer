@@ -177,9 +177,9 @@
     }
 
     > :not(.markedContent),
-    .markedContent span:not(.markedContent) {
+    .markedContent span:not(.markedContent, .pdf-search-highlight) {
         z-index: var(--app-z-pdf-text-layer);
-        font-size: calc(var(--text-scale-factor) * var(--font-height, 10px));
+        font-size: calc(var(--font-size-scale-factor, var(--text-scale-factor)) * var(--font-height, 10px));
         transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv));
     }
 
