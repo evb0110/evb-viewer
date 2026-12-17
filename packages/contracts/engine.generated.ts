@@ -6,9 +6,37 @@ export type Coverage = { pageCount: number, pagesScanned: number, pagesWritten: 
 
 export type DetectOptions = { settings: object, };
 
+export type DjvuDocFileReport = { id: string, name: string, title: string, type: 'page' | 'include' | 'thumbnail' | 'shared-anno', pageNumber: number | null, size: number, };
+
+export type DjvuDocInfoReport = { pageCount: number, docType: 'single' | 'bundled' | 'indirect' | 'old-bundled' | 'old-indexed' | 'unknown', hasOutline: boolean, files: Array<DjvuDocFileReport>, sourceDpi: number, };
+
 export type DjvuOptions = { components?: Array<string>, pageNumbers?: Array<number>, pdfStrategy?: 'direct' | 'auto' | 'compact-djvu-aware', subsample?: number, preserveBookmarks?: boolean, reportSourceText?: boolean, maxOutputBytes?: number, };
 
+export type DjvuOutlineItemReport = { title: string, url: string, children: Array<DjvuOutlineItemReport>, };
+
+export type DjvuOutlineReport = { raw: Array<DjvuOutlineItemReport>, pageComponents: { [key in string]: number }, pageCount: number, };
+
+export type DjvuPageInfoReport = { width: number, height: number, rawWidth: number, rawHeight: number, dpi: number, rotation: 0 | 90 | 180 | 270, pageType: 'bitonal' | 'photo' | 'compound' | 'unknown', };
+
+export type DjvuPageSizeReport = { width: number, height: number, dpi: number, };
+
+export type DjvuPageTextReport = { text: string, pageWidth: number, pageHeight: number, zones: Array<DjvuTextZoneReport>, };
+
+export type DjvuReadOptions = { task: DjvuReadTask, components?: Array<string>, };
+
+export type DjvuReadReport = { "op": "doc-info", "value": DjvuDocInfoReport } | { "op": "page-info", "value": DjvuPageInfoReport } | { "op": "page-sizes", "value": Array<DjvuPageSizeReport> } | { "op": "outline", "value": DjvuOutlineReport } | { "op": "metadata", "value": { [key in string]: string } } | { "op": "has-text", "value": boolean } | { "op": "page-text", "value": DjvuPageTextReport } | { "op": "render-page", "value": DjvuRenderPageReport };
+
+export type DjvuReadTask = { "op": "doc-info" } | { "op": "page-info", pageNumber: number, } | { "op": "page-sizes", pageNumbers?: Array<number>, } | { "op": "outline" } | { "op": "metadata" } | { "op": "has-text" } | { "op": "page-text", pageNumber: number, includeZones: boolean, } | { "op": "render-page", pageNumber: number, format: DjvuRenderFormat, mode?: DjvuRenderMode, subsample?: number, targetWidthPx?: number, targetHeightPx?: number, };
+
+export type DjvuRenderFormat = "png" | "ppm" | "pgm" | "pbm";
+
+export type DjvuRenderMode = "color" | "black" | "mask" | "background" | "foreground";
+
+export type DjvuRenderPageReport = { width: number, height: number, present: boolean, };
+
 export type DjvuReport = { pageCount: number, strategy: 'direct' | 'compact-djvu-aware', sourceTextNotPreserved: boolean, };
+
+export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 
 export type Event = { "type": "progress", completed: number, total: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
@@ -32,9 +60,9 @@ export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number
 
 export type ImageReport = { pageCount: number, };
 
-export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
+export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "djvu-read", "options": DjvuReadOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 
-export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "ocr", "report": OcrReport } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
+export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "djvu-read", "report": DjvuReadReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "ocr", "report": OcrReport } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 

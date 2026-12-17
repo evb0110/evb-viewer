@@ -433,9 +433,6 @@ function createUnitTestProject(
         env?: Record<string, string>;
     } = {},
 ) {
-    const sourceRunImageCombine = (
-        [vitestProjectNames.integrationWasm, vitestProjectNames.nativeIntegration, vitestProjectNames.unitElectron] as readonly string[]
-    ).includes(name);
     const cliMaxWorkersArg = process.argv.find((arg) => arg.startsWith('--maxWorkers=') || arg.startsWith('--max-workers='));
     const cliMaxWorkersIndex = process.argv.findIndex((arg) => arg === '--maxWorkers' || arg === '--max-workers');
     const explicitCliMaxWorkers = cliMaxWorkersArg
@@ -496,18 +493,8 @@ function createUnitTestProject(
                       globalSetup: ['scripts/run-browser-integration.mjs'],
                   }
                 : {}),
-            ...(sourceRunImageCombine
-                ? {
-                      globalSetup:
-                          name === vitestProjectNames.unitElectron
-                              ? ['tests/setupUnitElectronGlobal.ts', 'tests/helpers/stageImageCombineWorkers.ts']
-                              : ['tests/helpers/stageImageCombineWorkers.ts'],
-                  }
-                : {}),
-            setupFiles: [
-                ...(setupFiles ?? unitTestSetupFiles),
-                ...(sourceRunImageCombine ? ['tests/helpers/useStagedImageCombineWorkers.ts'] : []),
-            ],
+            ...(name === vitestProjectNames.unitElectron ? { globalSetup: ['tests/setupUnitElectronGlobal.ts'] } : {}),
+            setupFiles: setupFiles ?? unitTestSetupFiles,
         },
     } satisfies TestProjectConfiguration;
 }
@@ -587,13 +574,11 @@ export const vitestProjects = [
     createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {
         // Default worker parallelism is safe alongside unit-electron and unit-scripts.
     }),
-    // This lane also needs external PDF oracles and the desktop build. nativePdfSearch
-    // uses dist-electron/pdf-text-worker.js; ocrRasterCutoverHiddenElectron also needs
-    // resources/tesseract/tessdata from the separately staged OCR archive.
+    // Real document jobs use the staged engine, OCR models and independent PDF readers.
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
         setupFiles:
             process.platform === 'linux' ? ['tests/e2e/electron/helpers/workerXvfbSetup.ts', ...unitTestSetupFiles] : unitTestSetupFiles,
-        ...(process.platform === 'linux' ? { env: { EVB_E2E_PER_WORKER_XVFB: '1', EVB_E2E_SKIP_PAGE_OPS_TEST_LANE: '1' } } : {}),
+        ...(process.platform === 'linux' ? { env: { EVB_E2E_PER_WORKER_XVFB: '1' } } : {}),
         pool: 'forks',
         fileParallelism: hostResourceBudget.nativeIntegrationMaxWorkers > 1,
         maxWorkers: hostResourceBudget.nativeIntegrationMaxWorkers,
