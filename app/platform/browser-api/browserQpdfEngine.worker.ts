@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     BROWSER_QPDF_COMPACT_INTERLEAVE_COMMAND,

@@ -1,4 +1,5 @@
 import { normalizePrintPageNumbers } from '@app/utils/pdfPrintShared';
+import { splitGraphemes } from '@contracts/graphemes';
 
 const DEFAULT_PDF_FILE_NAME = 'document.pdf';
 const DEFAULT_PDF_STEM = 'document';
@@ -98,15 +99,11 @@ function fingerprintPageSpec(pageSpec: string) {
     return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-function getTextSegments(value: string) {
-    return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value), (segment) => segment.segment);
-}
-
 function truncateTextToBudget(value: string, maxLength: number, maxBytes: number) {
     let result = '';
     let resultBytes = 0;
 
-    for (const segment of getTextSegments(value)) {
+    for (const segment of splitGraphemes(value)) {
         const segmentBytes = textEncoder.encode(segment).byteLength;
         if (result.length + segment.length > maxLength || resultBytes + segmentBytes > maxBytes) {
             break;

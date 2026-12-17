@@ -1,3 +1,4 @@
+import '@app/platform/legacyBrowserBuiltins';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     getBrowserSearchWorkerRequestId,

@@ -1,3 +1,4 @@
+import '@app/platform/legacyBrowserBuiltins';
 import { createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
 import {
     getPageGeometryFromPdfBytes,

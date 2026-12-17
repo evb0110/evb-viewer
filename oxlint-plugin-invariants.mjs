@@ -2287,6 +2287,31 @@ const singleRendererAppVersionOwnerRule = {
     },
 };
 
+const LEGACY_BROWSER_BUILTINS_MODULE = '@app/platform/legacyBrowserBuiltins';
+
+// Each worker has its own globals, so every worker entry installs the
+// Firefox 115 ESR fallbacks itself, before its other imports evaluate.
+const workerLegacyBrowserBuiltinsRule = {
+    meta: {
+        type: 'problem',
+        messages: { first: `A worker entry must import '${LEGACY_BROWSER_BUILTINS_MODULE}' before its other imports.` },
+    },
+    create(context) {
+        const file = toRepoPath(context.physicalFilename ?? context.filename);
+        if (!file.startsWith('app/') || !file.endsWith('.worker.ts')) {
+            return {};
+        }
+        return {
+            Program(node) {
+                const first = node.body.find((statement) => statement.type === 'ImportDeclaration');
+                if (first?.source.value !== LEGACY_BROWSER_BUILTINS_MODULE || first.specifiers.length > 0) {
+                    context.report({ node: first ?? node, messageId: 'first' });
+                }
+            },
+        };
+    },
+};
+
 const noShellIdentityBranching = {
     meta: { type: 'problem', messages: { shell: 'Select platform capabilities at the composition root, not by shell identity.' } },
     create(context) {
@@ -2387,6 +2412,7 @@ export default {
         'ts-no-redundant-inline-type-predicate': tsNoRedundantInlineTypePredicateRule,
         'ts-no-async-message-listener': tsNoAsyncMessageListenerRule,
         'no-shell-identity-branching': noShellIdentityBranching,
+        'worker-legacy-browser-builtins': workerLegacyBrowserBuiltinsRule,
         'no-legacy-eslint-disable': noLegacyEslintDisableRule,
         'ts-interface-naming': tsInterfaceNamingRule,
     },
