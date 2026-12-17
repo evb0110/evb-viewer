@@ -616,7 +616,9 @@ describe('browser Scan Cleanup workspace', () => {
                 if (!rotationBox) {
                     throw new Error('Rotation button has no bounding box');
                 }
-                await page.touchscreen.tap(rotationBox.x + rotationBox.width - 2, rotationBox.y + rotationBox.height / 2);
+                await rotate270.tap({
+                    position: { x: Math.max(1, Math.floor(rotationBox.width - 2)), y: Math.floor(rotationBox.height / 2) },
+                });
                 await expect.poll(() => rotate270.getAttribute('aria-checked')).toBe('true');
                 const rotate0 = rotation.getByRole('radio', { name: '0°', exact: true });
                 await rotate0.tap();
@@ -624,36 +626,33 @@ describe('browser Scan Cleanup workspace', () => {
                 const skipBlank = page.getByRole('checkbox', { name: 'Skip blank pages', exact: true });
                 const skipRow = controls.locator('.scan-cleanup-check').filter({ has: skipBlank });
                 await skipRow.scrollIntoViewIfNeeded();
-                // The panel can still be moving after the scroll and the rotation change, so read the
-                // row and its checkbox in one frame once the row stands still for two frames.
-                const measureSkipRow = async () => {
-                    await expect
-                        .poll(() =>
-                            skipRow.evaluate(
-                                (row) =>
-                                    new Promise<boolean>((resolve) => {
-                                        const before = row.getBoundingClientRect().y;
-                                        requestAnimationFrame(() =>
-                                            requestAnimationFrame(() => resolve(row.getBoundingClientRect().y === before)),
-                                        );
-                                    }),
-                            ),
-                        )
-                        .toBe(true);
-                    return skipRow.evaluate((row) => {
-                        const box = row.getBoundingClientRect();
-                        const checkbox = row.querySelector('[role="checkbox"]')!.getBoundingClientRect();
-                        return { x: box.x, y: box.y, height: box.height, checkboxMiddle: checkbox.y + checkbox.height / 2 };
-                    });
-                };
-                const skipRowBox = await measureSkipRow();
+                // Read the row and its checkbox in one frame once the row stands still for two frames.
+                await expect
+                    .poll(() =>
+                        skipRow.evaluate(
+                            (row) =>
+                                new Promise<boolean>((resolve) => {
+                                    const before = row.getBoundingClientRect().y;
+                                    requestAnimationFrame(() =>
+                                        requestAnimationFrame(() => resolve(row.getBoundingClientRect().y === before)),
+                                    );
+                                }),
+                        ),
+                    )
+                    .toBe(true);
+                const skipRowBox = await skipRow.evaluate((row) => {
+                    const box = row.getBoundingClientRect();
+                    const checkbox = row.querySelector('[role="checkbox"]')!.getBoundingClientRect();
+                    return { height: box.height, y: box.y, checkboxMiddle: checkbox.y + checkbox.height / 2 };
+                });
                 expect(skipRowBox.height).toBeGreaterThanOrEqual(48);
                 expect(Math.abs(skipRowBox.y + skipRowBox.height / 2 - skipRowBox.checkboxMiddle)).toBeLessThanOrEqual(1);
                 const checked = await skipBlank.getAttribute('aria-checked');
-                await page.touchscreen.tap(skipRowBox.x + 2, skipRowBox.y + 2);
+                // Use locator.tap with an edge offset instead of pre-measured viewport coordinates:
+                // background detection can mount outputEstimate above skipRow between measure and tap.
+                await skipRow.tap({ position: { x: 2, y: 2 } });
                 await expect.poll(() => skipBlank.getAttribute('aria-checked')).not.toBe(checked);
-                const toggledRowBox = await measureSkipRow();
-                await page.touchscreen.tap(toggledRowBox.x + 2, toggledRowBox.y + 2);
+                await skipRow.tap({ position: { x: 2, y: 2 } });
                 await expect.poll(() => skipBlank.getAttribute('aria-checked')).toBe(checked);
                 const output = controls.getByRole('combobox', { name: 'Output', exact: true });
                 await expect.poll(async () => (await output.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
