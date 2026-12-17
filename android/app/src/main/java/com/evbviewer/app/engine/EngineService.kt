@@ -14,7 +14,6 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.evbviewer.app.ENGINE_ALERT
@@ -28,7 +27,7 @@ import org.json.JSONObject
 class EngineService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val runtime by lazy { NativeEngine() }
-    private val jobs by lazy { EngineJobs(jobRoot, runtime) }
+    private val jobs by lazy { EngineJobs(jobRoot, runtime, models()::verified) }
     private val notifications by lazy { requireNotNull(getSystemService(NotificationManager::class.java)) }
     private val power by lazy { requireNotNull(getSystemService(PowerManager::class.java)) }
     private val wake by lazy { power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EVB:DocumentJob") }
@@ -62,9 +61,6 @@ class EngineService : Service() {
     private fun changed() = sendBroadcast(Intent(CHANGED).setPackage(packageName))
 
     private val binder = object : IEngine.Stub() {
-        override fun importModel(code: String, data: ParcelFileDescriptor) {
-            ParcelFileDescriptor.AutoCloseInputStream(data).use { models().install(code, it) }
-        }
         override fun submit(id: String) = jobs.submit(id)
         override fun resume(id: String) = jobs.resume(id)
         override fun pause(id: String) { jobs.pause(id, "visibility") }

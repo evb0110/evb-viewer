@@ -34,7 +34,7 @@ class EngineJobsTest {
                 JSONObject().put("output", output ?: JSONObject.NULL).put("report", "done"))
         }
     }
-    private fun service() = EngineJobs(root, runtime).also { it.recover() }
+    private fun service() = EngineJobs(root, runtime) { error("Unexpected model") }.also { it.recover() }
     private fun stage(kind: String = "images-to-pdf") {
         val staging = tmp.root.resolve("staging/$id")
         staging.mkdirs()
@@ -113,6 +113,36 @@ class EngineJobsTest {
         assertEquals("done", EngineJobs.result(root, id).getString("report"))
         jobs.acknowledge(id)
         assertFalse(dir.exists())
+    }
+
+    @Test fun ocrReusesTheVerifiedModelsInRequestOrderAndOnlyDiscardsTheSnapshot() {
+        val store = tmp.newFolder("ocr-models")
+        val codes = listOf("ell", "grc")
+        codes.forEach { store.resolve(it).writeText(it) }
+        val ocr = object : IEngineRuntime {
+            override fun cancel() = Unit
+            override fun setConcurrency(limit: Int) = Unit
+            override fun execute(request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
+                val inputs = request.getJSONArray("inputs")
+                assertEquals(3, inputs.length())
+                assertEquals("first", File(inputs.getString(0)).readText())
+                codes.forEachIndexed { index, code ->
+                    assertEquals(store.resolve(code), File(inputs.getString(index + 1)))
+                }
+                return JSONObject("""{"type":"result","result":{"output":null,"report":{"recognizedPages":0}}}""")
+            }
+        }
+        val jobs = EngineJobs(root, ocr) { code -> store.resolve(code).also { require(it.isFile) } }
+        val staging = tmp.root.resolve("staging/$id")
+        staging.mkdirs()
+        staging.resolve("input-0").writeText("first")
+        staging.resolve("job.json").writeText("""{"kind":"ocr","options":{"models":["ell","grc"]},"count":1}""")
+        jobs.submit(id)
+        jobs.execute(id) { _, _ -> }
+        assertEquals("complete", JSONObject(jobs.status()).getString("phase"))
+        assertFalse(dir.resolve("input-0").exists())
+        jobs.acknowledge(id)
+        codes.forEach { assertEquals(it, store.resolve(it).readText()) }
     }
 
     @Test fun modelImportChecksBytesAndDigestBeforePublicationAndOnReuse() {

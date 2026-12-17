@@ -69,7 +69,7 @@ export const ANDROID_BRIDGE_METHODS = {
         }),
     },
     beginDocument: {
-        input: v.strictObject({ name, mime, purpose: v.picklist(['save', 'print', 'share', 'engine']), size }),
+        input: v.strictObject({ name, mime, purpose: v.picklist(['save', 'print', 'share', 'engine', 'ocr-model']), size }),
         output: v.strictObject({ id: v.pipe(v.string(), v.maxLength(256)) }),
     },
     finishDocument: {

@@ -37,7 +37,11 @@ private fun File.resultFile(relative: String): File {
 
 // One service owns one unacknowledged job. Binder never transports a document,
 // options or a potentially large page report. Only state.json publishes a result.
-internal class EngineJobs(private val root: File, private val runtime: IEngineRuntime) {
+internal class EngineJobs(
+    private val root: File,
+    private val runtime: IEngineRuntime,
+    private val model: (String) -> File,
+) {
     private var state: JSONObject? = null
     private val id get() = state?.getString("id")
     private val phase get() = state?.getString("phase")
@@ -123,7 +127,13 @@ internal class EngineJobs(private val root: File, private val runtime: IEngineRu
         try {
             val job = JSONObject(dir.resolve("job.json").readText())
             val inputs = JSONArray()
-            repeat(job.getInt("count")) { inputs.put(dir.resolve("input-$it").absolutePath) }
+            val snapshots = job.getInt("count")
+            repeat(snapshots) { inputs.put(dir.resolve("input-$it").absolutePath) }
+            if (run.getString("kind") == "ocr") {
+                require(snapshots == 1)
+                val models = job.getJSONObject("options").getJSONArray("models")
+                repeat(models.length()) { inputs.put(model(models.getString(it)).absolutePath) }
+            }
             val scratch = dir.resolve("scratch").apply { mkdirs() }
             val request = JSONObject().put("inputs", inputs).put("scratch", scratch.absolutePath)
                 .put("job", JSONObject().put("kind", run.getString("kind")).put("options", job.get("options")))
@@ -149,7 +159,7 @@ internal class EngineJobs(private val root: File, private val runtime: IEngineRu
                     dir.resolve("result.json").publish { it.write(result.toString().toByteArray()) }
                     save(next.put("phase", "complete").put("size", size))
                 }
-                repeat(inputs.length()) { dir.resolve("input-$it").delete() }
+                repeat(snapshots) { dir.resolve("input-$it").delete() }
             }
         } catch (_: Exception) {
             synchronized(this) {

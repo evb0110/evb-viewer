@@ -12,6 +12,7 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.evbviewer.app.engine.jobDirectory
+import com.evbviewer.app.engine.models
 import com.evbviewer.app.engine.publish
 import com.getcapacitor.JSObject
 import org.json.JSONObject
@@ -36,7 +37,7 @@ internal data class OutputSpec(val name: String, val mime: String, val purpose: 
     companion object {
         fun from(call: PluginCall): OutputSpec {
             val purpose = requireNotNull(call.getString("purpose"))
-            require(purpose in setOf("print", "share", "save", "engine"))
+            require(purpose in setOf("print", "share", "save", "engine", "ocr-model"))
             val mime = requireNotNull(call.getString("mime"))
             require(mime.length in 1..256 && mime.contains('/'))
             val size = call.data.getLong("size")
@@ -107,7 +108,7 @@ internal class DocumentOutputs(
             try {
                 check(supported && transfers.size < 4)
                 val id = UUID.randomUUID().toString()
-                val file = if (spec.purpose == "engine") {
+                val file = if (spec.purpose == "engine" || spec.purpose == "ocr-model") {
                     File(activity.cacheDir, "engine-inputs/$id").also { check(it.mkdirs()) }.resolve("input")
                 } else if (uri == null) {
                     val dir = if (spec.purpose == "share") "document-shares" else "document-print"
@@ -147,6 +148,13 @@ internal class DocumentOutputs(
                 val input = transfer.uri?.let { activity.contentResolver.openInputStream(it) } ?: transfer.file?.inputStream()
                 requireNotNull(input).use(transfer.writer::verify)
                 val result = JSObject().apply { put("ok", true) }
+                if (transfer.spec.purpose == "ocr-model") {
+                    val file = requireNotNull(transfer.file)
+                    file.inputStream().use { activity.models().install(transfer.spec.name, it) }
+                    file.parentFile?.deleteRecursively()
+                    call.resolve(result)
+                    return@execute
+                }
                 if (transfer.spec.purpose == "engine") {
                     snapshots[requireNotNull(call.getString("id"))] = requireNotNull(transfer.file)
                     call.resolve(result)

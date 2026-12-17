@@ -57,7 +57,7 @@ async function writeFrame(channel: IOutputChannel, id: string, sequence: number,
 }
 
 export async function sendDocument(
-    purpose: 'save' | 'print' | 'share' | 'engine',
+    purpose: 'save' | 'print' | 'share' | 'engine' | 'ocr-model',
     name: string,
     mime: string,
     size: number,
