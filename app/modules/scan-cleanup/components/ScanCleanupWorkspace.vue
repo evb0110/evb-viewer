@@ -1479,13 +1479,6 @@ html[data-shell-layout='compact'] .compact-scan-mode-bar :deep(button) {
     max-inline-size: none;
 }
 
-html[data-shell-layout='compact'] .compact-scan-mode-bar :deep(button [data-slot='label']),
-html[data-shell-layout='compact'] .compact-scan-controls-switch :deep(button [data-slot='label']) {
-    overflow: visible;
-    white-space: normal;
-    text-overflow: clip;
-}
-
 .compact-scan-controls-switch {
     display: flex;
     flex-wrap: wrap;

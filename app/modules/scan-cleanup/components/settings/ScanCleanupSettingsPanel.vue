@@ -665,6 +665,7 @@
                             <AppButton
                                 type="button"
                                 class="scan-cleanup-footer-action"
+                                wrap-label
                                 data-reset-document
                                 color="neutral"
                                 variant="outline"
@@ -711,6 +712,7 @@
                             <AppButton
                                 type="button"
                                 class="scan-cleanup-footer-action"
+                                wrap-label
                                 data-copy-page-settings
                                 color="neutral"
                                 variant="outline"
@@ -727,6 +729,7 @@
                             <AppButton
                                 type="button"
                                 class="scan-cleanup-footer-action"
+                                wrap-label
                                 data-run-selection
                                 color="primary"
                                 variant="soft"
@@ -741,6 +744,7 @@
                             v-if="hasPageOverrides"
                             type="button"
                             class="scan-cleanup-footer-action"
+                            wrap-label
                             data-reset-pages
                             color="neutral"
                             variant="ghost"
@@ -1294,12 +1298,8 @@ function updateDocument(key: keyof IScanCleanupOptions, value: unknown) {
 </script>
 
 <style scoped>
-.scan-cleanup-footer-action :deep([data-slot='label']) {
-    min-width: 0;
-    text-align: center;
-    white-space: normal;
-    text-overflow: clip;
-    overflow-wrap: break-word;
+.scan-cleanup-footer-action {
+    --app-button-label-align: center;
 }
 
 .scan-inspector-select {
@@ -2040,6 +2040,7 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
 
 html[data-shell-layout='compact'] .scan-cleanup-settings-scroll {
     --scan-cleanup-stepper-inset: calc(var(--app-compact-touch-target) + var(--app-space-sm));
+    --app-button-label-line-height: var(--app-line-height-text);
     --app-input-min-width: var(--app-compact-touch-target);
     --app-input-min-height: var(--app-compact-touch-target);
     --app-input-number-min-width: var(--app-compact-touch-target);
@@ -2080,12 +2081,5 @@ html[data-shell-layout='compact'] .scan-cleanup-placement-ink,
 html[data-shell-layout='compact'] .scan-cleanup-placement-anchor {
     min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-touch-target);
-}
-
-html[data-shell-layout='compact'] .scan-cleanup-settings-scroll :deep(button [data-slot='label']) {
-    overflow: visible;
-    white-space: normal;
-    line-height: var(--app-line-height-text);
-    text-overflow: clip;
 }
 </style>

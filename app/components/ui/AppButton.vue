@@ -6,7 +6,7 @@
             `app-button--${color}`,
             `app-button--${variant}`,
             `app-button--${size}`,
-            { 'app-button--square': isSquare(), 'app-button--block': block },
+            { 'app-button--square': isSquare(), 'app-button--block': block, 'app-button--wrap': wrapLabel },
         ]"
         :disabled="disabled || loading"
         data-slot="base"
@@ -54,6 +54,7 @@ const {
     size = 'md',
     square = false,
     block = false,
+    wrapLabel = false,
     loading = false,
     loadingIcon = 'i-ph-circle-notch',
     disabled = false,
@@ -72,6 +73,8 @@ const {
     /** Equal padding on every side; implied for an icon-only button. */
     square?: boolean | undefined;
     block?: boolean | undefined;
+    /** Wraps the button label across lines instead of truncating with an ellipsis. */
+    wrapLabel?: boolean | undefined;
     /** Disables the button and spins `loadingIcon` in place of its icon. */
     loading?: boolean | undefined;
     loadingIcon?: string | undefined;
@@ -133,6 +136,29 @@ const trailingIconName = computed(() => {
         overflow-wrap: var(--app-button-label-overflow-wrap, normal);
         line-height: var(--app-button-label-line-height, inherit);
         text-align: var(--app-button-label-align, inherit);
+    }
+
+    .app-button--wrap .app-button__label {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+        overflow-wrap: break-word;
+    }
+
+    html[data-shell-layout='compact'] .app-button__label {
+        overflow: var(--app-button-label-overflow, visible);
+        text-overflow: var(--app-button-label-text-overflow, clip);
+        white-space: var(--app-button-label-white-space, normal);
+        overflow-wrap: var(--app-button-label-overflow-wrap, break-word);
+    }
+
+    @media (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-button__label {
+            overflow: var(--app-button-label-overflow, visible);
+            text-overflow: var(--app-button-label-text-overflow, clip);
+            white-space: var(--app-button-label-white-space, normal);
+            overflow-wrap: var(--app-button-label-overflow-wrap, break-word);
+        }
     }
 
     .app-button__icon {
