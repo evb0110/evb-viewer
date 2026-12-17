@@ -5,10 +5,42 @@ use evb_pdf_page_ops::structure::{self, Operation, Report, Selection};
 use std::{io::Write, path::Path};
 
 pub(super) fn structure(host: &impl Host, op: &Operation, count: usize) -> Result<Report> {
-    let inputs = (0..count)
-        .map(|i| host.input(i))
+    let sources = (0..count)
+        .map(|i| Ok((evb_pdf_page_ops::job_source(host, i), host.input_len(i)?)))
         .collect::<std::io::Result<Vec<_>>>()?;
-    execute(host, op, &inputs)
+    match op {
+        Operation::Check | Operation::PageCount | Operation::Inspect { .. } => {
+            structure::execute_sources(op, &sources, &mut std::io::sink())
+        }
+        _ => {
+            let mut output = LazyOutput { host, file: None };
+            let report = structure::execute_sources(op, &sources, &mut output)?;
+            output.flush()?;
+            Ok(report)
+        }
+    }
+}
+
+struct LazyOutput<'a, H> {
+    host: &'a H,
+    file: Option<Box<dyn Write + 'a>>,
+}
+
+impl<H: Host> Write for LazyOutput<'_, H> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self.file.insert(self.host.create("output")?),
+        };
+        file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.file {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
+    }
 }
 
 fn execute(host: &impl Host, op: &Operation, inputs: &[Vec<u8>]) -> Result<Report> {

@@ -92,8 +92,16 @@ fn recompress(
 /// Two ticks per page (render, assemble), then images, rewrite, validation and completion.
 pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     let settings = options.resolve();
+    let original_bytes = host.input_len(0)?;
+    if original_bytes > MAX_ENCODED_PDF_BYTES as u64 {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            format!(
+                "Encoded PDF input ({original_bytes} bytes) exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
+            ),
+        ));
+    }
     let mut input = host.input(0)?;
-    let original_bytes = input.len() as u64;
     let facts = pdf_conformance_facts_from_source(&input.as_slice(), original_bytes, false)?;
     let remove = options.remove_pdfa.unwrap_or(false);
     if let Some(reason) = refusal(

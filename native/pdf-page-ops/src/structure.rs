@@ -1,11 +1,13 @@
 //! Whole-document operations over immutable inputs. Only output-producing
 //! operations write to the sink. The caller owns publication of that sink.
 use crate::{
-    load_policy::*, parse_complete_content_with_inline_images, NativeError, NativeErrorCode,
-    PageTreeResolver, Result,
+    check_page_count_ceiling, domain_error, io_domain_error, load_policy::*,
+    parse_complete_content_with_inline_images, ByteSource, NativeError, NativeErrorCode,
+    PageTreeResolver, Reader, Result, SourcePdf, TargetedLoader,
 };
+use evb_pdf_reader::pdf_source::RangeCacheSource;
 use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
-use lopdf::{xref::XrefEntry, Document, Object, ObjectId, Stream};
+use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use ts_rs::TS;
@@ -14,6 +16,7 @@ mod pages;
 mod write;
 
 type Reals = std::collections::HashMap<ObjectId, crate::RealSpellings>;
+const MAX_EAGER_BYTES: u64 = MAX_ENCODED_PDF_BYTES as u64;
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
@@ -66,6 +69,233 @@ pub struct Report {
 }
 
 pub fn execute(operation: &Operation, inputs: &[&[u8]], output: &mut impl Write) -> Result<Report> {
+    let sources: Vec<(&[u8], u64)> = inputs
+        .iter()
+        .map(|bytes| (*bytes, bytes.len() as u64))
+        .collect();
+    execute_sources(operation, &sources, output)
+}
+
+pub fn execute_sources<S: ByteSource>(
+    operation: &Operation,
+    inputs: &[(S, u64)],
+    output: &mut impl Write,
+) -> Result<Report> {
+    match operation {
+        Operation::PageCount => {
+            let [(source, len)] = inputs else {
+                return Err("Expected one PDF input".into());
+            };
+            page_count(source, *len)
+        }
+        Operation::Check => {
+            let [(source, len)] = inputs else {
+                return Err("Expected one PDF input".into());
+            };
+            check_and_inspect(source, *len, &[])
+        }
+        Operation::Inspect { objects } => {
+            let [(source, len)] = inputs else {
+                return Err("Expected one PDF input".into());
+            };
+            check_and_inspect(source, *len, objects)
+        }
+        _ => execute_mutating(operation, inputs, output),
+    }
+}
+
+fn too_large(len: u64) -> Box<dyn std::error::Error> {
+    domain_error(
+        NativeErrorCode::TooLarge,
+        format!(
+            "Encoded PDF input ({len} bytes) exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
+        ),
+    )
+}
+
+fn ensure_eager_len(len: u64) -> Result<usize> {
+    if len > MAX_EAGER_BYTES {
+        return Err(too_large(len));
+    }
+    usize::try_from(len).map_err(|_| too_large(len))
+}
+
+fn read_eager<S: ByteSource>(source: &S, len: u64) -> Result<Vec<u8>> {
+    let size = ensure_eager_len(len)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|error| domain_error(NativeErrorCode::TooLarge, error.to_string()))?;
+    bytes.resize(size, 0);
+    if size > 0 {
+        source.read_at(0, &mut bytes).map_err(io_domain_error)?;
+    }
+    Ok(bytes)
+}
+
+fn is_encrypted_trailer(trailer: &Dictionary) -> bool {
+    trailer
+        .get(b"Encrypt")
+        .is_ok_and(|value| !matches!(value, Object::Null))
+}
+
+fn encrypted_error() -> Box<dyn std::error::Error> {
+    domain_error(
+        NativeErrorCode::Encrypted,
+        "Encrypted PDF requires a password",
+    )
+}
+
+fn no_pages_error() -> Box<dyn std::error::Error> {
+    domain_error(NativeErrorCode::NoPages, "PDF has no pages")
+}
+
+fn is_terminal_native_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<NativeError>().is_some_and(|e| {
+        matches!(
+            e.code,
+            NativeErrorCode::Encrypted
+                | NativeErrorCode::NeedsPassword
+                | NativeErrorCode::TooLarge
+                | NativeErrorCode::NoPages
+                | NativeErrorCode::Io
+        )
+    })
+}
+
+fn page_count_indexed<S: ByteSource>(source: &S, len: u64) -> Result<u32> {
+    let cached = RangeCacheSource::new(source);
+    let reader = Reader::new(&cached, len)?;
+    let index = reader.index()?;
+    let mut target = TargetedLoader::new(&reader, &index);
+    if is_encrypted_trailer(&target.document.trailer) {
+        return Err(encrypted_error());
+    }
+    target.load_page_tree_all(false)?;
+    let tree = PageTreeResolver::validated(&target.document)?;
+    let pages = tree.validated_pages().ok_or("Missing page tree")?;
+    if pages.is_empty() {
+        return Err(no_pages_error());
+    }
+    check_page_count_ceiling(pages.len())?;
+    Ok(u32::try_from(pages.len())?)
+}
+
+fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
+    match page_count_indexed(source, len) {
+        Ok(page_count) => Ok(Report {
+            page_count,
+            warnings: Vec::new(),
+        }),
+        Err(error) if is_terminal_native_error(error.as_ref()) || len > MAX_EAGER_BYTES => {
+            Err(error)
+        }
+        Err(_) => {
+            let bytes = read_eager(source, len)?;
+            let mut warnings = Vec::new();
+            let (_, pages) = load(&bytes, &mut warnings)?;
+            Ok(Report {
+                page_count: u32::try_from(pages.len())?,
+                warnings,
+            })
+        }
+    }
+}
+
+fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) -> Result<Report> {
+    let parsed_refs: Vec<(&str, ObjectId)> = objects
+        .iter()
+        .map(|reference| Ok((reference.as_str(), parse_object_ref(reference)?)))
+        .collect::<Result<Vec<_>>>()?;
+
+    let cached = RangeCacheSource::new(source);
+    match SourcePdf::open_strict_verify(&cached, len) {
+        Ok(pdf) => {
+            if is_encrypted_trailer(&pdf.document.trailer) {
+                return Err(encrypted_error());
+            }
+            let tree = PageTreeResolver::validated(&pdf.document)?;
+            let pages = tree.validated_pages().ok_or("Missing page tree")?;
+            if pages.is_empty() {
+                return Err(no_pages_error());
+            }
+            check_page_count_ceiling(pages.len())?;
+            let mut warnings = Vec::new();
+            if len <= MAX_EAGER_BYTES {
+                check_streams(&pdf.document, pages, &mut warnings, |id, stream, limit| {
+                    pdf.with_bytes(id, stream, limit)
+                })?;
+            }
+            for &(reference, id) in &parsed_refs {
+                inspect_indexed(&pdf.document, reference, id)?;
+            }
+            Ok(Report {
+                page_count: u32::try_from(pages.len())?,
+                warnings,
+            })
+        }
+        Err(error) => {
+            if error.downcast_ref::<NativeError>().is_some_and(|e| {
+                matches!(
+                    e.code,
+                    NativeErrorCode::Encrypted | NativeErrorCode::NeedsPassword
+                )
+            }) || SourcePdf::trailer_encrypt_entry(&cached, len)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return Err(encrypted_error());
+            }
+            if is_terminal_native_error(error.as_ref()) || len > MAX_EAGER_BYTES {
+                return Err(error);
+            }
+            let bytes = read_eager(source, len)?;
+            let mut warnings = Vec::new();
+            let (doc, pages) = load(&bytes, &mut warnings)?;
+            check(&doc, &pages, &mut warnings)?;
+            for &(reference, id) in &parsed_refs {
+                inspect(&doc, reference, id)?;
+            }
+            Ok(Report {
+                page_count: u32::try_from(pages.len())?,
+                warnings,
+            })
+        }
+    }
+}
+
+fn execute_mutating<S: ByteSource>(
+    operation: &Operation,
+    inputs: &[(S, u64)],
+    output: &mut impl Write,
+) -> Result<Report> {
+    if let Operation::AssemblePages {
+        primary,
+        selections,
+        ..
+    } = operation
+    {
+        if selections.is_empty()
+            || primary.is_some_and(|p| p >= inputs.len())
+            || selections.iter().any(|s| s.input >= inputs.len())
+        {
+            return Err("Invalid page selection or primary input".into());
+        }
+        for (_, len) in inputs {
+            ensure_eager_len(*len)?;
+        }
+    } else if inputs.len() != 1 {
+        return Err("Expected one PDF input".into());
+    } else {
+        ensure_eager_len(inputs[0].1)?;
+    }
+
+    let buffers = inputs
+        .iter()
+        .map(|(source, len)| read_eager(source, *len))
+        .collect::<Result<Vec<_>>>()?;
+    let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
     let mut warnings = Vec::new();
     let mut reals = Reals::new();
     let (mut doc, pages) = match operation {
@@ -74,75 +304,57 @@ pub fn execute(operation: &Operation, inputs: &[&[u8]], output: &mut impl Write)
             selections,
             coalesce,
         } => pages::assemble(
-            inputs,
+            &slices,
             *primary,
             selections,
             *coalesce,
             &mut warnings,
             &mut reals,
         )?,
-        _ => {
-            let [input] = inputs else {
-                return Err("Expected one PDF input".into());
-            };
-            load(input, &mut warnings)?
-        }
+        _ => load(slices[0], &mut warnings)?,
     };
     let page_count = u32::try_from(pages.len())?;
-    match operation {
-        Operation::PageCount => {}
-        Operation::Inspect { objects } => {
-            check(&doc, &pages, &mut warnings)?;
-            for object in objects {
-                inspect(&doc, object)?;
+    assert_plaintext_base(&doc, "Cannot rewrite an encrypted PDF")?;
+    if !matches!(operation, Operation::AssemblePages { .. }) {
+        reals = write::spellings(slices[0], &doc)?;
+    }
+    if let Operation::Rotate { rotations } = operation {
+        pages::rotate(&mut doc, &pages, rotations)?;
+    }
+    if !matches!(operation, Operation::ConformanceRepair) {
+        doc.prune_objects();
+    }
+    // A full save regenerates these containers. Their old numbers and
+    // those of pruned objects must not inflate the new trailer /Size.
+    doc.objects
+        .retain(|_, obj| !matches!(obj.type_name(), Ok(b"XRef" | b"ObjStm" | b"Linearized")));
+    doc.max_id = doc.objects.keys().next_back().ok_or("Empty PDF")?.0;
+    if doc.max_id == u32::MAX {
+        return Err("PDF object id overflow".into());
+    }
+    if matches!(operation, Operation::OptimizeRewrite { recompress: true }) {
+        for object in doc.objects.values_mut() {
+            if let Object::Stream(stream) = object {
+                recompress(stream)?;
             }
-        }
-        Operation::Check => check(&doc, &pages, &mut warnings)?,
-        _ => {
-            assert_plaintext_base(&doc, "Cannot rewrite an encrypted PDF")?;
-            if !matches!(operation, Operation::AssemblePages { .. }) {
-                reals = write::spellings(inputs[0], &doc)?;
-            }
-            if let Operation::Rotate { rotations } = operation {
-                pages::rotate(&mut doc, &pages, rotations)?;
-            }
-            if !matches!(operation, Operation::ConformanceRepair) {
-                doc.prune_objects();
-            }
-            // A full save regenerates these containers. Their old numbers and
-            // those of pruned objects must not inflate the new trailer /Size.
-            doc.objects.retain(|_, obj| {
-                !matches!(obj.type_name(), Ok(b"XRef" | b"ObjStm" | b"Linearized"))
-            });
-            doc.max_id = doc.objects.keys().next_back().ok_or("Empty PDF")?.0;
-            if doc.max_id == u32::MAX {
-                return Err("PDF object id overflow".into());
-            }
-            if matches!(operation, Operation::OptimizeRewrite { recompress: true }) {
-                for object in doc.objects.values_mut() {
-                    if let Object::Stream(stream) = object {
-                        recompress(stream)?;
-                    }
-                }
-            }
-            write::save(
-                &doc,
-                &reals,
-                matches!(
-                    operation,
-                    Operation::OptimizeRewrite { .. } | Operation::LosslessRewrite
-                ),
-                output,
-            )?;
         }
     }
+    write::save(
+        &doc,
+        &reals,
+        matches!(
+            operation,
+            Operation::OptimizeRewrite { .. } | Operation::LosslessRewrite
+        ),
+        output,
+    )?;
     Ok(Report {
         page_count,
         warnings,
     })
 }
 
-fn inspect(doc: &Document, reference: &str) -> Result<()> {
+fn parse_object_ref(reference: &str) -> Result<ObjectId> {
     let invalid = || format!("Invalid changed PDF object reference: {reference}");
     let (number, generation) = reference
         .strip_suffix(" R")
@@ -155,10 +367,23 @@ fn inspect(doc: &Document, reference: &str) -> Result<()> {
     {
         return Err(invalid().into());
     }
-    let id = (
+    Ok((
         number.parse().map_err(|_| invalid())?,
         generation.parse().map_err(|_| invalid())?,
-    );
+    ))
+}
+
+fn inspect_indexed(doc: &Document, reference: &str, id: ObjectId) -> Result<()> {
+    if !matches!(doc.objects.get(&id), Some(obj) if !matches!(obj, Object::Null)) {
+        return Err(format!(
+            "Changed PDF object {reference} is missing from the staged output xref"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn inspect(doc: &Document, reference: &str, id: ObjectId) -> Result<()> {
     if doc.reference_table.get(id.0).and_then(generation_of) != Some(id.1)
         || matches!(doc.get_object(id), Err(_) | Ok(Object::Null))
     {
@@ -226,8 +451,8 @@ fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<Objec
     } else {
         loaded?
     };
-    if doc.is_encrypted() || doc.trailer.has(b"Encrypt") {
-        return Err("Encrypted PDF requires a password".into());
+    if doc.is_encrypted() || is_encrypted_trailer(&doc.trailer) {
+        return Err(encrypted_error());
     }
     if damaged || doc.xref_recovery.is_some() {
         if !bytes.windows(7).any(|w| w == b"trailer")
@@ -241,14 +466,26 @@ fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<Objec
         warnings.push("PDF file is damaged, recovered cross-reference table".into());
     }
     let tree = PageTreeResolver::validated(&doc)?;
-    Ok((
-        doc,
-        tree.validated_pages().ok_or("Missing page tree")?.to_vec(),
-    ))
+    let pages = tree.validated_pages().ok_or("Missing page tree")?;
+    if pages.is_empty() {
+        return Err(no_pages_error());
+    }
+    Ok((doc, pages.to_vec()))
 }
 
 fn check(doc: &Document, pages: &[ObjectId], warnings: &mut Vec<String>) -> Result<()> {
-    for (&(number, generation), obj) in &doc.objects {
+    check_streams(doc, pages, warnings, |_, stream, _| {
+        Ok(std::borrow::Cow::Borrowed(stream))
+    })
+}
+
+fn check_streams<'d>(
+    doc: &'d Document,
+    pages: &[ObjectId],
+    warnings: &mut Vec<String>,
+    read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
+) -> Result<()> {
+    for (&id @ (number, generation), obj) in &doc.objects {
         let Object::Stream(stream) = obj else {
             continue;
         };
@@ -260,14 +497,8 @@ fn check(doc: &Document, pages: &[ObjectId], warnings: &mut Vec<String>) -> Resu
                 .collect::<lopdf::Result<Vec<_>>>()?,
             _ => continue,
         };
-        if filters.first() == Some(&b"FlateDecode".as_slice()) {
-            inflate(&stream.content, &mut io::sink())
-                .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?;
-            if filters.len() == 1 && !stream.dict.has(b"DecodeParms") {
-                continue;
-            }
-        }
-        if filters.iter().all(|f| {
+        let flate_first = filters.first() == Some(&b"FlateDecode".as_slice());
+        let all_supported = filters.iter().all(|f| {
             matches!(
                 *f,
                 b"FlateDecode"
@@ -276,10 +507,23 @@ fn check(doc: &Document, pages: &[ObjectId], warnings: &mut Vec<String>) -> Resu
                     | b"ASCIIHexDecode"
                     | b"RunLengthDecode"
             )
-        }) {
+        });
+        if !flate_first && !all_supported {
+            continue;
+        }
+        let stream = read_stream(id, stream, MAX_ENCODED_PDF_BYTES)
+            .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?;
+        if flate_first {
+            inflate(&stream.content, &mut io::sink())
+                .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?;
+            if filters.len() == 1 && !stream.dict.has(b"DecodeParms") {
+                continue;
+            }
+        }
+        if all_supported {
             if let Err(error) = decompressed_stream_with_limit_in_document(
                 doc,
-                stream,
+                &stream,
                 MAX_DECOMPRESSED_PDF_STREAM_BYTES,
             ) {
                 return Err(
@@ -289,7 +533,12 @@ fn check(doc: &Document, pages: &[ObjectId], warnings: &mut Vec<String>) -> Resu
         }
     }
     for (index, &page) in pages.iter().enumerate() {
-        let content = page_content_with_limit(doc, page, MAX_DECOMPRESSED_PDF_STREAM_BYTES)?;
+        let content = page_content_read_with_limit(
+            doc,
+            page,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+            &read_stream,
+        )?;
         if parse_complete_content_with_inline_images(&content)?
             .0
             .is_err()
