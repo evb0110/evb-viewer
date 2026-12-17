@@ -2,7 +2,7 @@ import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 // @vitest-environment happy-dom
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import { describe, expect, it, vi } from 'vitest';
-import { nextTick, ref } from 'vue';
+import { effectScope, nextTick, ref } from 'vue';
 import type { Ref } from 'vue';
 import { usePageLabelState } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
 import { recordPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
@@ -635,5 +635,299 @@ describe('usePageLabelState', () => {
         expect(state.labelAt(400_000)).toBe('Section 1');
         expect(state.labelAt(totalPages)).toBe('Section 600001');
         expect(state.readPageLabelWindow(399_999, 400_002)).toEqual(['399999', 'Section 1', 'Section 2', 'Section 3']);
+    });
+
+    it.each([PAGE_LABEL_DENSE_READ_MAX_PAGES, PAGE_LABEL_DENSE_READ_MAX_PAGES + 1])(
+        'reads compact ranges on pathless %i-page documents with zero dense query or array',
+        async (totalPages) => {
+            const getPageLabels = vi.fn(async () => {
+                throw new Error('dense getPageLabels must never run when getPageLabelRanges exists');
+            });
+            const getPageLabelRanges = vi.fn(async (): Promise<IPdfPageLabelRange[]> => [
+                { startPage: 1, style: 'r', prefix: '', startNumber: 1 },
+                { startPage: totalPages, style: 'D', prefix: 'Appendix ', startNumber: 1 },
+            ]);
+            const pdfDocument = cast<Ref<IPdfDocument | null>>(
+                ref({
+                    numPages: totalPages,
+                    getPageLabels,
+                    getPageLabelRanges,
+                }),
+            );
+            const state = usePageLabelState({
+                pdfDocument,
+                totalPages: ref(totalPages),
+                markDirty: vi.fn(),
+            });
+
+            await state.whenPageLabelsSettled();
+
+            expect(getPageLabelRanges).toHaveBeenCalledOnce();
+            expect(getPageLabels).not.toHaveBeenCalled();
+            expect(state.pageLabelsResolved.value).toBe(true);
+            expect(state.pageLabels.value).toBeNull();
+            expect(state.labelAt(1)).toBe('i');
+            expect(state.labelAt(2)).toBe('ii');
+            expect(state.labelAt(totalPages)).toBe('Appendix 1');
+            expect(state.readPageLabelWindow(totalPages - 1, totalPages)).toEqual([state.labelAt(totalPages - 1), 'Appendix 1']);
+        },
+    );
+
+    it('preserves authored literal i/ii ranges, explicit empty literals, absent/empty trees, and late-range decimal fallback', async () => {
+        // Two authored literal labels "i", "ii" stay two literal ranges instead of collapsing into Roman.
+        const literalsDoc = cast<Ref<IPdfDocument | null>>(
+            ref({
+                numPages: 2,
+                getPageLabels: vi.fn(async () => {
+                    throw new Error('dense read must not run');
+                }),
+                getPageLabelRanges: vi.fn(async (): Promise<IPdfPageLabelRange[]> => [
+                    { startPage: 1, style: null, prefix: 'i', startNumber: 1 },
+                    { startPage: 2, style: null, prefix: 'ii', startNumber: 1 },
+                ]),
+            }),
+        );
+        const literalsState = usePageLabelState({
+            pdfDocument: literalsDoc,
+            totalPages: ref(2),
+            markDirty: vi.fn(),
+        });
+        await literalsState.whenPageLabelsSettled();
+        expect(literalsState.pageLabelsResolved.value).toBe(true);
+        expect(literalsState.pageLabelRanges.value).toEqual([
+            { startPage: 1, style: null, prefix: 'i', startNumber: 1 },
+            { startPage: 2, style: null, prefix: 'ii', startNumber: 1 },
+        ]);
+        expect(literalsState.pageLabels.value).toEqual(['i', 'ii']);
+
+        // Explicit empty literal at page 1 stays blank, while a gap before a late first range uses decimal fallback.
+        const emptyLiteralDoc = cast<Ref<IPdfDocument | null>>(
+            ref({
+                numPages: 2,
+                getPageLabels: vi.fn(async () => null),
+                getPageLabelRanges: vi.fn(async (): Promise<IPdfPageLabelRange[]> => [
+                    { startPage: 1, style: null, prefix: '', startNumber: 1 },
+                    { startPage: 2, style: 'D', prefix: '', startNumber: 1 },
+                ]),
+            }),
+        );
+        const emptyLiteralState = usePageLabelState({
+            pdfDocument: emptyLiteralDoc,
+            totalPages: ref(2),
+            markDirty: vi.fn(),
+        });
+        await emptyLiteralState.whenPageLabelsSettled();
+        expect(emptyLiteralState.labelAt(1)).toBe('');
+        expect(emptyLiteralState.labelAt(2)).toBe('1');
+        expect(emptyLiteralState.pageLabels.value).toEqual(['', '1']);
+
+        // Late first range: compact path normalizes pages 1-2 to workspace-standard decimal 1, 2
+        // (intentional difference from the legacy dense path which could emit blanks before a late range).
+        const lateRangeDoc = cast<Ref<IPdfDocument | null>>(
+            ref({
+                numPages: 4,
+                getPageLabels: vi.fn(async () => null),
+                getPageLabelRanges: vi.fn(async (): Promise<IPdfPageLabelRange[]> => [
+                    { startPage: 3, style: 'r', prefix: '', startNumber: 1 },
+                ]),
+            }),
+        );
+        const lateRangeState = usePageLabelState({
+            pdfDocument: lateRangeDoc,
+            totalPages: ref(4),
+            markDirty: vi.fn(),
+        });
+        await lateRangeState.whenPageLabelsSettled();
+        expect(lateRangeState.pageLabelRanges.value).toEqual([
+            { startPage: 1, style: 'D', prefix: '', startNumber: 1 },
+            { startPage: 3, style: 'r', prefix: '', startNumber: 1 },
+        ]);
+        expect(lateRangeState.pageLabels.value).toEqual(['1', '2', 'i', 'ii']);
+
+        // Absent (null) and empty ([]) both succeed with implicit decimal default and null compatibility array.
+        for (const compactResult of [null, []] as const) {
+            const doc = cast<Ref<IPdfDocument | null>>(
+                ref({
+                    numPages: 3,
+                    getPageLabels: vi.fn(async () => {
+                        throw new Error('dense read must not run');
+                    }),
+                    getPageLabelRanges: vi.fn(async () => (compactResult ? [...compactResult] : null)),
+                }),
+            );
+            const state = usePageLabelState({
+                pdfDocument: doc,
+                totalPages: ref(3),
+                markDirty: vi.fn(),
+            });
+            await state.whenPageLabelsSettled();
+            expect(state.pageLabelsResolved.value).toBe(true);
+            expect(state.pageLabels.value).toBeNull();
+            expect(state.pageLabelRanges.value).toEqual([{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }]);
+        }
+    });
+
+    it('keeps failed or unsupported compact pathless reads unresolved and retryable without falling back to dense', async () => {
+        const getPageLabels = vi.fn(async () => ['1', '2']);
+        const failingDoc = cast<IPdfDocument>({
+            numPages: 2,
+            getPageLabels,
+            getPageLabelRanges: vi.fn(async () => {
+                throw new Error('Unable to read PDF page label ranges');
+            }),
+        });
+        const pdfDocument = cast<Ref<IPdfDocument | null>>(ref(failingDoc));
+        const state = usePageLabelState({
+            pdfDocument,
+            totalPages: ref(2),
+            markDirty: vi.fn(),
+        });
+        await state.whenPageLabelsSettled();
+        expect(state.pageLabelsResolved.value).toBe(false);
+        expect(getPageLabels).not.toHaveBeenCalled();
+
+        // Retry with a healthy view resolves cleanly.
+        pdfDocument.value = cast<IPdfDocument>({
+            numPages: 2,
+            getPageLabels,
+            getPageLabelRanges: vi.fn(async () => [{ startPage: 1, style: 'A', prefix: 'Sec-', startNumber: 1 }]),
+        });
+        await vi.waitFor(() => expect(state.pageLabelsResolved.value).toBe(true));
+        expect(state.pageLabels.value).toEqual(['Sec-A', 'Sec-B']);
+        expect(getPageLabels).not.toHaveBeenCalled();
+    });
+
+    it('preserves working-copy readPageLabelRanges authority over document getPageLabelRanges', async () => {
+        const readPageLabelRanges = vi.fn(async (): Promise<IPdfPageLabelRange[]> => [
+            { startPage: 1, style: 'R', prefix: 'WC-', startNumber: 1 },
+        ]);
+        const getPageLabelRanges = vi.fn(async () => {
+            throw new Error('working-copy reader must take precedence');
+        });
+        const pdfDocument = cast<Ref<IPdfDocument | null>>(
+            ref({
+                numPages: 2,
+                getPageLabels: vi.fn(async () => null),
+                getPageLabelRanges,
+            }),
+        );
+        const state = usePageLabelState({
+            pdfDocument,
+            totalPages: ref(2),
+            workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
+            readPageLabelRanges,
+            markDirty: vi.fn(),
+        });
+        await state.whenPageLabelsSettled();
+        expect(readPageLabelRanges).toHaveBeenCalledOnce();
+        expect(getPageLabelRanges).not.toHaveBeenCalled();
+        expect(state.pageLabels.value).toEqual(['WC-I', 'WC-II']);
+    });
+
+    it('drops stale compact pathless reads after revision replacement and preserves linked-view edits', async () => {
+        const firstRead = createDeferred<IPdfPageLabelRange[] | null>();
+        const firstDoc = cast<IPdfDocument>({
+            numPages: 3,
+            getPageLabels: vi.fn(async () => null),
+            getPageLabelRanges: vi.fn(() => firstRead.promise),
+        });
+        const secondDoc = cast<IPdfDocument>({
+            numPages: 3,
+            getPageLabels: vi.fn(async () => null),
+            getPageLabelRanges: vi.fn(async () => [{ startPage: 1, style: 'r', prefix: 'Rev2-', startNumber: 1 }]),
+        });
+        const pdfDocument = cast<Ref<IPdfDocument | null>>(ref(firstDoc));
+        const state = usePageLabelState({
+            pdfDocument,
+            totalPages: ref(3),
+            markDirty: vi.fn(),
+        });
+
+        pdfDocument.value = secondDoc;
+        await vi.waitFor(() => expect(state.pageLabelsResolved.value).toBe(true));
+        expect(state.pageLabels.value).toEqual(['Rev2-i', 'Rev2-ii', 'Rev2-iii']);
+
+        // Late resolution from the replaced document must be ignored.
+        firstRead.resolve([{ startPage: 1, style: 'A', prefix: 'Stale-', startNumber: 1 }]);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(state.pageLabels.value).toEqual(['Rev2-i', 'Rev2-ii', 'Rev2-iii']);
+
+        // Edit, save, and reopen round-trip.
+        const edited: IPdfPageLabelRange[] = [{ startPage: 1, style: 'D', prefix: 'Saved-', startNumber: 10 }];
+        state.handlePageLabelRangesUpdate(edited);
+        expect(state.pageLabelsDirty.value).toBe(true);
+        state.markPageLabelsSaved(edited);
+        expect(state.pageLabelsDirty.value).toBe(false);
+        expect(state.pageLabels.value).toEqual(['Saved-10', 'Saved-11', 'Saved-12']);
+    });
+
+    it('cancels in-flight compact reads on scope dispose and shares compact reads across two linked views', async () => {
+        // Dispose cancels an in-flight compact read without updating state.
+        const pending = createDeferred<IPdfPageLabelRange[] | null>();
+        const scope = effectScope();
+        const disposedState = scope.run(() =>
+            usePageLabelState({
+                pdfDocument: cast<Ref<IPdfDocument | null>>(
+                    ref({
+                        numPages: 2,
+                        getPageLabels: vi.fn(async () => null),
+                        getPageLabelRanges: vi.fn(() => pending.promise),
+                    }),
+                ),
+                totalPages: ref(2),
+                markDirty: vi.fn(),
+            }),
+        )!;
+        scope.stop();
+        pending.resolve([{ startPage: 1, style: 'r', prefix: 'Late-', startNumber: 1 }]);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(disposedState.pageLabelRanges.value).toEqual([]);
+        expect(disposedState.pageLabelsResolved.value).toBe(false);
+
+        // Two linked views on the same revision share compact ranges without re-reading on view switch.
+        const revision = ref(requireDocumentRevisionToken('rev-linked-1'));
+        const workingCopyPath = ref(requireDocumentRef('/tmp/linked.pdf'));
+        const makeView = (ranges: IPdfPageLabelRange[]) => {
+            const view = cast<IPdfDocument>({
+                numPages: 3,
+                getPageLabels: vi.fn(async () => {
+                    throw new Error('dense read must not run');
+                }),
+                getPageLabelRanges: vi.fn(async () => ranges),
+            });
+            recordPdfDocumentLoadedRevision(view, revision.value);
+            return view;
+        };
+        const leftView = makeView([
+            { startPage: 1, style: null, prefix: 'i', startNumber: 1 },
+            { startPage: 2, style: null, prefix: 'ii', startNumber: 1 },
+            { startPage: 3, style: 'D', prefix: '', startNumber: 1 },
+        ]);
+        const rightView = makeView([]);
+        const pdfDocument = cast<Ref<IPdfDocument | null>>(ref(leftView));
+        const linkedState = usePageLabelState({
+            pdfDocument,
+            totalPages: ref(3),
+            workingCopyPath,
+            documentRevisionToken: revision,
+            markDirty: vi.fn(),
+        });
+        await linkedState.whenPageLabelsSettled();
+        expect(leftView.getPageLabelRanges).toHaveBeenCalledOnce();
+        expect(linkedState.pageLabelRanges.value).toEqual([
+            { startPage: 1, style: null, prefix: 'i', startNumber: 1 },
+            { startPage: 2, style: null, prefix: 'ii', startNumber: 1 },
+            { startPage: 3, style: 'D', prefix: '', startNumber: 1 },
+        ]);
+
+        // Switching to the linked second view of the same revision keeps labels and skips redundant read.
+        pdfDocument.value = rightView;
+        await nextTick();
+        await Promise.resolve();
+        expect(rightView.getPageLabelRanges).not.toHaveBeenCalled();
+        expect(linkedState.labelAt(1)).toBe('i');
+        expect(linkedState.labelAt(3)).toBe('1');
     });
 });
