@@ -92,14 +92,14 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn luther_soft_gutter_batch_is_consistently_high_confidence() {
+fn soft_gutter_batch_is_consistently_high_confidence() {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
     let scratch = Scratch::new();
 
     let pages = (1..=4)
         .map(|page| {
             json!({
-                "inputPath": fixture_root.join(format!("spread-luther-soft-gutter-p{page:05}.png")),
+                "inputPath": fixture_root.join(format!("spread-soft-gutter-{page:02}.png")),
                 "sourcePageIndex": page - 1,
                 "pageMetadataPath": scratch.join(format!("page-{page}.json")),
                 "options": page_options(),
@@ -165,7 +165,7 @@ fn document_reconciliation_never_touches_manual_layouts() {
     let pages = (1..=4)
         .map(|page| {
             json!({
-                "inputPath": fixture_root.join(format!("spread-luther-soft-gutter-p{page:05}.png")),
+                "inputPath": fixture_root.join(format!("spread-soft-gutter-{page:02}.png")),
                 "sourcePageIndex": page - 1,
                 "pageMetadataPath": scratch.join(format!("page-{page}.json")),
                 "options": if page == 2 { manual_options.clone() } else { page_options() },
@@ -455,7 +455,7 @@ fn a_cpa_shaped_cohort_cuts_its_abstaining_sheets_only_at_verified_clean_gutters
                 right_start,
             } => {
                 let cutter = result["cutterXPx"].as_f64().unwrap();
-                // CPA p48: the cohort median would slice the right leaf's
+                // Cohort page 48: the cohort median would slice the right leaf's
                 // first column; the cut stays in this sheet's own gutter.
                 assert!(
                     cutter > left_end as f64 && cutter < right_start as f64,

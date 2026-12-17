@@ -2128,10 +2128,10 @@ mod tests {
     }
 
     #[test]
-    fn real_rome_flyleaves_are_blank_candidates_before_normalization() {
-        for page_number in 2..=4 {
+    fn real_gray_flyleaves_are_blank_candidates_before_normalization() {
+        for page_number in 1..=3 {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-                "tests/fixtures/blank/rome-flyleaf-p{page_number:05}-150dpi.png",
+                "tests/fixtures/blank/gray-flyleaf-{page_number:02}-150dpi.png",
             ));
             let gray = crate::io::png::decode_gray(&std::fs::read(path).unwrap(), 2_000_000, 2_000)
                 .unwrap();

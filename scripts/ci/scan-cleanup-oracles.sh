@@ -29,9 +29,9 @@ run_stroke_weight_oracle() {
     import { readFileSync } from "node:fs";
     import { join } from "node:path";
     const paths = [
-      "diyarbakir-clean.json",
-      "wahrscheinlich-clean.json",
-      "handschrift-clean.json",
+      "line-01-clean.json",
+      "line-03-clean.json",
+      "line-02-clean.json",
     ];
     const dpis = paths.map((p) => JSON.parse(readFileSync(join(process.argv[1], p), "utf8")).renderDpi);
     const first = dpis[0];
@@ -43,9 +43,9 @@ run_stroke_weight_oracle() {
   oracle_python="${EVB_PYTHON:-$HOME/.cache/evb-viewer/venv/bin/python3}"
   [ -x "$oracle_python" ] || oracle_python=python3
   "$oracle_python" scripts/diagnostics/stroke-weight-oracle/stroke_weight_oracle.py \
-    --image "$stroke_output/diyarbakir-clean.png" \
-    --image "$stroke_output/wahrscheinlich-clean.png" \
-    --image "$stroke_output/handschrift-clean.png" \
+    --image "$stroke_output/line-01-clean.png" \
+    --image "$stroke_output/line-03-clean.png" \
+    --image "$stroke_output/line-02-clean.png" \
     --dpi "$stroke_render_dpi" \
     --out "$stroke_output/report.json"
   node scripts/diagnostics/stroke-weight-oracle/assert-calibration.mjs \
