@@ -87,6 +87,31 @@ pub(crate) fn evb_read_viewer_slice_with_prefix<S: ByteSource>(
     )
 }
 
+/// Flatten visible appearances for document jobs using the viewer's display policy.
+pub fn page_slice<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+    annotations: bool,
+) -> Result<Vec<u8>> {
+    let options = EvbSliceOptions {
+        intent: if annotations {
+            Intent::Display
+        } else {
+            Intent::None
+        },
+        ..Default::default()
+    };
+    slice::read_selected_page_slice(
+        &session.source,
+        session.len,
+        &mut session.indexes,
+        page_number,
+        MAX_SLICE_BYTES,
+        0,
+        &options,
+    )
+}
+
 fn read_selected_slice<B: ByteSource + ?Sized>(
     source: &B,
     len: u64,
