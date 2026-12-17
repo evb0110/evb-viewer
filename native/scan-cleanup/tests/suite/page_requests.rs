@@ -2066,7 +2066,7 @@ fn final_render_keeps_hairline_joined_letters_whole_on_the_global_route() {
 fn page_plan_keeps_a_discardable_speck_out_of_the_content_box() {
     let scratch = Scratch::new("content-box-speck");
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/content-box/luther-p1-right-leaf-speck-top.png");
+        .join("tests/fixtures/content-box/right-leaf-speck-top.png");
     let page_metadata = scratch.path("speck-page.json");
     let result = capture_fixture(&serde_json::json!({
         "version": 3,
@@ -2122,8 +2122,8 @@ fn page_plan_keeps_a_discardable_speck_out_of_the_content_box() {
             content["widthPx"].as_f64().expect("content width"),
             content["heightPx"].as_f64().expect("content height"),
         ),
-        (202.5, 114.0, 565.0, 286.0),
-        "the faint smudge at rows 21..23 must not set the crop top: {content}",
+        (130.0, 115.5, 548.5, 232.0),
+        "the dust speck at rows 56..59 must not set the crop top: {content}",
     );
 }
 
@@ -2204,10 +2204,10 @@ fn segment_words(image: &GrayImage) -> Vec<(usize, usize)> {
 fn final_render_keeps_every_word_stroke_run_within_source_tolerance() {
     let scratch = Scratch::new("word-stroke-oracle");
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/rescue/luther-p5-diyarbakir-line.png");
-    let output = scratch.path("diyarbakir-oracle.png");
-    let output_metadata = scratch.path("diyarbakir-oracle.json");
-    let page_metadata = scratch.path("diyarbakir-oracle-page.json");
+        .join("tests/fixtures/rescue/line-01-mixed-stroke.png");
+    let output = scratch.path("line-01-oracle.png");
+    let output_metadata = scratch.path("line-01-oracle.json");
+    let page_metadata = scratch.path("line-01-oracle-page.json");
     let options = CleanupOptions {
         dpi: 300.0,
         source_dpi: Some(300.0),
@@ -2261,7 +2261,7 @@ fn final_render_keeps_every_word_stroke_run_within_source_tolerance() {
     let words = segment_words(&source);
     assert_eq!(
         words.len(),
-        9,
+        6,
         "word segmentation drifted; the oracle no longer measures the adjudicated words",
     );
     for &(left, right) in &words {
@@ -4828,7 +4828,7 @@ fn analysis_asks_for_a_wider_alternate_view_and_keeps_the_primary_when_declined(
         let metadata = scratch.path("page.json");
         fs::write(&input, encode_gray(&GrayImage::new(200, 280, 245)).unwrap()).unwrap();
         let alternate_bytes = if offered {
-            fs::read("tests/fixtures/split/spread-luther-soft-gutter-p00001.png").unwrap()
+            fs::read("tests/fixtures/split/spread-soft-gutter-01.png").unwrap()
         } else {
             Vec::new()
         };

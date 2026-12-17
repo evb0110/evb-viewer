@@ -1335,7 +1335,7 @@ fn qualify_picture_mask_for_crop_with_authority(
         sides
     };
     // One attached owner fragment establishes that the narrow side corridor
-    // is a scanner rail. Qualify its detached tiles the same way: the Luther
+    // is a scanner rail. Qualify its detached tiles the same way: the soft-gutter
     // gutter is interrupted vertically, but all tiles belong to one visual
     // frame and otherwise the detached pieces still pin the crop.
     let picture_frame_sides = map.components().iter().fold(0, |sides, component| {

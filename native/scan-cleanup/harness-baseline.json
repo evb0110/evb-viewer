@@ -5,43 +5,43 @@
     "real": 37,
     "synthetic": 17,
     "fixtureIdentities": [
-      "split/hard-01-digital-hebrew-bhs-p00377.png",
-      "split/hard-02-dict-arabic-mawrid-p00314.png",
-      "split/hard-03-dict-jastrow-p00438.png",
-      "split/hard-04-dict-mandaic-old-p00125.png",
-      "split/hard-05-digital-old-persian-p00003.png",
-      "split/hard-06-mixed-akkadian-dictionary-p00194.png",
-      "split/hard-07-single-hebrew-weingreen-p00080.png",
-      "split/hard-08-single-kurdish-chyet-p00065.png",
-      "split/hard-09-digital-mandaic-article-p00012.png",
-      "split/hard-10-single-nena-noldeke-p00114.png",
-      "glyphs/arabic-wright-p82-dots-input.png",
-      "glyphs/bedjan-p2-speckles-input.png",
-      "glyphs/hebrew-bhs-p126-niqqud-input.png",
-      "split/spread-dict-syriac-costaz-p00001.png",
-      "split/spread-luther-plate-p00126.png",
-      "split/spread-luther-soft-gutter-p00001.png",
-      "split/spread-luther-soft-gutter-p00002.png",
-      "split/spread-luther-soft-gutter-p00003.png",
-      "split/spread-luther-soft-gutter-p00004.png",
-      "split/spread-spread-hebrew-grammar-p00001.png",
-      "split/spread-spread-hebrew-grammar-p00002.png",
-      "split/spread-spread-hebrew-grammar-p00046.png",
-      "split/spread-spread-hebrew-grammar-p00092.png",
-      "split/spread-spread-hebrew-grammar-p00138.png",
-      "split/spread-spread-hebrew-grammar-p00184.png",
-      "split/spread-spread-ishodad-p00001.png",
-      "split/spread-spread-ishodad-p00002.png",
-      "split/spread-spread-ishodad-p00032.png",
-      "split/spread-spread-ishodad-p00064.png",
-      "split/spread-spread-ishodad-p00097.png",
-      "split/spread-spread-ishodad-p00129.png",
-      "split/spread-spread-walton-p00001.png",
-      "split/spread-spread-walton-p00002.png",
-      "split/spread-spread-walton-p00191.png",
-      "split/spread-spread-walton-p00382.png",
-      "split/spread-spread-walton-p00573.png",
-      "split/spread-spread-walton-p00764.png",
+      "split/hard-01-digital-rtl-wide.png",
+      "split/hard-02-dict-bilingual.png",
+      "split/hard-03-dict-aramaic.png",
+      "split/hard-04-dict-two-column.png",
+      "split/hard-05-digital-two-column.png",
+      "split/hard-06-digital-dict.png",
+      "split/hard-07-grammar-dense.png",
+      "split/hard-08-sparse-word-lists.png",
+      "split/hard-09-digital-list.png",
+      "split/hard-10-grammar-neo-aramaic.png",
+      "glyphs/arabic-dots-input.png",
+      "glyphs/pointed-diacritics-input.png",
+      "glyphs/toc-speckles-input.png",
+      "split/spread-bilevel-edge-01.png",
+      "split/spread-bilevel-edge-02.png",
+      "split/spread-bilevel-edge-03.png",
+      "split/spread-bilevel-edge-04.png",
+      "split/spread-bilevel-edge-05.png",
+      "split/spread-bilevel-edge-06.png",
+      "split/spread-dict-01.png",
+      "split/spread-grammar-01.png",
+      "split/spread-grammar-02.png",
+      "split/spread-grammar-03.png",
+      "split/spread-grammar-04.png",
+      "split/spread-grammar-05.png",
+      "split/spread-grammar-06.png",
+      "split/spread-polyglot-01.png",
+      "split/spread-polyglot-02.png",
+      "split/spread-polyglot-03.png",
+      "split/spread-polyglot-04.png",
+      "split/spread-polyglot-05.png",
+      "split/spread-polyglot-06.png",
+      "split/spread-soft-gutter-01.png",
+      "split/spread-soft-gutter-02.png",
+      "split/spread-soft-gutter-03.png",
+      "split/spread-soft-gutter-04.png",
+      "split/spread-soft-gutter-sparse-leaf-01.png",
       "synthetic/synthetic-blank-page",
       "synthetic/synthetic-border-noise-black-edges",
       "synthetic/synthetic-curled-cylindrical",
@@ -66,7 +66,7 @@
       "glyph/speckle": 1,
       "split": 34,
       "split/hard-case": 10,
-      "split/luther-soft-gutter": 5,
+      "split/soft-gutter": 5,
       "split/spread-control": 19
     },
     "syntheticCategories": {
@@ -135,35 +135,35 @@
       "offcutEvaluated": 1,
       "offcutMisclassifications": 0,
       "cutterEvaluated": 7,
-      "meanCutterErrorPx": 3.585714,
-      "meanCutterErrorWidthFraction": 0.003127,
-      "maxCutterErrorPx": 7.0,
+      "meanCutterErrorPx": 12.788571,
+      "meanCutterErrorWidthFraction": 0.010796,
+      "maxCutterErrorPx": 24.04,
       "misclassifiedIds": [],
       "cutterSamples": [
         {
-          "id": "spread-luther-plate-p00126",
-          "errorPx": 0.6,
-          "errorWidthFraction": 0.0005
+          "id": "spread-soft-gutter-01",
+          "errorPx": 13.98,
+          "errorWidthFraction": 0.01165
         },
         {
-          "id": "spread-luther-soft-gutter-p00001",
-          "errorPx": 6.0,
-          "errorWidthFraction": 0.005
+          "id": "spread-soft-gutter-02",
+          "errorPx": 17.44,
+          "errorWidthFraction": 0.014533
         },
         {
-          "id": "spread-luther-soft-gutter-p00002",
-          "errorPx": 7.0,
-          "errorWidthFraction": 0.005833
+          "id": "spread-soft-gutter-03",
+          "errorPx": 20.04,
+          "errorWidthFraction": 0.0167
         },
         {
-          "id": "spread-luther-soft-gutter-p00003",
-          "errorPx": 2.0,
-          "errorWidthFraction": 0.001667
+          "id": "spread-soft-gutter-04",
+          "errorPx": 9.52,
+          "errorWidthFraction": 0.007933
         },
         {
-          "id": "spread-luther-soft-gutter-p00004",
-          "errorPx": 5.0,
-          "errorWidthFraction": 0.004167
+          "id": "spread-soft-gutter-sparse-leaf-01",
+          "errorPx": 24.04,
+          "errorWidthFraction": 0.020033
         },
         {
           "id": "synthetic-page-with-offcut",
@@ -220,29 +220,29 @@
     },
     "content": {
       "evaluated": 14,
-      "meanIou": 0.881548,
+      "meanIou": 0.89925,
       "minimumIou": 0.350847,
-      "lostInkPixels": 17,
+      "lostInkPixels": 0,
       "contentLostOutsideCrop": 0,
       "samples": [
         {
-          "id": "real-glyph-arabic-wright-p82-dots",
+          "id": "real-glyph-arabic-dots",
           "iou": 1.0,
           "truthInkPixels": 54484,
           "lostInkPixels": 0,
           "lostInkFraction": 0.0
         },
         {
-          "id": "real-glyph-bedjan-p2-speckles",
-          "iou": 0.719547,
-          "truthInkPixels": 51328,
-          "lostInkPixels": 17,
-          "lostInkFraction": 0.000331
+          "id": "real-glyph-pointed-diacritics",
+          "iou": 0.977674,
+          "truthInkPixels": 30098,
+          "lostInkPixels": 0,
+          "lostInkFraction": 0.0
         },
         {
-          "id": "real-glyph-hebrew-bhs-p126-niqqud",
-          "iou": 0.994657,
-          "truthInkPixels": 10328,
+          "id": "real-glyph-toc-speckles",
+          "iou": 0.984359,
+          "truthInkPixels": 27197,
           "lostInkPixels": 0,
           "lostInkFraction": 0.0
         },
@@ -336,9 +336,9 @@
     "binarization": {
       "pagesEvaluated": 54,
       "componentPagesEvaluated": 15,
-      "expectedComponents": 2857,
-      "outputComponents": 2858,
-      "componentCountDelta": 1,
+      "expectedComponents": 2588,
+      "outputComponents": 2367,
+      "componentCountDelta": -221,
       "brokenStrokeDelta": 1,
       "brokenStrokeExplosions": 0,
       "blankPixelsEvaluated": 1918624,
@@ -353,7 +353,7 @@
     },
     "composed": [
       {
-        "id": "real-glyph-arabic-wright-p82-dots",
+        "id": "real-glyph-arabic-dots",
         "metrics": {
           "despeckle": {
             "pagesEvaluated": 1,
@@ -382,22 +382,22 @@
         }
       },
       {
-        "id": "real-glyph-bedjan-p2-speckles",
+        "id": "real-glyph-pointed-diacritics",
         "metrics": {
           "despeckle": {
             "pagesEvaluated": 1,
-            "punctuationMarkers": 0,
-            "retainedPunctuationMarkers": 0,
-            "retainedPunctuationRate": 0.0,
+            "punctuationMarkers": 5,
+            "retainedPunctuationMarkers": 5,
+            "retainedPunctuationRate": 1.0,
             "erasedPages": 0,
             "erasedPageIds": []
           },
           "binarization": {
             "pagesEvaluated": 1,
             "componentPagesEvaluated": 1,
-            "expectedComponents": 1158,
-            "outputComponents": 1139,
-            "componentCountDelta": -19,
+            "expectedComponents": 617,
+            "outputComponents": 439,
+            "componentCountDelta": -178,
             "brokenStrokeDelta": 0,
             "brokenStrokeExplosions": 0,
             "blankPixelsEvaluated": 0,
@@ -411,23 +411,23 @@
         }
       },
       {
-        "id": "real-glyph-hebrew-bhs-p126-niqqud",
+        "id": "real-glyph-toc-speckles",
         "metrics": {
           "despeckle": {
             "pagesEvaluated": 1,
-            "punctuationMarkers": 5,
-            "retainedPunctuationMarkers": 5,
-            "retainedPunctuationRate": 1.0,
+            "punctuationMarkers": 0,
+            "retainedPunctuationMarkers": 0,
+            "retainedPunctuationRate": 0.0,
             "erasedPages": 0,
             "erasedPageIds": []
           },
           "binarization": {
             "pagesEvaluated": 1,
             "componentPagesEvaluated": 1,
-            "expectedComponents": 146,
-            "outputComponents": 155,
-            "componentCountDelta": 9,
-            "brokenStrokeDelta": 9,
+            "expectedComponents": 418,
+            "outputComponents": 415,
+            "componentCountDelta": -3,
+            "brokenStrokeDelta": 0,
             "brokenStrokeExplosions": 0,
             "blankPixelsEvaluated": 0,
             "pepperPixels": 0,
@@ -887,8 +887,8 @@
           "sourceCoherentResidual": 0.070777,
           "sourceSubPaperPlate": 0.179487,
           "outputMode": "Mixed",
-          "outputDistinctGrayLevels": 76,
-          "outputLowGradientMidtone": 0.0,
+          "outputDistinctGrayLevels": 79,
+          "outputLowGradientMidtone": 0.007006,
           "collapsed": false
         },
         {
@@ -899,8 +899,8 @@
           "sourceCoherentResidual": 0.086687,
           "sourceSubPaperPlate": 0.696474,
           "outputMode": "Grayscale",
-          "outputDistinctGrayLevels": 86,
-          "outputLowGradientMidtone": 0.617917,
+          "outputDistinctGrayLevels": 77,
+          "outputLowGradientMidtone": 0.624158,
           "collapsed": false
         },
         {
@@ -923,7 +923,7 @@
           "sourceCoherentResidual": 0.153841,
           "sourceSubPaperPlate": 0.726603,
           "outputMode": "Grayscale",
-          "outputDistinctGrayLevels": 71,
+          "outputDistinctGrayLevels": 72,
           "outputLowGradientMidtone": 0.637238,
           "collapsed": false
         },
