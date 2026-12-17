@@ -56,6 +56,7 @@ mod markup_geometry;
 mod markup_hints;
 mod note_markers;
 mod note_placement;
+pub mod ocr_job;
 mod ocr_layer;
 mod ocr_layer_contents;
 #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]

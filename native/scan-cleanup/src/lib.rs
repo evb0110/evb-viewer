@@ -17,6 +17,7 @@ pub mod ink_consistency;
 pub mod io;
 pub mod mode_select;
 mod mrc;
+pub mod ocr;
 pub(crate) mod perception;
 pub mod picture;
 pub mod print_landmarks;

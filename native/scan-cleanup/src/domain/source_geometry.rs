@@ -370,7 +370,9 @@ mod tests {
         assert!(geometry.retained_mark(page, [20., 96., 50., 20.]));
         assert!(!geometry.retained_mark(page, [23., 20., 180., 100.]));
         assert!(!geometry.retained_mark(page, [10., 20., 200., 70.]));
-        let malformed = record(vec![OwnershipRibbon { knots: "abc".into() }]);
+        let malformed = record(vec![OwnershipRibbon {
+            knots: "abc".into(),
+        }]);
         assert!(malformed.retained_mark(page, [10., 20., 200., 70.]));
     }
 

@@ -1,0 +1,369 @@
+//! Owned in-memory OCR page rasters and pixel transforms matching
+//! `packages/ocr-core/ppmRaster.ts` and `evb-ml` input conventions.
+use super::OcrDiagnostic;
+use evb_ml::{
+    orientation::{detect_page_orientation, detect_page_orientation_gray, OrientationPrediction},
+    page_layout::{analyze_page_layout, analyze_page_layout_gray, PageLayoutAnalysis},
+    table_grid::{analyze_table_grid, TableGridAnalysis, TableWordBox},
+};
+use evb_ocr::Image;
+use evb_ocr_policy::{raster::Raster as PolicyRaster, Affine, Rect};
+
+/// Packed top-down pixel buffer without stride padding.
+#[derive(Clone)]
+pub(crate) enum Pixels {
+    Gray(Vec<u8>),
+    Rgb(Vec<u8>),
+}
+
+impl Pixels {
+    pub(crate) fn channels(&self) -> usize {
+        match self {
+            Self::Gray(_) => 1,
+            Self::Rgb(_) => 3,
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Gray(data) | Self::Rgb(data) => data,
+        }
+    }
+}
+
+/// Page raster and its coordinate mapping back to the rendered PDF page.
+pub(crate) struct OcrRaster {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) pixels: Pixels,
+    pub(crate) rendered_width_px: Option<f64>,
+    pub(crate) rendered_height_px: Option<f64>,
+    pub(crate) preprocess_inverse: Option<Affine>,
+    pub(crate) diagnostic: Option<OcrDiagnostic>,
+}
+
+impl OcrRaster {
+    pub(crate) fn from_rgb(width: usize, height: usize, data: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            pixels: Pixels::Rgb(data),
+            rendered_width_px: None,
+            rendered_height_px: None,
+            preprocess_inverse: None,
+            diagnostic: None,
+        }
+    }
+
+    pub(crate) fn policy_raster(&self) -> PolicyRaster {
+        PolicyRaster {
+            width: self.width as f64,
+            height: self.height as f64,
+            rendered_width_px: self.rendered_width_px,
+            rendered_height_px: self.rendered_height_px,
+            preprocess_inverse: self.preprocess_inverse,
+        }
+    }
+
+    pub(crate) fn to_ocr_image(&self) -> Image {
+        match &self.pixels {
+            Pixels::Gray(data) => Image::Gray {
+                width: self.width,
+                height: self.height,
+                data: data.clone(),
+            },
+            Pixels::Rgb(data) => Image::Rgb {
+                width: self.width,
+                height: self.height,
+                data: data.clone(),
+            },
+        }
+    }
+
+    pub(crate) fn detect_orientation(&self) -> OrientationPrediction {
+        let w = self.width;
+        let h = self.height;
+        match &self.pixels {
+            Pixels::Gray(data) => detect_page_orientation_gray(w, h, |x, y| data[y * w + x]),
+            Pixels::Rgb(data) => detect_page_orientation(w, h, |x, y| {
+                let idx = (y * w + x) * 3;
+                [data[idx], data[idx + 1], data[idx + 2]]
+            }),
+        }
+    }
+
+    pub(crate) fn analyze_layout(&self) -> PageLayoutAnalysis {
+        let w = self.width;
+        let h = self.height;
+        match &self.pixels {
+            Pixels::Gray(data) => analyze_page_layout_gray(w, h, |x, y| data[y * w + x]),
+            Pixels::Rgb(data) => analyze_page_layout(w, h, |x, y| {
+                let idx = (y * w + x) * 3;
+                [data[idx], data[idx + 1], data[idx + 2]]
+            }),
+        }
+    }
+
+    pub(crate) fn analyze_table_grid(
+        &self,
+        table_bbox: Rect,
+        words: &[TableWordBox],
+    ) -> Option<TableGridAnalysis> {
+        if !table_bbox.iter().all(|v| v.is_finite())
+            || table_bbox[0] < 0.0
+            || table_bbox[1] < 0.0
+            || table_bbox[2] > 1.0
+            || table_bbox[3] > 1.0
+            || table_bbox[0] >= table_bbox[2]
+            || table_bbox[1] >= table_bbox[3]
+            || self.width == 0
+            || self.height == 0
+        {
+            return None;
+        }
+        let w = self.width;
+        let h = self.height;
+        let x1 = ((table_bbox[0] as f32 * w as f32).floor() as isize)
+            .clamp(0, w.saturating_sub(1) as isize) as usize;
+        let y1 = ((table_bbox[1] as f32 * h as f32).floor() as isize)
+            .clamp(0, h.saturating_sub(1) as isize) as usize;
+        let x2 = ((table_bbox[2] as f32 * w as f32).ceil() as isize)
+            .clamp((x1 + 1) as isize, w as isize) as usize;
+        let y2 = ((table_bbox[3] as f32 * h as f32).ceil() as isize)
+            .clamp((y1 + 1) as isize, h as isize) as usize;
+        let cw = x2 - x1;
+        let ch = y2 - y1;
+        let grid = match &self.pixels {
+            Pixels::Gray(data) => analyze_table_grid(
+                cw,
+                ch,
+                |x, y| {
+                    let v = data[(y1 + y) * w + (x1 + x)];
+                    [v, v, v]
+                },
+                words,
+            ),
+            Pixels::Rgb(data) => analyze_table_grid(
+                cw,
+                ch,
+                |x, y| {
+                    let idx = ((y1 + y) * w + (x1 + x)) * 3;
+                    [data[idx], data[idx + 1], data[idx + 2]]
+                },
+                words,
+            ),
+        };
+        Some(grid)
+    }
+
+    /// Corrects a detected clockwise page orientation by rotating
+    /// `(360 - detected_degrees) % 360` clockwise and composing the inverse affine.
+    pub(crate) fn turned(&self, detected_degrees: u16) -> Option<Self> {
+        let correction = (360 - detected_degrees) % 360;
+        let (dst_w, dst_h, pixels) =
+            rotate_pixels(self.width, self.height, &self.pixels, correction)?;
+        let turned_policy = self.policy_raster().turned(detected_degrees);
+        Some(Self {
+            width: dst_w,
+            height: dst_h,
+            pixels,
+            rendered_width_px: turned_policy.rendered_width_px,
+            rendered_height_px: turned_policy.rendered_height_px,
+            preprocess_inverse: turned_policy.preprocess_inverse,
+            diagnostic: self.diagnostic.clone(),
+        })
+    }
+
+    /// Crops `[left, top, right, bottom]` in pixel coordinates (minimum 4x4).
+    pub(crate) fn crop(&self, rect: Rect) -> Option<CroppedRaster> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let left =
+            (rect[0].floor() as isize).clamp(0, self.width.saturating_sub(1) as isize) as usize;
+        let top =
+            (rect[1].floor() as isize).clamp(0, self.height.saturating_sub(1) as isize) as usize;
+        let right = (rect[2].ceil() as isize).clamp(left as isize, self.width as isize) as usize;
+        let bottom = (rect[3].ceil() as isize).clamp(top as isize, self.height as isize) as usize;
+        let width = right.saturating_sub(left);
+        let height = bottom.saturating_sub(top);
+        if width < 4 || height < 4 {
+            return None;
+        }
+        let channels = self.pixels.channels();
+        let src = self.pixels.as_slice();
+        let src_stride = self.width * channels;
+        let dst_stride = width * channels;
+        let mut out = vec![0u8; height * dst_stride];
+        for row in 0..height {
+            let src_start = (top + row) * src_stride + left * channels;
+            let dst_start = row * dst_stride;
+            out[dst_start..dst_start + dst_stride]
+                .copy_from_slice(&src[src_start..src_start + dst_stride]);
+        }
+        let pixels = match self.pixels {
+            Pixels::Gray(_) => Pixels::Gray(out),
+            Pixels::Rgb(_) => Pixels::Rgb(out),
+        };
+        Some(CroppedRaster {
+            raster: Self {
+                width,
+                height,
+                pixels,
+                rendered_width_px: None,
+                rendered_height_px: None,
+                preprocess_inverse: None,
+                diagnostic: None,
+            },
+            left: left as f64,
+            top: top as f64,
+        })
+    }
+
+    /// Four-fifths bilinear resample at pixel centres for Syriac reread,
+    /// matching `reducePnmForReread` in `packages/ocr-core/ppmRaster.ts`.
+    pub(crate) fn reduce_four_fifths(&self) -> Image {
+        let width = self.width;
+        let height = self.height;
+        let w = ((width as f64 * 0.8).round() as usize).max(1);
+        let h = ((height as f64 * 0.8).round() as usize).max(1);
+        let channels = self.pixels.channels();
+        let src = self.pixels.as_slice();
+        let stride = width * channels;
+        let mut out = vec![0u8; w * h * channels];
+        let mut dest = 0;
+        for y in 0..h {
+            let v = ((y as f64 + 0.5) * height as f64) / h as f64 - 0.5;
+            let top = (v.floor() as isize).clamp(0, height.saturating_sub(1) as isize) as usize;
+            let fy = (v - top as f64).clamp(0.0, 1.0);
+            let row = top * stride;
+            let next = if top + 1 < height { row + stride } else { row };
+            for x in 0..w {
+                let u = ((x as f64 + 0.5) * width as f64) / w as f64 - 0.5;
+                let left = (u.floor() as isize).clamp(0, width.saturating_sub(1) as isize) as usize;
+                let fx = (u - left as f64).clamp(0.0, 1.0);
+                let right = (left + 1).min(width.saturating_sub(1));
+                for c in 0..channels {
+                    let a = left * channels + c;
+                    let b = right * channels + c;
+                    let above = f64::from(src[row + a]) * (1.0 - fx) + f64::from(src[row + b]) * fx;
+                    let below =
+                        f64::from(src[next + a]) * (1.0 - fx) + f64::from(src[next + b]) * fx;
+                    out[dest] = (above * (1.0 - fy) + below * fy).round().clamp(0.0, 255.0) as u8;
+                    dest += 1;
+                }
+            }
+        }
+        match self.pixels {
+            Pixels::Gray(_) => Image::Gray {
+                width: w,
+                height: h,
+                data: out,
+            },
+            Pixels::Rgb(_) => Image::Rgb {
+                width: w,
+                height: h,
+                data: out,
+            },
+        }
+    }
+}
+
+pub(crate) struct CroppedRaster {
+    pub(crate) raster: OcrRaster,
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+}
+
+fn rotate_pixels(
+    src_w: usize,
+    src_h: usize,
+    pixels: &Pixels,
+    clockwise_degrees: u16,
+) -> Option<(usize, usize, Pixels)> {
+    if !matches!(clockwise_degrees, 90 | 180 | 270) || src_w == 0 || src_h == 0 {
+        return None;
+    }
+    let dst_w = if clockwise_degrees == 180 {
+        src_w
+    } else {
+        src_h
+    };
+    let dst_h = if clockwise_degrees == 180 {
+        src_h
+    } else {
+        src_w
+    };
+    let channels = pixels.channels();
+    let src = pixels.as_slice();
+    let mut dst = vec![0u8; dst_w * dst_h * channels];
+
+    match (channels, clockwise_degrees) {
+        (1, 90) => {
+            for dy in 0..dst_h {
+                let dst_row = dy * dst_w;
+                for dx in 0..dst_w {
+                    dst[dst_row + dx] = src[(src_h - 1 - dx) * src_w + dy];
+                }
+            }
+        }
+        (1, 180) => {
+            for dy in 0..dst_h {
+                let dst_row = dy * dst_w;
+                let src_row = (src_h - 1 - dy) * src_w;
+                for dx in 0..dst_w {
+                    dst[dst_row + dx] = src[src_row + (src_w - 1 - dx)];
+                }
+            }
+        }
+        (1, 270) => {
+            for dy in 0..dst_h {
+                let dst_row = dy * dst_w;
+                let sx = src_w - 1 - dy;
+                for dx in 0..dst_w {
+                    dst[dst_row + dx] = src[dx * src_w + sx];
+                }
+            }
+        }
+        (3, 90) => {
+            for dy in 0..dst_h {
+                let dst_row = dy * dst_w * 3;
+                let sx3 = dy * 3;
+                for dx in 0..dst_w {
+                    let s = (src_h - 1 - dx) * src_w * 3 + sx3;
+                    let d = dst_row + dx * 3;
+                    dst[d..d + 3].copy_from_slice(&src[s..s + 3]);
+                }
+            }
+        }
+        (3, 180) => {
+            for dy in 0..dst_h {
+                let dst_row = dy * dst_w * 3;
+                let src_row = (src_h - 1 - dy) * src_w * 3;
+                for dx in 0..dst_w {
+                    let s = src_row + (src_w - 1 - dx) * 3;
+                    let d = dst_row + dx * 3;
+                    dst[d..d + 3].copy_from_slice(&src[s..s + 3]);
+                }
+            }
+        }
+        (3, 270) => {
+            for dy in 0..dst_h {
+                let dst_row = dy * dst_w * 3;
+                let sx3 = (src_w - 1 - dy) * 3;
+                for dx in 0..dst_w {
+                    let s = dx * src_w * 3 + sx3;
+                    let d = dst_row + dx * 3;
+                    dst[d..d + 3].copy_from_slice(&src[s..s + 3]);
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    let out_pixels = match pixels {
+        Pixels::Gray(_) => Pixels::Gray(dst),
+        Pixels::Rgb(_) => Pixels::Rgb(dst),
+    };
+    Some((dst_w, dst_h, out_pixels))
+}

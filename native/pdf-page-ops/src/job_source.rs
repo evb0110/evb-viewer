@@ -7,9 +7,9 @@ pub fn job_source(host: &impl Host, index: usize) -> impl ByteSource + '_ {
     Source { host, index }
 }
 
-struct Source<'a, H> {
-    host: &'a H,
-    index: usize,
+pub(crate) struct Source<'a, H> {
+    pub(crate) host: &'a H,
+    pub(crate) index: usize,
 }
 
 impl<H: Host> ByteSource for Source<'_, H> {

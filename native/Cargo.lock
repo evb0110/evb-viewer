@@ -460,13 +460,17 @@ version = "0.1.0"
 dependencies = [
  "evb-djvu",
  "evb-image-codecs",
+ "evb-ml",
  "evb-native-support",
+ "evb-ocr",
+ "evb-ocr-policy",
  "evb-pdf-image-combine",
  "evb-pdf-page-ops",
  "evb-pdf-reader",
  "evb-pdf-search",
  "evb-pdf-tile",
  "evb-raster-io",
+ "evb-scan-cleanup",
  "evb-scan-job",
  "jni",
  "jpeg-encoder",
@@ -476,6 +480,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ts-rs",
+ "unicode-normalization",
  "zip",
 ]
 

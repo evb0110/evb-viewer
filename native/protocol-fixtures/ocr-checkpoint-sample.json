@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "pageNumber": 1,
+  "layer": {
+    "rasterWidthPx": 1000.0,
+    "rasterHeightPx": 1400.0,
+    "blocks": [
+      {
+        "role": "body",
+        "lines": [
+          {
+            "bbox": [100.0, 120.0, 480.0, 160.0],
+            "direction": "ltr",
+            "words": [
+              {
+                "text": "Hello",
+                "bbox": [100.0, 120.0, 260.0, 160.0],
+                "direction": "ltr",
+                "spaceAfter": true
+              },
+              {
+                "text": "world",
+                "bbox": [280.0, 120.0, 480.0, 160.0],
+                "direction": "ltr",
+                "spaceAfter": false
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "text": "Hello world",
+  "words": [
+    {
+      "text": "Hello",
+      "bbox": [100.0, 120.0, 260.0, 160.0],
+      "confidence": 95.0
+    },
+    {
+      "text": "world",
+      "bbox": [280.0, 120.0, 480.0, 160.0],
+      "confidence": 93.0
+    }
+  ],
+  "meanConfidence": 94.0
+}

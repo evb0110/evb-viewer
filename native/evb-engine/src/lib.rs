@@ -5,6 +5,7 @@ mod android;
 #[cfg(not(target_family = "wasm"))]
 mod files;
 mod image_export;
+pub mod ocr;
 mod page;
 mod pdf;
 mod protocol;
@@ -160,7 +161,10 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) | Job::Optimize(_) => {
             "result".to_string()
         }
-        Job::ScanDetect(_)
+        Job::Ocr(options) if options.select_only == Some(true) => "result".to_string(),
+        Job::ScanConvert(options) if options.preview.is_some() => "result".to_string(),
+        Job::Ocr(_)
+        | Job::ScanDetect(_)
         | Job::ScanConvert(_)
         | Job::DjvuToPdf(_)
         | Job::ImagesToPdf(_)
@@ -202,6 +206,12 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
                 bytes,
                 sha256: hex(hash)?,
             })
+        }
+        Job::Ocr(options) => {
+            if request.inputs.len() != options.models.len() + 1 {
+                return Err("Each OCR model needs one input after the PDF".into());
+            }
+            Outcome::Ocr(ocr::run(&host, options)?)
         }
         Job::Optimize(options) => {
             Outcome::Optimize(evb_pdf_page_ops::optimization::optimize(&host, options)?)

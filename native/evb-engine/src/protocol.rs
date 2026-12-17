@@ -26,6 +26,7 @@ pub struct Request {
 pub enum Job {
     DjvuToPdf(DjvuOptions),
     Fingerprint,
+    Ocr(crate::ocr::OcrOptions),
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
     PdfOperation(PdfOptions),
     ScanDetect(evb_scan_job::DetectOptions),
@@ -122,6 +123,7 @@ pub struct ImageReport {
 pub enum Outcome {
     DjvuToPdf(DjvuReport),
     Fingerprint(Fingerprint),
+    Ocr(crate::ocr::OcrReport),
     Optimize(evb_pdf_page_ops::optimization::Report),
     PdfOperation(PdfReport),
     ScanDetect(evb_scan_job::Report),
