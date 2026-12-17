@@ -2,7 +2,13 @@ import { BrowserWorkerClientLifecycle, BrowserWorkerResetError } from '@app/plat
 export { BrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
 import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
 import { captureRendererFailure } from '@app/utils/failureReporter';
-import { getPerformanceProfile, resolveBrowserEstimatedMemoryGiB } from '@app/utils/performanceProfile';
+import {
+    getPerformanceProfile,
+    resolveBrowserEstimatedMemoryGiB,
+    resolvePerformanceProfile,
+    type IPerformanceProfileEnvironment,
+} from '@app/utils/performanceProfile';
+import { HOST_TIER_LOW_CPU_MAX } from '@contracts/hostResourceProfile';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IResolvedStreamingRasterHandoffBudget } from '@evb/scan-cleanup/core/streamingRasterHandoff';
 
@@ -44,27 +50,52 @@ interface IWorkerEventListeners {
 }
 
 const MAX_PAGE_LANES = 8;
+const MAX_MODEST_MEMORY_PAGE_LANES = 2;
 
 /**
  * The pages a browser document job works on at once, and the memory they may
  * hold together. Each page runs on one thread of its own engine instance, so
  * pages in flight are how a job uses the device's cores. One core stays free
  * for interaction and one for a preview's lane; at most a quarter of reported
- * memory goes to the pages in flight. Browsers omit or round deviceMemory
- * down, so an unknown device is taken for a 4 GiB one. A phone, a small device
- * and the low performance mode run one page at a time: the performance profile
- * calls those low memory.
+ * memory goes to the pages in flight.
+ *
+ * Devices with explicit low performance mode, `<= 2` cores, or `< 4 GiB`
+ * estimated memory stay on one lane. Modest-memory multi-core devices (4 GiB
+ * desktops/phones or mobile browsers that omit `deviceMemory`, with `>= 4`
+ * cores) run up to two lanes inside a tighter `memory / 8` (512 MiB) in-flight
+ * byte budget, so lightweight 150 DPI detection runs two pages in parallel
+ * while heavy high-DPI renders automatically serialize to one page.
  */
-export function resolveBrowserPageLanes(): IResolvedStreamingRasterHandoffBudget {
-    const cores = typeof navigator === 'undefined' ? 2 : navigator.hardwareConcurrency || 2;
-    const lanes = getPerformanceProfile().lowMemory ? 1 : Math.max(1, Math.min(MAX_PAGE_LANES, cores - 2));
+export function resolveBrowserPageLanes(environment?: IPerformanceProfileEnvironment): IResolvedStreamingRasterHandoffBudget {
+    const profile = environment ? resolvePerformanceProfile(environment) : getPerformanceProfile();
+    const rawCores =
+        environment && 'hardwareConcurrency' in environment
+            ? environment.hardwareConcurrency
+            : typeof navigator === 'undefined'
+              ? 2
+              : navigator.hardwareConcurrency;
+    const cores = typeof rawCores === 'number' && Number.isFinite(rawCores) && rawCores > 0 ? Math.floor(rawCores) : 2;
+    const estimatedMemoryGiB = environment ? resolveBrowserEstimatedMemoryGiB(environment) : resolveBrowserEstimatedMemoryGiB();
+
+    let lanes: number;
+    let maxInFlightBytes = (estimatedMemoryGiB * 1024 ** 3) / 4;
+    if (profile.performanceMode === 'low' || cores <= HOST_TIER_LOW_CPU_MAX) {
+        lanes = 1;
+    } else if (!profile.lowMemory) {
+        lanes = Math.max(1, Math.min(MAX_PAGE_LANES, cores - 2));
+    } else if (estimatedMemoryGiB >= 4 && cores >= 4) {
+        lanes = Math.min(MAX_MODEST_MEMORY_PAGE_LANES, Math.max(1, cores - 2));
+        maxInFlightBytes = (estimatedMemoryGiB * 1024 ** 3) / 8;
+    } else {
+        lanes = 1;
+    }
     return {
         producerConcurrency: lanes,
         // A finished page is committed as soon as every page before it is.
         maxChunkPages: 1,
         // Finished pages waiting on an earlier one leave the other lanes working.
         maxInFlightPages: lanes * 2,
-        maxInFlightBytes: (resolveBrowserEstimatedMemoryGiB() * 1024 ** 3) / 4,
+        maxInFlightBytes,
     };
 }
 
