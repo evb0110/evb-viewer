@@ -6,8 +6,11 @@
         :locale="locale"
         :disabled="disabled"
         class="app-input-number"
-        :class="[`app-input-number--${size}`, { 'app-input-number--plain': !increment && !decrement }, rootClass]"
-        data-slot="root"
+        :class="[
+            `app-input-number--${size}`,
+            { 'app-input-number--compact': density === 'compact', 'app-input-number--plain': !increment && !decrement },
+            rootClass,
+        ]"
         @update:model-value="emit('update:modelValue', Number.isNaN($event) ? null : $event)"
     >
         <NumberFieldInput
@@ -15,7 +18,6 @@
             :aria-describedby="field.describedBy.value"
             :aria-invalid="field.invalid.value || undefined"
             :placeholder="placeholder"
-            data-slot="base"
             v-bind="$attrs"
         />
         <div
@@ -40,7 +42,6 @@
         <div
             v-if="decrement"
             class="app-input-number__step app-input-number__step--decrement"
-            data-slot="decrement"
         >
             <NumberFieldDecrement
                 as-child
@@ -74,6 +75,7 @@ const {
     formatOptions = undefined,
     placeholder = undefined,
     size = 'md',
+    density = 'default',
     disabled = false,
     increment = true,
     decrement = true,
@@ -89,6 +91,8 @@ const {
     formatOptions?: Intl.NumberFormatOptions | undefined;
     placeholder?: string | undefined;
     size?: 'xs' | 'sm' | 'md';
+    /** Tightens stepper buttons and icons for dense inspector grids. */
+    density?: 'default' | 'compact';
     disabled?: boolean;
     /** Shows the + and − steppers; a field without them takes typed values only. */
     increment?: boolean;
@@ -122,6 +126,8 @@ const rootValueProps = computed(() => ({
 
     .app-input-number__base {
         width: 100%;
+        min-inline-size: var(--app-input-number-min-width, 0);
+        min-block-size: var(--app-input-number-min-height, auto);
         border: 0;
         border-radius: var(--app-radius-md);
         background-color: var(--app-bg);
@@ -151,39 +157,44 @@ const rootValueProps = computed(() => ({
 
     .app-input-number__base:disabled {
         cursor: not-allowed;
-        opacity: 0.75;
+        opacity: var(--app-input-disabled-opacity, 0.75);
+        background-color: var(--app-input-disabled-bg, var(--app-bg));
+        color: var(--app-input-disabled-color, var(--app-text-highlighted));
     }
 
     /* The app's fields are dense: a md number field is a 2rem row of 13px text. */
     .app-input-number--md .app-input-number__base {
-        min-height: var(--app-control-height-sm);
-        padding: var(--app-space-sm) var(--app-space-19xl);
+        min-block-size: var(--app-input-number-min-height, var(--app-control-height-sm));
+        padding-block: var(--app-space-sm);
+        padding-inline: var(--app-input-number-padding-inline, var(--app-space-19xl));
         border-radius: var(--app-control-radius);
-        font-size: var(--app-text-size-body-sm);
+        font-size: var(--app-input-number-font-size, var(--app-text-size-body-sm));
         line-height: var(--app-line-height-control);
     }
 
     .app-input-number--sm .app-input-number__base {
-        padding: var(--app-space-lg) var(--app-space-18xl);
-        font-size: var(--app-font-size-sm);
+        padding-block: var(--app-space-lg);
+        padding-inline: var(--app-input-number-padding-inline, var(--app-space-18xl));
+        font-size: var(--app-input-number-font-size, var(--app-font-size-sm));
         line-height: var(--app-control-line-height-xs);
     }
 
     .app-input-number--xs .app-input-number__base {
-        padding: var(--app-space-sm) var(--app-space-17xl);
-        font-size: var(--app-font-size-sm);
+        padding-block: var(--app-space-sm);
+        padding-inline: var(--app-input-number-padding-inline, var(--app-space-17xl));
+        font-size: var(--app-input-number-font-size, var(--app-font-size-sm));
         line-height: var(--app-control-line-height-xs);
     }
 
     @media (width >= 48rem) {
         .app-input-number--sm .app-input-number__base,
         .app-input-number--xs .app-input-number__base {
-            font-size: var(--app-font-size-xs);
+            font-size: var(--app-input-number-font-size, var(--app-font-size-xs));
         }
     }
 
     .app-input-number--plain .app-input-number__base {
-        padding-inline: var(--app-space-6xl);
+        padding-inline: var(--app-input-number-padding-inline, var(--app-space-6xl));
         text-align: start;
     }
 
@@ -196,16 +207,32 @@ const rootValueProps = computed(() => ({
 
     .app-input-number__step--increment {
         inset-inline-end: 0;
-        padding-inline-end: var(--app-space-sm);
+        padding-inline-end: var(--app-input-number-step-padding, var(--app-space-sm));
     }
 
     .app-input-number__step--decrement {
         inset-inline-start: 0;
-        padding-inline-start: var(--app-space-sm);
+        padding-inline-start: var(--app-input-number-step-padding, var(--app-space-sm));
+    }
+
+    .app-input-number--compact .app-input-number__step--increment,
+    .app-input-number--compact .app-input-number__step--decrement {
+        padding-inline: var(--app-input-number-step-padding, var(--app-space-3xs));
     }
 
     .app-input-number .app-input-number__step .app-input-number__button {
         color: var(--app-text-toned);
+        min-inline-size: var(--app-input-number-button-size, auto);
+        min-block-size: var(--app-input-number-button-size, auto);
+        justify-content: center;
+    }
+
+    .app-input-number--compact .app-input-number__step .app-input-number__button {
+        width: var(--app-input-number-button-size, var(--app-control-height-xs));
+        height: var(--app-input-number-button-size, var(--app-control-height-xs));
+        padding: 0;
+
+        --app-button-icon-size: var(--app-input-number-icon-size, var(--app-icon-size-xs));
     }
 
     .app-input-number .app-input-number__step .app-input-number__button:hover:enabled {

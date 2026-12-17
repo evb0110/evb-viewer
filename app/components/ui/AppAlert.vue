@@ -2,22 +2,16 @@
     <div
         class="app-alert"
         :class="`app-alert--${color}`"
-        data-slot="root"
     >
         <AppIcon
             v-if="icon"
             :name="icon"
             class="app-alert__icon"
-            data-slot="icon"
         />
-        <div
-            class="app-alert__wrapper"
-            data-slot="wrapper"
-        >
+        <div class="app-alert__wrapper">
             <div
                 v-if="title || slots.title"
                 class="app-alert__title"
-                data-slot="title"
             >
                 <slot name="title">{{ title }}</slot>
             </div>
@@ -25,14 +19,12 @@
                 v-if="description || slots.description"
                 class="app-alert__description"
                 :class="{ 'app-alert__description--after-title': title || slots.title }"
-                data-slot="description"
             >
                 <slot name="description">{{ description }}</slot>
             </div>
             <div
                 v-if="slots.actions"
                 class="app-alert__actions"
-                data-slot="actions"
             >
                 <slot name="actions" />
             </div>

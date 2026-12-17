@@ -2,7 +2,6 @@
     <div
         class="app-progress-bar"
         :class="`app-progress-bar--${variant}`"
-        data-slot="root"
     >
         <div
             role="progressbar"
@@ -14,7 +13,6 @@
             :data-value="normalizedValue ?? undefined"
             data-max="100"
             class="app-progress-bar__track"
-            data-slot="base"
         >
             <div
                 class="app-progress-bar__indicator"
@@ -22,7 +20,6 @@
                 :data-value="normalizedValue ?? undefined"
                 data-max="100"
                 :style="indicatorStyle"
-                data-slot="indicator"
             />
         </div>
     </div>

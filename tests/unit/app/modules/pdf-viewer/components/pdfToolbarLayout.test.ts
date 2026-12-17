@@ -135,7 +135,7 @@ it('bounds the compact app menu panel independently of the current submenu conte
         /:global\(html\[data-shell-layout=\x27compact\x27\] \.app-menu\.toolbar-menu-panel\) \{\s*inline-size: min\([^;]+;/u,
     );
     expect(source).toMatch(
-        /(?::global\()?\.app-menu \[data-slot='itemLabel'\]\)? \{\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/u,
+        /(?::global\()?\.app-menu \.app-dropdown-item__label\)? \{\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/u,
     );
 });
 

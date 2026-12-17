@@ -903,30 +903,6 @@
     overscroll-behavior: contain;
 }
 
-/* Toasts name files, and file names often have no break opportunity; a long
-   path scrolls inside a toast of bounded height instead of growing it. */
-.app-toast [data-slot='description'] {
-    line-height: var(--app-line-height-body);
-    max-block-size: 6lh;
-    overflow-wrap: anywhere;
-    overflow-y: auto;
-    scrollbar-color: var(--app-scrollbar-thumb) var(--app-scrollbar-track);
-}
-
-/* Toast actions are full sentences in some languages: wrap them instead of truncating. */
-.app-toast [data-slot='actions'] button {
-    max-inline-size: 100%;
-    block-size: auto;
-}
-
-.app-toast [data-slot='actions'] button [data-slot='label'] {
-    overflow: visible;
-    text-overflow: clip;
-    white-space: normal;
-    overflow-wrap: break-word;
-    text-align: start;
-}
-
 .app-toast-failure-description {
     display: flex;
     flex-direction: column;
@@ -965,24 +941,24 @@ html[data-toast-dismiss-all] .app-toast-viewport {
 /* Keep a neutral supporting surface when the radio dot indicates selection.
    Choices without a visible indicator share the segment fill below. */
 .app-choice {
-    background-color: var(--app-bg);
+    background-color: var(--app-radio-item-bg, var(--app-bg));
 }
 
-.app-choice [data-slot='label'] {
+.app-choice .app-radio-group__label {
     color: var(--app-text-muted);
 }
 
-.app-choice:hover:not(:has([data-state='checked'], :disabled)) [data-slot='label'] {
+.app-choice:hover:not([data-state='checked'], [data-disabled]) .app-radio-group__label {
     color: var(--app-text);
 }
 
-.app-choice:has([data-state='checked']) {
+.app-choice[data-state='checked'] {
     z-index: var(--app-z-local-raised);
     border-color: var(--app-choice-selected-border);
     background-color: var(--app-choice-selected-bg);
 }
 
-.app-choice:has([data-state='checked']) [data-slot='label'] {
+.app-choice[data-state='checked'] .app-radio-group__label {
     color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -994,29 +970,29 @@ html[data-toast-dismiss-all] .app-toast-viewport {
     background-color: var(--app-bg);
 }
 
-.app-choice--table [data-slot='label'],
-.app-choice--table [data-slot='icon'] {
+.app-choice--table .app-radio-group__label,
+.app-choice--table .app-radio-group__icon {
     color: var(--app-text-toned);
 }
 
-.app-choice--table:hover:not(:has([data-state='checked'], :disabled)) {
+.app-choice--table:hover:not([data-state='checked'], [data-disabled]) {
     border-color: var(--app-field-border);
     background-color: var(--app-toolbar-control-hover-bg);
 }
 
-.app-choice--table:hover:not(:has([data-state='checked'], :disabled)) [data-slot='label'],
-.app-choice--table:hover:not(:has([data-state='checked'], :disabled)) [data-slot='icon'] {
+.app-choice--table:hover:not([data-state='checked'], [data-disabled]) .app-radio-group__label,
+.app-choice--table:hover:not([data-state='checked'], [data-disabled]) .app-radio-group__icon {
     color: var(--app-text);
 }
 
-.app-choice--table:has([data-state='checked']) {
+.app-choice--table[data-state='checked'] {
     z-index: auto;
     border-color: var(--app-field-border);
     background-color: var(--app-choice-selected-bg);
 }
 
-.app-choice--table:has([data-state='checked']) [data-slot='label'],
-.app-choice--table:has([data-state='checked']) [data-slot='icon'] {
+.app-choice--table[data-state='checked'] .app-radio-group__label,
+.app-choice--table[data-state='checked'] .app-radio-group__icon {
     color: var(--app-text-highlighted);
     font-weight: var(--app-font-weight-semibold);
 }
@@ -1026,13 +1002,13 @@ html[data-toast-dismiss-all] .app-toast-viewport {
     border-color: var(--app-field-border);
 }
 
-.app-choice--table:has(:disabled) [data-slot='label'],
-.app-choice--table:has(:disabled) [data-slot='icon'] {
+.app-choice--table[data-disabled] .app-radio-group__label,
+.app-choice--table[data-disabled] .app-radio-group__icon {
     color: var(--app-text-muted);
 }
 
-.app-choice--table:has([data-state='checked']:disabled) [data-slot='label'],
-.app-choice--table:has([data-state='checked']:disabled) [data-slot='icon'] {
+.app-choice--table[data-state='checked'][data-disabled] .app-radio-group__label,
+.app-choice--table[data-state='checked'][data-disabled] .app-radio-group__icon {
     color: var(--app-text-toned);
 }
 
@@ -1130,7 +1106,7 @@ html[data-toast-dismiss-all] .app-toast-viewport {
 }
 
 @media not (forced-colors: active) {
-    .app-choice--segment:has([data-state='checked']:enabled),
+    .app-choice--segment[data-state='checked']:not([data-disabled]),
     .app-choice-toggle[aria-pressed='true']:enabled,
     .app-segmented:not(.app-segmented--tabs)
         > .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']):enabled {
@@ -1140,7 +1116,7 @@ html[data-toast-dismiss-all] .app-toast-viewport {
         outline-offset: calc(-1 * var(--app-space-sm));
     }
 
-    .app-choice--segment:has([data-state='checked']:enabled) :is([data-slot='label'], [data-slot='icon']) {
+    .app-choice--segment[data-state='checked']:not([data-disabled]) :is(.app-radio-group__label, .app-radio-group__icon) {
         color: inherit;
     }
 }
@@ -1151,13 +1127,13 @@ html[data-toast-dismiss-all] .app-toast-viewport {
         border: var(--app-hairline-height) solid ButtonText;
     }
 
-    .app-radio [data-slot='indicator']::after,
-    [role='switch'] [data-slot='thumb'] {
+    .app-radio .app-radio-group__indicator::after,
+    .app-switch__thumb {
         forced-color-adjust: preserve-parent-color;
         background-color: currentColor;
     }
 
-    .app-choice:has([data-state='checked']) [data-slot='label'],
+    .app-choice[data-state='checked'] .app-radio-group__label,
     .app-choice-toggle[aria-pressed='true'],
     .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']) {
         text-decoration: underline;
@@ -1745,15 +1721,6 @@ html[data-shell-layout='compact'] {
     --app-toast-dismiss-all-height: var(--app-compact-touch-target);
     --app-toast-bottom-offset: calc(var(--app-bottom-lane-inset) + var(--app-toast-statusbar-gap));
 
-    .app-toast [data-slot='description'] {
-        max-block-size: 10lh;
-    }
-
-    .app-toast button {
-        min-inline-size: var(--app-compact-touch-target);
-        min-block-size: var(--app-compact-touch-target);
-    }
-
     .toolbar-menu-panel {
         z-index: var(--app-z-menu);
     }
@@ -1765,90 +1732,10 @@ html[data-shell-layout='compact'] {
     }
 }
 
-@media (pointer: coarse) and (orientation: landscape) {
-    html[data-shell-layout='compact'] .app-toast [data-slot='description'] {
-        max-block-size: 4lh;
-    }
-}
-
-/* Compact and touch browser dialogs share accessible controls and wrapping. */
+/* Compact and touch browser controls share contrast, sizing and focus rings. */
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) {
     html[data-shell-runtime='browser'] {
-        [role='dialog'].app-task-page[data-slot='content'] {
-            position: fixed;
-            inset: 0;
-            display: flex;
-            flex-direction: column;
-            inline-size: 100%;
-            block-size: 100dvh;
-            max-inline-size: none;
-            max-block-size: none;
-            box-sizing: border-box;
-            margin: 0;
-            padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-            transform: none;
-            translate: none;
-            border: 0;
-            border-radius: 0;
-            background: var(--app-bg);
-            box-shadow: none;
-            outline: none;
-        }
-
-        [role='dialog'].app-task-page[data-slot='content'] > :is([data-slot='header'], [data-slot='footer']) {
-            flex: 0 0 auto;
-            min-block-size: 0;
-            padding: var(--app-space-3xl) var(--app-compact-page-inset);
-        }
-
-        /* A task page's header is the phone's top app bar: the same height, a leading
-           Close or Back icon where the reader keeps its menu icon, then the title. */
-        [role='dialog'].app-task-page[data-slot='content'] > [data-slot='header'] {
-            align-items: center;
-            gap: var(--app-space-sm);
-            min-block-size: var(--app-compact-topbar-height);
-            padding-block: 0;
-            padding-inline: var(--app-space-sm);
-        }
-
-        [role='dialog'].app-task-page[data-slot='content'] > [data-slot='header']:not(:has(> [data-slot='close'])) > [data-slot='wrapper'] {
-            padding-inline-start: calc(var(--app-compact-page-inset) - var(--app-space-sm));
-        }
-
-        [role='dialog'].app-task-page[data-slot='content'] > [data-slot='header'] [data-slot='title'] {
-            font-size: var(--app-compact-title-size);
-            line-height: 1.2;
-        }
-
-        [role='dialog'].app-task-page[data-slot='content']
-            > [data-slot='header']
-            > [data-slot='close']
-            :is([data-slot='leadingIcon'], .iconify) {
-            inline-size: var(--app-compact-topbar-icon-size);
-            block-size: var(--app-compact-topbar-icon-size);
-        }
-
-        [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body'] {
-            flex: 1 1 auto;
-            min-block-size: 0;
-            overflow-y: auto;
-            overscroll-behavior: contain;
-            scrollbar-gutter: auto;
-            font-size: 1rem;
-        }
-
-        [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body'].app-task-page-panel {
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-        }
-
-        [role='dialog'].app-task-page [data-slot='close']:focus-visible {
-            outline: 2px solid var(--app-primary);
-            outline-offset: -2px;
-        }
-
         [role='dialog'] :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea) {
             min-block-size: var(--app-compact-touch-target);
             font-size: 1rem;
@@ -1866,105 +1753,26 @@ html[data-shell-layout='compact'] {
                 --app-field-border: var(--app-text-dimmed);
             }
 
-            :is(input, textarea, button[role='combobox'], button[role='checkbox'], button[role='radio'])[data-slot='base'] {
+            :is(.app-input__base, .app-textarea__base, .app-input-number__base, .app-select, .app-checkbox__base, .app-radio-group__base) {
                 --app-border-accented: var(--app-text-dimmed);
             }
 
-            [role='switch'][data-slot='base'][data-state='unchecked'] {
+            .app-switch__base[data-state='unchecked'] {
                 background-color: var(--app-text-dimmed);
             }
 
             :is(
-                    input,
-                    textarea,
-                    button[role='combobox'],
-                    button[role='checkbox'],
-                    button[role='radio'],
-                    button[role='switch']
-                )[data-slot='base']:not([aria-invalid='true'], :where(.app-choice--segment *)):focus-visible {
+                    .app-input__base,
+                    .app-textarea__base,
+                    .app-input-number__base,
+                    .app-select,
+                    .app-checkbox__base,
+                    .app-radio-group__base,
+                    .app-switch__base
+                ):not([aria-invalid='true'], :where(.app-choice--segment *)):focus-visible {
                 outline: 2px solid var(--app-primary);
                 outline-offset: 2px;
             }
-        }
-
-        [role='dialog'][data-slot='content'] > [data-slot='header'] {
-            min-inline-size: 0;
-        }
-
-        [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='wrapper'] {
-            min-inline-size: 0;
-        }
-
-        [role='dialog'][data-slot='content'] > [data-slot='header'] [data-slot='title'] {
-            min-inline-size: 0;
-            white-space: normal;
-            overflow-wrap: anywhere;
-        }
-
-        [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='close'] {
-            position: static;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex: none;
-            margin-inline-start: auto;
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
-        }
-
-        /* A task page's Close or Back leads the title, as Android's full-screen dialogs
-           and Up affordance do. */
-        [role='dialog'].app-task-page[data-slot='content'] > [data-slot='header'] > [data-slot='close'],
-        [role='dialog'][data-slot='content'] > [data-slot='header'] > [data-slot='close'].app-task-back {
-            order: -1;
-            margin-inline-start: 0;
-        }
-
-        [role='dialog'][data-slot='content'] > [data-slot='footer'] {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: stretch;
-            gap: var(--app-space-3xl);
-        }
-
-        [role='dialog'][data-slot='content'] > [data-slot='footer'] > button {
-            height: auto;
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
-            max-inline-size: 100%;
-            flex: 1 1 min-content;
-            justify-content: center;
-        }
-
-        [role='dialog'][data-slot='content'] > [data-slot='footer'] > button > [data-slot='label'] {
-            white-space: normal;
-            overflow: visible;
-            overflow-wrap: break-word;
-            text-overflow: clip;
-            line-height: var(--app-line-height-text);
-        }
-
-        [role='listbox'] [role='option'] {
-            min-block-size: var(--app-compact-touch-target);
-        }
-
-        [role='listbox'] [role='option'] [data-slot='itemLabel'] {
-            white-space: normal;
-            overflow-wrap: anywhere;
-        }
-    }
-}
-
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-height: 500px) {
-    html[data-shell-layout='compact'] {
-        [role='dialog'].app-task-page[data-slot='content']:not(:has(> .app-task-page-panel)) {
-            overflow-y: auto;
-        }
-
-        [role='dialog'].app-task-page[data-slot='content'] > [data-slot='body']:not(.app-task-page-panel) {
-            flex: 0 0 auto;
-            overflow: visible;
         }
     }
 }
