@@ -782,8 +782,8 @@ function isNoPagesError(error: unknown): boolean {
 
 /**
  * Satisfies opening validation (`purpose: 'opening'`) from the single revision-bound
- * exact opening geometry owner instead of running a separate qpdf `page-count` walk.
- * Returns `null` when native geometry cannot judge the file so the caller falls back to qpdf.
+ * exact opening geometry owner instead of running a second page count.
+ * Returns `null` when native geometry cannot judge the file so the caller checks the page tree.
  */
 export async function validateOpeningPdfWithGeometry(
     context: IDocumentsSenderIdContext,
@@ -813,7 +813,7 @@ export async function validateOpeningPdfWithGeometry(
         }
         return {
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         };
@@ -838,7 +838,7 @@ export async function validateOpeningPdfWithGeometry(
         ) {
             throw error;
         }
-        logger.debug('Opening validation falling back to qpdf after native geometry error', {
+        logger.debug('Opening validation checking the page tree after native geometry error', {
             error: getErrorMessage(error),
         });
         return null;

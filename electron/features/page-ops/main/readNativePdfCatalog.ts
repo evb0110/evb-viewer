@@ -1,6 +1,5 @@
 import { PDF_CATALOG_MAX_JSON_BYTES } from '@contracts/desktopPdfPageOps';
 import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { QPDF_TIMEOUT_MS } from '@electron/pdf/pdfPageCount';
 
 interface INativePdfCatalogReadOptions {
     commandLabel: string;
@@ -13,7 +12,7 @@ function readCatalog(binaryPath: string, inputPath: string, options: INativePdfC
         binaryPath,
         { kind: 'readCatalog', inputPath },
         {
-            timeoutMs: QPDF_TIMEOUT_MS,
+            timeoutMs: 2 * 60 * 1000,
             maxResponseBytes: PDF_CATALOG_MAX_JSON_BYTES,
             ...options,
         },

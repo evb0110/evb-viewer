@@ -51,8 +51,8 @@ vi.mock('@electron/features/documents/main/documentFilePathResolution', () => ({
     resolveExistingReadableBinaryPath: vi.fn(async () => mocks.path),
     resolveExistingReadableDocumentOrImagePath: vi.fn(async () => mocks.path),
 }));
-vi.mock('@electron/features/documents/main/fingerprintFileWithUtilityProcess', () => ({
-    fingerprintFileWithUtilityProcess: mocks.inspect,
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: async (_job: unknown, [path]: string[]) => ({ report: await mocks.inspect(path) }),
 }));
 
 describe('managed temporary file handles', () => {

@@ -5,11 +5,10 @@ import type { IPdfConformanceProfile } from '@contracts/pdfConformance';
 import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
 import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
-import { QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { getErrorMessage } from '@electron/utils/error';
 import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
@@ -19,7 +18,6 @@ import {
     type TPdfConformanceCapabilityErrorCode,
 } from '@electron/features/documents/main/pdfConformanceCapabilityError';
 
-const PDF_CONFORMANCE_STRUCTURAL_DIAGNOSTIC_MAX_BYTES = 1 * 1024 * 1024;
 const PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS = 10 * 60 * 1000;
 
 const PDF_CONFORMANCE_NATIVE_COMMAND_LABEL = 'evb-pdf-page-ops(pdf-conformance)';
@@ -85,25 +83,13 @@ async function readPdfConformanceFactsFromPath(
             if (options.strict || isAbortError(error) || !(hasNativeErrorCode(error) && error.code === 'corrupt-xref')) {
                 throw error;
             }
-            // Damaged cross-reference tables that the structural indexer refuses can still be
-            // recovered by qpdf without decrypting or decompressing streams; structural facts
-            // on the repaired file are authoritative.
+            // Recover the xref without dropping unreachable metadata.
             facts = await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (scratchDir) => {
                 const repairedPath = join(scratchDir, 'repaired.pdf');
-                await runDesktopQpdfWasm(
-                    { command: 'conformance-repair', inputPath: filePath, outputPath: repairedPath },
-                    {
-                        timeoutMs: options.timeoutMs ?? PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS,
-                        maxStdoutBytes: PDF_CONFORMANCE_FACTS_MAX_BYTES,
-                        maxStderrBytes: PDF_CONFORMANCE_STRUCTURAL_DIAGNOSTIC_MAX_BYTES,
-                        allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
-                        commandLabel: 'qpdf(conformance-repair)',
-                        ...(options.signal ? { signal: options.signal } : {}),
-                        ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
-                        ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
-                        ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
-                    },
-                );
+                await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'conformance-repair' } }, [filePath], {
+                    outputPath: repairedPath,
+                    signal: options.signal,
+                });
                 return runConformanceCommand(repairedPath);
             });
         }
@@ -128,8 +114,4 @@ export async function analyzePdfConformancePath(
     options: IPdfConformancePathAnalysisOptions = {},
 ): Promise<IPdfConformanceProfile> {
     return createPdfConformanceProfile(await readPdfConformanceFactsFromPath(filePath, options));
-}
-
-export async function validatePdfStructureFromPath(filePath: string, options: IPdfConformancePathAnalysisOptions = {}) {
-    await readPdfConformanceFactsFromPath(filePath, options);
 }

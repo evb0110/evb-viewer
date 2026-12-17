@@ -45,10 +45,13 @@ import {
     commitDocumentMutation,
     requireOpenDocument,
 } from '@electron/file-access/documentStore';
-import { verifyPdfTempFile } from '@electron/features/documents/main/verifyPdfTempFile';
 import type { IDocumentsSenderIdContext, IDocumentsWebContentsContext } from '@electron/features/documents/documentsContexts';
 import { registerMainOperation, type IRegisteredMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import { createTypedStagedArtifact, releaseManagedTempFileHandle } from '@electron/features/documents/main/managedTempFileHandles';
+import {
+    createTypedStagedArtifact,
+    releaseManagedTempFileHandle,
+    resolveTypedStagedArtifact,
+} from '@electron/features/documents/main/managedTempFileHandles';
 import { writeFileHandleFully } from '@electron/file-access/writeFileHandleFully';
 
 function createPdfPersistenceErrorFrame(
@@ -139,7 +142,7 @@ const pendingCleanupPromises = new Set<Promise<void>>();
 function createEmptyPdfValidationResult(message: string): IPdfValidationResult {
     return {
         isValid: false,
-        tool: 'qpdf',
+        tool: 'native',
         errors: [message],
         warnings: [],
     };
@@ -413,16 +416,12 @@ async function stageSession(session: ISerializedPdfPersistenceSession): Promise<
     // The file this session wrote, as it is now: the receipt below must name this file object unchanged.
     const writtenFile = await session.handle.stat({ bigint: true });
     await session.handle.close();
-    const validation = await validatePdfFile(session.tempPath, { signal: session.lifecycleOperation.signal });
+    const validation = await validatePdfFile(session.tempPath, { signal: session.lifecycleOperation.signal }, session.changedObjectRefs);
     if (!validation.isValid) {
         return {
             validation,
             stagedOutput: null,
         };
-    }
-    const stagedValidation = validation;
-    if (stagedValidation.tool !== 'qpdf') {
-        throw new Error('Serialized PDF staging requires qpdf validation');
     }
     if (allowOpenPath(session.tempPath, session.sender) === null) {
         throw new Error('Serialized PDF staging path could not be granted for verification');
@@ -440,8 +439,8 @@ async function stageSession(session: ISerializedPdfPersistenceSession): Promise<
         { senderId: session.senderId },
         session.tempPath,
         {
-            qpdfCheck: true,
-            qpdfResult: stagedValidation,
+            structureCheck: true,
+            structureResult: validation,
             tailCheck,
             semanticCheck: false,
             fsynced: true,
@@ -450,10 +449,10 @@ async function stageSession(session: ISerializedPdfPersistenceSession): Promise<
     );
     session.isStaged = true;
     session.stagedOutput = stagedOutput;
-    session.stagedValidation = stagedValidation;
+    session.stagedValidation = validation;
     refreshSessionTimeout(session);
     return {
-        validation: stagedValidation,
+        validation,
         stagedOutput,
     };
 }
@@ -475,15 +474,8 @@ async function commitSession(
         session.workingPath,
         async () => {
             await assertQueuedWorkingCopyMutationPreconditions(session.workingPath, session.expectedDocumentRevisionToken);
-            await verifyPdfTempFile(session.tempPath, {
-                signal: session.lifecycleOperation.signal,
-                ownerId: `serialized-pdf:${session.id}`,
-                receipt: {
-                    artifact: stagedOutput,
-                    context: { senderId: session.senderId },
-                },
-                ...(session.changedObjectRefs.length ? { changedObjectRefs: session.changedObjectRefs } : {}),
-            });
+            session.lifecycleOperation.signal.throwIfAborted();
+            await resolveTypedStagedArtifact({ senderId: session.senderId }, stagedOutput);
             await commitDocumentMutation(
                 requireOpenDocument(session.workingPath, session.senderId),
                 session.expectedDocumentRevisionToken,

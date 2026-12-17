@@ -40,3 +40,26 @@ fn images_to_pdf() {
     assert_eq!(digest, golden["sha256"]);
     assert_eq!(progress.into_inner(), [(1, 2), (2, 2)]);
 }
+
+#[test]
+fn fingerprint() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let golden: Value =
+        serde_json::from_str(include_str!("../../protocol-fixtures/fingerprint.json")).unwrap();
+    let scratch = std::env::temp_dir().join(format!("evb-fingerprint-{}", std::process::id()));
+    let request = json!({
+        "inputs": [root.join(golden["path"].as_str().unwrap())], "scratch": scratch,
+        "job": { "kind": "fingerprint" },
+    });
+    let result = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    fs::remove_dir_all(scratch).unwrap();
+    assert_eq!(
+        result["result"]["report"],
+        json!({"bytes":golden["bytes"],"sha256":golden["sha256"]})
+    );
+}

@@ -1,9 +1,7 @@
 //! One instance per job. File indices refer to snapshots supplied by the worker
 //! or scratch handles opened below. Only request and result JSON cross the ABI.
 use crate::{run, Control};
-use evb_native_support::wasm_request_allocation::{
-    WasmRequestAllocation, WASM_MAX_BUFFER_BYTES, WASM_REQUEST_ALLOCATION_ABI_VERSION,
-};
+use evb_native_support::wasm_request_allocation::{WasmRequestAllocation, WASM_MAX_BUFFER_BYTES};
 use std::{
     cell::{Cell, RefCell},
     io::{self, Write},
@@ -140,11 +138,6 @@ impl<'a> Files<'a> {
 thread_local! {
     static REQUEST: WasmRequestAllocation = const { WasmRequestAllocation::new(WASM_MAX_BUFFER_BYTES) };
     static RESPONSE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
-
-#[no_mangle]
-pub extern "C" fn evb_wasm_request_allocation_abi_version() -> u32 {
-    WASM_REQUEST_ALLOCATION_ABI_VERSION
 }
 
 #[no_mangle]

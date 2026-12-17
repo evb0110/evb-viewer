@@ -37,7 +37,7 @@ import { explainWriteRefusal } from '@electron/file-access/explainWriteRefusal';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 import { toDocumentSaveResult } from '@electron/features/documents/main/workingCopySave';
-import { createNativeIncrementalMutationSemanticScopeSha256 } from '@electron/features/documents/main/documentSaveUtilityProtocol';
+import { nativePdfSemanticScope } from '@contracts/nativePdfSemanticScope';
 import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 import {
     createOpaqueNativePdfStagedArtifact,
@@ -324,10 +324,10 @@ async function runNativeWorkingCopyCommand(
                         context,
                         appendTargetPath,
                         {
-                            qpdfCheck: false,
+                            structureCheck: false,
                             tailCheck: true,
                             semanticCheck: true,
-                            semanticScopeSha256: createNativeIncrementalMutationSemanticScopeSha256(),
+                            semanticScopeSha256: nativePdfSemanticScope,
                             fsynced: true,
                         },
                         { release: () => endDocumentAppend(entry, appendTargetPath, staged) },

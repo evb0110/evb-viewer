@@ -2,7 +2,6 @@ import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import type { IJobBrokerRunContext } from '@electron/resources/jobBroker';
 import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import { QPDF_TIMEOUT_MS } from '@electron/pdf/pdfPageCount';
 
 export interface IPageStructureOptions {
     signal?: AbortSignal;
@@ -28,7 +27,7 @@ function requirePageOpsBinary() {
  */
 export async function runPageStructureCommand(request: TPageStructureRequest, options: IPageStructureOptions = {}) {
     await runDesktopPageOpsWasm(requirePageOpsBinary(), request, {
-        timeoutMs: QPDF_TIMEOUT_MS,
+        timeoutMs: 2 * 60 * 1000,
         commandLabel: `pdf-page-ops(${request.kind})`,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),

@@ -67,7 +67,7 @@ function remapBookmarkItems(
     });
 }
 
-/** Resolve accepted names and pending references before qpdf rewrites identities. */
+/** Resolve accepted names and pending references before the writer rewrites identities. */
 export async function resolvePageMetadataSourceTargets(
     metadata: IPageOpsMetadataSnapshot | undefined,
     sourcePath: string,
@@ -88,7 +88,7 @@ export async function resolvePageMetadataSourceTargets(
         throw new Error('Native bookmark target resolution is unavailable');
     }
     // The renderer omits bookmarks it has not read since the last reload. The
-    // working PDF still holds them, and qpdf is about to rewrite their pages, so
+    // working PDF still holds them, and the writer is about to rewrite their pages, so
     // read them here instead of letting a deleted page keep its bookmark. An
     // empty tree over a source without one changes nothing, so it is dropped
     // and no remap appends it; one that empties the source's tree stays.

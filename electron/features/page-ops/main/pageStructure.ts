@@ -1,7 +1,7 @@
 import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { type IPageStructureOptions, runPageStructureCommand } from '@electron/features/page-ops/main/pageStructureCommand';
 import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import { assertNonEmptyPdfOutput, QPDF_TIMEOUT_MS } from '@electron/features/page-ops/main/qpdf';
+import { assertNonEmptyPdfOutput } from '@electron/features/page-ops/main/pdfStructure';
 import { formatPageMoveRanges, validatePageDeleteRanges } from '@electron/features/page-ops/domain/pageNumbers';
 import { requirePageIndex, type IPageMoveRangeSegment, type IPageMoveRanges } from '@contracts/pageNumbers';
 
@@ -105,7 +105,7 @@ export async function rotatePages(pdfPath: string, pages: number[], angle: TRota
             mode: 'in-place',
         },
         {
-            timeoutMs: QPDF_TIMEOUT_MS,
+            timeoutMs: 2 * 60 * 1000,
             commandLabel: 'evb-pdf-page-ops(page-rotation)',
             ...options,
         },

@@ -4,44 +4,19 @@ import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
 import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
 import { isAbortError } from '@electron/utils/abort';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('pdf-append-base');
 
-const QPDF_REWRITE_TIMEOUT_MS = 10 * 60 * 1000;
-// Admission reads the file tail; only a base above the native eager-load
-// ceiling runs qpdf's page-tree walk, which has its own 110-second bound.
 const APPEND_ADMISSION_TIMEOUT_MS = 2 * 60 * 1000;
 const APPEND_ADMISSION_MAX_OUTPUT_BYTES = 64 * 1024;
 
-/** Rewrites a PDF through qpdf, which rebuilds a damaged cross-reference table. */
-export async function rewritePdfWithQpdf(
-    inputPath: string,
-    outputPath: string,
-    operation?: {
-        signal: AbortSignal;
-        cancelGroup?: string;
-    },
-) {
-    await runDesktopQpdfWasm(
-        { command: 'rewrite', inputPath, outputPath },
-        {
-            allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
-            commandLabel: 'qpdf(rewrite)',
-            timeoutMs: QPDF_REWRITE_TIMEOUT_MS,
-            ...(operation === undefined
-                ? {}
-                : {
-                      signal: operation.signal,
-                      ...(operation.cancelGroup === undefined ? {} : { cancelGroup: operation.cancelGroup }),
-                  }),
-        },
-    );
+export async function rewritePdf(inputPath: string, outputPath: string, operation?: { signal?: AbortSignal }) {
+    await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'rewrite' } }, [inputPath], { outputPath, signal: operation?.signal });
 }
 
 /**
@@ -85,7 +60,7 @@ async function repairPdfPageTree(binaryPath: string, inputPath: string, outputPa
         binaryPath,
         { kind: 'repairPageTree', inputPath, outputPath },
         {
-            timeoutMs: QPDF_REWRITE_TIMEOUT_MS,
+            timeoutMs: 10 * 60 * 1000,
             commandLabel: 'evb-pdf-page-ops(repair-page-tree)',
             ...(signal === undefined ? {} : { signal }),
         },
@@ -101,7 +76,7 @@ function isNoPagesNativeError(error: unknown) {
 
 /**
  * Gives a new working copy a base that edits can be appended to. Damaged
- * cross-reference chains are rebuilt with qpdf (`xref`), and eligible page-tree
+ * cross-reference chains are rebuilt (`xref`), and eligible page-tree
  * defects are repaired natively (`page-tree`) before anything reads object
  * numbers from the file. Every object number the viewer later captures then
  * belongs to the file its edits are saved into. A resource ceiling is not
@@ -128,7 +103,7 @@ export async function normalizePdfAppendBase(sourcePath: string, workingPath: st
         let ranNativeRepair = false;
 
         if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
-            await rewritePdfWithQpdf(currentPath, rewrittenPath, signal === undefined ? undefined : { signal });
+            await rewritePdf(currentPath, rewrittenPath, signal === undefined ? undefined : { signal });
             currentPath = rewrittenPath;
             currentAdmission = await readPdfAppendAdmission(binaryPath, currentPath, signal);
             if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {

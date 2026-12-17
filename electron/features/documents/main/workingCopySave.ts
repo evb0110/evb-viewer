@@ -19,7 +19,7 @@ import {
 import { explainWriteRefusal } from '@electron/file-access/explainWriteRefusal';
 import { validatePdfFile, validatePdfFileForSave } from '@electron/features/documents/main/pdfConformance';
 import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
-import { rewritePdfWithQpdf } from '@electron/pdf/pdfAppendBase';
+import { rewritePdf } from '@electron/pdf/pdfAppendBase';
 import { createLogger } from '@electron/utils/createLogger';
 import { optimizeLargePdfForOrdinarySave, optimizePdfForSave } from '@electron/features/documents/main/pdfSaveAsOptimization';
 import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
@@ -36,7 +36,7 @@ function requireSenderId(context: IDocumentsSenderIdContext): number {
 function createOriginalChangedValidationResult(): IPdfValidationResult {
     return {
         isValid: false,
-        tool: 'qpdf',
+        tool: 'native',
         errors: ['Original file changed on disk; save skipped to avoid overwriting external edits'],
         warnings: [],
     };
@@ -241,7 +241,7 @@ export async function handleRepairPdfSave(
         workingPath,
         options,
         async (currentPath, outputPath) => {
-            await rewritePdfWithQpdf(currentPath, outputPath);
+            await rewritePdf(currentPath, outputPath);
             return optimizeLargePdfForOrdinarySave(outputPath);
         },
         'Failed to repair and save',
@@ -261,7 +261,6 @@ export async function handleOptimizePdfForInteraction(
             await copyNewWorkingFile(currentPath, outputPath);
             return optimizePdfForSave(outputPath, {
                 force: true,
-                label: 'qpdf(optimize-current-pdf)',
             });
         },
         'Failed to optimize PDF',

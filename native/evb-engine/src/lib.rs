@@ -104,18 +104,27 @@ fn identity(host: &impl Host, request: &Request) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(option_env!("EVB_NATIVE_BUILD_ID_EVB_ENGINE").unwrap_or(env!("CARGO_PKG_VERSION")));
     hash.update(serde_json::to_vec(&request.job)?);
-    let mut buffer = vec![0; 1 << 20];
     for index in 0..request.inputs.len() {
-        let len = host.input_len(index)?;
-        hash.update(len.to_le_bytes());
-        let mut offset = 0;
-        while offset < len {
-            let size = (len - offset).min(buffer.len() as u64) as usize;
-            host.read_at(index, offset, &mut buffer[..size])?;
-            hash.update(&buffer[..size]);
-            offset += size as u64;
-        }
+        hash.update(host.input_len(index)?.to_le_bytes());
+        hash_input(host, index, &mut hash)?;
     }
+    hex(hash)
+}
+
+fn hash_input(host: &impl Host, index: usize, hash: &mut Sha256) -> Result<u64> {
+    let len = host.input_len(index)?;
+    let mut buffer = vec![0; len.min(1 << 20) as usize];
+    let mut offset = 0;
+    while offset < len {
+        let size = (len - offset).min(buffer.len() as u64) as usize;
+        host.read_at(index, offset, &mut buffer[..size])?;
+        hash.update(&buffer[..size]);
+        offset += size as u64;
+    }
+    Ok(len)
+}
+
+fn hex(hash: Sha256) -> Result<String> {
     use std::fmt::Write as _;
     let mut hex = String::with_capacity(64);
     for byte in hash.finalize() {
@@ -135,11 +144,22 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         return Err("A document job needs at least one input".into());
     }
     let id = match request.job {
-        Job::PdfStructure(_) => "result".to_string(),
-        Job::ImagesToPdf(_) => identity(&host, request)?,
+        Job::Fingerprint | Job::PdfStructure(_) => "result".to_string(),
+        Job::Optimize(_) | Job::ImagesToPdf(_) => identity(&host, request)?,
     };
     host.files.prepare(&id)?;
     let outcome = match &request.job {
+        Job::Fingerprint => {
+            let mut hash = Sha256::new();
+            let bytes = hash_input(&host, 0, &mut hash)?;
+            Outcome::Fingerprint(protocol::Fingerprint {
+                bytes,
+                sha256: hex(hash)?,
+            })
+        }
+        Job::Optimize(options) => {
+            Outcome::Optimize(evb_pdf_page_ops::optimization::optimize(&host, options)?)
+        }
         Job::PdfStructure(op) => {
             Outcome::PdfStructure(pdf::structure(&host, op, request.inputs.len())?)
         }

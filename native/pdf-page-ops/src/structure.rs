@@ -92,6 +92,7 @@ pub fn execute(operation: &Operation, inputs: &[&[u8]], output: &mut impl Write)
     match operation {
         Operation::PageCount => {}
         Operation::Inspect { objects } => {
+            check(&doc, &pages, &mut warnings)?;
             for object in objects {
                 inspect(&doc, object)?;
             }

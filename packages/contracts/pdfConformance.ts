@@ -30,7 +30,7 @@ export type TPdfConformanceProfileBase = Except<IPdfConformanceProfile, 'saveRes
 
 export const PDF_VALIDATION_RESULT_SCHEMA = v.object({
     isValid: v.boolean(),
-    tool: v.picklist(['qpdf', 'browser', 'native']),
+    tool: v.picklist(['browser', 'native']),
     errors: v.pipe(v.array(v.string()), v.readonly()),
     warnings: v.pipe(v.array(v.string()), v.readonly()),
 });

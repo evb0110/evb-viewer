@@ -55,18 +55,18 @@ const fileIdentitySchema = v.variant('platform', [posixFileIdentitySchema, win32
 
 const stagedArtifactValidationsSchema = v.pipe(
     v.object({
-        qpdfCheck: v.boolean(),
+        structureCheck: v.boolean(),
         tailCheck: v.boolean(),
         semanticCheck: v.boolean(),
         fsynced: v.boolean(),
-        qpdfResult: v.exactOptional(PDF_VALIDATION_RESULT_SCHEMA),
+        structureResult: v.exactOptional(PDF_VALIDATION_RESULT_SCHEMA),
         semanticScopeSha256: v.exactOptional(sha256Schema),
         changedObjectRefsSha256: v.exactOptional(sha256Schema),
     }),
     v.check(
         (value) =>
-            (value.qpdfResult === undefined || value.qpdfResult.tool === 'qpdf') &&
-            (!value.qpdfCheck || value.qpdfResult?.isValid === true) &&
+            (value.structureResult === undefined || value.structureResult.tool === 'native') &&
+            (!value.structureCheck || value.structureResult?.isValid === true) &&
             (!value.semanticCheck || value.semanticScopeSha256 !== undefined),
     ),
 );

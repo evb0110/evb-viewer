@@ -24,6 +24,8 @@ pub struct Request {
     deny_unknown_fields
 )]
 pub enum Job {
+    Fingerprint,
+    Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
     PdfStructure(evb_pdf_page_ops::structure::Operation),
     ImagesToPdf(ImageOptions),
 }
@@ -41,6 +43,14 @@ pub struct ImageOptions {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct Fingerprint {
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct ImageReport {
     pub page_count: usize,
 }
@@ -49,6 +59,8 @@ pub struct ImageReport {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "report", rename_all = "kebab-case")]
 pub enum Outcome {
+    Fingerprint(Fingerprint),
+    Optimize(evb_pdf_page_ops::optimization::Report),
     PdfStructure(evb_pdf_page_ops::structure::Report),
     ImagesToPdf(ImageReport),
 }
