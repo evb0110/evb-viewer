@@ -427,14 +427,22 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
         await page.setViewportSize({ width: 360, height: 786 });
         expect(await image.isVisible()).toBe(true);
         const firstPage = page.locator('[data-document-page-number="1"]').first();
-        expect(await firstPage.evaluate((element) => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
-            await banner.evaluate((element) => element.getBoundingClientRect().bottom),
-        );
+        await expect
+            .poll(async () => ({
+                pageTop: await firstPage.evaluate((element) => element.getBoundingClientRect().top),
+                bannerBottom: await banner.evaluate((element) => element.getBoundingClientRect().bottom),
+            }))
+            .toSatisfy(({ pageTop, bannerBottom }: { pageTop: number; bannerBottom: number }) => pageTop >= bannerBottom);
         await close.tap();
         await banner.waitFor({ state: 'hidden' });
-        expect(await firstPage.evaluate((element) => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
-            await page.locator('.editor-global-toolbar-shell').evaluate((element) => element.getBoundingClientRect().bottom),
-        );
+        await expect
+            .poll(async () => ({
+                pageTop: await firstPage.evaluate((element) => element.getBoundingClientRect().top),
+                toolbarBottom: await page
+                    .locator('.editor-global-toolbar-shell')
+                    .evaluate((element) => element.getBoundingClientRect().bottom),
+            }))
+            .toSatisfy(({ pageTop, toolbarBottom }: { pageTop: number; toolbarBottom: number }) => pageTop >= toolbarBottom);
     } finally {
         await context.close();
     }

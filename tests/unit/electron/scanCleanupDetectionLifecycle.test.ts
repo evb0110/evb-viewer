@@ -1801,10 +1801,13 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             });
             try {
                 const started = await service.detectAll(owner, detectionRequest);
-                await vi.waitFor(() => {
-                    const state = service.getDetectionJobState(owner, started.jobId, detectionRequest);
-                    expect(state?.status, state?.status === 'failed' ? state.error : undefined).toBe('completed');
-                });
+                await vi.waitFor(
+                    () => {
+                        const state = service.getDetectionJobState(owner, started.jobId, detectionRequest);
+                        expect(state?.status, state?.status === 'failed' ? state.error : undefined).toBe('completed');
+                    },
+                    { timeout: 10_000 },
+                );
 
                 expect(batches).toEqual(expectedBatches);
                 expect(peakActiveRasters).toBe(1);

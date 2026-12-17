@@ -47,6 +47,7 @@ const laneControls = vi.hoisted(() => ({
     readOverride: null as (() => Promise<Buffer>) | null,
     mkdtempOverride: null as ((prefix: string) => Promise<string>) | null,
     lstatOverride: null as ((path: string, options?: unknown) => Promise<unknown>) | null,
+    statOverride: null as ((path: string, options?: unknown) => Promise<unknown>) | null,
     nextLaneId: 1,
     hostProfile: {
         logicalCpus: 2,
@@ -182,6 +183,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
             laneControls.lstatOverride && String(args[0]).includes('djvu-reply-')
                 ? laneControls.lstatOverride(String(args[0]), args[1])
                 : actual.lstat(...args),
+        stat: (...args: Parameters<typeof actual.stat>) =>
+            laneControls.statOverride && String(args[0]).endsWith('evb-djvulibre.wasm')
+                ? laneControls.statOverride(String(args[0]), args[1])
+                : actual.stat(...args),
     };
 });
 
@@ -198,6 +203,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         laneControls.readOverride = null;
         laneControls.mkdtempOverride = null;
         laneControls.lstatOverride = null;
+        laneControls.statOverride = null;
         laneControls.nextLaneId = 1;
         laneControls.hostProfile = {
             logicalCpus: 2,
@@ -225,6 +231,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         laneControls.readOverride = null;
         laneControls.mkdtempOverride = null;
         laneControls.lstatOverride = null;
+        laneControls.statOverride = null;
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
@@ -271,6 +278,70 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
             lane.replyOk((lane.posted[0] as { id: number }).id, true);
         }
         await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
+    });
+
+    it('reserves startup slots before descriptor I/O so queued cancellations cannot steal a lane and aborted starts wake waiters', async () => {
+        const jobBrokerModule = await import('@electron/resources/jobBroker');
+        vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
+        laneControls.hostProfile = { ...laneControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3 };
+        laneControls.autoReady = false;
+
+        const firstStatGate = Promise.withResolvers<void>();
+        const secondStatGate = Promise.withResolvers<void>();
+        const thirdStatGate = Promise.withResolvers<void>();
+        let statCalls = 0;
+        laneControls.statOverride = async () => {
+            const call = ++statCalls;
+            if (call === 1) {
+                await firstStatGate.promise;
+            } else if (call === 2) {
+                await secondStatGate.promise;
+            } else if (call === 3) {
+                await thirdStatGate.promise;
+            }
+            return { dev: 1n, ino: 2n, size: 8n, mtimeNs: 3n, isFile: () => true };
+        };
+
+        const { runDjvuEngine, setDjvuEngineLaneFactoryForTests } = await import('@electron/features/djvu/main/djvuEnginePool');
+        setDjvuEngineLaneFactoryForTests((start, options) => new FakeDjvuLane(start, options));
+
+        const firstController = new AbortController();
+        const queuedController = new AbortController();
+        const first = runDjvuEngine(
+            { type: 'hasText', djvuPath: '/tmp/first.djvu' },
+            { signal: firstController.signal, memoryAdmissionTimeoutMs: null },
+        );
+        const second = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/second.djvu' }, { memoryAdmissionTimeoutMs: null });
+        const queuedCanceled = runDjvuEngine(
+            { type: 'hasText', djvuPath: '/tmp/queued-canceled.djvu' },
+            { signal: queuedController.signal, memoryAdmissionTimeoutMs: null },
+        );
+        const fourth = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/fourth.djvu' }, { memoryAdmissionTimeoutMs: null });
+
+        await vi.waitFor(() => expect(statCalls).toBe(2));
+        expect(laneControls.spawned).toHaveLength(0);
+
+        // The third request queued behind the two pending starts and aborts without touching descriptor I/O.
+        queuedController.abort();
+        await expect(queuedCanceled).rejects.toMatchObject({ name: 'AbortError' });
+        expect(statCalls).toBe(2);
+
+        // Aborting an in-flight descriptor build frees its reserved startup slot for the next waiter.
+        firstController.abort();
+        await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.waitFor(() => expect(statCalls).toBe(3));
+
+        secondStatGate.resolve();
+        thirdStatGate.resolve();
+        await vi.waitFor(() => expect(laneControls.spawned).toHaveLength(2));
+        for (const lane of laneControls.spawned) {
+            lane.markReady();
+        }
+        await vi.waitFor(() => expect(laneControls.spawned.every((lane) => lane.posted.length === 1)).toBe(true));
+        for (const lane of laneControls.spawned) {
+            lane.replyOk((lane.posted[0] as { id: number }).id, true);
+        }
+        await expect(Promise.all([second, fourth])).resolves.toEqual([true, true]);
     });
 
     it('delivers the same internally verified module to two lanes while main-to-host wire carries only path, witness, and controls', async () => {
