@@ -126,21 +126,20 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
     // — is work the user must be able to stop.
     // This workspace's run, not the window's: another document's job is
     // admission's business, and its Cancel belongs to that document.
-    const isRunning = computed(
-        () => (isScanCleanupRunning.value && scanCleanupRun.ownerId === options.ownerId) || transition.value !== 'idle',
-    );
+    const ownsActiveRun = computed(() => isScanCleanupRunning.value && scanCleanupRun.ownerId === options.ownerId);
+    const isRunning = computed(() => ownsActiveRun.value || transition.value !== 'idle');
     const otherDocumentRunning = computed(() => isScanCleanupRunning.value && scanCleanupRun.ownerId !== options.ownerId);
     let interruptPendingTransition: (() => void) | null = null;
     const cancelRefusal = ref('');
     const jobIsFinishing = computed(
         () => scanCleanupRun.jobState?.status === 'committing' || scanCleanupRun.jobState?.status === 'completed',
     );
-    const finishing = computed(() => scanCleanupRun.ownerId === options.ownerId && jobIsFinishing.value);
-    const cancelStatusText = computed(() => (finishing.value ? t('scanCleanup.cancelFinishing') : cancelRefusal.value));
+    const finishing = computed(() => ownsActiveRun.value && jobIsFinishing.value);
+    const cancelStatusText = computed(() =>
+        finishing.value ? t('scanCleanup.cancelFinishing') : isRunning.value ? cancelRefusal.value : '',
+    );
     const cancelRequested = computed(
-        () =>
-            (stopRequested.value && isRunning.value) ||
-            (scanCleanupRun.ownerId === options.ownerId && scanCleanupRun.jobState?.status === 'canceling'),
+        () => (stopRequested.value && isRunning.value) || (ownsActiveRun.value && scanCleanupRun.jobState?.status === 'canceling'),
     );
     // The run this workspace reads its outcome under.
     const runIdentity = () => [options.ownerId, options.sourcePath.value, options.documentRevision.value] as const;
@@ -777,7 +776,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
         processedPages,
         // The job's progress once it exists; the click that precedes it is
         // described by the transition instead of a placeholder count.
-        jobProgress: computed(() => (scanCleanupRun.ownerId === options.ownerId ? (scanCleanupRun.jobState?.progress ?? null) : null)),
+        jobProgress: computed(() => (ownsActiveRun.value ? (scanCleanupRun.jobState?.progress ?? null) : null)),
         // The toolbar's action, whatever the rail shows: the whole document.
         runLabel: computed(() => t('scanCleanup.cleanUp')),
         runDisabledReason,

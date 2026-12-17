@@ -685,6 +685,7 @@ const documentLifecycle = useWorkspaceDocumentLifecycle({
     openSurface: documentOpenSurface,
     isShown: () => isActive || (isRenderActive ?? isActive),
     isStaged: () => isTabStaged(tabId),
+    isReaderPresentationMounted: () => surfaceMode.value === 'reader',
     resolveWholePageFit: (shape) =>
         context.viewerDefaults.resolveWholePageFit(
             shape && {
