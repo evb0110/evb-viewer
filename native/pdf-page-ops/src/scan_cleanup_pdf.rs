@@ -9333,7 +9333,7 @@ impl<'a> ScanSource<'a> {
         Ok((if append.is_empty() { full } else { append }, report))
     }
     pub fn visibility(&self, pages: &[u32]) -> Result<Vec<u8>> {
-        crate::ocr_text_visibility_from_source(self.data, self.len, pages, false)
+        crate::visibility::ocr_text_visibility_from_source(self.data, self.len, pages, false)
     }
     pub fn join(parts: &[Vec<u8>]) -> Result<Vec<u8>> {
         let sources = crate::open_page_structure_sources(
