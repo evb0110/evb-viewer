@@ -8,21 +8,29 @@
             class="app-switch__container"
             data-slot="container"
         >
-            <SwitchRoot
+            <button
                 :id="field.id.value"
-                :model-value="modelValue"
+                type="button"
+                role="switch"
+                :aria-checked="modelValue"
+                :aria-labelledby="attrs['aria-label'] ? undefined : field.labelledBy.value"
+                :aria-describedby="describedBy"
+                :data-state="state"
+                :data-disabled="disabled ? '' : undefined"
                 :disabled="disabled"
-                :aria-describedby="field.describedBy.value"
                 class="app-switch__base"
                 data-slot="base"
                 v-bind="$attrs"
-                @update:model-value="emit('update:modelValue', $event)"
+                @click="toggle"
+                @keydown.enter.prevent="toggle"
             >
-                <SwitchThumb
+                <span
                     class="app-switch__thumb"
+                    :data-state="state"
+                    :data-disabled="disabled ? '' : undefined"
                     data-slot="thumb"
                 />
-            </SwitchRoot>
+            </button>
         </div>
         <div
             v-if="label || slots.label || description"
@@ -39,6 +47,7 @@
             </label>
             <p
                 v-if="description"
+                :id="`${field.id.value}-description`"
                 class="app-switch__description"
                 data-slot="description"
             >
@@ -50,7 +59,6 @@
 
 <script setup lang="ts">
 import type { TClassValue } from '@app/types/controls';
-import { SwitchRoot, SwitchThumb } from 'reka-ui';
 import { useAppFormField } from '@app/composables/useAppFormField';
 
 defineOptions({ inheritAttrs: false });
@@ -75,8 +83,20 @@ const {
 }>();
 
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
+const attrs = useAttrs();
 const slots = useSlots();
 const field = useAppFormField(() => id);
+const state = computed<'checked' | 'unchecked'>(() => (modelValue ? 'checked' : 'unchecked'));
+const describedBy = computed(
+    () => [field.describedBy.value, description ? `${field.id.value}-description` : undefined].filter(Boolean).join(' ') || undefined,
+);
+
+function toggle() {
+    if (disabled) {
+        return;
+    }
+    emit('update:modelValue', !modelValue);
+}
 </script>
 
 <style scoped>
