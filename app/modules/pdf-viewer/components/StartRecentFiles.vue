@@ -567,6 +567,25 @@ function confirmClearRecent() {
 </script>
 
 <style scoped>
+.start-recent {
+    --app-color-error-50: oklch(97.1% 0.013 17.38deg);
+    --app-opacity-faint: 0.7;
+    --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
+    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
+    --app-start-row-padding: var(--app-space-8xl) 0 var(--app-space-8xl) var(--app-space-13xl);
+    --app-start-location-margin: calc(var(--app-space-2xl) * -1);
+    --app-start-location-padding: var(--app-space-xs) var(--app-space-2xl);
+    --app-start-empty-min-height: 14rem;
+    --app-start-skeleton-name-width: min(25rem, 78%);
+    --app-start-skeleton-location-width: 7.5rem;
+    --app-start-skeleton-time-width: 5.75rem;
+}
+
+html.dark .start-recent {
+    --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 80%, var(--app-text) 20%);
+    --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 70%, var(--app-text) 30%);
+}
+
 .recent-dialog-text {
     color: var(--app-text-muted);
     font-size: var(--app-font-size-sm);
@@ -640,11 +659,11 @@ function confirmClearRecent() {
 }
 
 .recent-table {
-    --recent-actions-width: calc(var(--app-action-size-sm) + var(--app-start-row-actions-padding-right));
+    --recent-actions-width: calc(var(--app-action-size-sm) + var(--app-space-8xl));
 
     display: grid;
     grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
-    column-gap: var(--app-start-row-column-gap);
+    column-gap: var(--app-space-12xl);
     grid-auto-rows: min-content;
     align-content: start;
     border-top: 1px solid var(--app-start-row-divider);
@@ -679,7 +698,7 @@ function confirmClearRecent() {
     position: sticky;
     top: 0;
     z-index: var(--app-z-local-raised);
-    padding-block: var(--app-start-row-head-padding-block);
+    padding-block: var(--app-space-2xl);
     background: color-mix(in oklab, var(--app-bg) 92%, var(--app-bg-muted) 8%);
 }
 
@@ -769,7 +788,7 @@ function confirmClearRecent() {
 .recent-location {
     display: inline-flex;
     align-items: center;
-    gap: var(--app-start-control-gap);
+    gap: var(--app-space-2xl);
     min-width: 0;
     max-width: 100%;
     margin-left: var(--app-start-location-margin);
@@ -843,8 +862,8 @@ function confirmClearRecent() {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: var(--app-start-control-gap);
-    padding-inline-end: var(--app-start-row-actions-padding-right);
+    gap: var(--app-space-2xl);
+    padding-inline-end: var(--app-space-8xl);
 }
 
 .recent-file-icon {
@@ -898,25 +917,22 @@ function confirmClearRecent() {
 
 /* Phones: Android text zoom leaves a handful of characters per line, so show the
    whole name over up to two lines instead of cutting it to one. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .recent-file-details {
-        .recent-file-name {
-            display: -webkit-box;
-            overflow: hidden;
-            overflow-wrap: anywhere;
-            -webkit-box-orient: vertical;
-            -webkit-line-clamp: 2;
-            line-clamp: 2;
-        }
+html[data-shell-layout='compact'] .recent-file-details {
+    .recent-file-name {
+        display: -webkit-box;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+    }
 
-        .recent-file-name-prefix,
-        .recent-file-name-suffix {
-            display: inline;
-            overflow: visible;
-            text-overflow: clip;
-            white-space: normal;
-        }
+    .recent-file-name-prefix,
+    .recent-file-name-suffix {
+        display: inline;
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
     }
 }
 
@@ -925,7 +941,7 @@ function confirmClearRecent() {
     position: relative;
     display: block;
     overflow: hidden;
-    border-radius: var(--app-action-radius);
+    border-radius: var(--app-radius-sm);
     background: color-mix(in oklab, var(--app-bg-muted) 86%, var(--app-border) 14%);
 }
 
@@ -970,7 +986,7 @@ function confirmClearRecent() {
     width: var(--app-action-size-sm);
     height: var(--app-action-size-sm);
     border: 0;
-    border-radius: var(--app-action-radius);
+    border-radius: var(--app-radius-sm);
     background: transparent;
     color: var(--app-text-dimmed);
     cursor: pointer;
@@ -987,7 +1003,7 @@ function confirmClearRecent() {
 @media (hover: hover) {
     .recent-action:hover {
         background: var(--app-start-row-action-hover-bg);
-        color: var(--app-start-row-remove-hover-fg);
+        color: var(--app-text);
     }
 }
 
@@ -997,13 +1013,13 @@ function confirmClearRecent() {
 }
 
 .recent-action--remove {
-    color: var(--app-start-row-remove-fg);
+    color: var(--app-text-dimmed);
 }
 
 @media (hover: hover) {
     .recent-action--remove:hover {
         background: var(--app-start-row-remove-hover-bg);
-        color: var(--app-start-row-remove-hover-fg);
+        color: var(--app-text);
     }
 }
 
@@ -1012,7 +1028,7 @@ function confirmClearRecent() {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--app-start-empty-gap);
+    gap: var(--app-space-7xl);
     flex: 1 1 auto;
     min-height: var(--app-start-empty-min-height);
     border-top: 1px solid var(--app-start-row-divider);
@@ -1026,8 +1042,8 @@ function confirmClearRecent() {
 }
 
 .recent-empty-icon {
-    width: var(--app-start-empty-icon-size);
-    height: var(--app-start-empty-icon-size);
+    width: var(--app-document-icon-height);
+    height: var(--app-document-icon-height);
     color: var(--app-text-dimmed);
     opacity: var(--app-opacity-faint);
 }
@@ -1036,7 +1052,7 @@ function confirmClearRecent() {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--app-start-footer-gap);
+    gap: var(--app-space-12xl);
     flex: 0 0 auto;
     padding: var(--app-start-footer-padding);
     border-top: 1px solid var(--app-start-row-divider);
@@ -1082,7 +1098,7 @@ html.app-low-graphics .recent-skeleton-line::after {
 
 @container (max-width: 40rem) {
     .recent-table {
-        column-gap: var(--app-start-row-column-gap-compact);
+        column-gap: var(--app-space-8xl);
     }
 
     .recent-col--location {
@@ -1218,21 +1234,18 @@ html.app-low-graphics .recent-skeleton-line::after {
 
 /* A phone shows Recent as a flat section on the page margin, like the open
    actions above it, instead of a card running into the screen edges. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .start-recent {
-        border: 0;
-        border-radius: 0;
-        background: transparent;
+html[data-shell-layout='compact'] .start-recent {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
 
-        .recent-header {
-            padding-inline: var(--app-compact-page-inset);
-        }
+    .recent-header {
+        padding-inline: var(--app-compact-page-inset);
+    }
 
-        .recent-title {
-            font-size: var(--app-compact-title-size);
-            line-height: 1.2;
-        }
+    .recent-title {
+        font-size: var(--app-compact-title-size);
+        line-height: 1.2;
     }
 }
 

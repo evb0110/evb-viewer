@@ -795,6 +795,10 @@ function openComment(comment: IAnnotationCommentSummary) {
 
 <style scoped>
 .notes-list-section {
+    --app-annotation-preview-height: 4.7rem;
+}
+
+.notes-list-section {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xl);
@@ -1133,7 +1137,7 @@ function openComment(comment: IAnnotationCommentSummary) {
 }
 
 .note-match {
-    background: var(--app-pdf-search-result-highlight-bg);
+    background: var(--app-document-search-result-highlight-bg);
     color: inherit;
     border-radius: var(--app-radius-xs);
     padding: 0;

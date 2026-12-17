@@ -187,6 +187,38 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 </script>
 
 <style scoped>
+.snip-overlay {
+    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 62%, transparent);
+    --app-snip-selection-border: color-mix(in oklab, var(--app-primary) 90%, var(--app-bg) 10%);
+    --app-snip-selection-border-width: 1.5px;
+    --app-snip-selection-radius: 2px;
+    --app-snip-flash-fill: color-mix(in oklab, var(--app-bg) 60%, var(--app-primary) 40%);
+    --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 36%, transparent);
+    --app-snip-badge-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-primary) 22%);
+    --app-snip-badge-border: color-mix(in oklab, var(--app-primary) 45%, var(--app-border) 55%);
+    --app-snip-badge-padding: 0.35rem 0.6rem;
+    --app-snip-badge-radius: 999px;
+    --app-snip-badge-font-size: 0.74rem;
+    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg) 88%, var(--app-border) 12%);
+    --app-snip-hint-fg: var(--app-text-muted);
+    --app-snip-hint-border: var(--app-border);
+    --app-snip-hint-padding: 0.33rem 0.55rem;
+    --app-snip-hint-radius: 999px;
+    --app-snip-hint-font-size: 0.7rem;
+    --app-snip-hint-offset-top: 0.65rem;
+}
+
+html.dark .snip-overlay {
+    --app-snip-cutout-fill: color-mix(in oklab, var(--app-bg) 55%, transparent);
+    --app-snip-flash-fill: color-mix(in oklab, var(--app-bg-elevated) 45%, var(--app-primary) 55%);
+    --app-snip-flash-glow: color-mix(in oklab, var(--app-primary) 44%, transparent);
+    --app-snip-badge-bg: color-mix(in oklab, var(--app-bg-elevated) 74%, var(--app-primary) 26%);
+    --app-snip-badge-border: color-mix(in oklab, var(--app-primary) 52%, var(--app-border) 48%);
+    --app-snip-hint-bg: color-mix(in oklab, var(--app-bg-elevated) 86%, var(--app-border) 14%);
+    --app-snip-hint-fg: var(--app-text);
+    --app-snip-hint-border: color-mix(in oklab, var(--app-border) 80%, var(--app-text-muted) 20%);
+}
+
 .snip-overlay.is-clean .snip-selection {
     border-color: transparent;
     box-shadow: none;
@@ -253,7 +285,7 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 }
 
 .snip-flash {
-    border: 2px solid var(--app-snip-flash-border);
+    border: 2px solid var(--app-primary);
     background: var(--app-snip-flash-fill);
     box-shadow: 0 0 12px 2px var(--app-snip-flash-glow);
     animation: snip-flash 400ms ease-out forwards;
@@ -270,7 +302,7 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
     border-radius: var(--app-snip-badge-radius);
     border: 1px solid var(--app-snip-badge-border);
     background: var(--app-snip-badge-bg);
-    color: var(--app-snip-badge-fg);
+    color: var(--app-text-highlighted);
     font-size: var(--app-snip-badge-font-size);
     line-height: 1;
     font-weight: 600;
@@ -281,7 +313,7 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
     overflow: hidden;
     text-overflow: ellipsis;
     box-sizing: border-box;
-    box-shadow: var(--app-snip-badge-shadow);
+    box-shadow: var(--app-shadow-popup);
     animation: snip-badge 200ms ease-out;
     pointer-events: none;
 }
@@ -346,10 +378,7 @@ const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
 }
 
 /* On a phone the mode bar below the page carries the hint and Cancel. */
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .snip-hint {
-        display: none;
-    }
+html[data-shell-layout='compact'] .snip-hint {
+    display: none;
 }
 </style>

@@ -1285,11 +1285,6 @@ function getLanguageModelStateIcon(state: string) {
 .language-chip-toggle:focus-visible {
     outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .chip-primary-badge {
@@ -1335,11 +1330,6 @@ function getLanguageModelStateIcon(state: string) {
 .chip-promote-button:focus-visible {
     outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .chip-code {
@@ -1496,110 +1486,107 @@ function getLanguageModelStateIcon(state: string) {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .ocr-body {
-        .language-picker-header {
-            padding-block: var(--app-space-sm);
-            background: var(--app-bg);
-        }
+html[data-shell-layout='compact'] .ocr-body {
+    .language-picker-header {
+        padding-block: var(--app-space-sm);
+        background: var(--app-bg);
+    }
 
-        .ocr-settings,
-        .language-picker-list {
-            min-block-size: 0;
-            overflow-y: auto;
-            overscroll-behavior: contain;
-        }
+    .ocr-settings,
+    .language-picker-list {
+        min-block-size: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
 
-        .language-picker {
-            display: flex;
-            flex: 1 1 auto;
-            min-block-size: 0;
-            flex-direction: column;
-        }
+    .language-picker {
+        display: flex;
+        flex: 1 1 auto;
+        min-block-size: 0;
+        flex-direction: column;
+    }
 
-        .language-picker-list {
-            flex: 1 1 auto;
-        }
+    .language-picker-list {
+        flex: 1 1 auto;
+    }
 
-        /* Rows with a touch-target min-size must not shrink below their text inside a scrolling column. */
-        .ocr-settings > *,
-        .language-picker-list > * {
-            flex-shrink: 0;
-        }
+    /* Rows with a touch-target min-size must not shrink below their text inside a scrolling column. */
+    .ocr-settings > *,
+    .language-picker-list > * {
+        flex-shrink: 0;
+    }
 
-        .language-summary,
-        .recognition-toggle {
-            display: flex;
-            align-items: center;
-            gap: var(--app-space-3xl);
-            min-block-size: var(--app-compact-touch-target);
-            width: 100%;
-            text-align: start;
-        }
+    .language-summary,
+    .recognition-toggle {
+        display: flex;
+        align-items: center;
+        gap: var(--app-space-3xl);
+        min-block-size: var(--app-compact-touch-target);
+        width: 100%;
+        text-align: start;
+    }
 
-        .language-summary {
-            justify-content: space-between;
-            padding: var(--app-space-3xl);
-            border: 1px solid var(--app-border);
-            border-radius: var(--app-radius-md);
-        }
+    .language-summary {
+        justify-content: space-between;
+        padding: var(--app-space-3xl);
+        border: 1px solid var(--app-border);
+        border-radius: var(--app-radius-md);
+    }
 
-        .language-summary > span {
-            display: flex;
-            min-inline-size: 0;
-            flex-direction: column;
-            overflow-wrap: anywhere;
-        }
+    .language-summary > span {
+        display: flex;
+        min-inline-size: 0;
+        flex-direction: column;
+        overflow-wrap: anywhere;
+    }
 
-        .language-picker-heading {
-            flex-wrap: wrap;
-            row-gap: var(--app-space-sm);
-        }
+    .language-picker-heading {
+        flex-wrap: wrap;
+        row-gap: var(--app-space-sm);
+    }
 
-        .language-picker-heading .ocr-setting-legend {
-            max-inline-size: 100%;
-            overflow-wrap: anywhere;
-        }
+    .language-picker-heading .ocr-setting-legend {
+        max-inline-size: 100%;
+        overflow-wrap: anywhere;
+    }
 
-        .language-selection-count {
-            margin-inline-start: auto;
-        }
+    .language-selection-count {
+        margin-inline-start: auto;
+    }
 
-        .language-chip-group {
-            flex-direction: column;
-        }
+    .language-chip-group {
+        flex-direction: column;
+    }
 
-        .language-chip {
-            width: 100%;
-            flex-wrap: nowrap;
-            scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-3xl));
-        }
+    .language-chip {
+        width: 100%;
+        flex-wrap: nowrap;
+        scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-3xl));
+    }
 
-        .language-chip-toggle,
-        .chip-promote-button {
-            scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-12xl));
-        }
+    .language-chip-toggle,
+    .chip-promote-button {
+        scroll-margin-block-start: calc(2 * var(--app-compact-touch-target) + var(--app-space-12xl));
+    }
 
-        .language-chip.is-selected {
-            flex-wrap: wrap;
-        }
+    .language-chip.is-selected {
+        flex-wrap: wrap;
+    }
 
-        .language-chip.is-selected .language-chip-toggle,
-        .language-chip.is-selected .chip-promote-button {
-            flex: 1 0 100%;
-        }
+    .language-chip.is-selected .language-chip-toggle,
+    .language-chip.is-selected .chip-promote-button {
+        flex: 1 0 100%;
+    }
 
-        .chip-promote-button {
-            flex: 0 0 auto;
-            min-inline-size: var(--app-compact-touch-target);
-            justify-content: center;
-        }
+    .chip-promote-button {
+        flex: 0 0 auto;
+        min-inline-size: var(--app-compact-touch-target);
+        justify-content: center;
+    }
 
-        .chip-code {
-            order: 1;
-            margin-inline-start: auto;
-        }
+    .chip-code {
+        order: 1;
+        margin-inline-start: auto;
     }
 }
 

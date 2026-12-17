@@ -217,9 +217,9 @@ describe('browser OCR preprocessing', () => {
                 expect(await page.locator('.document-activity-row[data-activity-kind="ocr"]').count()).toBe(0);
                 await page.waitForFunction(
                     () =>
-                        document.querySelector('.page_container[data-page="1"] .textLayer')?.getAttribute('data-pdf-text-layer-ready') ===
+                        document.querySelector('.page_container[data-page="1"] .text-layer')?.getAttribute('data-pdf-text-layer-ready') ===
                             'true' &&
-                        (document.querySelector('.page_container[data-page="1"] .textLayer')?.textContent ?? '').includes('harbour'),
+                        (document.querySelector('.page_container[data-page="1"] .text-layer')?.textContent ?? '').includes('harbour'),
                     undefined,
                     { timeout: 30_000 },
                 );
@@ -230,7 +230,7 @@ describe('browser OCR preprocessing', () => {
                         const container = document.querySelector('.page_container[data-page="1"]')!;
                         const pageBox = container.querySelector('canvas')!.getBoundingClientRect();
                         const range = document.createRange();
-                        return [...container.querySelectorAll<HTMLElement>('.textLayer span')].flatMap((span) => {
+                        return [...container.querySelectorAll<HTMLElement>('.text-layer span')].flatMap((span) => {
                             const node = span.firstChild;
                             if (node?.nodeType !== Node.TEXT_NODE) {
                                 return [];

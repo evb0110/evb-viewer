@@ -350,6 +350,10 @@ function pasteImageFromClipboard() {
 </script>
 
 <style scoped>
+.annotation-context-menu {
+    --app-annotation-context-swatch-size: 1.35rem;
+}
+
 .annotation-context-menu-color-swatch {
     display: inline-block;
     width: var(--app-space-4xl);

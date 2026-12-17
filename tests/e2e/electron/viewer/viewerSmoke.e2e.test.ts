@@ -343,11 +343,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                 // Foreign links render in the viewer's read-only annotation
                 // layer while the canonical EVB layer owns editable
                 // annotations.
-                return Boolean(
-                    page?.querySelector(
-                        '.annotation-layer .linkAnnotation a[data-href], ' + '.annotationLayer .linkAnnotation a[data-href]',
-                    ),
-                );
+                return Boolean(page?.querySelector('.annotation-layer .linkAnnotation a[data-href]'));
             },
             { timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS },
         );
@@ -394,11 +390,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     const page = document.querySelector<HTMLElement>(
                         '.editor-pane.is-active .workspace-host[data-workspace-active="true"] ' + '.page_container[data-page="5"]',
                     );
-                    return Boolean(
-                        page?.querySelector(
-                            '.annotation-layer .linkAnnotation a[data-href], ' + '.annotationLayer .linkAnnotation a[data-href]',
-                        ),
-                    );
+                    return Boolean(page?.querySelector('.annotation-layer .linkAnnotation a[data-href]'));
                 },
                 { timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS },
             );

@@ -53,6 +53,11 @@ watch(
 
 <style scoped>
 .document-page-skeleton {
+    --app-document-page-skeleton-reveal-delay: 0.2s;
+    --app-document-page-skeleton-reveal-duration: 0.15s;
+}
+
+.document-page-skeleton {
     position: absolute;
     inset: 0;
     z-index: var(--app-z-document-page-skeleton);

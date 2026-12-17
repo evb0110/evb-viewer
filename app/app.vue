@@ -47,6 +47,7 @@ import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import type { IRuntimeErrorReport } from '@app/composables/useRuntimeErrorReports';
 import { useFailureToast, type IFailurePresentation } from '@app/composables/useFailureToast';
 import { applyUiScaleToDocument } from '@app/composables/useUiScale';
+import { applyDocumentCompactLayout } from '@app/composables/useCompactViewport';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getOrCaptureRendererBootstrapFailure } from '@app/utils/getOrCaptureRendererBootstrapFailure';
 import { waitForVisualFrames } from '@app/utils/asyncHelpers';
@@ -136,6 +137,9 @@ const route = useRoute();
 const standaloneWebAppEnabled = useRuntimeConfig().public.standaloneWebAppEnabled;
 const showStandaloneWebAppMetadata = computed(() => standaloneWebAppEnabled && !isElectronRoutePath(route.path));
 useDocumentTheme(() => settings.value.theme);
+const { isCompactViewport } = useCompactViewport();
+watch(isCompactViewport, applyDocumentCompactLayout, { immediate: true, flush: 'sync' });
+onScopeDispose(() => applyDocumentCompactLayout(false));
 const DEV_RELOAD_EVENT_KEY = 'evb-viewer:dev:last-vite-reload-event';
 const fatalRuntimeTitle = computed(() =>
     fatalRuntimeError.value?.kind === 'startup' ? t('errors.runtime.startupTitle') : t('errors.runtime.title'),

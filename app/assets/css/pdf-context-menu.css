@@ -1,7 +1,22 @@
+.pdf-context-menu-base {
+    --app-text-size-menu-shortcut: 0.64rem;
+    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 90%, var(--app-primary) 10%);
+    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--app-error) 72%, var(--app-text) 28%);
+    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--app-bg) 90%, var(--app-error) 10%);
+    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--app-bg-muted) 55%, var(--app-bg) 45%);
+}
+
+.dark .pdf-context-menu-base {
+    --app-pdf-context-menu-item-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 84%, var(--app-primary) 16%);
+    --app-pdf-context-menu-danger-fg: color-mix(in oklab, var(--app-error) 78%, var(--app-text) 22%);
+    --app-pdf-context-menu-danger-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 84%, var(--app-error) 16%);
+    --app-pdf-context-menu-panel-action-hover-bg: color-mix(in srgb, var(--app-bg-elevated) 62%, var(--app-bg) 38%);
+}
+
 .pdf-context-menu-base .pdf-context-menu__section-title {
     margin: 0;
     padding: var(--app-space-3xl) var(--app-space-5xl) var(--app-space-sm);
-    color: var(--app-pdf-context-menu-title-fg);
+    color: var(--app-text-dimmed);
     font-size: var(--app-text-size-menu-shortcut);
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -46,7 +61,7 @@
 
 .pdf-context-menu-base--grid .pdf-context-menu__action {
     border: none;
-    border-radius: var(--app-pdf-context-menu-item-radius);
+    border-radius: var(--app-radius-md);
     background: transparent;
     min-height: var(--app-control-height-sm);
     padding: 0 var(--pdf-context-menu-inline-padding);
@@ -61,7 +76,7 @@
     border: 1px solid transparent;
     border-radius: var(--app-radius-lg);
     background: transparent;
-    color: var(--app-pdf-context-menu-panel-action-fg);
+    color: var(--app-text-highlighted);
     font-size: var(--app-text-size-meta);
     min-height: 0;
     padding: var(--app-space-md) var(--app-space-2xl);
@@ -78,7 +93,7 @@
 }
 
 .pdf-context-menu-base--grid .pdf-context-menu__action:disabled {
-    color: var(--app-pdf-context-menu-item-disabled-fg);
+    color: var(--app-text-dimmed);
     background: transparent;
     cursor: default;
 }

@@ -491,6 +491,23 @@ function openFile() {
 
 <style scoped>
 .empty-state {
+    --app-content-width-2xl: 80rem;
+    --app-start-rail-item-fg: color-mix(in oklab, var(--app-text) 78%, var(--app-text-muted) 22%);
+    --app-start-shell-rail-width: 17.5rem;
+    --app-start-shell-min-height: 32rem;
+    --app-start-shell-padding: var(--app-space-10xl) clamp(var(--app-space-9xl), 2vw, var(--app-space-16xl)) var(--app-space-12xl);
+    --app-start-rail-padding: var(--app-space-3xl) var(--app-space-sm);
+    --app-start-rail-section-gap: 0.18rem;
+    --app-start-rail-item-height: 2.4rem;
+    --app-start-rail-badge-size: 1.25rem;
+    --app-start-panel-padding: var(--app-space-8xl) var(--app-space-13xl);
+    --app-start-panel-copy-font-size: 0.85rem;
+    --app-start-cta-min-width: 7.5rem;
+    --app-start-responsive-rail-padding: var(--app-space-sm) 0;
+    --app-start-responsive-panel-padding: var(--app-space-12xl) var(--app-space-15xl);
+}
+
+.empty-state {
     width: 100%;
     height: 100%;
 
@@ -503,11 +520,8 @@ function openFile() {
     container: start-pane / size;
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .empty-state {
-        padding: 0;
-    }
+html[data-shell-layout='compact'] .empty-state {
+    padding: 0;
 }
 
 /* Settings and Combine scroll inside their own page. A floor on Start here
@@ -530,13 +544,10 @@ function openFile() {
             min-height: 100%;
         }
 
-        /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-        @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-            html[data-shell-runtime='browser'] & .start-shell {
-                /* Tool pages hide the shell bar, leaving its inset at 0, yet
-                   still need to clear the system status bar. */
-                padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
-            }
+        html[data-shell-layout='compact'] & .start-shell {
+            /* Tool pages hide the shell bar, leaving its inset at 0, yet
+               still need to clear the system status bar. */
+            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
         }
 
         .start-main {
@@ -555,7 +566,7 @@ function openFile() {
 .start-shell {
     display: grid;
     grid-template-columns: var(--app-start-shell-rail-width) minmax(0, 1fr);
-    gap: var(--app-start-shell-gap);
+    gap: var(--app-space-16xl);
     width: 100%;
     max-width: var(--app-content-width-2xl);
 
@@ -570,7 +581,7 @@ function openFile() {
 .start-rail {
     display: flex;
     flex-direction: column;
-    gap: var(--app-start-rail-gap);
+    gap: var(--app-space-14xl);
     padding: var(--app-start-rail-padding);
 }
 
@@ -583,15 +594,15 @@ function openFile() {
 .rail-item {
     display: flex;
     align-items: center;
-    gap: var(--app-start-rail-item-gap);
+    gap: var(--app-space-8xl);
     width: 100%;
     height: var(--app-start-rail-item-height);
-    padding: 0 var(--app-start-rail-item-padding-x);
+    padding: 0 var(--app-space-5xl);
     border: 1px solid transparent;
-    border-radius: var(--app-start-rail-item-radius);
+    border-radius: var(--app-radius-xl);
     background: transparent;
     color: var(--app-start-rail-item-fg);
-    font-size: var(--app-start-rail-item-font-size);
+    font-size: var(--app-text-size-ui);
     font-weight: var(--app-font-weight-medium);
     text-align: left;
     cursor: pointer;
@@ -610,20 +621,20 @@ function openFile() {
 
 @media (hover: hover) {
     .rail-item:hover:not(.is-active, :disabled, [aria-disabled='true']) {
-        background: var(--app-start-rail-item-hover-bg);
-        color: var(--app-start-rail-item-active-fg);
+        background: var(--app-nav-bg-hover);
+        color: var(--app-text);
     }
 }
 
 .rail-item.is-active {
-    background: var(--app-start-rail-item-active-bg);
-    border-color: var(--app-start-rail-item-active-border);
-    color: var(--app-start-rail-item-active-fg);
+    background: var(--app-nav-bg-active);
+    border-color: var(--app-nav-border-active);
+    color: var(--app-text);
 }
 
 @media (hover: hover) {
     .rail-item.is-active:hover:not(:disabled) {
-        background: var(--app-start-rail-item-active-hover-bg);
+        background: var(--app-nav-bg-active-hover);
     }
 }
 
@@ -634,8 +645,8 @@ function openFile() {
 }
 
 .rail-item-icon {
-    width: var(--app-start-rail-item-icon-size);
-    height: var(--app-start-rail-item-icon-size);
+    width: var(--app-icon-size-lg);
+    height: var(--app-icon-size-lg);
     flex: 0 0 auto;
     color: currentcolor;
     opacity: 1;
@@ -649,18 +660,18 @@ function openFile() {
     height: auto;
     min-height: var(--app-start-rail-badge-size);
     margin-left: auto;
-    padding: 0 var(--app-start-rail-badge-padding-x);
+    padding: 0 var(--app-space-md);
     border-radius: var(--app-radius-full);
     border: 1px solid transparent;
-    background: var(--app-start-rail-item-hover-bg);
+    background: var(--app-nav-bg-hover);
     color: var(--app-text-muted);
-    font-size: var(--app-start-rail-badge-font-size);
+    font-size: var(--app-text-size-badge);
     font-weight: var(--app-font-weight-semibold);
     line-height: var(--app-line-height-tight);
 }
 
 .rail-item.is-active .rail-count {
-    border-color: var(--app-start-rail-item-active-border);
+    border-color: var(--app-nav-border-active);
 }
 
 .start-main {
@@ -740,7 +751,7 @@ function openFile() {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: var(--app-start-panel-copy-gap);
+    gap: var(--app-space-xs);
     min-width: 0;
     flex: 1 1 auto;
 }
@@ -759,13 +770,13 @@ function openFile() {
     .start-shell {
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto minmax(0, 1fr);
-        gap: var(--app-start-responsive-gap);
+        gap: var(--app-space-9xl);
     }
 
     .start-rail {
         flex-flow: row nowrap;
         align-items: center;
-        gap: var(--app-start-responsive-rail-gap);
+        gap: var(--app-space-xl);
         padding: var(--app-start-responsive-rail-padding);
         min-width: 0;
     }
@@ -781,7 +792,7 @@ function openFile() {
     }
 
     .rail-count {
-        margin-left: var(--app-start-responsive-rail-gap);
+        margin-left: var(--app-space-xl);
         flex: 0 0 auto;
     }
 }
@@ -794,11 +805,8 @@ function openFile() {
         gap: var(--app-space-4xl);
     }
 
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .start-shell {
-            padding-bottom: max(var(--app-space-6xl), var(--app-bottom-lane-inset));
-        }
+    html[data-shell-layout='compact'] .start-shell {
+        padding-bottom: max(var(--app-space-6xl), var(--app-bottom-lane-inset));
     }
 
     .start-rail {
@@ -842,7 +850,7 @@ function openFile() {
         flex-direction: column;
         align-items: stretch;
         padding: var(--app-start-responsive-panel-padding);
-        gap: var(--app-start-responsive-panel-gap);
+        gap: var(--app-space-5xl);
         text-align: center;
     }
 
@@ -869,13 +877,10 @@ function openFile() {
         min-height: 100%;
     }
 
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .start-shell {
-            /* Tool pages hide the shell bar, leaving its inset at 0, yet
-               still need to clear the system status bar. */
-            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
-        }
+    html[data-shell-layout='compact'] .start-shell {
+        /* Tool pages hide the shell bar, leaving its inset at 0, yet
+           still need to clear the system status bar. */
+        padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
     }
 
     .start-main {
@@ -984,13 +989,10 @@ function openFile() {
         min-height: 100%;
     }
 
-    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-        html[data-shell-runtime='browser'] .start-shell {
-            /* Tool pages hide the shell bar, leaving its inset at 0, yet
-               still need to clear the system status bar. */
-            padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
-        }
+    html[data-shell-layout='compact'] .start-shell {
+        /* Tool pages hide the shell bar, leaving its inset at 0, yet
+           still need to clear the system status bar. */
+        padding-block-start: max(var(--app-compact-topbar-inset), env(safe-area-inset-top, 0px));
     }
 
     .start-main {
@@ -1005,43 +1007,40 @@ function openFile() {
     }
 }
 
-/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
-    html[data-shell-runtime='browser'] .empty-state {
-        /* Flat sections on the 16px page margin, as Android lists are, instead of
-           cards nested in a padded page. Combine and Settings live in the menu. */
-        .start-shell {
-            padding-inline: 0;
-        }
+html[data-shell-layout='compact'] .empty-state {
+    /* Flat sections on the 16px page margin, as Android lists are, instead of
+       cards nested in a padded page. Combine and Settings live in the menu. */
+    .start-shell {
+        padding-inline: 0;
+    }
 
-        .start-open-panel {
-            gap: var(--app-space-3xl);
-            padding: var(--app-space-3xl) var(--app-compact-page-inset);
-            border: 0;
-            border-radius: 0;
-            background: transparent;
-        }
+    .start-open-panel {
+        gap: var(--app-space-3xl);
+        padding: var(--app-space-3xl) var(--app-compact-page-inset);
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
 
-        .open-panel-art,
-        .open-panel-copy {
-            display: none;
-        }
+    .open-panel-art,
+    .open-panel-copy {
+        display: none;
+    }
 
-        &.is-compact-task {
-            overflow: hidden;
-        }
+    &.is-compact-task {
+        overflow: hidden;
+    }
 
-        .start-shell.is-compact-task {
-            height: 100%;
-            min-height: 0;
-            grid-template-rows: minmax(0, 1fr);
-        }
+    .start-shell.is-compact-task {
+        height: 100%;
+        min-height: 0;
+        grid-template-rows: minmax(0, 1fr);
+    }
 
-        .start-shell.is-compact-task .start-main {
-            height: 100%;
-            min-height: 0;
-            overflow: hidden;
-        }
+    .start-shell.is-compact-task .start-main {
+        height: 100%;
+        min-height: 0;
+        overflow: hidden;
     }
 }
 </style>
