@@ -432,6 +432,15 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                 }
                                 data = { reportJsonChunks };
                             }
+                            if (effectiveRequest.kind === 'readCatalog' || effectiveRequest.kind === 'readCatalogWithMutations') {
+                                // Like pdfPageOpsWorker, send the catalog as bounded JSON text chunks.
+                                const serialized = JSON.stringify(rawData);
+                                const catalogJsonChunks: string[] = [];
+                                for (let offset = 0; offset < serialized.length; offset += VIEWER_DATA_JSON_CHUNK_MAX_CHARS) {
+                                    catalogJsonChunks.push(serialized.slice(offset, offset + VIEWER_DATA_JSON_CHUNK_MAX_CHARS));
+                                }
+                                data = { catalogJsonChunks };
+                            }
                             if (
                                 effectiveRequest.kind === 'textBoxAppearance' &&
                                 typeof wireHost.textBoxAppearanceOutputPath === 'string' &&
