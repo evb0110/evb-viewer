@@ -44,7 +44,7 @@ import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@a
 
 interface IDjvuConversionState {
     isConverting: boolean;
-    phase: 'converting' | 'assembling' | 'bookmarks' | 'optimizing' | null;
+    phase: 'converting' | 'assembling' | 'bookmarks' | 'optimizing' | 'opening' | null;
     percent: number;
 }
 
@@ -572,6 +572,14 @@ export const useDjvu = (
             return result.pdfPath;
         }
 
+        // The conversion job has finished; hand progress UI over to the
+        // document-opening overlay while keeping the conversion scope alive
+        // for the retained reading-view seed and DjVu banner suppression.
+        conversionState.value = {
+            isConverting: true,
+            phase: 'opening',
+            percent: 100,
+        };
         let openResult: TDocumentOpenOutcome;
         try {
             openResult = rasterDisplayProfile

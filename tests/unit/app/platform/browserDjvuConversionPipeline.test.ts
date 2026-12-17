@@ -490,7 +490,7 @@ describe('browserDjvuConversionPipeline', () => {
         try {
             await expect(conversion.promise).resolves.toMatchObject({ success: true });
             expect(new TextDecoder().decode(Uint8Array.from(written.flatMap((chunk) => [...chunk])))).toBe('[page-1.ppm][page-2.ppm]');
-            expect(shown).toEqual(['loading 0%', 'converting 0%', 'converting 45%', 'converting 90%', 'assembling 90%', 'bookmarks 100%']);
+            expect(shown).toEqual(['loading 0%', 'converting 0%', 'converting 45%', 'converting 90%', 'assembling 90%', 'assembling 100%']);
         } finally {
             void run.cancel();
             vi.unstubAllGlobals();
@@ -600,6 +600,12 @@ describe('browserDjvuConversionPipeline', () => {
             };
         });
 
+        const shown: string[] = [];
+        const stopProgress = onBrowserDjvuConversionProgress((progress) => {
+            if (progress.jobId === 'djvu-bookmarks-scale') {
+                shown.push(`${progress.phase} ${progress.percent}%`);
+            }
+        });
         try {
             const includedPages = Array.from({ length: totalPages - 9 }, (_, index) => index + 10);
             const result = await runBrowserDjvuConversion(
@@ -614,6 +620,7 @@ describe('browserDjvuConversionPipeline', () => {
             );
 
             expect(result).toMatchObject({ success: true });
+            expect(shown.slice(-3)).toEqual(['assembling 90%', 'bookmarks 95%', 'bookmarks 100%']);
             expect(capturedBookmarks).toHaveLength(bookmarkCount);
             expect(capturedBookmarks[0]?.title).toBe('Omitted Front Matter');
             expect(capturedBookmarks[0]?.pageIndex).toBeNull();
@@ -622,6 +629,7 @@ describe('browserDjvuConversionPipeline', () => {
             expect(capturedBookmarks[1]?.pageIndex).toBe(0);
             expect(capturedBookmarks[2]?.pageIndex).toBe(2);
         } finally {
+            stopProgress();
             appendMutations.mockRestore();
             mocks.buildCompactPage.mockReset();
             mocks.combineWorker.mockReset();

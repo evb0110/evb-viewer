@@ -841,5 +841,61 @@ describe('useDjvu', () => {
             });
             await convertPromise;
         });
+
+        it('switches conversion phase to opening while handing off to openConvertedPdf and clears on completion', async () => {
+            mockOpenJobResult.mockResolvedValue({
+                success: true,
+                pageCount: 1,
+                jobId: requireJobId('view-1'),
+            });
+            mockDocumentFilesCapability.savePdfDialog.mockResolvedValue('/tmp/out.pdf');
+            mockConvertJobResult.mockResolvedValue({
+                success: true,
+                pdfPath: requireDocumentRef('/tmp/out.pdf'),
+                jobId: requireJobId('convert-opening'),
+            });
+
+            const djvu = useDjvu();
+            await djvu.openDjvuFile('/tmp/input.djvu');
+
+            const openDeferred = createDeferred<TDocumentOpenOutcome>();
+            const openStarted = createDeferred<undefined>();
+            let stateDuringOpen: typeof djvu.conversionState.value | null = null;
+            const openConvertedPdf = vi.fn(() => {
+                stateDuringOpen = { ...djvu.conversionState.value };
+                openStarted.resolve(undefined);
+                return openDeferred.promise;
+            });
+
+            const convertPromise = djvu.convertToPdf(1, true, 'direct', openConvertedPdf);
+            await openStarted.promise;
+
+            expect(stateDuringOpen).toEqual({
+                isConverting: true,
+                phase: 'opening',
+                percent: 100,
+            });
+            expect(djvu.conversionState.value).toEqual({
+                isConverting: true,
+                phase: 'opening',
+                percent: 100,
+            });
+
+            openDeferred.resolve({
+                status: 'opened',
+                result: {
+                    kind: 'pdf',
+                    originalPath: requireDocumentRef('/tmp/out.pdf'),
+                    workingPath: requireDocumentRef('/tmp/out-working.pdf'),
+                },
+                presentation: null,
+            });
+            await expect(convertPromise).resolves.toBe('/tmp/out.pdf');
+            expect(djvu.conversionState.value).toEqual({
+                isConverting: false,
+                phase: null,
+                percent: 0,
+            });
+        });
     });
 });

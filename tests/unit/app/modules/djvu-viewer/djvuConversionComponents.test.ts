@@ -172,6 +172,34 @@ describe('DjvuConversionOverlay', () => {
         expect(clock.getAttribute('aria-hidden')).toBeNull();
         expect(clock.textContent?.trim()).toBe('0:00');
     });
+
+    it('closes the overlay and restores pane inertness when handoff switches to opening', async () => {
+        const phase = ref<'assembling' | 'opening'>('assembling');
+        const host = mount(() =>
+            h('section', [
+                h('div', { id: 'pane-content' }, [h('button', { id: 'page' }, 'Page')]),
+                h(DjvuConversionOverlay, {
+                    isConverting: true,
+                    modal: true,
+                    percent: 100,
+                    phase: phase.value,
+                }),
+            ]),
+        );
+        await nextTick();
+        await nextTick();
+
+        const paneContent = host.querySelector<HTMLElement>('#pane-content')!;
+        expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+        expect(paneContent.inert).toBe(true);
+
+        phase.value = 'opening';
+        await nextTick();
+        await nextTick();
+        expect(host.querySelector('[role="dialog"]')).toBeNull();
+        expect(host.querySelector('.app-progress-overlay')).toBeNull();
+        expect(paneContent.inert).toBe(false);
+    });
 });
 
 describe('DjvuBanner', () => {

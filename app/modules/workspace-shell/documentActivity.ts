@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import type { TTranslateFn } from '@i18n-app';
 import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
 import { describeScanCleanupTrigger, scanCleanupRun } from '@app/modules/scan-cleanup/public/runtime';
@@ -428,7 +429,7 @@ export function describeScanCleanupActivity(documentRef: string | null, totalPag
 
 interface IDjvuConversionActivityState {
     isConverting: boolean;
-    phase: 'converting' | 'assembling' | 'bookmarks' | 'optimizing' | null;
+    phase: 'converting' | 'assembling' | 'bookmarks' | 'optimizing' | 'opening' | null;
     percent: number;
 }
 
@@ -438,7 +439,7 @@ export function describeDjvuConversionActivity(
     cancel: () => void,
     t: TTranslateFn,
 ): IDocumentActivity | null {
-    if (!state.isConverting) {
+    if (!state.isConverting || state.phase === 'opening') {
         return null;
     }
     const label = (() => {
@@ -453,6 +454,8 @@ export function describeDjvuConversionActivity(
                 return t('djvu.overlayOptimizing');
             case null:
                 return t('djvu.overlayPreparing');
+            default:
+                return assertNever(state.phase);
         }
     })();
     return {

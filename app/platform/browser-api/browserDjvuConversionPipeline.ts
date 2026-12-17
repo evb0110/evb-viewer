@@ -813,10 +813,16 @@ export async function runBrowserDjvuConversion(
             renderConcurrency,
         });
         const preserveBookmarks = options.preserveBookmarks !== false;
+        let finalPhase: 'assembling' | 'bookmarks' = 'assembling';
         const reportPageProcessed = (processed: number, total: number) => {
             reportProgress('converting', Math.round((processed / total) * 90));
         };
+        const reportAssembleStart = () => {
+            finalPhase = 'assembling';
+            reportProgress('assembling', 90);
+        };
         const reportBookmarksStart = () => {
+            finalPhase = 'bookmarks';
             reportProgress('bookmarks', 95);
         };
         const createRenderWorker = async () => {
@@ -836,7 +842,7 @@ export async function runBrowserDjvuConversion(
                 outputPath,
                 signal: abortController.signal,
                 onPageProcessed: reportPageProcessed,
-                onAssembleStart: () => reportProgress('assembling', 90),
+                onAssembleStart: reportAssembleStart,
                 onBookmarksStart: reportBookmarksStart,
             });
         let pdfPath: TDocumentRef;
@@ -854,7 +860,7 @@ export async function runBrowserDjvuConversion(
                     outputPath,
                     signal: abortController.signal,
                     onPageProcessed: reportPageProcessed,
-                    onAssembleStart: () => reportProgress('assembling', 90),
+                    onAssembleStart: reportAssembleStart,
                     onBookmarksStart: reportBookmarksStart,
                 });
             } catch (error) {
@@ -877,7 +883,7 @@ export async function runBrowserDjvuConversion(
             pdfPath = await buildDirectPdf();
         }
 
-        reportProgress('bookmarks', 100);
+        reportProgress(finalPhase, 100);
 
         return {
             success: true as const,

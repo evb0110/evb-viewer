@@ -14,6 +14,7 @@ import {
 import {
     createBlockingCloseToastOptions,
     describeBlockingActivity,
+    describeDjvuConversionActivity,
     describeOptimizeActivity,
     describeSharePdfActivity,
     hasBlockingExportActivity,
@@ -332,6 +333,13 @@ describe('the document activity projection', () => {
                 cancel: expect.any(Function),
             }),
         ]);
+        expect(
+            describeDjvuConversionActivity(
+                { isConverting: true, phase: 'opening', percent: 100 },
+                vi.fn(),
+                cast<TTranslateFn>((key: string) => key),
+            ),
+        ).toBeNull();
     });
 
     it('describes a hidden OCR run with Details for the asking view and Cancel while it recognizes', () => {
