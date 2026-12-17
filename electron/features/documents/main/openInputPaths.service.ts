@@ -38,7 +38,8 @@ import {
     registerNativePdfSenderCleanup,
     startOpeningPageGeometry,
 } from '@electron/features/documents/main/openingPageGeometryOwner';
-import { PAGE_OPS_WASM_RESOURCES } from '@electron/native-tools/pdfPageOpsWorkerClient';
+
+const DEFAULT_PDF_NATIVE_WRITE_RESIDENT_BYTES = 128 * 1024 * 1024;
 
 const PDF_OPEN_ADMISSION_TIMEOUT_MS = 15_000;
 
@@ -95,10 +96,7 @@ function probeInputFileSize(filePath: string) {
 function createPdfNativeWriteResources(inputBytes: number): IJobResourceVector {
     return {
         cpuTokens: 1,
-        estimatedResidentBytes: Math.min(
-            256 * 1024 * 1024,
-            Math.max(PAGE_OPS_WASM_RESOURCES.estimatedResidentBytes, Math.ceil(inputBytes / 2)),
-        ),
+        estimatedResidentBytes: Math.min(256 * 1024 * 1024, Math.max(DEFAULT_PDF_NATIVE_WRITE_RESIDENT_BYTES, Math.ceil(inputBytes / 2))),
         nativeProcesses: 1,
         ioWeight: 4,
     };

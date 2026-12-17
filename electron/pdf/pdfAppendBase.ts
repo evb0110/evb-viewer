@@ -1,19 +1,15 @@
-import { rename, rm } from 'fs/promises';
-import type { TPdfAppendAdmission } from '@contracts/pdfAppendAdmission';
+import { copyFile, rename, rm } from 'node:fs/promises';
+import * as v from 'valibot';
+import { PDF_APPEND_ADMISSION_SCHEMA, type TPdfAppendAdmission } from '@contracts/pdfAppendAdmission';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import { runDesktopEngine } from '@electron/engine';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { isAbortError } from '@electron/utils/abort';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('pdf-append-base');
-
-const APPEND_ADMISSION_TIMEOUT_MS = 2 * 60 * 1000;
-const APPEND_ADMISSION_MAX_OUTPUT_BYTES = 64 * 1024;
 
 export async function rewritePdf(inputPath: string, outputPath: string, operation?: { signal?: AbortSignal }) {
     await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'rewrite' } }, [inputPath], { outputPath, signal: operation?.signal });
@@ -23,25 +19,17 @@ export async function rewritePdf(inputPath: string, outputPath: string, operatio
  * What the append path would make of this PDF. The native writer answers with
  * its append loaders' own structural acceptance.
  */
-function readPdfAppendAdmission(binaryPath: string, filePath: string, signal?: AbortSignal): Promise<TPdfAppendAdmission> {
-    return runDesktopPageOpsWasm(
-        binaryPath,
-        { kind: 'appendAdmission', inputPath: filePath },
-        {
-            timeoutMs: APPEND_ADMISSION_TIMEOUT_MS,
-            maxResponseBytes: APPEND_ADMISSION_MAX_OUTPUT_BYTES,
-            commandLabel: 'evb-pdf-page-ops(append-admission)',
-            ...(signal === undefined ? {} : { signal }),
-        },
+async function readPdfAppendAdmission(filePath: string, signal?: AbortSignal): Promise<TPdfAppendAdmission> {
+    const { report } = await runDesktopEngine(
+        { kind: 'pdf-operation', options: { operation: 'appendAdmission', afterPage: 1 } },
+        [filePath],
+        { signal },
     );
+    return v.parse(PDF_APPEND_ADMISSION_SCHEMA, report.data);
 }
 
 export async function probePdfAppendAdmission(filePath: string, signal?: AbortSignal): Promise<TPdfAppendAdmission | null> {
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        return null;
-    }
-    return readPdfAppendAdmission(binaryPath, filePath, signal);
+    return readPdfAppendAdmission(filePath, signal);
 }
 
 export interface INormalizePdfAppendBaseOptions {
@@ -55,16 +43,14 @@ export interface INormalizePdfAppendBaseOptions {
     initialAdmission?: TPdfAppendAdmission;
 }
 
-async function repairPdfPageTree(binaryPath: string, inputPath: string, outputPath: string, signal?: AbortSignal) {
-    await runDesktopPageOpsWasm(
-        binaryPath,
-        { kind: 'repairPageTree', inputPath, outputPath },
-        {
-            timeoutMs: 10 * 60 * 1000,
-            commandLabel: 'evb-pdf-page-ops(repair-page-tree)',
-            ...(signal === undefined ? {} : { signal }),
-        },
-    );
+async function repairPdfPageTree(inputPath: string, outputPath: string, signal?: AbortSignal) {
+    const { output } = await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'repairPageTreeFile' } }, [inputPath], {
+        outputPath,
+        signal,
+    });
+    if (output === null && inputPath !== outputPath) {
+        await copyFile(inputPath, outputPath);
+    }
 }
 
 function isNoPagesNativeError(error: unknown) {
@@ -86,11 +72,7 @@ function isNoPagesNativeError(error: unknown) {
  */
 export async function normalizePdfAppendBase(sourcePath: string, workingPath: string, options: INormalizePdfAppendBaseOptions = {}) {
     const { signal } = options;
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        return false;
-    }
-    const admission = options.initialAdmission ?? (await readPdfAppendAdmission(binaryPath, sourcePath, signal));
+    const admission = options.initialAdmission ?? (await readPdfAppendAdmission(sourcePath, signal));
     if (admission.verdict !== 'repairable') {
         return false;
     }
@@ -105,17 +87,17 @@ export async function normalizePdfAppendBase(sourcePath: string, workingPath: st
         if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
             await rewritePdf(currentPath, rewrittenPath, signal === undefined ? undefined : { signal });
             currentPath = rewrittenPath;
-            currentAdmission = await readPdfAppendAdmission(binaryPath, currentPath, signal);
+            currentAdmission = await readPdfAppendAdmission(currentPath, signal);
             if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
                 throw new Error(`The rewritten PDF still cannot take an edit: ${currentAdmission.reason}`);
             }
         }
 
         if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'page-tree') {
-            await repairPdfPageTree(binaryPath, currentPath, pageTreePath, signal);
+            await repairPdfPageTree(currentPath, pageTreePath, signal);
             ranNativeRepair = true;
             currentPath = pageTreePath;
-            currentAdmission = await readPdfAppendAdmission(binaryPath, currentPath, signal);
+            currentAdmission = await readPdfAppendAdmission(currentPath, signal);
         }
 
         if (currentAdmission.verdict === 'repairable') {

@@ -3,9 +3,8 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { PDF_PAGE_SIZE_SIDECAR_FORMAT, PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION } from '@evb/scan-cleanup/core/pdfPageSizes';
 import { createPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     assertExclusiveRendererPid,
@@ -27,17 +26,67 @@ import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTermin
 import { computePnmByteLength, createPpmRaster, encodePnm, packRgbaRowToPnm, writePpmTile } from '@ocr-core/ppmRaster';
 import type { TPdfRasterMainToRendererMessage, TPdfRasterRendererToMainMessage } from '@contracts/pdfRasterJob';
 
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
-
-afterAll(async () => {
-    await shutdownPdfPageOpsWorkers();
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
-});
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: async (
+        job: { kind: string; options: { operation: string } },
+        inputs: string[],
+        options?: { outputPath?: string },
+    ) => {
+        const outputPath = options?.outputPath;
+        if (job.options.operation === 'readPageSizesSidecar' && outputPath) {
+            const isStaged = inputs[0]?.includes('uncropped.pdf');
+            const page = isStaged
+                ? {
+                      pageNumber: 1,
+                      xPoints: 0,
+                      yPoints: 0,
+                      widthPoints: 96,
+                      heightPoints: 80,
+                      mediaXPoints: 0,
+                      mediaYPoints: 0,
+                      mediaWidthPoints: 96,
+                      mediaHeightPoints: 80,
+                      widthInches: 96 / 72,
+                      heightInches: 80 / 72,
+                      rotation: 0,
+                      userUnit: 1,
+                  }
+                : {
+                      pageNumber: 1,
+                      xPoints: 16,
+                      yPoints: 10,
+                      widthPoints: 64,
+                      heightPoints: 60,
+                      mediaXPoints: 0,
+                      mediaYPoints: 0,
+                      mediaWidthPoints: 96,
+                      mediaHeightPoints: 80,
+                      widthInches: 64 / 72,
+                      heightInches: 60 / 72,
+                      rotation: 0,
+                      userUnit: 1,
+                  };
+            await writeFile(
+                outputPath,
+                `${JSON.stringify({
+                    format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
+                    schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
+                    pageCount: 1,
+                    declaredPageCount: 1,
+                    reachablePageCount: 1,
+                    chunkBytes: 512,
+                })}\n${JSON.stringify({ chunkIndex: 0, firstPageNumber: 1, pages: [page] })}\n`,
+                'utf8',
+            );
+            return { output: outputPath, report: { pageCount: 1, bytes: 128, data: null, appended: false } };
+        }
+        if (job.options.operation === 'removeCropFile' && outputPath && inputs[0]) {
+            await copyFile(inputs[0], outputPath);
+            return { output: outputPath, report: { pageCount: 1, bytes: 1024, data: null, appended: false } };
+        }
+        throw new Error(`Unexpected mocked engine operation: ${job.options.operation}`);
+    },
+}));
 
 interface IMockDownloadBehavior {
     bytes: Uint8Array;
@@ -1085,9 +1134,9 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             scratchRoot: fixtures.scratchRoot,
             broker,
         });
-        // Creating the view parks the PageOps worker's memory in this broker.
+        // Creating the view releases its standalone broker lease cleanly with no parked worker pool.
         const parkedSnapshot = broker.getSnapshot();
-        expect(parkedSnapshot.parked.standaloneBytes).toBeGreaterThan(0);
+        expect(parkedSnapshot.active).toBe(0);
 
         const jobA = await openPdfRasterJob({
             sourcePath: view.path,
@@ -1104,7 +1153,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         onTestFinished(async () => {
             await jobA.close({ keepStagedOutputs: false });
             await view.dispose();
-            await shutdownPdfPageOpsWorkers();
         });
         const withLiveConsumer = broker.getSnapshot();
         expect(withLiveConsumer.active).toBe(parkedSnapshot.active + 1);

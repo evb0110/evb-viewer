@@ -1,3 +1,4 @@
+import { readFile, rm } from 'node:fs/promises';
 import { BrowserWindow, dialog, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { isReservedTempPath } from '@electron/utils/pathValidator';
 import { showOpenDocumentDialogForContext } from '@electron/features/documents/public/showOpenDocumentDialogForContext';
@@ -40,7 +41,6 @@ import {
     normalizeExpectedDocumentRevisionToken,
     getWorkingCopyOriginalPath,
     requireManagedWorkingCopyPath,
-    appendToDocument,
     documentRevisionToken,
     requireOpenDocument,
     restoreOpenDocumentRevision,
@@ -48,12 +48,12 @@ import {
     runWithWorkingCopyReadBacking,
 } from '@electron/file-access/documentStore';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
-import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS, normalizePdfNativeTextBoxAppearanceMetadata } from '@contracts/nativePdfTextBoxAppearance';
 import { rewritePdf } from '@electron/pdf/pdfAppendBase';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 import { readNativePdfCatalogPart } from '@electron/features/page-ops/main/readNativePdfCatalog';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
 import { allowOpenPath, allowOpenPaths, requireOpenPath, type TOpenPath } from '@electron/file-access/openPathCapabilities';
@@ -73,7 +73,7 @@ import {
     isMainOperationUserCanceled,
     registerMainOperation,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
 import type { IWorkingCopyMutationOperation } from '@electron/file-access/workingCopyMutationQueue';
 import { runWithWorkingCopyMutationCommitSignal } from '@electron/file-access/workingCopyMutationCommitSignal';
 import {
@@ -275,7 +275,10 @@ async function runPageMutation<T>(input: {
             return await write();
         } catch (error) {
             // The page engine could not read the document: repair its revision as its open does, then edit once more.
-            if (findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code !== 'corrupt-xref') {
+            const isCorruptXref =
+                (hasNativeErrorCode(error) && error.code === 'corrupt-xref') ||
+                findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code === 'corrupt-xref';
+            if (!isCorruptXref) {
                 throw error;
             }
             const refused = documentRevisionToken(entry);
@@ -651,11 +654,12 @@ async function handlePageOpsRotate(
             operation,
             options,
             skipPageMetadataRemap: true,
-            write: appendToDocument,
-            mutate: async (_source, target, pageCount) => {
+            mutate: async (source, target, pageCount) => {
                 const ranges = validatePageOpsSelection(pages, pageCount, 'rotatePages');
+                let input = source;
                 for (const batch of iteratePageRangeBatches(ranges, PAGE_MUTATION_BATCH_SIZE)) {
-                    await rotatePages(target, batch, angle, createNativeOperationOptions(operation));
+                    await rotatePages(input, target, batch, angle, createNativeOperationOptions(operation));
+                    input = target;
                 }
                 return {
                     value: undefined,
@@ -758,11 +762,12 @@ async function handlePageOpsCrop(
             options,
             skipPageMetadataRemap: true,
             strictStructureCheck: true,
-            write: appendToDocument,
-            mutate: async (_source, target, pageCount) => {
+            mutate: async (source, target, pageCount) => {
                 const ranges = validatePageOpsSelection(pages, pageCount, 'cropPages');
+                let input = source;
                 for (const batch of iteratePageRangeBatches(ranges, PAGE_MUTATION_BATCH_SIZE)) {
-                    await cropPages(target, batch, margins, context.senderId, operation.signal);
+                    await cropPages(input, batch, margins, context.senderId, operation.signal, target);
+                    input = target;
                 }
                 return {
                     value: undefined,
@@ -801,11 +806,12 @@ async function handlePageOpsRemoveCrop(
             options,
             skipPageMetadataRemap: true,
             strictStructureCheck: true,
-            write: appendToDocument,
-            mutate: async (_source, target, pageCount) => {
+            mutate: async (source, target, pageCount) => {
                 const ranges = validatePageOpsSelection(pages, pageCount, 'removeCrop');
+                let input = source;
                 for (const batch of iteratePageRangeBatches(ranges, PAGE_MUTATION_BATCH_SIZE)) {
-                    await removeCropFromPages(target, batch, context.senderId, operation.signal);
+                    await removeCropFromPages(input, batch, context.senderId, operation.signal, target);
+                    input = target;
                 }
                 return {
                     value: undefined,
@@ -838,14 +844,9 @@ async function handlePageOpsGetPageGeometry(context: IPageOpsOperationContext, w
 // copy is materialized, without copying it.
 async function handlePageOpsReadOutline(context: IPageOpsOperationContext, workingCopyPath: string) {
     const normalizedWorkingCopyPath = await resolveWorkingCopyPath(workingCopyPath, context.senderId);
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native page operations are required to read PDF bookmarks');
-    }
     const bookmarks = await runWithWorkingCopyReadBacking(
         normalizedWorkingCopyPath,
-        (physicalPath) =>
-            readNativePdfCatalogPart(binaryPath, physicalPath, 'bookmarks', { commandLabel: 'evb-pdf-page-ops(read-outline)' }),
+        (physicalPath) => readNativePdfCatalogPart(physicalPath, 'bookmarks', { commandLabel: 'evb-pdf-page-ops(read-outline)' }),
         { ownerWebContentsId: context.senderId },
     );
     return v.parse(v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA), bookmarks);
@@ -998,23 +999,31 @@ export const pageOpsMainBindings = {
             },
         });
         try {
-            const binary = resolveNativePageOpsPath();
-            if (!binary) {
-                throw new Error('Native text appearance generation is unavailable');
-            }
             operation.signal.throwIfAborted();
-            // The runner bounds the PDF and metadata and normalizes the metadata.
-            const { pdfBytes, metadata } = await runDesktopPageOpsWasm(
-                binary,
-                { kind: 'textBoxAppearance', request },
-                {
-                    signal: operation.signal,
-                    timeoutMs: 30_000,
-                    commandLabel: 'evb-pdf-page-ops(text-box-appearance)',
-                },
+            const { output, report } = await runDesktopEngine(
+                { kind: 'pdf-operation', options: { operation: 'textBoxAppearance', payload: request } },
+                [],
+                { signal: operation.signal },
             );
-            operation.signal.throwIfAborted();
-            return { ...metadata, data: pdfBytes };
+            try {
+                operation.signal.throwIfAborted();
+                if (output === null) {
+                    throw new RangeError('Native text appearance exceeds the output budget');
+                }
+                const rawBytes = await readFile(output);
+                if (rawBytes.byteLength <= 0 || rawBytes.byteLength > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes) {
+                    throw new RangeError('Native text appearance exceeds the output budget');
+                }
+                const pdfBytes = new Uint8Array(rawBytes.byteLength);
+                pdfBytes.set(rawBytes);
+                const metadata = normalizePdfNativeTextBoxAppearanceMetadata(report.data, { errorKind: 'error' });
+                operation.signal.throwIfAborted();
+                return { ...metadata, data: pdfBytes };
+            } finally {
+                if (output !== null) {
+                    await rm(output, { force: true }).catch(() => undefined);
+                }
+            }
         } finally {
             operation.complete();
         }

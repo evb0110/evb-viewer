@@ -87,12 +87,8 @@ vi.mock('@electron/utils/appTempDir', () => ({
     getAppTempDir: () => state.tempRoot,
 }));
 
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
-    resolveNativePageOpsPath: () => '/mock/evb-pdf-page-ops',
-}));
-
-vi.mock('@evb/scan-cleanup/core/pdfPageSizes', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@evb/scan-cleanup/core/pdfPageSizes')>();
+vi.mock('@electron/pdf/pdfPageSizes', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/pdf/pdfPageSizes')>();
     return {
         ...actual,
         readPdfPageSizeChunks: async function* () {

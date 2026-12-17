@@ -13,7 +13,6 @@ import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import { encodeSerializableErrorEnvelope, findSerializableErrorEnvelope } from '@contracts/serializableError';
 import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 import { resolveDocumentReadTransport, withContentReadLease } from '@electron/features/documents/main/documentFileReadHandlers';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import {
     assertWorkingCopyRevisionCurrent,
     documentRevisionToken,
@@ -188,12 +187,7 @@ export async function readExactPageGeometry(
     cancelGroup: string,
     options: IReadExactPageGeometryOptions = {},
 ): Promise<TExactOpeningPage[]> {
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native page operations are required for exact PDF geometry');
-    }
     const pages = await readPdfNativePageGeometry(physicalPath, {
-        pdfPageOpsBinary: binaryPath,
         tempDir: getAppTempDir(),
         signal,
         cancelGroup,

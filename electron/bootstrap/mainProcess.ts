@@ -590,13 +590,10 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             },
         },
         {
-            label: 'pdf-page-ops-workers',
+            label: 'qpdf-wasm-workers',
             run: async () => {
-                const [{ shutdownPdfPageOpsWorkers }, { shutdownQpdfWasmWorkers }] = await Promise.all([
-                    import('@electron/native-tools/pdfPageOpsWorkerClient'),
-                    import('@electron/native-tools/qpdfWasmWorkerClient'),
-                ]);
-                await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
+                const { shutdownQpdfWasmWorkers } = await import('@electron/native-tools/qpdfWasmWorkerClient');
+                await shutdownQpdfWasmWorkers();
             },
         },
         {

@@ -109,7 +109,12 @@ export async function handleReplaceWorkingCopyFromStagedPdfNativeMutation(
             async () => {
                 await assertQueuedWorkingCopyMutationPreconditions(entry.ref, expectedDocumentRevisionToken);
                 await resolveTypedStagedArtifact(context, stagedOutput);
-                await commitDocumentMutation(entry, expectedDocumentRevisionToken, { kind: 'extend' }, 'native-mutation');
+                await commitDocumentMutation(
+                    entry,
+                    expectedDocumentRevisionToken,
+                    { kind: 'move', file: stagedOutput.path },
+                    'native-mutation',
+                );
                 return true;
             },
             {

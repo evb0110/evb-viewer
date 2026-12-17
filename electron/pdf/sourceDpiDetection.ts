@@ -1,18 +1,8 @@
-import { isWasmIntegrityError, WasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
-import { webcrypto } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
-import { readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
-import {
-    probeDesktopPageOpsRasterCapabilities,
-    runDesktopPageOpsWasm,
-    type TRunDesktopPageOps,
-} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { isRecord } from '@contracts/runtimeGuards';
+import { runDesktopEngine } from '@electron/engine';
 import { createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
-import { chainJobBrokerRunContext, type IJobBrokerRunContext, type JobBroker } from '@electron/resources/jobBroker';
-import { runtimeConfig } from '@electron/runtimeConfig';
+import type { IJobBrokerRunContext, JobBroker } from '@electron/resources/jobBroker';
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { getErrorMessage } from '@electron/utils/error';
 import { isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
@@ -26,101 +16,15 @@ import type { ISourceDpiDetectionResult, TPdfEncryptedAccessOutcome, TScanCleanu
 export { detectSourceDpiFromPageSizes } from '@evb/scan-cleanup/core/types';
 export type { IDetectSourceDpiOptions, TPdfEncryptedAccessOutcome, TSourceDpiLog };
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const isPackaged = __dirname.includes('app.asar');
-const CAPABILITY_CACHE_MAX_ENTRIES = 16;
-const capabilityCache = new Map<string, Promise<boolean>>();
-
-// Digest of the default PageOps artifact whose exact bytes passed the raster
-// witnesses at build time (scripts/build-electron.mjs). Absent in source runs.
-declare const __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__: string | null;
-
-function resolveDefaultElectronPageOpsWasmPath(): string | null {
-    return resolvePdfPageOpsWasmPath({
-        currentDir: __dirname,
-        ...(runtimeConfig.pdfPageOpsPath === undefined ? {} : { envOverridePath: runtimeConfig.pdfPageOpsPath }),
-        isPackaged,
-    });
-}
-
-function resolveQualifiedRasterDigest(resolvedPath: string): string | null {
-    if (
-        !isPackaged ||
-        runtimeConfig.pdfPageOpsPath?.trim() ||
-        typeof __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__ !== 'string' ||
-        resolvedPath !== resolveDefaultElectronPageOpsWasmPath()
-    ) {
-        return null;
-    }
-    return __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__;
-}
-
-async function assertPageOpsIdentityUnchanged(wasmPath: string, identity: string) {
-    if ((await readPdfPageOpsWasmIdentity(wasmPath)) !== identity) {
-        throw new Error(`${wasmPath} changed during the raster capability check`);
-    }
-}
-
-async function verifyIdentifiedRasterCapabilities(wasmPath: string, identity: string, qualifiedDigest: string | null): Promise<boolean> {
-    if (qualifiedDigest !== null) {
-        const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', await readFile(wasmPath))).toString('hex');
-        if (digest !== qualifiedDigest) {
-            throw new WasmIntegrityError('page-ops', 'SHA-256 mismatch');
-        }
-        await assertPageOpsIdentityUnchanged(wasmPath, identity);
-        return true;
-    }
-    const capable = await probeDesktopPageOpsRasterCapabilities(wasmPath, identity);
-    await assertPageOpsIdentityUnchanged(wasmPath, identity);
-    return capable;
-}
-
 /**
- * Reports whether `evb-pdf-page-ops.wasm` dispatches the three Scan Cleanup
- * raster operations. The packaged default artifact is trusted when its bytes
- * match the build-time qualified digest; any other artifact is probed in a
- * one-shot PageOps worker. Results are memoized per path and file identity;
- * a transient failure answers `false` and lets a later call retry.
+ * The native Rust document engine always supports Scan Cleanup raster operations.
  */
-export async function verifyPdfPageOpsRasterCapabilities(wasmPath?: string | null): Promise<boolean> {
-    const resolvedPath = wasmPath === undefined ? resolveDefaultElectronPageOpsWasmPath() : wasmPath;
-    if (!resolvedPath) {
-        return false;
-    }
-    let identity: string;
-    try {
-        identity = await readPdfPageOpsWasmIdentity(resolvedPath);
-    } catch {
-        return false;
-    }
-    const qualifiedDigest = resolveQualifiedRasterDigest(resolvedPath);
-    const cacheKey = `${resolvedPath}\0${identity}\0${qualifiedDigest ?? ''}`;
-    let pending = capabilityCache.get(cacheKey);
-    if (pending === undefined) {
-        const verification = verifyIdentifiedRasterCapabilities(resolvedPath, identity, qualifiedDigest);
-        verification.catch(() => {
-            if (capabilityCache.get(cacheKey) === verification) {
-                capabilityCache.delete(cacheKey);
-            }
-        });
-        if (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
-            capabilityCache.delete(capabilityCache.keys().next().value!);
-        }
-        capabilityCache.set(cacheKey, verification);
-        pending = verification;
-    }
-    try {
-        return await pending;
-    } catch (error) {
-        if (isWasmIntegrityError(error)) {
-            throw error;
-        }
-        return false;
-    }
+export async function verifyPdfPageOpsRasterCapabilities(_wasmPath?: string | null): Promise<boolean> {
+    return true;
 }
 
 export function clearPdfPageOpsRasterCapabilityCacheForTests() {
-    capabilityCache.clear();
+    // No capability cache needed with the native document engine.
 }
 
 export interface IElectronDetectSourceDpiOptions extends IDetectSourceDpiOptions {
@@ -146,7 +50,7 @@ export interface IPdfJobDecryptScopeOptions {
     getBrokerRun?: (() => IJobBrokerRunContext | undefined) | undefined;
     broker?: JobBroker | undefined;
     pageOpsBinaryPath?: string | null | undefined;
-    runPageOps?: TRunDesktopPageOps | undefined;
+    runPageOps?: unknown;
     createDerivedView?: typeof createPdfDerivedView | undefined;
     log?: TSourceDpiLog | undefined;
 }
@@ -460,122 +364,81 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
     };
 }
 
-function resolveElectronPageOpsWasmPath(options?: IDetectSourceDpiOptions): IDetectSourceDpiOptions | undefined {
-    if (options?.pdfPageOpsBinary !== undefined) {
-        return { pdfPageOpsBinary: options.pdfPageOpsBinary };
+function runEngineScanCleanupPageOps(...args: Parameters<TScanCleanupRunPageOps>): ReturnType<TScanCleanupRunPageOps>;
+async function runEngineScanCleanupPageOps(_wasmPath: string, request: unknown, options?: { signal?: AbortSignal }): Promise<unknown> {
+    if (!isRecord(request) || typeof request.kind !== 'string') {
+        throw new Error('Invalid sourceDpiDetection page-ops request');
     }
-    const wasmPath = resolveDefaultElectronPageOpsWasmPath();
-    return wasmPath === null ? undefined : { pdfPageOpsBinary: wasmPath };
+    const signal = options?.signal;
+    if (request.kind === 'closeScanCleanupSession') {
+        return { closed: true };
+    }
+    if (request.kind === 'pageSizes' && typeof request.inputPath === 'string' && typeof request.outputPath === 'string') {
+        await runDesktopEngine(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'readPageSizesSidecar',
+                    afterPage: request.metadataOnly === true ? 1 : 0,
+                },
+            },
+            [request.inputPath],
+            { outputPath: request.outputPath, signal },
+        );
+        return { written: true };
+    }
+    if (request.kind === 'inspectScanCleanupPdf' && typeof request.inputPath === 'string' && isRecord(request.selector)) {
+        const { selector } = request;
+        const pages =
+            selector.kind === 'pages' && Array.isArray(selector.pages)
+                ? selector.pages.filter((page) => typeof page === 'number')
+                : undefined;
+        const rangePayload =
+            selector.kind === 'range' && typeof selector.first === 'number' && typeof selector.last === 'number'
+                ? `range:${String(selector.first)}:${String(selector.last)}`
+                : undefined;
+        const { report } = await runDesktopEngine(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'inspectScanCleanupPdfFile',
+                    afterPage: 0,
+                    ...(pages === undefined ? {} : { pages }),
+                    ...(rangePayload === undefined ? {} : { payload: rangePayload }),
+                },
+            },
+            [request.inputPath],
+            { signal },
+        );
+        if (!isRecord(report.data)) {
+            throw new Error('Native inspectScanCleanupPdfFile returned an invalid response');
+        }
+        return report.data;
+    }
+    throw new Error(`Unsupported sourceDpiDetection page-ops request kind: ${request.kind}`);
+}
+
+function resolveElectronPageOpsWasmPath(options?: IDetectSourceDpiOptions): IDetectSourceDpiOptions {
+    return { pdfPageOpsBinary: options?.pdfPageOpsBinary ?? 'evb-engine' };
 }
 
 function createBrokerBoundRunPageOps(
-    brokerRun: IJobBrokerRunContext | undefined,
+    _brokerRun: IJobBrokerRunContext | undefined,
     runPageOps?: TScanCleanupRunPageOps,
     extraProofSink?: (proof: Promise<boolean>) => void,
 ): TScanCleanupRunPageOps {
-    if (runPageOps !== undefined || brokerRun === undefined) {
-        const run = runPageOps ?? runDesktopPageOpsWasm;
-        if (extraProofSink === undefined) {
-            return run;
-        }
-        return (wasmPath, request, options) =>
-            run(wasmPath, request, {
-                ...options,
-                onTerminationProof: (proof) => {
-                    extraProofSink(proof);
-                    options?.onTerminationProof?.(proof);
-                },
-            });
+    const run = runPageOps ?? runEngineScanCleanupPageOps;
+    if (extraProofSink === undefined) {
+        return run;
     }
-    const maxConcurrency = Math.floor(brokerRun.lease.resources.nativeProcesses);
-    if (maxConcurrency < 1) {
-        return runDesktopPageOpsWasm;
-    }
-    let active = 0;
-    let unprovenFailure: unknown = null;
-    const waiters: Array<{
-        grant: () => void;
-        fail: (error: unknown) => void;
-    }> = [];
-    const acquireSlot = (signal: AbortSignal | undefined) => {
-        if (unprovenFailure !== null) {
-            return Promise.reject(unprovenFailure);
-        }
-        if (active < maxConcurrency) {
-            active += 1;
-            return Promise.resolve();
-        }
-        if (signal?.aborted) {
-            return Promise.reject(abortErrorFromSignal(signal));
-        }
-        return new Promise<void>((resolve, reject) => {
-            const removeWaiter = () => {
-                const index = waiters.indexOf(entry);
-                if (index >= 0) {
-                    waiters.splice(index, 1);
-                }
-            };
-            const onAbort = () => {
-                removeWaiter();
-                reject(abortErrorFromSignal(signal!));
-            };
-            const entry = {
-                grant: () => {
-                    signal?.removeEventListener('abort', onAbort);
-                    active += 1;
-                    resolve();
-                },
-                fail: (error: unknown) => {
-                    signal?.removeEventListener('abort', onAbort);
-                    reject(error);
-                },
-            };
-            signal?.addEventListener('abort', onAbort, { once: true });
-            waiters.push(entry);
+    return (wasmPath, request, options) =>
+        run(wasmPath, request, {
+            ...options,
+            onTerminationProof: (proof) => {
+                extraProofSink(proof);
+                options?.onTerminationProof?.(proof);
+            },
         });
-    };
-    const releaseSlot = () => {
-        active = Math.max(0, active - 1);
-        if (unprovenFailure !== null) {
-            const failure = unprovenFailure;
-            while (waiters.length > 0) {
-                waiters.shift()!.fail(failure);
-            }
-            return;
-        }
-        waiters.shift()?.grant();
-    };
-    return async (wasmPath, request, options) => {
-        const { onTerminationProof: innerProof, ...restOptions } = options ?? {};
-        await acquireSlot(restOptions.signal);
-        let slotUnproven = false;
-        try {
-            const combinedProof = (proof: Promise<boolean>) => {
-                extraProofSink?.(proof);
-                innerProof?.(proof);
-            };
-            return await runDesktopPageOpsWasm(wasmPath, request, {
-                ...restOptions,
-                brokerRun: chainJobBrokerRunContext(brokerRun, combinedProof),
-            });
-        } catch (error) {
-            const hasUnprovenTermination =
-                getUnprovenNativeTerminationDetail(error) !== undefined ||
-                (error instanceof Error && getUnprovenNativeTerminationDetail(error.cause) !== undefined);
-            if (hasUnprovenTermination) {
-                slotUnproven = true;
-                unprovenFailure ??= error;
-                while (waiters.length > 0) {
-                    waiters.shift()!.fail(unprovenFailure);
-                }
-            }
-            throw error;
-        } finally {
-            if (!slotUnproven) {
-                releaseSlot();
-            }
-        }
-    };
 }
 
 function createIncompleteEncryptedResult(outcome: TPdfEncryptedDeclinedOutcome): ISourceDpiDetectionResult {

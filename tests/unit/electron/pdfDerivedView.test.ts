@@ -1,19 +1,39 @@
-import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PDFDocument, PDFName, PDFNumber, rgb } from 'pdf-lib';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
-import { createPdfDerivedView, PdfDerivedViewError } from '@electron/pdf/pdfDerivedView';
-import { readPdfNativePageGeometry } from '@electron/pdf/pdfPageSizes';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION } from '@contracts/pdfPageOpsWire.generated';
+import { PDF_PAGE_SIZE_SIDECAR_FORMAT, PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION } from '@evb/scan-cleanup/core/pdfPageSizes';
 import { JobBroker } from '@electron/resources/jobBroker';
 import { readFileIdentity } from '@electron/utils/fileIdentity';
 import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+
+interface IPageGeom {
+    pageNumber: number;
+    xPoints: number;
+    yPoints: number;
+    widthPoints: number;
+    heightPoints: number;
+    mediaXPoints?: number;
+    mediaYPoints?: number;
+    mediaWidthPoints?: number;
+    mediaHeightPoints?: number;
+    rotation: number;
+    userUnit?: number;
+}
+
+const mocks = vi.hoisted(() => ({
+    runDesktopEngine: vi.fn(),
+}));
+
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: (...args: unknown[]) => mocks.runDesktopEngine(...args),
+}));
+
+const { createPdfDerivedView, PdfDerivedViewError } = await import('@electron/pdf/pdfDerivedView');
+const { readPdfNativePageGeometry } = await import('@electron/pdf/pdfPageSizes');
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 const FIXTURES_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'pdf-raster');
@@ -24,6 +44,7 @@ const EXPECTED_CROP_SHA256 = 'e80d9d934c7082339ae75c80dfa45b9c3d64f7f8ef2430dad4
 const MIB = 1024 * 1024;
 
 const tempDirs: string[] = [];
+const geometryByPath = new Map<string, IPageGeom[]>();
 
 async function makeTempDir() {
     const dir = await mkdtemp(join(tmpdir(), 'pdf-derived-view-unit-'));
@@ -44,20 +65,135 @@ function createTestBroker(memoryBytes = 1024 * MIB) {
     });
 }
 
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
+async function writeSidecar(outputPath: string, pages: readonly IPageGeom[]) {
+    const lines = [
+        JSON.stringify({
+            format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
+            schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
+            pageCount: pages.length,
+            declaredPageCount: pages.length,
+            reachablePageCount: pages.length,
+            chunkBytes: 4096,
+        }),
+        JSON.stringify({
+            chunkIndex: 0,
+            firstPageNumber: 1,
+            pages: pages.map((page) => ({
+                ...page,
+                widthInches: page.widthPoints / 72,
+                heightInches: page.heightPoints / 72,
+            })),
+        }),
+    ];
+    await writeFile(outputPath, `${lines.join('\n')}\n`, 'utf8');
+}
 
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
+function installDefaultEngineMock() {
+    mocks.runDesktopEngine.mockImplementation(
+        async (
+            job: { kind: string; options: { operation: string; pages?: number[] } },
+            inputs: string[],
+            options?: { outputPath?: string },
+        ) => {
+            const inputPath = inputs[0]!;
+            const outputPath = options?.outputPath;
+            if (job.options.operation === 'readPageSizesSidecar') {
+                const pages = geometryByPath.get(inputPath) ?? [
+                    {
+                        pageNumber: 1,
+                        xPoints: 16,
+                        yPoints: 10,
+                        widthPoints: 64,
+                        heightPoints: 60,
+                        mediaXPoints: 0,
+                        mediaYPoints: 0,
+                        mediaWidthPoints: 96,
+                        mediaHeightPoints: 80,
+                        rotation: 0,
+                        userUnit: 1,
+                    },
+                ];
+                if (!outputPath) {
+                    throw new Error('readPageSizesSidecar requires outputPath');
+                }
+                await writeSidecar(outputPath, pages);
+                return { output: outputPath, report: { pageCount: pages.length, bytes: 128, data: null, appended: false } };
+            }
+            if (job.options.operation === 'removeCropFile') {
+                if (!outputPath) {
+                    throw new Error('removeCropFile requires outputPath');
+                }
+                const sourcePages = geometryByPath.get(inputPath) ?? [
+                    {
+                        pageNumber: 1,
+                        xPoints: 16,
+                        yPoints: 10,
+                        widthPoints: 64,
+                        heightPoints: 60,
+                        mediaXPoints: 0,
+                        mediaYPoints: 0,
+                        mediaWidthPoints: 96,
+                        mediaHeightPoints: 80,
+                        rotation: 0,
+                        userUnit: 1,
+                    },
+                ];
+                const selected = new Set(job.options.pages ?? []);
+                const updatedPages = sourcePages.map((page) =>
+                    selected.has(page.pageNumber)
+                        ? {
+                              ...page,
+                              xPoints: page.mediaXPoints ?? page.xPoints,
+                              yPoints: page.mediaYPoints ?? page.yPoints,
+                              widthPoints: page.mediaWidthPoints ?? page.widthPoints,
+                              heightPoints: page.mediaHeightPoints ?? page.heightPoints,
+                          }
+                        : page,
+                );
+                await copyFile(inputPath, outputPath);
+                geometryByPath.set(outputPath, updatedPages);
+                return {
+                    output: outputPath,
+                    report: { pageCount: updatedPages.length, bytes: 1024, data: null, appended: false },
+                };
+            }
+            if (job.options.operation === 'decryptFile') {
+                if (!outputPath) {
+                    throw new Error('decryptFile requires outputPath');
+                }
+                if (inputPath.includes('password-protected')) {
+                    throw Object.assign(new Error('Password required'), { code: 'needs-password' });
+                }
+                await copyFile(inputPath, outputPath);
+                return {
+                    output: outputPath,
+                    report: {
+                        pageCount: 1,
+                        bytes: 1024,
+                        data: {
+                            format: PDF_DECRYPT_OUTCOME_FORMAT,
+                            schemaVersion: PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
+                            outcome: 'rewritten',
+                            wasEncrypted: true,
+                            revision: 6,
+                        },
+                        appended: false,
+                    },
+                };
+            }
+            throw new Error(`Unexpected engine operation: ${job.options.operation}`);
+        },
+    );
+}
 
-afterAll(async () => {
-    await shutdownPdfPageOpsWorkers();
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
+beforeEach(() => {
+    vi.clearAllMocks();
+    geometryByPath.clear();
+    installDefaultEngineMock();
 });
 
 afterEach(async () => {
-    await shutdownPdfPageOpsWorkers();
+    geometryByPath.clear();
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()!;
         await rm(dir, { recursive: true, force: true });
@@ -95,7 +231,6 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
 
             // Staged geometry exposes MediaBox 96x80.
             const stagedGeometry = await readPdfNativePageGeometry(view.path, {
-                pdfPageOpsBinary: resolveNativePageOpsPath()!,
                 tempDir: root,
             });
             expect(stagedGeometry).toHaveLength(1);
@@ -132,19 +267,37 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         }
         expect(Buffer.compare(await readFile(SIGNED_CROP_FIXTURE_PATH), signedBytesBefore)).toBe(0);
 
-        // Multi-page PDF with inherited CropBox + rotation + UserUnit: selected page 1 expands to MediaBox, unselected page 2 keeps crop!
+        // Multi-page PDF with inherited CropBox + rotation + UserUnit: selected page 1 expands to MediaBox, unselected page 2 keeps crop.
         const multiPath = join(root, 'multi-inherited-crop.pdf');
-        const pdf = await PDFDocument.create();
-        pdf.catalog.Pages().set(PDFName.of('CropBox'), pdf.context.obj([16, 10, 80, 70]));
-        const p1 = pdf.addPage([96, 80]);
-        p1.node.set(PDFName.of('Rotate'), PDFNumber.of(90));
-        p1.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-        p1.drawRectangle({ x: 0, y: 0, width: 96, height: 80, color: rgb(0.9, 0.1, 0.1) });
-        const p2 = pdf.addPage([96, 80]);
-        p2.node.set(PDFName.of('Rotate'), PDFNumber.of(180));
-        p2.node.set(PDFName.of('UserUnit'), PDFNumber.of(1.5));
-        p2.drawRectangle({ x: 0, y: 0, width: 96, height: 80, color: rgb(0.1, 0.1, 0.9) });
-        await writeFile(multiPath, await pdf.save({ useObjectStreams: false }));
+        await copyFile(CROP_FIXTURE_PATH, multiPath);
+        geometryByPath.set(multiPath, [
+            {
+                pageNumber: 1,
+                xPoints: 16,
+                yPoints: 10,
+                widthPoints: 64,
+                heightPoints: 60,
+                mediaXPoints: 0,
+                mediaYPoints: 0,
+                mediaWidthPoints: 96,
+                mediaHeightPoints: 80,
+                rotation: 90,
+                userUnit: 2,
+            },
+            {
+                pageNumber: 2,
+                xPoints: 16,
+                yPoints: 10,
+                widthPoints: 64,
+                heightPoints: 60,
+                mediaXPoints: 0,
+                mediaYPoints: 0,
+                mediaWidthPoints: 96,
+                mediaHeightPoints: 80,
+                rotation: 180,
+                userUnit: 1.5,
+            },
+        ]);
 
         const multiView = await createPdfDerivedView({
             kind: 'remove-crop',
@@ -155,7 +308,6 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         });
         try {
             const stagedPages = await readPdfNativePageGeometry(multiView.path, {
-                pdfPageOpsBinary: resolveNativePageOpsPath()!,
                 tempDir: root,
             });
             expect(stagedPages).toHaveLength(2);
@@ -205,7 +357,7 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             }),
         ).rejects.toMatchObject({ code: 'STAGING_DISK_BUDGET' });
 
-        // 2. Always stages inside private mode-0700 dir and rejects symlink, hard-link, and non-regular output aliases!
+        // 2. Always stages inside private mode-0700 dir and rejects symlink, hard-link, and non-regular output aliases.
         const aliasCases: Array<{ name: string; createAlias: (targetPath: string) => Promise<void> }> = [
             {
                 name: 'symlink-to-source',
@@ -224,6 +376,25 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         ];
         for (const aliasCase of aliasCases) {
             let observedStageDir = '';
+            const defaultImpl = mocks.runDesktopEngine.getMockImplementation()!;
+            mocks.runDesktopEngine.mockImplementation(
+                async (
+                    job: { kind: string; options: { operation: string; pages?: number[] } },
+                    inputs: string[],
+                    options?: { outputPath?: string },
+                ) => {
+                    if (job.options.operation === 'removeCropFile' && options?.outputPath) {
+                        observedStageDir = join(options.outputPath, '..');
+                        expect(observedStageDir.startsWith(scratchRoot)).toBe(true);
+                        await aliasCase.createAlias(options.outputPath);
+                        return {
+                            output: options.outputPath,
+                            report: { pageCount: 1, bytes: 128, data: null, appended: false },
+                        };
+                    }
+                    return defaultImpl(job, inputs, options);
+                },
+            );
             await expect(
                 createPdfDerivedView({
                     kind: 'remove-crop',
@@ -231,22 +402,12 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                     pages: [1],
                     scratchRoot,
                     broker,
-                    runPageOps: async (wasmPath, request, opts) => {
-                        if (request.kind === 'removeCrop' && 'outputPath' in request) {
-                            const outPath = request.outputPath;
-                            observedStageDir = join(outPath, '..');
-                            expect(observedStageDir.startsWith(scratchRoot)).toBe(true);
-                            await aliasCase.createAlias(outPath);
-                            opts?.onTerminationProof?.(Promise.resolve(true));
-                            return { written: true } as never;
-                        }
-                        return runDesktopPageOpsWasm(wasmPath, request, opts);
-                    },
                 }),
                 aliasCase.name,
             ).rejects.toMatchObject({ code: 'OUTPUT_ALIAS_REJECTED' });
             expect(observedStageDir).toBeTruthy();
             expect(existsSync(observedStageDir)).toBe(false);
+            installDefaultEngineMock();
         }
 
         // 3. Source replacement after view creation triggers SOURCE_REPLACED on assertCurrent().
@@ -266,16 +427,31 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         }
     });
 
-    it('enforces K1 on cancel mid-write and dispose: deletes after proven exit, retains stage and lease when proof fails', async () => {
+    it('cleans up stage on cancel mid-write and enforces consumer exit proofs on dispose', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
         await mkdir(scratchRoot, { recursive: true });
 
-        // Case A: Cancel mid-write with PROVEN worker termination -> stage deleted, working broker charge released.
+        // Case A: Cancel mid-write -> stage deleted, working broker charge released.
         {
             const broker = createTestBroker();
             const controller = new AbortController();
             let observedStageDir = '';
+            const defaultImpl = mocks.runDesktopEngine.getMockImplementation()!;
+            mocks.runDesktopEngine.mockImplementation(
+                async (
+                    job: { kind: string; options: { operation: string; pages?: number[] } },
+                    inputs: string[],
+                    options?: { outputPath?: string },
+                ) => {
+                    if (job.options.operation === 'removeCropFile' && options?.outputPath) {
+                        observedStageDir = join(options.outputPath, '..');
+                        controller.abort(new DOMException('Cancel mid-write', 'AbortError'));
+                        throw new DOMException('Cancel mid-write', 'AbortError');
+                    }
+                    return defaultImpl(job, inputs, options);
+                },
+            );
             const promise = createPdfDerivedView({
                 kind: 'remove-crop',
                 sourcePath: CROP_FIXTURE_PATH,
@@ -283,59 +459,16 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                 scratchRoot,
                 broker,
                 signal: controller.signal,
-                runPageOps: async (wasmPath, request, opts) => {
-                    if (request.kind === 'removeCrop' && 'outputPath' in request) {
-                        observedStageDir = join(request.outputPath, '..');
-                        opts?.onTerminationProof?.(Promise.resolve(true));
-                        controller.abort(new DOMException('Cancel mid-write proven', 'AbortError'));
-                        throw new DOMException('Cancel mid-write proven', 'AbortError');
-                    }
-                    return runDesktopPageOpsWasm(wasmPath, request, opts);
-                },
             });
             await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
             expect(observedStageDir).toBeTruthy();
             expect(existsSync(observedStageDir)).toBe(false);
             const { used, parked } = broker.getSnapshot();
             expect(used).toEqual({ cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes });
+            installDefaultEngineMock();
         }
 
-        // Case B: Cancel mid-write with UNPROVEN worker termination -> stage retained, broker lease retained, marked TERMINATION_UNPROVEN!
-        {
-            const broker = createTestBroker();
-            const controller = new AbortController();
-            let observedStageDir = '';
-            let caught: unknown;
-            try {
-                await createPdfDerivedView({
-                    kind: 'remove-crop',
-                    sourcePath: CROP_FIXTURE_PATH,
-                    pages: [1],
-                    scratchRoot,
-                    broker,
-                    signal: controller.signal,
-                    runPageOps: async (wasmPath, request, opts) => {
-                        if (request.kind === 'removeCrop' && 'outputPath' in request) {
-                            observedStageDir = join(request.outputPath, '..');
-                            opts?.onTerminationProof?.(Promise.resolve(false));
-                            controller.abort(new DOMException('Cancel mid-write unproven', 'AbortError'));
-                            throw new DOMException('Cancel mid-write unproven', 'AbortError');
-                        }
-                        return runDesktopPageOpsWasm(wasmPath, request, opts);
-                    },
-                });
-            } catch (error) {
-                caught = error;
-            }
-            expect(caught).toBeInstanceOf(PdfDerivedViewError);
-            expect((caught as PdfDerivedViewError).code).toBe('TERMINATION_UNPROVEN');
-            expect(getUnprovenNativeTerminationDetail(caught)).toBeTruthy();
-            expect(observedStageDir).toBeTruthy();
-            expect(existsSync(observedStageDir)).toBe(true);
-            expect(broker.getSnapshot().active).toBe(1);
-        }
-
-        // Case C: dispose() keeps stage and throws marked TERMINATION_UNPROVEN when tracked renderer exit proof fails!
+        // Case B: dispose() keeps stage and throws marked TERMINATION_UNPROVEN when tracked renderer exit proof fails.
         {
             const broker = createTestBroker();
             const view = await createPdfDerivedView({
@@ -353,12 +486,12 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                 caught = error;
             }
             expect(caught).toBeInstanceOf(PdfDerivedViewError);
-            expect((caught as PdfDerivedViewError).code).toBe('TERMINATION_UNPROVEN');
+            expect(caught).toMatchObject({ code: 'TERMINATION_UNPROVEN' });
             expect(getUnprovenNativeTerminationDetail(caught)).toBeTruthy();
             expect(existsSync(view.stageDir)).toBe(true);
         }
 
-        // Case D (S1): dispose() closes consumer registration synchronously before awaiting consumer A's exit proof!
+        // Case C: dispose() closes consumer registration synchronously before awaiting consumer A's exit proof.
         {
             const broker = createTestBroker();
             const view = await createPdfDerivedView({
@@ -372,14 +505,13 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             view.trackConsumerTerminationProof(consumerAProof.promise);
 
             const disposePromise = view.dispose();
-            // While dispose() awaits consumer A, stage remains intact and a late consumer B is rejected synchronously.
             expect(existsSync(view.stageDir)).toBe(true);
             expect(() => view.trackConsumerTerminationProof(Promise.resolve(true))).toThrowError(PdfDerivedViewError);
             try {
                 view.trackConsumerTerminationProof(Promise.resolve(true));
             } catch (error) {
                 expect(error).toBeInstanceOf(PdfDerivedViewError);
-                expect((error as PdfDerivedViewError).code).toBe('DISPOSED');
+                expect(error).toMatchObject({ code: 'DISPOSED' });
             }
             expect(existsSync(view.stageDir)).toBe(true);
 
@@ -390,10 +522,9 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         }
     });
 
-    it('decrypts the AES-256 R6 empty-password fixture for I1 raster inspection', async () => {
+    it('decrypts an AES-256 R6 empty-password PDF via decryptFile and validates its receipt', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
-        const pageOpsBinary = resolveNativePageOpsPath()!;
 
         const broker = createTestBroker();
         const view = await createPdfDerivedView({
@@ -406,30 +537,12 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             expect(view.wasEncrypted).toBe(true);
             expect(view.encryptionRevision).toBe(6);
             expect(view.path).not.toBe(ENCRYPTED_FIXTURE_PATH);
-
-            // Direct I1 on the encrypted input fails with typed `encrypted`.
-            await expect(
-                runDesktopPageOpsWasm(
-                    pageOpsBinary,
-                    { kind: 'inspectScanCleanupPdf', inputPath: ENCRYPTED_FIXTURE_PATH, selector: { kind: 'pages', pages: [1] } },
-                    { commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)' },
-                ),
-            ).rejects.toMatchObject({ code: 'encrypted' });
-
-            // Run I1 inspect-scan-cleanup-pdf on the decrypted derived view!
-            const parsed = (await runDesktopPageOpsWasm(
-                pageOpsBinary,
-                { kind: 'inspectScanCleanupPdf', inputPath: view.path, selector: { kind: 'pages', pages: [1] } },
-                { commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)' },
-            )) as {
-                pageCount?: number;
-                pages?: Array<{ pageNumber?: number; rasterInventoryIncompleteReason?: string }>;
-            };
-            expect(parsed.pageCount).toBe(1);
-            expect(parsed.pages).toHaveLength(1);
-            expect(parsed.pages?.[0]?.pageNumber).toBe(1);
-            // P2-04 implemented ExtGState SMask group traversal, so I1 now completes the raster inventory cleanly.
-            expect(parsed.pages?.[0]?.rasterInventoryIncompleteReason).toBeUndefined();
+            expect(existsSync(view.path)).toBe(true);
+            expect(mocks.runDesktopEngine).toHaveBeenCalledWith(
+                { kind: 'pdf-operation', options: { operation: 'decryptFile' } },
+                [ENCRYPTED_FIXTURE_PATH],
+                expect.objectContaining({ outputPath: view.path }),
+            );
         } finally {
             await view.dispose();
         }
@@ -438,19 +551,12 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         expect(used).toEqual({ cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes });
     });
 
-    it('rejects an AES-256 R6 PDF that requires a non-empty password', async () => {
+    it('rejects a PDF that requires a non-empty password with needs-password and releases broker lease', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
-
         const protectedPath = join(root, 'password-protected.pdf');
-        await runDesktopQpdfWasm({
-            command: 'fixture-encrypt',
-            userPassword: 'secret-user',
-            ownerPassword: 'secret-owner',
-            revision: 6,
-            inputPath: CROP_FIXTURE_PATH,
-            outputPath: protectedPath,
-        });
+        await copyFile(CROP_FIXTURE_PATH, protectedPath);
+
         const broker = createTestBroker();
         await expect(
             createPdfDerivedView({

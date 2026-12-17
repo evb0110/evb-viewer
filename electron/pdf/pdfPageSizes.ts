@@ -1,15 +1,16 @@
-import { runDesktopPageOpsWasm, type TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { runDesktopEngine } from '@electron/engine';
 import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
 import {
-    createPdfPageSizeStore as createCorePdfPageSizeStore,
     PdfPageSizeStore,
-    readPdfPageSizeChunks as readCorePdfPageSizeChunks,
+    readPdfPageSizeSidecarChunks,
     readPdfPageSizeSourceIdentity,
     type IPdfPageSize,
     type IPdfPageSizeChunk,
     type IPdfPageSizeStore,
 } from '@evb/scan-cleanup/core/pdfPageSizes';
-import type { IReadPdfPageSizesOptions as ICoreReadPdfPageSizesOptions } from '@evb/scan-cleanup/core/types';
 
 export type { IPdfPageSize, IPdfPageSizeChunk, IPdfPageSizeStore };
 
@@ -19,29 +20,44 @@ export interface IPdfPageSizeCallerContext {
     onTerminationProof?: TTerminationProofSink;
 }
 
-export interface IReadPdfPageSizesOptions extends Omit<ICoreReadPdfPageSizesOptions, 'log' | 'runPageOps'> {
-    log?: ICoreReadPdfPageSizesOptions['log'];
-    runPageOps?: TRunDesktopPageOps;
-    brokerRun?: IJobBrokerRunContext;
-    onTerminationProof?: TTerminationProofSink;
-    /** Dynamic caller context for cached stores shared across callers with distinct broker leases and signals. */
-    resolveCallerContext?: () => IPdfPageSizeCallerContext | undefined;
+export interface IReadPdfPageSizesOptions {
+    tempDir: string;
+    pdfPageOpsBinary?: string | undefined;
+    signal?: AbortSignal | undefined;
+    cancelGroup?: string | undefined;
+    nativeMetadataOnly?: boolean | undefined;
+    log?: ((level: 'debug' | 'warn' | 'error', message: string) => void) | undefined;
+    brokerRun?: IJobBrokerRunContext | undefined;
+    onTerminationProof?: TTerminationProofSink | undefined;
+    /** Dynamic caller context for cached stores shared across callers with distinct signals. */
+    resolveCallerContext?: (() => IPdfPageSizeCallerContext | undefined) | undefined;
 }
 
-function bindPageOpsRunContext(
-    baseRunPageOps: TRunDesktopPageOps,
-    brokerRun: IJobBrokerRunContext | undefined,
-    onTerminationProof: TTerminationProofSink | undefined,
-): TRunDesktopPageOps {
-    if (brokerRun === undefined && onTerminationProof === undefined) {
-        return baseRunPageOps;
+/**
+ * Stream page geometry from the native engine's page-sizes JSONL sidecar.
+ * Only the current bounded chunk is held in memory.
+ */
+export async function* readPdfPageSizeChunks(pdfPath: string, options: IReadPdfPageSizesOptions): AsyncGenerator<IPdfPageSizeChunk> {
+    const outputPath = join(options.tempDir, `page-sizes-${String(process.pid)}-${randomUUID()}.jsonl`);
+    try {
+        await runDesktopEngine(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'readPageSizesSidecar',
+                    afterPage: options.nativeMetadataOnly ? 1 : 0,
+                },
+            },
+            [pdfPath],
+            { outputPath, signal: options.signal },
+        );
+        if (options.signal?.aborted) {
+            throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Page-size read aborted');
+        }
+        yield* readPdfPageSizeSidecarChunks(outputPath, options.signal);
+    } finally {
+        await rm(outputPath, { force: true }).catch(() => undefined);
     }
-    return (wasmPath, request, runOptions) =>
-        baseRunPageOps(wasmPath, request, {
-            ...runOptions,
-            ...(brokerRun === undefined ? {} : { brokerRun }),
-            ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
-        });
 }
 
 /**
@@ -50,12 +66,9 @@ function bindPageOpsRunContext(
  */
 export async function readPdfNativePageGeometry(pdfPath: string, options: IReadPdfPageSizesOptions): Promise<IPdfPageSize[]> {
     const pages: IPdfPageSize[] = [];
-    const baseRunPageOps = options.runPageOps ?? runDesktopPageOpsWasm;
-    for await (const chunk of readCorePdfPageSizeChunks(pdfPath, {
+    for await (const chunk of readPdfPageSizeChunks(pdfPath, {
         ...options,
         nativeMetadataOnly: true,
-        log: options.log ?? (() => undefined),
-        runPageOps: bindPageOpsRunContext(baseRunPageOps, options.brokerRun, options.onTerminationProof),
     })) {
         pages.push(...chunk.pages);
     }
@@ -69,32 +82,22 @@ export async function readPdfNativePageGeometry(pdfPath: string, options: IReadP
 
 /** Open the native page-geometry store used by long-document jobs. */
 export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSizesOptions) {
-    const {
-        runPageOps,
-        brokerRun: initialBrokerRun,
-        onTerminationProof: initialProof,
-        signal: initialSignal,
-        resolveCallerContext,
-        ...coreOptions
-    } = options;
-    const baseRunPageOps = runPageOps ?? runDesktopPageOpsWasm;
+    const { signal: initialSignal, resolveCallerContext, ...coreOptions } = options;
     if (resolveCallerContext === undefined) {
-        return createCorePdfPageSizeStore(pdfPath, {
-            ...coreOptions,
-            ...(initialSignal === undefined ? {} : { signal: initialSignal }),
-            log: options.log ?? (() => undefined),
-            runPageOps: bindPageOpsRunContext(baseRunPageOps, initialBrokerRun, initialProof),
-        });
+        return new PdfPageSizeStore(
+            () =>
+                readPdfPageSizeChunks(pdfPath, {
+                    ...coreOptions,
+                    ...(initialSignal === undefined ? {} : { signal: initialSignal }),
+                }),
+            () => readPdfPageSizeSourceIdentity(pdfPath),
+        );
     }
-    // The caller whose read starts the shared parse lends it that caller's lease and signal.
     const readCallerScopedChunks = async function* () {
-        const dynamic = resolveCallerContext();
         const readerAbort = new AbortController();
-        const inner = readCorePdfPageSizeChunks(pdfPath, {
+        const inner = readPdfPageSizeChunks(pdfPath, {
             ...coreOptions,
             signal: readerAbort.signal,
-            log: options.log ?? (() => undefined),
-            runPageOps: bindPageOpsRunContext(baseRunPageOps, dynamic?.brokerRun, dynamic?.onTerminationProof),
         });
         try {
             for (;;) {

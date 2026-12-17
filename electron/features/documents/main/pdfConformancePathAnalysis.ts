@@ -1,12 +1,10 @@
-import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
 import { join } from 'node:path';
+import * as v from 'valibot';
 import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
 import type { IPdfConformanceProfile } from '@contracts/pdfConformance';
 import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import { runDesktopEngine } from '@electron/engine';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
@@ -18,10 +16,19 @@ import {
     type TPdfConformanceCapabilityErrorCode,
 } from '@electron/features/documents/main/pdfConformanceCapabilityError';
 
-const PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS = 10 * 60 * 1000;
+const CONFORMANCE_FLAG_STRICT = 1 << 0;
 
-const PDF_CONFORMANCE_NATIVE_COMMAND_LABEL = 'evb-pdf-page-ops(pdf-conformance)';
-const PDF_CONFORMANCE_FACTS_MAX_BYTES = 64 * 1024;
+const PDF_CONFORMANCE_FACTS_SCHEMA = v.object({
+    isSigned: v.boolean(),
+    isEncrypted: v.boolean(),
+    isTagged: v.boolean(),
+    hasAcroForm: v.boolean(),
+    hasXfa: v.boolean(),
+    hasAcroFormFields: v.nullable(v.boolean()),
+    needsRendering: v.nullable(v.boolean()),
+    pdfaLevel: v.nullable(v.string()),
+    pdfaMetadataReason: v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']),
+}) satisfies v.GenericSchema<unknown, IPdfConformanceFactsWire>;
 
 export interface IPdfConformancePathAnalysisOptions {
     signal?: AbortSignal;
@@ -53,27 +60,21 @@ async function readPdfConformanceFactsFromPath(
     filePath: string,
     options: IPdfConformancePathAnalysisOptions = {},
 ): Promise<IPdfConformanceFactsWire> {
-    // Runs authoritative structural indexing and catalog `/Metadata` XMP parsing
-    // inside evb-pdf-page-ops so only the compact facts record crosses into JS.
     throwIfAborted(options.signal);
-    const nativePath = resolveNativePageOpsPath();
-    if (!nativePath) {
-        throw capabilityError('native-unavailable', 'The native PDF conformance structural reader is unavailable');
-    }
-    const runConformanceCommand = (targetPath: string) =>
-        runDesktopPageOpsWasm(
-            nativePath,
-            { kind: 'conformance', inputPath: targetPath, ...(options.strict ? { strict: true } : {}) },
+    const runConformanceCommand = async (targetPath: string) => {
+        const { report } = await runDesktopEngine(
             {
-                timeoutMs: options.timeoutMs ?? PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS,
-                maxResponseBytes: PDF_CONFORMANCE_FACTS_MAX_BYTES,
-                commandLabel: PDF_CONFORMANCE_NATIVE_COMMAND_LABEL,
-                ...(options.signal ? { signal: options.signal } : {}),
-                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
-                ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
-                ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'conformance',
+                    afterPage: options.strict ? CONFORMANCE_FLAG_STRICT : 0,
+                },
             },
+            [targetPath],
+            { signal: options.signal },
         );
+        return v.parse(PDF_CONFORMANCE_FACTS_SCHEMA, report.data);
+    };
 
     let facts: IPdfConformanceFactsWire;
     try {
@@ -94,7 +95,7 @@ async function readPdfConformanceFactsFromPath(
             });
         }
     } catch (error) {
-        if (isWasmIntegrityError(error) || isAbortError(error)) {
+        if (isAbortError(error)) {
             throw error;
         }
         const message = getErrorMessage(error);

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
     isSupportedOpenPath: vi.fn((_path: unknown) => true),
     requireOpenPath: vi.fn((..._args: unknown[]) => undefined),
     requireManagedWorkingCopyPath: vi.fn((..._args: unknown[]) => undefined),
+    runDesktopEngine: vi.fn(),
 }));
 
 function makeUuid(index: number) {
@@ -241,10 +242,37 @@ describe('documents direct ipc', () => {
     );
 });
 
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: () => null }));
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: (...args: unknown[]) => mocks.runDesktopEngine(...args),
+}));
 
-describe('path printing without native layout', () => {
-    it('keeps single Auto PDFs printable when no native layout tool is installed', async () => {
+describe('path printing via desktop engine', () => {
+    it('routes printLayoutFile through runDesktopEngine and normalizes empty and reported outcomes', async () => {
+        mocks.runDesktopEngine
+            .mockResolvedValueOnce({
+                output: null,
+                report: { pageCount: 0, bytes: 0, data: null, appended: false },
+            })
+            .mockResolvedValueOnce({
+                output: '/staged.pdf',
+                report: {
+                    pageCount: 2,
+                    bytes: 1024,
+                    data: {
+                        omittedAnnotationCount: 1,
+                        warnings: [
+                            {
+                                code: 'annotation-appearance-omitted',
+                                pageNumber: 1,
+                                annotationIndex: 1,
+                                reason: 'unsupported-widget',
+                            },
+                        ],
+                    },
+                    appended: false,
+                },
+            });
+
         const { buildPrintablePdfPath } = await import('@electron/features/documents/main/buildPrintablePdfPath');
         await expect(
             buildPrintablePdfPath({
@@ -268,6 +296,28 @@ describe('path printing without native layout', () => {
                     orientation: 'auto',
                 },
             }),
-        ).rejects.toThrow('Native print layout is unavailable');
+        ).resolves.toEqual({
+            omittedAnnotationCount: 1,
+            warnings: [
+                {
+                    code: 'annotation-appearance-omitted',
+                    pageNumber: 1,
+                    annotationIndex: 1,
+                    reason: 'unsupported-widget',
+                },
+            ],
+        });
+        expect(mocks.runDesktopEngine).toHaveBeenNthCalledWith(
+            1,
+            { kind: 'pdf-operation', options: { operation: 'printLayoutFile', payload: 'single auto' } },
+            ['/source.pdf'],
+            { outputPath: '/staged.pdf', signal: undefined },
+        );
+        expect(mocks.runDesktopEngine).toHaveBeenNthCalledWith(
+            2,
+            { kind: 'pdf-operation', options: { operation: 'printLayoutFile', payload: 'facing auto' } },
+            ['/source.pdf'],
+            { outputPath: '/staged.pdf', signal: undefined },
+        );
     });
 });

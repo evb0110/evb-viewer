@@ -30,7 +30,6 @@ import {
     resolvePdfRasterOpenLimits,
     type IPdfRasterJob,
 } from '@electron/pdf/pdfRasterHost';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { includesAsciiToken } from '@electron/utils/includesAsciiToken';
 import { openMacOsPdfPrintDialog } from '@electron/utils/openMacOsPdfPrintDialog';
 import { getPrintRuntimePlatform } from '@electron/utils/getPrintRuntimePlatform';
@@ -38,8 +37,7 @@ import { runtimeConfig } from '@electron/runtimeConfig';
 import { runPdfImageCombineHostConvertImageInWorker } from '@electron/native-tools/pdfImageCombineHostClient';
 import { tryResolvePdfImageCombineHostWasmPath } from '@node-runtime/pdfImageCombineHostWasmRunner';
 import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { readPdfPageSizeChunks, type IPdfPageSize as IPdfSourcePageSize } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { readPdfPageSizeChunks, type IPdfPageSize as IPdfSourcePageSize } from '@electron/pdf/pdfPageSizes';
 import {
     isFinitePositivePdfBox,
     isPdfRasterWithinLimits,
@@ -347,22 +345,15 @@ function canUsePrintRasterHost() {
 }
 
 async function readPdfPrintLayout(path: string, workDir: string, signal?: AbortSignal): Promise<IPdfPrintLayout> {
-    const pdfPageOpsBinary = resolveNativePageOpsPath();
-    if (!pdfPageOpsBinary) {
-        throw new Error('evb-pdf-page-ops is unavailable for printable PDF metadata');
-    }
-
     let pageCount: number | null = null;
     const pageSizes: IPrintCssPageSize[] = [];
     const renderPlans: IPopplerPageRenderPlan[] = [];
     const rasterPlans: TPrintPdfRasterPagePlan[] = [];
     for await (const chunk of readPdfPageSizeChunks(path, {
-        pdfPageOpsBinary,
         tempDir: workDir,
         nativeMetadataOnly: true,
         ...(signal ? { signal } : {}),
         log: (level, message) => (level === 'error' ? logger.warn(message) : logger[level](message)),
-        runPageOps: runDesktopPageOpsWasm,
     })) {
         pageCount = chunk.pageCount;
         if (pageCount > PRINT_RASTER_MAX_PAGES) {

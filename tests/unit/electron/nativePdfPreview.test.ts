@@ -1,4 +1,3 @@
-import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,7 +27,7 @@ const mocks = vi.hoisted(() => ({
     resolveOriginalBackedReadTransport: vi.fn(),
     actualReadTransport: null as unknown as (...args: unknown[]) => unknown,
     runNativeToolCommand: vi.fn(),
-    runDesktopPageOpsWasm: vi.fn(),
+    runDesktopEngine: vi.fn(),
     readPdfNativePageGeometry: vi.fn(),
     appTempDir: '',
 }));
@@ -47,7 +46,6 @@ vi.mock('electron', () => ({
     app: { getPath: () => mocks.appTempDir },
     webContents: { fromId: () => ({ id: 7 }) },
 }));
-vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({ resolveNativePageOpsPath: () => '/tools/evb-pdf-page-ops' }));
 vi.mock('@electron/features/documents/main/documentFilePathResolution', () => ({
     resolveExistingReadablePdfPath: mocks.resolveExistingReadablePdfPath,
 }));
@@ -56,7 +54,7 @@ vi.mock('@electron/features/documents/main/documentFileReadHandlers', async (imp
     mocks.actualReadTransport = actual.resolveDocumentReadTransport!;
     return { ...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args) };
 });
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({ runDesktopPageOpsWasm: mocks.runDesktopPageOpsWasm }));
+vi.mock('@electron/engine', () => ({ runDesktopEngine: mocks.runDesktopEngine }));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     NativeToolBuildMismatchError: class NativeToolBuildMismatchError extends Error {},
     runNativeToolCommand: mocks.runNativeToolCommand,
@@ -64,7 +62,7 @@ vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
 
 beforeEach(() => {
     mocks.runNativeToolCommand.mockReset();
-    mocks.runDesktopPageOpsWasm.mockReset();
+    mocks.runDesktopEngine.mockReset();
     mocks.readPdfNativePageGeometry
         .mockReset()
         .mockRejectedValue(new PdfPageOpsNativeError('corrupt-xref', 'Exact native geometry unavailable'));
@@ -101,24 +99,30 @@ describe('native PDF metadata parsing', () => {
     });
 
     it('reads one catalog part whatever happened to the other, and reports its own failure', async () => {
-        mocks.runDesktopPageOpsWasm.mockResolvedValue({
-            bookmarksError: 'PDF catalog /Outlines must be a dictionary',
-            pageLabels: [{ pageIndex: 0, style: 'r' }],
+        mocks.runDesktopEngine.mockResolvedValue({
+            output: null,
+            report: {
+                pageCount: 1,
+                bytes: 0,
+                appended: false,
+                data: {
+                    bookmarksError: 'PDF catalog /Outlines must be a dictionary',
+                    pageLabels: [{ pageIndex: 0, style: 'r' }],
+                },
+            },
         });
-        await expect(
-            readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'pageLabels', { commandLabel: 'test' }),
-        ).resolves.toEqual([
+        await expect(readNativePdfCatalogPart('/tmp/a.pdf', 'pageLabels', { commandLabel: 'test' })).resolves.toEqual([
             {
                 pageIndex: 0,
                 style: 'r',
             },
         ]);
-        await expect(
-            readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'bookmarks', { commandLabel: 'test' }),
-        ).rejects.toThrow('PDF catalog /Outlines must be a dictionary');
-        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledWith(
-            '/tools/evb-pdf-page-ops',
-            { kind: 'readCatalog', inputPath: '/tmp/a.pdf' },
+        await expect(readNativePdfCatalogPart('/tmp/a.pdf', 'bookmarks', { commandLabel: 'test' })).rejects.toThrow(
+            'PDF catalog /Outlines must be a dictionary',
+        );
+        expect(mocks.runDesktopEngine).toHaveBeenCalledWith(
+            { kind: 'pdf-operation', options: { operation: 'readCatalog' } },
+            ['/tmp/a.pdf'],
             expect.anything(),
         );
     });
@@ -332,8 +336,9 @@ describe('native text-box appearance scratch ownership', () => {
         if (unproven) {
             markUnprovenNativeTermination(failure, 'writer remains unconfirmed');
         }
-        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_binary: string, job: TDesktopPageOpsRequest<'textBoxAppearance'>) => {
-            expect(job).toEqual({ kind: 'textBoxAppearance', request });
+        mocks.runDesktopEngine.mockImplementationOnce(async (job: unknown, inputs: readonly string[]) => {
+            expect(job).toEqual({ kind: 'pdf-operation', options: { operation: 'textBoxAppearance', payload: request } });
+            expect(inputs).toEqual([]);
             throw failure;
         });
         try {

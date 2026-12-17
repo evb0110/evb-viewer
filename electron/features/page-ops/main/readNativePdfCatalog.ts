@@ -1,22 +1,20 @@
-import { PDF_CATALOG_MAX_JSON_BYTES } from '@contracts/desktopPdfPageOps';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { isRecord } from '@contracts/runtimeGuards';
+import { runDesktopEngine } from '@electron/engine';
 
 interface INativePdfCatalogReadOptions {
-    commandLabel: string;
+    commandLabel?: string;
     signal?: AbortSignal;
     cancelGroup?: string;
 }
 
-function readCatalog(binaryPath: string, inputPath: string, options: INativePdfCatalogReadOptions) {
-    return runDesktopPageOpsWasm(
-        binaryPath,
-        { kind: 'readCatalog', inputPath },
-        {
-            timeoutMs: 2 * 60 * 1000,
-            maxResponseBytes: PDF_CATALOG_MAX_JSON_BYTES,
-            ...options,
-        },
-    );
+async function readCatalog(inputPath: string, options: INativePdfCatalogReadOptions): Promise<Record<string, unknown>> {
+    const { report } = await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [inputPath], {
+        signal: options.signal,
+    });
+    if (!isRecord(report.data)) {
+        throw new Error('Native PDF catalog read returned an invalid response');
+    }
+    return report.data;
 }
 
 /**
@@ -24,12 +22,11 @@ function readCatalog(binaryPath: string, inputPath: string, options: INativePdfC
  * labels are read on their own, so only this part's own failure fails the read.
  */
 export async function readNativePdfCatalogPart(
-    binaryPath: string,
     inputPath: string,
     part: 'bookmarks' | 'pageLabels',
-    options: INativePdfCatalogReadOptions,
+    options: INativePdfCatalogReadOptions = {},
 ): Promise<unknown[]> {
-    const catalog = await readCatalog(binaryPath, inputPath, options);
+    const catalog = await readCatalog(inputPath, options);
     const value = catalog[part];
     if (!Array.isArray(value)) {
         const error = catalog[`${part}Error`];
@@ -38,12 +35,8 @@ export async function readNativePdfCatalogPart(
     return value as unknown[];
 }
 
-export async function readNativePdfOpeningPageIndex(
-    binaryPath: string,
-    inputPath: string,
-    options: INativePdfCatalogReadOptions,
-): Promise<number | null> {
-    const catalog = await readCatalog(binaryPath, inputPath, options);
+export async function readNativePdfOpeningPageIndex(inputPath: string, options: INativePdfCatalogReadOptions = {}): Promise<number | null> {
+    const catalog = await readCatalog(inputPath, options);
     if (typeof catalog.openingPageIndexError === 'string') {
         throw new Error(catalog.openingPageIndexError);
     }

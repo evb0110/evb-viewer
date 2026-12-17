@@ -108,12 +108,6 @@ vi.mock('electron', () => ({
 vi.mock('@electron/features/scan-cleanup/public/generatedOutputs', () => ({
     touchScanCleanupGeneratedOutput: vi.fn(async () => undefined),
 }));
-/** A native writer that a test names without one being built: the writes it covers end before the tool would run. */
-const nativeWriter = vi.hoisted(() => ({ path: undefined as string | undefined }));
-vi.mock('@electron/features/page-ops/public', async (importOriginal) => {
-    const original = await importOriginal<typeof import('@electron/features/page-ops/public')>();
-    return { ...original, resolveNativePageOpsPath: () => nativeWriter.path ?? original.resolveNativePageOpsPath() };
-});
 
 const store = await import('@electron/file-access/documentStore');
 const { SavePublicationError } = await import('@document-store/documentDirectory');
@@ -217,7 +211,6 @@ afterEach(async () => {
     vi.restoreAllMocks();
     fileChecks.before = undefined;
     fileChecks.after = undefined;
-    nativeWriter.path = undefined;
     if (originalAppStateDir === undefined) {
         delete process.env.EVB_APP_STATE_DIR;
     } else {
@@ -1659,7 +1652,6 @@ describe('pinned document revisions', () => {
 
     it('tells a Save that the PDF as opened is gone, as its own refusal, when a text box restores its original appearance', async () => {
         process.env.EVB_APP_STATE_DIR = tempRoot;
-        nativeWriter.path = join(tempRoot, 'evb-pdf-page-ops');
         const { pdf, entry } = await openPdf();
         const pinned = await store.pinOpenDocumentRevision(entry.ref, '1' as never, 7);
         await rename(await writeTemp('replacement.pdf', SAME_SIZE_OTHER), pdf);

@@ -1,20 +1,8 @@
-import type { IInspectPdfOptimizeReport } from '@contracts/browserPageOpsWriters';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
-import { PDF_OPTIMIZE_PASS_TIMEOUT_MS } from '@pdf-core/pdfOptimization';
+import * as v from 'valibot';
+import { INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, type IInspectPdfOptimizeReport } from '@contracts/browserPageOpsWriters';
+import { runDesktopEngine } from '@electron/engine';
 
-export function inspectPdfOptimize(inputPath: string): Promise<IInspectPdfOptimizeReport> {
-    const path = resolveNativePageOpsPath();
-    if (!path) {
-        throw new Error('Native PDF page tool is unavailable');
-    }
-    return runDesktopPageOpsWasm(
-        path,
-        { kind: 'inspectPdfOptimize', inputPath },
-        {
-            commandLabel: 'evb-pdf-page-ops(inspectPdfOptimize)',
-            timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
-            maxResponseBytes: 64 * 1024 * 1024,
-        },
-    );
+export async function inspectPdfOptimize(inputPath: string): Promise<IInspectPdfOptimizeReport> {
+    const { report } = await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'inspectPdfOptimize' } }, [inputPath]);
+    return v.parse(INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA, report.data);
 }

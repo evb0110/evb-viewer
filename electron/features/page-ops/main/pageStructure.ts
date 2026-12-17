@@ -1,6 +1,6 @@
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { copyFile } from 'node:fs/promises';
+import { runDesktopEngine } from '@electron/engine';
 import { type IPageStructureOptions, runPageStructureCommand } from '@electron/features/page-ops/main/pageStructureCommand';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import { assertNonEmptyPdfOutput } from '@electron/features/page-ops/main/pdfStructure';
 import { formatPageMoveRanges, validatePageDeleteRanges } from '@electron/features/page-ops/domain/pageNumbers';
 import { requirePageIndex, type IPageMoveRangeSegment, type IPageMoveRanges } from '@contracts/pageNumbers';
@@ -88,27 +88,31 @@ function createNativeModifiedAt() {
     return `D:${pad(date.getUTCFullYear(), 4)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
 }
 
-/** Rotation appends the selected page dictionaries to `pdfPath`, a file no one else holds. */
-export async function rotatePages(pdfPath: string, pages: number[], angle: TRotationAngle, options: IPageStructureOptions = {}) {
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native page rotation is unavailable');
-    }
-    await runDesktopPageOpsWasm(
-        binaryPath,
+/** Writes `sourcePath` with the selected pages rotated by `angle` into `targetPath`. */
+export async function rotatePages(
+    sourcePath: string,
+    targetPath: string,
+    pages: number[],
+    angle: TRotationAngle,
+    options: IPageStructureOptions = {},
+) {
+    const { output } = await runDesktopEngine(
         {
-            kind: 'saveMutations',
-            inputPath: pdfPath,
-            outputPath: pdfPath,
-            mutations: { pageRotations: pages.map((page) => ({ pageIndex: requirePageIndex(page - 1), angle })) },
-            modifiedAt: createNativeModifiedAt(),
-            mode: 'in-place',
+            kind: 'pdf-operation',
+            options: {
+                operation: 'saveMutationsReported',
+                afterPage: 0,
+                payload: {
+                    pageRotations: pages.map((page) => ({ pageIndex: requirePageIndex(page - 1), angle })),
+                    modifiedAt: createNativeModifiedAt(),
+                },
+            },
         },
-        {
-            timeoutMs: 2 * 60 * 1000,
-            commandLabel: 'evb-pdf-page-ops(page-rotation)',
-            ...options,
-        },
+        [sourcePath],
+        { outputPath: targetPath, signal: options.signal },
     );
-    await assertNonEmptyPdfOutput(pdfPath, 'Rotating pages');
+    if (output === null && sourcePath !== targetPath) {
+        await copyFile(sourcePath, targetPath);
+    }
+    await assertNonEmptyPdfOutput(targetPath, 'Rotating pages');
 }

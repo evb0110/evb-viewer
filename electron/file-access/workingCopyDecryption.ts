@@ -1,17 +1,35 @@
-import { stat } from 'fs/promises';
-import { join } from 'path';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import * as v from 'valibot';
 import { PDF_DECRYPT_PASSWORD_MAX_BYTES, type TPdfDecryptFailureOutcome } from '@contracts/pdfDecryptSchemas';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION } from '@contracts/pdfPageOpsWire.generated';
+import { runDesktopEngine } from '@electron/engine';
 import { atomicReplace } from '@electron/utils/atomicReplace';
-import { captureManagedScratchTerminationProofSink, usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
 import { getAppTempDir } from '@electron/utils/appTempDir';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { getErrorMessage } from '@electron/utils/error';
 import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
-const DECRYPT_TIMEOUT_MS = 2 * 60 * 1000;
 const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+const DECRYPT_OUTCOME_SCHEMA = v.variant('outcome', [
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('opened'),
+        wasEncrypted: v.literal(false),
+        revision: v.null(),
+    }),
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('rewritten'),
+        wasEncrypted: v.literal(true),
+        revision: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
+    }),
+]);
 
 export type TWorkingCopyDecryptionResult =
     | {
@@ -94,12 +112,9 @@ export function encodePdfPasswordBytes(password: string): Uint8Array {
 }
 
 /**
- * Runs the native writer against a disposable working copy. The input is
+ * Runs the native engine against a disposable working copy. The input is
  * never used as the output, so a failed password attempt cannot replace the
- * encrypted source. The password travels as request bytes exactly as given,
- * NUL, CR and LF included (the retired password file dropped a final CRLF or
- * LF); nothing writes it to disk. An absent password and an empty one stay
- * distinct. A plain or refused source stays as it is. The caller owns
+ * encrypted source. A plain or refused source stays as it is. The caller owns
  * `passwordBytes` and zeros them.
  */
 export async function decryptWorkingCopyWithWriter(
@@ -110,30 +125,27 @@ export async function decryptWorkingCopyWithWriter(
     if (passwordBytes !== undefined) {
         assertPasswordSize(passwordBytes.byteLength);
     }
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native PDF decrypt operation is unavailable');
-    }
 
     try {
-        // A worker whose exit is unproven keeps the scratch until its proof settles (K1).
         return await usingManagedScratchScope(
             'pdf-page-ops-',
             getAppTempDir(),
             async (scratchPath): Promise<TWorkingCopyDecryptionResult> => {
                 const outputPath = join(scratchPath, 'decrypted.pdf');
-                const scratchProofSink = captureManagedScratchTerminationProofSink();
-                const receipt = await runDesktopPageOpsWasm(
-                    binaryPath,
-                    { kind: 'decrypt', inputPath: workingPath, outputPath, ...(passwordBytes === undefined ? {} : { passwordBytes }) },
+                const password = passwordBytes === undefined ? undefined : utf8Decoder.decode(passwordBytes);
+                const { report } = await runDesktopEngine(
                     {
-                        timeoutMs: DECRYPT_TIMEOUT_MS,
-                        commandLabel: 'evb-pdf-page-ops(decrypt)',
-                        ...(signal === undefined ? {} : { signal }),
-                        ...(scratchProofSink === undefined ? {} : { onTerminationProof: scratchProofSink }),
+                        kind: 'pdf-operation',
+                        options: {
+                            operation: 'decryptFile',
+                            ...(password === undefined ? {} : { payload: password }),
+                        },
                     },
+                    [workingPath],
+                    { outputPath, signal },
                 );
                 signal?.throwIfAborted();
+                const receipt = v.parse(DECRYPT_OUTCOME_SCHEMA, report.data);
                 if (receipt.outcome === 'opened') {
                     return { outcome: 'plain', wasEncrypted: false, revision: null };
                 }

@@ -1,30 +1,24 @@
-import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
-import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { runDesktopPageOpsWasmMock, runQpdfMock } = vi.hoisted(() => ({ runDesktopPageOpsWasmMock: vi.fn(), runQpdfMock: vi.fn() }));
+const { runDesktopEngineMock } = vi.hoisted(() => ({ runDesktopEngineMock: vi.fn() }));
 
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
-    runDesktopPageOpsWasm: (...args: unknown[]) => runDesktopPageOpsWasmMock(...args),
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: (...args: unknown[]) => runDesktopEngineMock(...args),
 }));
-vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => runQpdfMock(command, options),
-}));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: () => '/native/evb-pdf-page-ops' }));
 
 const { normalizePdfAppendBase } = await import('@electron/pdf/pdfAppendBase');
 
 const REPAIRABLE_XREF = {
-    verdict: 'repairable',
-    repairKind: 'xref',
+    verdict: 'repairable' as const,
+    repairKind: 'xref' as const,
     reason: 'damaged xref',
 };
 const REPAIRABLE_PAGE_TREE = {
-    verdict: 'repairable',
-    repairKind: 'page-tree',
+    verdict: 'repairable' as const,
+    repairKind: 'page-tree' as const,
     reason: 'PDF page tree has repairable damage: root /Count larger than leaf count',
 };
 
@@ -42,8 +36,7 @@ describe('normalizePdfAppendBase rewrite failures', () => {
         rewrittenPath = `${workingPath}.rewritten.pdf`;
         pageTreePath = `${workingPath}.page-tree.pdf`;
         writeFileSync(sourcePath, 'damaged');
-        runDesktopPageOpsWasmMock.mockReset();
-        runQpdfMock.mockReset();
+        runDesktopEngineMock.mockReset();
     });
 
     afterEach(() => {
@@ -53,11 +46,16 @@ describe('normalizePdfAppendBase rewrite failures', () => {
         });
     });
 
-    it('refuses a source qpdf cannot rewrite as an invalid PDF and leaves no rewrite leftover', async () => {
-        runDesktopPageOpsWasmMock.mockResolvedValue(REPAIRABLE_XREF);
-        runQpdfMock.mockImplementation(async () => {
-            writeFileSync(rewrittenPath, 'partial');
-            throw new Error('qpdf: unable to recover');
+    it('refuses a source the engine cannot rewrite as an invalid PDF and leaves no rewrite leftover', async () => {
+        runDesktopEngineMock.mockImplementation(async (job: { kind: string; options?: { kind?: string; operation?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'appendAdmission') {
+                return { output: null, report: { pageCount: 0, bytes: 0, appended: false, data: REPAIRABLE_XREF } };
+            }
+            if (job.kind === 'pdf-structure' && job.options?.kind === 'rewrite') {
+                writeFileSync(rewrittenPath, 'partial');
+                throw new Error('unable to recover');
+            }
+            throw new Error(`unexpected job ${JSON.stringify(job)}`);
         });
 
         await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({ code: 'invalid-pdf' });
@@ -67,14 +65,15 @@ describe('normalizePdfAppendBase rewrite failures', () => {
     });
 
     it('propagates typed no-pages refusal when native page-tree repair leaves zero pages', async () => {
-        runDesktopPageOpsWasmMock.mockImplementation(
-            async (_binary: string, args: TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>) => {
-                if (args.kind === 'appendAdmission') {
-                    return REPAIRABLE_PAGE_TREE;
-                }
+        runDesktopEngineMock.mockImplementation(async (job: { kind: string; options?: { operation?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'appendAdmission') {
+                return { output: null, report: { pageCount: 0, bytes: 0, appended: false, data: REPAIRABLE_PAGE_TREE } };
+            }
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'repairPageTreeFile') {
                 throw Object.assign(new Error('This PDF has no pages'), { code: 'no-pages' });
-            },
-        );
+            }
+            throw new Error(`unexpected job ${JSON.stringify(job)}`);
+        });
 
         await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({ code: 'no-pages' });
         expect(existsSync(workingPath)).toBe(false);
@@ -82,28 +81,32 @@ describe('normalizePdfAppendBase rewrite failures', () => {
 
     it('reuses a verified initialAdmission verdict without pre-probing the byte-identical staged copy and still re-probes after rewrite', async () => {
         const probePaths: string[] = [];
-        runDesktopPageOpsWasmMock.mockImplementation(
-            async (_binary: string, args: TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>) => {
-                if (args.kind === 'appendAdmission') {
-                    probePaths.push(args.inputPath);
-                    return { verdict: 'appendable', reason: null };
+        let rewriteCalls = 0;
+        runDesktopEngineMock.mockImplementation(
+            async (job: { kind: string; options?: { kind?: string; operation?: string } }, inputs: readonly string[]) => {
+                if (job.kind === 'pdf-operation' && job.options?.operation === 'appendAdmission') {
+                    probePaths.push(inputs[0]!);
+                    return {
+                        output: null,
+                        report: { pageCount: 1, bytes: 0, appended: false, data: { verdict: 'appendable', reason: null } },
+                    };
                 }
-                throw new Error('unexpected repairPageTree');
+                if (job.kind === 'pdf-structure' && job.options?.kind === 'rewrite') {
+                    rewriteCalls += 1;
+                    writeFileSync(rewrittenPath, '%PDF-1.7\nrepaired\n%%EOF\n');
+                    return { output: rewrittenPath, report: { pageCount: 1, warnings: [] } };
+                }
+                throw new Error(`unexpected job ${JSON.stringify(job)}`);
             },
         );
-        runQpdfMock.mockImplementation(async () => {
-            writeFileSync(rewrittenPath, '%PDF-1.7\nrepaired\n%%EOF\n');
-            return { exitCode: 0, stdout: '', stderr: '' };
-        });
 
         await expect(
             normalizePdfAppendBase(sourcePath, workingPath, {
-                initialAdmission: REPAIRABLE_XREF as { verdict: 'repairable'; repairKind: 'xref'; reason: string },
+                initialAdmission: REPAIRABLE_XREF,
             }),
         ).resolves.toBe(true);
 
-        expect(runQpdfMock).toHaveBeenCalledTimes(1);
-        // Only the post-rewrite output is probed; the byte-identical sourcePath was NOT re-probed before qpdf ran.
+        expect(rewriteCalls).toBe(1);
         expect(probePaths).toEqual([rewrittenPath]);
         expect(existsSync(workingPath)).toBe(true);
     });

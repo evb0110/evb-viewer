@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('@electron/utils/appTempDir', async (original) => ({ ...(await original<typeof TAppTempDir>()), getAppTempDir: () => state.root }));
 vi.mock('@electron/utils/pathValidator', () => ({ resolveAllowedWritePath: async (path: string) => path }));
-vi.mock('@electron/features/page-ops/main/qpdf', () => ({
+vi.mock('@electron/pdf/pdfPageCount', () => ({
     getPdfPageCount: async (path: string) => (await PDFDocument.load(await readFile(path))).getPageCount(),
 }));
 vi.mock('@electron/features/page-ops/main/pageMetadataRemap', () => ({
@@ -27,7 +27,7 @@ vi.mock('@electron/features/page-ops/main/pageMetadataRemap', () => ({
     applyPageMetadataRemap: async () => {},
 }));
 vi.mock('@electron/features/page-ops/main/pageStructure', () => ({ deletePageRanges: (...args: unknown[]) => state.edits(...args) }));
-vi.mock('@electron/pdf/pdfAppendBase', () => ({ rewritePdfWithQpdf: (...args: unknown[]) => state.repairs(...args) }));
+vi.mock('@electron/pdf/pdfAppendBase', () => ({ rewritePdf: (...args: unknown[]) => state.repairs(...args) }));
 
 const fixtures = resolve('native/pdf-page-ops/tests/fixtures/damaged-recovery');
 afterEach(async () => {
