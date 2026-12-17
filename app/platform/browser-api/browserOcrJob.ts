@@ -166,7 +166,9 @@ export function resolveBrowserOcrPrepConcurrency(environment?: {
             : typeof navigator === 'undefined'
               ? 2
               : navigator.hardwareConcurrency || 2;
-    if (mobile || lowMemory || (typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory <= 4) || cores <= 4) {
+    const hasPositiveDeviceMemory = typeof deviceMemory === 'number' && Number.isFinite(deviceMemory) && deviceMemory > 0;
+    const hasExplicitHighDeviceMemory = hasPositiveDeviceMemory && deviceMemory > 4;
+    if ((mobile && !hasExplicitHighDeviceMemory) || lowMemory || (hasPositiveDeviceMemory && deviceMemory <= 4) || cores <= 4) {
         return MIN_BROWSER_OCR_PREP_CONCURRENCY;
     }
     return Math.min(MAX_BROWSER_OCR_PREP_CONCURRENCY, Math.max(MIN_BROWSER_OCR_PREP_CONCURRENCY, Math.floor(cores / 2)));
