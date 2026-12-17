@@ -115,7 +115,8 @@
                                     :aria-label="t('djvu.convertDialog.advancedRaster')"
                                     :items="advancedDirectPresets"
                                     variant="card"
-                                    class="convert-preset-group convert-preset-group--unlabelled"
+                                    hide-legend
+                                    class="convert-preset-group"
                                 >
                                     <template #label="{ item }">
                                         <span class="convert-preset-label">
@@ -540,31 +541,15 @@ function handleConvert() {
     gap: var(--app-space-3xl);
 }
 
-.convert-preset-group :deep([data-slot='fieldset']) {
-    row-gap: var(--app-space-3xl);
-}
-
-.convert-preset-group--unlabelled :deep([data-slot='legend']) {
-    position: absolute;
-    width: var(--app-hairline-height);
-    height: var(--app-hairline-height);
-    margin: calc(-1 * var(--app-hairline-height));
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-}
-
-.convert-preset-group :deep([data-slot='item']) {
-    cursor: pointer;
-}
-
-:where(.convert-preset-group) :deep([data-slot='label']) {
-    font-weight: 400;
-}
-
-.convert-preset-group :deep([data-slot='description']) {
-    font-size: var(--app-font-size-xs);
-    line-height: var(--app-line-height-xs);
+.convert-preset-group {
+    --app-radio-fieldset-gap: var(--app-space-3xl);
+    --app-radio-legend-color: var(--app-text);
+    --app-radio-legend-size: var(--app-text-size-body-sm);
+    --app-radio-legend-weight: var(--app-font-weight-semibold);
+    --app-radio-item-cursor: pointer;
+    --app-radio-label-weight: 400;
+    --app-radio-description-size: var(--app-font-size-xs);
+    --app-radio-description-line-height: var(--app-line-height-xs);
 }
 
 .convert-option.is-unavailable {
@@ -602,12 +587,6 @@ html[data-shell-layout='compact'] .convert-info-label {
     color: var(--app-text);
     font-weight: var(--app-font-weight-medium);
     overflow-wrap: anywhere;
-}
-
-.convert-preset-group :deep([data-slot='legend']) {
-    font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-semibold);
-    color: var(--app-text);
 }
 
 html[data-shell-layout='compact'] .convert-info-row:not(.convert-file-row) > .convert-info-value {
@@ -679,8 +658,8 @@ html[data-shell-layout='compact'] .convert-advanced-toggle {
     min-block-size: var(--app-compact-touch-target);
 }
 
-html[data-shell-layout='compact'] .convert-advanced-content :deep([data-slot='item']) {
-    min-block-size: var(--app-compact-touch-target);
+html[data-shell-layout='compact'] .convert-advanced-content {
+    --app-radio-item-min-height: var(--app-compact-touch-target);
 }
 
 .convert-advanced-icon {

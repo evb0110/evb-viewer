@@ -678,25 +678,16 @@ function resetOpeningPage() {
     width: 100%;
 }
 
-.pdf-sidebar-pages-scope :deep([data-slot='fieldset']) {
-    row-gap: var(--app-space-sm);
-}
-
-.pdf-sidebar-pages-scope :deep([data-slot='item']) {
-    min-width: 0;
-    padding: var(--app-space-sm) var(--app-space-lg);
-    border-radius: var(--app-radius-xs);
-    background: var(--app-bg-elevated);
-    cursor: pointer;
-}
-
-:where(.pdf-sidebar-pages-scope) :deep([data-slot='label']) {
-    min-width: 0;
-    font-size: var(--app-font-size-xs);
-    font-weight: 400;
-    line-height: var(--app-line-height-xs);
-    white-space: normal;
-    overflow-wrap: break-word;
+.pdf-sidebar-pages-scope {
+    --app-radio-fieldset-gap: var(--app-space-sm);
+    --app-radio-item-padding: var(--app-space-sm) var(--app-space-lg);
+    --app-radio-item-radius: var(--app-radius-xs);
+    --app-radio-item-bg: var(--app-bg-elevated);
+    --app-radio-item-cursor: pointer;
+    --app-radio-label-size: var(--app-font-size-xs);
+    --app-radio-label-weight: 400;
+    --app-radio-label-line-height: var(--app-line-height-xs);
+    --app-radio-label-overflow-wrap: break-word;
 }
 
 .pdf-sidebar-pages-label,
