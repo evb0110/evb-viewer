@@ -532,7 +532,6 @@ describe('usePdfAnnotationLayerRenderer', () => {
                 rotation: 0,
             } as never,
             1,
-            null,
             { signal: abortController.signal },
         );
         await Promise.resolve();

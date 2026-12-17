@@ -119,7 +119,6 @@ export function renderPdfPageTiles(
         promise: Promise.resolve()
             .then(paint)
             .finally(() => cancelled.abort()),
-        separateAnnots: false,
         cancel() {
             cancelled.abort();
         },
