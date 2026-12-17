@@ -711,25 +711,6 @@ describe('claudeAgentSdkAssistant', () => {
                 shutdownEmbeddedMcpServer: async () => undefined,
                 abortActiveEmbeddedMcpRequests: () => undefined,
             }));
-            vi.doMock('@electron/features/agent/assistantChatPersistence', () => ({
-                AssistantChatPersistence: class {
-                    getMaxSessionBytes() {
-                        return 1_000_000;
-                    }
-                    recoverSessions() {
-                        return Promise.resolve([]);
-                    }
-                    recoverSession() {
-                        return Promise.resolve(null);
-                    }
-                    recordSessionSnapshot() {
-                        /* Persistence is outside this event-boundary test. */
-                    }
-                    flush() {
-                        return Promise.resolve();
-                    }
-                },
-            }));
             vi.doMock('@electron/window/registry', () => ({
                 getAllRegisteredAppWindows: () => [{}],
                 getWindowByIdFromRegistry: () => ({ id: 1, once: () => undefined }),
@@ -830,7 +811,6 @@ describe('claudeAgentSdkAssistant', () => {
                     '@electron/features/agent/assistantInstances',
                     '@electron/features/agent/assistantLocalSetups',
                     '@electron/features/agent/mcpServer',
-                    '@electron/features/agent/assistantChatPersistence',
                     '@electron/window/registry',
                     '@electron/utils/sendPlatformEvent',
                 ]) {
@@ -849,8 +829,6 @@ describe('claudeAgentSdkAssistant', () => {
             env: Record<string, string>;
             account?: unknown;
             turnQuery?: FakeClaudeQuery;
-            recoverSession?: (key: string) => Promise<unknown>;
-            onRecordSnapshot?: (key: string, session: { scope: { key: string } }) => void;
             onSupportedModels?: () => Promise<Array<{ value: string; displayName: string; resolvedModel: string }>>;
             isWindowOpen?: (windowId: number) => boolean;
         },
@@ -893,28 +871,6 @@ describe('claudeAgentSdkAssistant', () => {
             shutdownEmbeddedMcpServer: async () => undefined,
             abortActiveEmbeddedMcpRequests: () => undefined,
         }));
-        vi.doMock('@electron/features/agent/assistantChatPersistence', () => ({
-            AssistantChatPersistence: class {
-                getMaxSessionBytes() {
-                    return 1_000_000;
-                }
-                recoverSessions() {
-                    return Promise.resolve([]);
-                }
-                recoverSession(key: string) {
-                    return options.recoverSession ? options.recoverSession(key) : Promise.resolve(null);
-                }
-                recordSessionSnapshot(key: string, session: { scope: { key: string } }) {
-                    options.onRecordSnapshot?.(key, session);
-                }
-                archiveSession() {
-                    /* Archive is outside this test. */
-                }
-                flush() {
-                    return Promise.resolve();
-                }
-            },
-        }));
         vi.doMock('@electron/window/registry', () => ({
             getAllRegisteredAppWindows: () => [{}],
             getWindowByIdFromRegistry: (windowId: number) =>
@@ -949,7 +905,6 @@ describe('claudeAgentSdkAssistant', () => {
                 '@electron/features/agent/assistantInstances',
                 '@electron/features/agent/assistantLocalSetups',
                 '@electron/features/agent/mcpServer',
-                '@electron/features/agent/assistantChatPersistence',
                 '@electron/window/registry',
                 '@electron/utils/sendPlatformEvent',
             ]) {
@@ -1156,19 +1111,19 @@ describe('claudeAgentSdkAssistant', () => {
                 expect(stateCBeforeSend.chat?.items).toEqual([]);
                 expect(stateCBeforeSend.chat?.sessionKey).not.toBe(sentA.state.chat?.sessionKey);
 
-                // Disposing Tab A retires only Tab A; Tab B remains active.
+                // Disposing Tab A retires and discards only Tab A; Tab B remains active, and reopening the file starts fresh.
                 await service.disposeAgentAssistantTab({ tabId: requireTabId('tab-a') }, { windowId: 1 });
                 expect(queryA.close).toHaveBeenCalled();
                 expect(queryB.close).not.toHaveBeenCalled();
                 const stateB = await service.getAgentAssistantState({ scope: scopeB, selection }, { windowId: 1 });
                 expect(stateB.chat?.turn?.phase).not.toBe('cancelled');
+                const stateAAfterClose = await service.getAgentAssistantState({ scope: scopeA, selection }, { windowId: 1 });
+                expect(stateAAfterClose.chat?.items).toEqual([]);
             },
         );
     });
 
-    it('serializes concurrent first sends for duplicate same-file tabs so only one claims the persisted session key', async () => {
-        let releaseRecovery: (() => void) | null = null;
-        let recoverCalls = 0;
+    it('isolates concurrent first sends for duplicate same-file tabs and discards sessions on document replacement or shutdown', async () => {
         await withMockedClaudeService(
             {
                 id: 'claude',
@@ -1176,15 +1131,6 @@ describe('claudeAgentSdkAssistant', () => {
                 binaryPath: '/fixture/claude',
                 env: {},
                 account: { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' },
-                recoverSession: async () => {
-                    recoverCalls += 1;
-                    if (recoverCalls === 1) {
-                        await new Promise<void>((resolve) => {
-                            releaseRecovery = resolve;
-                        });
-                    }
-                    return null;
-                },
             },
             async ({ service }) => {
                 const queryA = new FakeClaudeQuery();
@@ -1193,34 +1139,54 @@ describe('claudeAgentSdkAssistant', () => {
                 const selection = { instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const };
                 const scopeA = {
                     kind: 'document' as const,
-                    key: 'document:electron:/tmp/dup.pdf',
+                    key: 'tab:tab-dup-a:inst-dup-a',
                     title: 'dup.pdf',
                     tabId: requireTabId('tab-dup-a'),
                     documentInstanceId: requireDocumentInstanceId('inst-dup-a'),
                 };
                 const scopeB = {
                     kind: 'document' as const,
-                    key: 'document:electron:/tmp/dup.pdf',
+                    key: 'tab:tab-dup-b:inst-dup-b',
                     title: 'dup.pdf',
                     tabId: requireTabId('tab-dup-b'),
                     documentInstanceId: requireDocumentInstanceId('inst-dup-b'),
                 };
 
-                const sendAPromise = service.sendAgentAssistantMessage({ text: 'Hello A', scope: scopeA, selection }, { windowId: 1 });
-                const sendBPromise = service.sendAgentAssistantMessage({ text: 'Hello B', scope: scopeB, selection }, { windowId: 1 });
-                await vi.waitFor(() => expect(releaseRecovery).not.toBeNull());
-                releaseRecovery?.();
-                const [sentA, sentB] = await Promise.all([sendAPromise, sendBPromise]);
+                const [sentA, sentB] = await Promise.all([
+                    service.sendAgentAssistantMessage({ text: 'Hello A', scope: scopeA, selection }, { windowId: 1 }),
+                    service.sendAgentAssistantMessage({ text: 'Hello B', scope: scopeB, selection }, { windowId: 1 }),
+                ]);
                 expect(sentA.ok).toBe(true);
                 expect(sentB.ok).toBe(true);
-                expect(sentA.state.chat?.sessionKey).toBe('claude:document:electron:/tmp/dup.pdf');
-                expect(sentB.state.chat?.sessionKey).toBe('claude:document:electron:/tmp/dup.pdf#tab:1:tab-dup-b');
+                expect(sentA.state.chat?.sessionKey).toBe('claude:tab:tab-dup-a:inst-dup-a');
+                expect(sentB.state.chat?.sessionKey).toBe('claude:tab:tab-dup-b:inst-dup-b');
+
+                // Replacing the document in Tab A retires and discards Tab A's session while leaving Tab B untouched.
+                const replacementScopeA = {
+                    kind: 'document' as const,
+                    key: 'tab:tab-dup-a:inst-dup-a-2',
+                    title: 'other.pdf',
+                    tabId: requireTabId('tab-dup-a'),
+                    documentInstanceId: requireDocumentInstanceId('inst-dup-a-2'),
+                };
+                const replacedState = await service.getAgentAssistantState({ scope: replacementScopeA, selection }, { windowId: 1 });
+                expect(replacedState.chat?.items).toEqual([]);
+                const closedCount = Number(queryA.close.mock.calls.length > 0) + Number(queryB.close.mock.calls.length > 0);
+                expect(closedCount).toBe(1);
+                const stateBWhileAlive = await service.getAgentAssistantState({ scope: scopeB, selection }, { windowId: 1 });
+                expect(stateBWhileAlive.chat?.items).toEqual([expect.objectContaining({ kind: 'user', text: 'Hello B' })]);
+
+                // Shutdown clears all ephemeral sessions so reopening the same scope starts clean.
+                await service.shutdownAgentAssistant();
+                expect(queryA.close).toHaveBeenCalled();
+                expect(queryB.close).toHaveBeenCalled();
+                const stateBAfterShutdown = await service.getAgentAssistantState({ scope: scopeB, selection }, { windowId: 1 });
+                expect(stateBAfterShutdown.chat?.items).toEqual([]);
             },
         );
     });
 
-    it('migrates the persisted session key and scope together on Save As and aborts sends if the window closes during probing', async () => {
-        const recorded: Array<{ key: string; scopeKey: string }> = [];
+    it('keeps the live tab session across Save As and aborts sends if the window closes during probing', async () => {
         let windowOpen = true;
         let releaseModels: (() => void) | null = null;
         await withMockedClaudeService(
@@ -1230,9 +1196,6 @@ describe('claudeAgentSdkAssistant', () => {
                 binaryPath: '/fixture/claude',
                 env: {},
                 account: { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' },
-                onRecordSnapshot: (key, session) => {
-                    recorded.push({ key, scopeKey: session.scope.key });
-                },
                 onSupportedModels: async () => {
                     if (releaseModels === null) {
                         await new Promise<void>((resolve) => {
@@ -1248,7 +1211,7 @@ describe('claudeAgentSdkAssistant', () => {
                 // Trigger send on window 2 while model probe is pending, then close window 2 before probe resolves.
                 const scopeClosed = {
                     kind: 'document' as const,
-                    key: 'document:electron:/tmp/closed-win.pdf',
+                    key: 'tab:tab-win-2:inst-win-2',
                     title: 'closed-win.pdf',
                     tabId: requireTabId('tab-win-2'),
                     documentInstanceId: requireDocumentInstanceId('inst-win-2'),
@@ -1262,13 +1225,13 @@ describe('claudeAgentSdkAssistant', () => {
                 // Only the single metadata probe ran; no turn query was started for the closed window.
                 expect(sdkMocks.query).toHaveBeenCalledTimes(1);
 
-                // Now send on window 1, finish turn, Save As to a new path with the same documentInstanceId, and verify journal key matches scope.key.
+                // Send on window 1, finish turn, Save As to a new path with the same documentInstanceId, and verify the live thread stays intact.
                 const querySaveAs = new FakeClaudeQuery();
                 sdkMocks.query.mockReturnValueOnce(querySaveAs);
                 const docInst = requireDocumentInstanceId('inst-save-as');
                 const oldScope = {
                     kind: 'document' as const,
-                    key: 'document:electron:/tmp/old.pdf',
+                    key: 'tab:tab-save-as:inst-save-as',
                     title: 'old.pdf',
                     tabId: requireTabId('tab-save-as'),
                     documentInstanceId: docInst,
@@ -1294,69 +1257,19 @@ describe('claudeAgentSdkAssistant', () => {
 
                 const newScope = {
                     kind: 'document' as const,
-                    key: 'document:electron:/tmp/new.pdf',
+                    key: 'tab:tab-save-as:inst-save-as',
                     title: 'new.pdf',
                     tabId: requireTabId('tab-save-as'),
                     documentInstanceId: docInst,
                 };
                 const afterSaveAs = await service.getAgentAssistantState({ scope: newScope, selection }, { windowId: 1 });
-                expect(afterSaveAs.chat?.sessionKey).toBe('claude:document:electron:/tmp/new.pdf');
-                expect(afterSaveAs.chat?.scope.key).toBe('document:electron:/tmp/new.pdf');
-                expect(recorded.at(-1)).toEqual({
-                    key: 'claude:document:electron:/tmp/new.pdf',
-                    scopeKey: 'document:electron:/tmp/new.pdf',
-                });
+                expect(afterSaveAs.chat?.sessionKey).toBe('claude:tab:tab-save-as:inst-save-as');
+                expect(afterSaveAs.chat?.scope.title).toBe('new.pdf');
+                expect(afterSaveAs.chat?.items).toEqual([expect.objectContaining({ kind: 'user', text: 'Initial' })]);
 
-                // Save As mid-turn defers migration until turn settlement and persists under the newest path.
-                const queryMidTurnSaveAs = new FakeClaudeQuery();
-                sdkMocks.query.mockReturnValueOnce(queryMidTurnSaveAs);
-                const sentMid = await service.sendAgentAssistantMessage({ text: 'Mid-turn', scope: newScope, selection }, { windowId: 1 });
-                expect(sentMid.ok).toBe(true);
-                const renamedMidScope = {
-                    kind: 'document' as const,
-                    key: 'document:electron:/tmp/new-v2.pdf',
-                    title: 'new-v2.pdf',
-                    tabId: requireTabId('tab-save-as'),
-                    documentInstanceId: docInst,
-                };
-                await service.getAgentAssistantState({ scope: renamedMidScope, selection }, { windowId: 1 });
-                queryMidTurnSaveAs.push({
-                    type: 'result',
-                    subtype: 'success',
-                    is_error: false,
-                    errors: [],
-                    usage: {
-                        input_tokens: 1,
-                        output_tokens: 1,
-                        cache_read_input_tokens: 0,
-                        cache_creation_input_tokens: 0,
-                    },
-                });
-                await vi.waitFor(() => {
-                    expect(recorded.at(-1)).toEqual({
-                        key: 'claude:document:electron:/tmp/new-v2.pdf',
-                        scopeKey: 'document:electron:/tmp/new-v2.pdf',
-                    });
-                });
-
-                // Resetting a chat after a mid-turn Save As must not let deferred settlement migration re-insert the cleared transcript.
-                const queryResetMidTurn = new FakeClaudeQuery();
-                sdkMocks.query.mockReturnValueOnce(queryResetMidTurn);
-                const sentReset = await service.sendAgentAssistantMessage(
-                    { text: 'Before reset', scope: renamedMidScope, selection },
-                    { windowId: 1 },
-                );
-                expect(sentReset.ok).toBe(true);
-                const renamedBeforeResetScope = {
-                    kind: 'document' as const,
-                    key: 'document:electron:/tmp/new-v3.pdf',
-                    title: 'new-v3.pdf',
-                    tabId: requireTabId('tab-save-as'),
-                    documentInstanceId: docInst,
-                };
-                await service.getAgentAssistantState({ scope: renamedBeforeResetScope, selection }, { windowId: 1 });
-                await service.resetAgentAssistantChat({ scope: renamedBeforeResetScope, instanceId: 'claude' }, { windowId: 1 });
-                const afterReset = await service.getAgentAssistantState({ scope: renamedBeforeResetScope, selection }, { windowId: 1 });
+                // Resetting clears the ephemeral chat immediately.
+                await service.resetAgentAssistantChat({ scope: newScope, instanceId: 'claude' }, { windowId: 1 });
+                const afterReset = await service.getAgentAssistantState({ scope: newScope, selection }, { windowId: 1 });
                 expect(afterReset.chat?.items ?? []).toEqual([]);
             },
         );
