@@ -168,7 +168,7 @@ function classListHas(value: TClassValue, token: string): boolean {
     if (Array.isArray(value)) {
         return value.some((entry) => classListHas(entry, token));
     }
-    return Boolean(value[token]);
+    return Object.entries(value).some(([key, enabled]) => Boolean(enabled) && key.split(/\s+/u).includes(token));
 }
 
 const hasPanelBody = computed(() => classListHas(bodyClass, 'app-task-page-panel'));
