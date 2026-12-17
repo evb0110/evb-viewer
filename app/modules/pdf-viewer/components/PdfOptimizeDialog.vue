@@ -1338,7 +1338,7 @@ function handleSaveCopy() {
     padding: var(--app-space-6xl) var(--app-space-9xl);
 }
 
-.optimize-presets :deep([data-slot='label']) {
+:where(.optimize-presets) :deep([data-slot='label']) {
     font-weight: 400;
 }
 

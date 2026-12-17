@@ -465,7 +465,7 @@ watch(
     min-width: 0;
 }
 
-.crop-margin-field :deep([data-slot='label']) {
+:where(.crop-margin-field) :deep([data-slot='label']) {
     font-size: var(--app-font-size-sm);
     font-weight: 400;
     line-height: var(--app-line-height-sm);
@@ -502,7 +502,7 @@ watch(
     margin-inline-start: var(--app-space-sm);
 }
 
-.crop-unit-radio :deep([data-slot='label']) {
+:where(.crop-unit-radio) :deep([data-slot='label']) {
     font-weight: 400;
 }
 

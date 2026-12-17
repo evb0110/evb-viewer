@@ -920,8 +920,8 @@ function getLanguageModelStateIcon(state: string) {
     height: var(--app-control-icon-xs);
 }
 
-.ocr-checkbox :deep([data-slot='label']),
-.ocr-list-radio :deep([data-slot='label']) {
+:where(.ocr-checkbox) :deep([data-slot='label']),
+:where(.ocr-list-radio) :deep([data-slot='label']) {
     font-weight: 400;
 }
 
@@ -1035,7 +1035,7 @@ function getLanguageModelStateIcon(state: string) {
     padding: var(--app-space-sm) var(--app-space-3xl);
 }
 
-.ocr-segmented :deep([data-slot='label']) {
+:where(.ocr-segmented) :deep([data-slot='label']) {
     width: 100%;
     text-align: center;
     white-space: normal;
@@ -1097,7 +1097,7 @@ function getLanguageModelStateIcon(state: string) {
         padding-inline: var(--app-space-sm);
     }
 
-    .ocr-segmented :deep([data-slot='label']) {
+    :where(.ocr-segmented) :deep([data-slot='label']) {
         overflow-wrap: break-word;
     }
 }

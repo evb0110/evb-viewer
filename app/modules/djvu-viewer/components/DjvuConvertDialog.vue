@@ -558,7 +558,7 @@ function handleConvert() {
     cursor: pointer;
 }
 
-.convert-preset-group :deep([data-slot='label']) {
+:where(.convert-preset-group) :deep([data-slot='label']) {
     font-weight: 400;
 }
 

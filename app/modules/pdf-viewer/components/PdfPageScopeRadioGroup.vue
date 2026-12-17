@@ -79,7 +79,7 @@ const { isCompactViewport } = useCompactViewport();
     align-items: center;
 }
 
-.page-scope-radio :deep([data-slot='label']) {
+:where(.page-scope-radio) :deep([data-slot='label']) {
     font-weight: 400;
 }
 

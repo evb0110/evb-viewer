@@ -401,7 +401,7 @@ describe('OcrPopup layout', () => {
             /@container ocr-dialog \(width <= 28rem\) \{\s*\.section-row \{\s*grid-template-columns: minmax\(0, 1fr\)/u,
         );
         expect(popupSource).toMatch(
-            /\.ocr-segmented :deep\(\[data-slot='label'\]\) \{[^}]*white-space: normal;\s*overflow-wrap: anywhere;/u,
+            /:where\(\.ocr-segmented\) :deep\(\[data-slot='label'\]\) \{[^}]*white-space: normal;\s*overflow-wrap: anywhere;/u,
         );
         expect(popupSource).toMatch(
             /@media \(width <= 30rem\) \{\s*:global\(\.ocr-dialog-content\) \{\s*width: var\(--app-overlay-viewport-width\)/u,

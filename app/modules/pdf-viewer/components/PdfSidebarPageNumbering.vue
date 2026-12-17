@@ -690,7 +690,7 @@ function resetOpeningPage() {
     cursor: pointer;
 }
 
-.pdf-sidebar-pages-scope :deep([data-slot='label']) {
+:where(.pdf-sidebar-pages-scope) :deep([data-slot='label']) {
     min-width: 0;
     font-size: var(--app-font-size-xs);
     font-weight: 400;
