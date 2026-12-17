@@ -1,9 +1,16 @@
-import { defineEventHandler, setHeader } from 'h3';
+import { createError, defineEventHandler, setHeader } from 'h3';
 import { resolveSiteUrl } from '@server/utils/normalizeSiteUrl';
 
 const SEO_IMAGE_PATH = '/evb-viewer-seo.png';
 
 export default defineEventHandler((event) => {
+    if (process.env.EVB_NOINDEX === '1') {
+        throw createError({
+            statusCode: 404,
+            statusMessage: 'Not Found',
+        });
+    }
+
     const siteUrl = resolveSiteUrl(event);
     const loc = new URL('/', siteUrl).toString();
     const imageUrl = new URL(SEO_IMAGE_PATH, siteUrl).toString();

@@ -229,9 +229,7 @@ mod tests {
     fn palette_table_composites_like_the_per_pixel_loop() {
         use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
         let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
-            std::io::Cursor::new(include_bytes!(
-                "../tests/fixtures/prym-p00063-color-scan.jpg"
-            )),
+            std::io::Cursor::new(include_bytes!("../tests/fixtures/color-page-scan.jpg")),
             DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB),
         );
         let scan = decoder.decode().unwrap();

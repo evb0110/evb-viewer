@@ -20,13 +20,13 @@ pub enum Sheet {
     /// Two text pages meeting at a printed fold line, the cohort's anchors.
     Anchor { cutter: usize },
     /// Text on both leaves and a clean paper gutter with no fold line
-    /// (CPA pages 30, 48 and 50).
+    /// (cohort pages 30, 48 and 50).
     BilateralCleanGutter { left_end: usize, right_start: usize },
     /// Two text columns on the left leaf, a blank right leaf, and a narrow
-    /// acquisition mark at the outer right edge (CPA page 72).
+    /// acquisition mark at the outer right edge (cohort page 72).
     LeftColumnsBlankRight,
     /// A short title on the right leaf and an intermittent binding mark at
-    /// the fold (CPA page 54).
+    /// the fold (cohort page 54).
     SparseRightTitle,
     /// A dense right leaf facing a blank left leaf with a dark fold mark
     /// (CPA Vol. 5 page 3).
