@@ -23,6 +23,7 @@ interface IVerifyExports {
         fileExists?: (relativePath: string) => boolean;
         files: string[] | null;
         full?: boolean;
+        memoryBudgetMb?: number;
         mergeBase: string | null;
         noTests?: boolean;
         nuxtPrepareNeeded?: boolean;
@@ -48,12 +49,13 @@ interface IVerifyExports {
 
 interface INuxtTypecheckExports {
     computeNuxtPrepareKey: (options: { target?: 'landing' | 'root'; workspaceDir: string }) => string;
-    resolveNuxtTypecheckRun: (options?: { argv?: string[]; cwd?: string; env?: NodeJS.ProcessEnv }) => {
+    resolveNuxtTypecheckRun: (options?: { argv?: string[]; cwd?: string; env?: NodeJS.ProcessEnv; memoryBudgetMb?: number }) => {
         cacheDir: string;
         cold: boolean;
         includeLanding: boolean;
         landingPrepareKey: string;
         landingPrepareKeyPath: string;
+        parallelPhases: boolean;
         prepareKey: string;
         prepareKeyPath: string;
         runLanding: boolean;
@@ -97,20 +99,25 @@ describe('verify CLI and plan selection', () => {
             env: {},
             fileExists: () => true,
             files: ['app/components/Foo.vue', 'scripts/verify.mjs'],
+            memoryBudgetMb: 16_384,
             mergeBase: 'abc1234',
         });
 
         const typecheck = plan.checks.find((step) => step.name === 'typecheck');
         expect(typecheck?.args).toEqual(['scripts/run-nuxt-typecheck.mjs', '--all', '--scoped']);
-        expect(typecheck?.env).toEqual({ EVB_TYPECHECK_WORKERS: '3' });
+        expect(typecheck?.env).toBeDefined();
+        expect(Number(typecheck?.env?.EVB_TYPECHECK_WORKERS)).toBeGreaterThanOrEqual(2);
+        expect(Number(typecheck?.env?.EVB_TYPECHECK_WORKERS)).toBeLessThanOrEqual(3);
 
         const unitApp = plan.checks.find((step) => step.name === 'vitest:unit-app');
         expect(unitApp?.args).toEqual(['exec', 'vitest', 'run', '--project', 'unit-app', '--changed', 'abc1234']);
+        expect(unitApp?.group).toBe('vitest');
 
         const otherVitest = plan.checks.find((step) => step.name === 'vitest');
         expect(otherVitest?.args).toContain('--project');
         expect(otherVitest?.args).toContain('unit-scripts');
         expect(otherVitest?.args).not.toContain('unit-app');
+        expect(otherVitest?.group).toBe('vitest');
 
         const stylelint = plan.checks.find((step) => step.name === 'stylelint');
         expect(stylelint?.args).toContain('app/components/Foo.vue');
@@ -177,6 +184,7 @@ describe('verify CLI and plan selection', () => {
             env: {},
             fileExists: () => true,
             files: ['native/pdf-search/src/lib.rs'],
+            memoryBudgetMb: 16_384,
             mergeBase: 'abc1234',
         });
         const lintRust = scopedRustPlan.checks.find((step) => step.name === 'lint:rust');
@@ -190,6 +198,7 @@ describe('verify CLI and plan selection', () => {
             env: {},
             fileExists: () => true,
             files: ['native/Cargo.toml'],
+            memoryBudgetMb: 16_384,
             mergeBase: 'abc1234',
         });
         expect(workspaceRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(['scripts/test-rust.mjs']);
@@ -209,6 +218,40 @@ describe('verify CLI and plan selection', () => {
         expect(results).toEqual(['js', 'lint:rust', 'test:rust']);
         expect(events.indexOf('end:lint:rust')).toBeLessThan(events.indexOf('start:test:rust'));
         expect(events.indexOf('start:js')).toBeLessThan(events.indexOf('end:lint:rust'));
+    });
+
+    it('serializes heavy checks and caps Cargo jobs under 6 GiB memory budgets', () => {
+        const constrainedPlan = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: () => true,
+            files: ['app/components/Foo.vue', 'native/pdf-search/src/lib.rs'],
+            memoryBudgetMb: 6_144,
+            mergeBase: 'abc1234',
+        });
+
+        expect(constrainedPlan.checks.find((step) => step.name === 'oxlint')?.group).toBeUndefined();
+        expect(constrainedPlan.checks.find((step) => step.name === 'depcruise')?.group).toBe('heavy');
+        expect(constrainedPlan.checks.find((step) => step.name === 'typecheck')?.group).toBe('heavy');
+        expect(constrainedPlan.checks.find((step) => step.name === 'typecheck')?.env).toBeUndefined();
+        expect(constrainedPlan.checks.find((step) => step.name === 'vitest:unit-app')?.group).toBe('heavy');
+        expect(constrainedPlan.checks.find((step) => step.name === 'vitest')?.group).toBe('heavy');
+        expect(constrainedPlan.checks.find((step) => step.name === 'lint:rust')?.group).toBe('heavy');
+        expect(Number(constrainedPlan.checks.find((step) => step.name === 'lint:rust')?.env?.CARGO_BUILD_JOBS)).toBeLessThanOrEqual(2);
+        expect(constrainedPlan.checks.find((step) => step.name === 'test:rust')?.group).toBe('heavy');
+
+        const lowMemTypecheck = nuxtTypecheckModule.resolveNuxtTypecheckRun({
+            argv: ['--all', '--scoped'],
+            env: {},
+            memoryBudgetMb: 6_144,
+        });
+        expect(lowMemTypecheck.parallelPhases).toBe(false);
+
+        const highMemTypecheck = nuxtTypecheckModule.resolveNuxtTypecheckRun({
+            argv: ['--all', '--scoped'],
+            env: {},
+            memoryBudgetMb: 16_384,
+        });
+        expect(highMemTypecheck.parallelPhases).toBe(true);
     });
 
     it('runs nuxt-prepare as a prerequisite when .nuxt is stale so depcruise and typecheck do not race', () => {

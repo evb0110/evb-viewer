@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
 import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { availableParallelism } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 
@@ -117,16 +118,46 @@ function pruneBuildInfoCache(protectedPaths) {
     }
 }
 
-/** @param {string} tscPath @param {string} version @param {string} project @param {string} buildInfoPath @param {{cold?: boolean}} options @returns {Promise<void>} */
-function runProject(tscPath, version, project, buildInfoPath, { cold = false } = {}) {
+/**
+ * @param {{
+ *   budget?: import('./lib/host-resource-budget.mjs').IHostResourceBudget,
+ *   env?: NodeJS.ProcessEnv,
+ *   projectCount: number,
+ * }} options
+ * @returns {{
+ *   checkersArgs: string[],
+ *   childEnv: NodeJS.ProcessEnv,
+ *   workerCount: number,
+ * }}
+ */
+export function resolveTs7ExecutionConfig({ env = process.env, projectCount, budget = resolveHostResourceBudget({ env }) }) {
+    const requestedWorkers = Number.parseInt(env.EVB_TYPECHECK_WORKERS ?? String(budget.ts7Workers), 10);
+    const boundedProjects = Math.max(1, projectCount);
+    const workerCount = Number.isFinite(requestedWorkers) && requestedWorkers > 0 ? Math.min(requestedWorkers, boundedProjects) : 1;
+    const checkersArgs = budget.ts7Checkers !== null ? ['--checkers', String(budget.ts7Checkers)] : [];
+    const childEnv = budget.ts7GoGc !== null && !env.GOGC ? { ...env, GOGC: budget.ts7GoGc } : { ...env };
+    return {
+        checkersArgs,
+        childEnv,
+        workerCount,
+    };
+}
+
+/** @param {string} tscPath @param {string} version @param {string} project @param {string} buildInfoPath @param {{checkersArgs?: string[], childEnv?: NodeJS.ProcessEnv, cold?: boolean}} options @returns {Promise<void>} */
+function runProject(tscPath, version, project, buildInfoPath, { checkersArgs = [], childEnv = process.env, cold = false } = {}) {
     if (cold) {
         rmSync(buildInfoPath, { force: true });
     }
     /** @type {Promise<void>} */
     const result = new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [tscPath, '-p', project, '--noEmit', '--incremental', '--tsBuildInfoFile', buildInfoPath], {
-            stdio: 'inherit',
-        });
+        const child = spawn(
+            process.execPath,
+            [tscPath, '-p', project, '--noEmit', '--incremental', '--tsBuildInfoFile', buildInfoPath, ...checkersArgs],
+            {
+                env: childEnv,
+                stdio: 'inherit',
+            },
+        );
         activeChildren.add(child);
         child.on('error', (error) => {
             activeChildren.delete(child);
@@ -179,9 +210,10 @@ async function run() {
     const projects = parseProjectArguments(args);
     const buildInfoPaths = projects.map((project) => getBuildInfoPath(project, version));
     pruneBuildInfoCache(buildInfoPaths);
-    const defaultWorkers = Math.max(2, Math.min(6, Math.floor(availableParallelism() / 2)));
-    const requestedWorkers = Number.parseInt(process.env.EVB_TYPECHECK_WORKERS ?? String(defaultWorkers), 10);
-    const workerCount = Number.isFinite(requestedWorkers) && requestedWorkers > 0 ? Math.min(requestedWorkers, projects.length) : 1;
+    const { checkersArgs, childEnv, workerCount } = resolveTs7ExecutionConfig({
+        env: process.env,
+        projectCount: projects.length,
+    });
     let nextProjectIndex = 0;
 
     await Promise.all(
@@ -194,15 +226,19 @@ async function run() {
                 if (!project || !buildInfoPath) {
                     return;
                 }
-                await runProject(tscPath, version, project, buildInfoPath, { cold });
+                await runProject(tscPath, version, project, buildInfoPath, { checkersArgs, childEnv, cold });
             }
         }),
     );
 }
 
-try {
-    await run();
-} catch (error) {
-    console.error(getCliErrorMessage(error));
-    process.exit(1);
+const isDirectCliRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectCliRun) {
+    try {
+        await run();
+    } catch (error) {
+        console.error(getCliErrorMessage(error));
+        process.exit(1);
+    }
 }

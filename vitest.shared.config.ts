@@ -17,7 +17,11 @@ import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import { vitestResolveAlias } from './scripts/vitestResolveAlias.ts';
 import { listNightlyElectronE2ELanes, listRequiredElectronE2ELanes } from './scripts/electron-e2e-lanes.mjs';
+import { resolveHostResourceBudget } from './scripts/lib/host-resource-budget.mjs';
 import { selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN } from './scripts/lib/unit-app-shards.mjs';
+
+const hostResourceBudget = resolveHostResourceBudget();
+export const defaultVitestMaxWorkers = hostResourceBudget.vitestMaxWorkers;
 
 export interface IProgressReporterOptions {
     label?: string;
@@ -432,10 +436,18 @@ function createUnitTestProject(
     const sourceRunImageCombine = (
         [vitestProjectNames.integrationWasm, vitestProjectNames.nativeIntegration, vitestProjectNames.unitElectron] as readonly string[]
     ).includes(name);
-    const singleWorkerCliRequested = process.argv.some(
-        (arg, index) =>
-            arg === '--maxWorkers=1' || arg === '--no-file-parallelism' || (arg === '--maxWorkers' && process.argv[index + 1] === '1'),
-    );
+    const cliMaxWorkersArg = process.argv.find((arg) => arg.startsWith('--maxWorkers=') || arg.startsWith('--max-workers='));
+    const cliMaxWorkersIndex = process.argv.findIndex((arg) => arg === '--maxWorkers' || arg === '--max-workers');
+    const explicitCliMaxWorkers = cliMaxWorkersArg
+        ? cliMaxWorkersArg.slice(cliMaxWorkersArg.indexOf('=') + 1)
+        : cliMaxWorkersIndex !== -1
+          ? process.argv[cliMaxWorkersIndex + 1]
+          : undefined;
+    const effectiveDefaultSingleWorker =
+        explicitCliMaxWorkers === undefined &&
+        (process.env.VITEST_MAX_WORKERS === '1' || (process.env.VITEST_MAX_WORKERS === undefined && defaultVitestMaxWorkers === 1));
+    const singleWorkerCliRequested =
+        explicitCliMaxWorkers === '1' || process.argv.includes('--no-file-parallelism') || effectiveDefaultSingleWorker;
     const useSelectiveIsolation =
         isolate &&
         pool === undefined &&
@@ -519,7 +531,15 @@ function createElectronE2ETestProject({ name, directory }: { name: string; direc
     // budgets on very large documents, so they always run one file at a time.
     const maxWorkers = directory.includes('/nightly/')
         ? 1
-        : Math.max(1, Math.trunc(Number(process.env.EVB_E2E_MAX_WORKERS || (process.env.CI && process.platform === 'linux' ? 2 : 1))) || 1);
+        : Math.max(
+              1,
+              Math.trunc(
+                  Number(
+                      process.env.EVB_E2E_MAX_WORKERS ||
+                          (process.env.CI && process.platform === 'linux' ? hostResourceBudget.electronE2EMaxWorkers : 1),
+                  ),
+              ) || 1,
+          );
     return {
         resolve: vitestResolveConfig,
         test: {
@@ -575,8 +595,8 @@ export const vitestProjects = [
             process.platform === 'linux' ? ['tests/e2e/electron/helpers/workerXvfbSetup.ts', ...unitTestSetupFiles] : unitTestSetupFiles,
         ...(process.platform === 'linux' ? { env: { EVB_E2E_PER_WORKER_XVFB: '1', EVB_E2E_SKIP_PAGE_OPS_TEST_LANE: '1' } } : {}),
         pool: 'forks',
-        fileParallelism: true,
-        maxWorkers: 3,
+        fileParallelism: hostResourceBudget.nativeIntegrationMaxWorkers > 1,
+        maxWorkers: hostResourceBudget.nativeIntegrationMaxWorkers,
         groupOrder: 2,
     }),
     createUnitTestProject(vitestProjectNames.browserIntegration, browserIntegrationTestFiles, {

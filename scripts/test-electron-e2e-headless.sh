@@ -104,10 +104,11 @@ case "$node_platform:$(locale charmap 2>/dev/null || true)" in
 esac
 
 # Parallel files per lane on Linux, where each Vitest worker starts a private
-# Xvfb display; elsewhere concurrent apps share one desktop.
+# Xvfb display; elsewhere concurrent apps share one desktop. On low-memory
+# containers/machines (<= 7 GiB), keep the default at 1 unless overridden.
 default_max_workers=1
 if [ "$host_display_isolation" = "xvfb" ]; then
-  default_max_workers=2
+  default_max_workers="$(node --input-type=module -e 'import { pathToFileURL } from "node:url"; const mod = await import(pathToFileURL(process.argv[1]).href); process.stdout.write(String(mod.resolveHostResourceBudget().electronE2EMaxWorkers));' "${repo_root}/scripts/lib/host-resource-budget.mjs" 2>/dev/null || echo 2)"
 fi
 max_workers="${EVB_E2E_MAX_WORKERS:-$default_max_workers}"
 case "$max_workers" in

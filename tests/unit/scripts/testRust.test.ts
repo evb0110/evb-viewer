@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasCargoNextest, runRustTests, selectRustTestCommands } from '@scripts/test-rust.mjs';
+import { buildRustTestEnv, hasCargoNextest, runRustTests, selectRustTestCommands } from '@scripts/test-rust.mjs';
 
 describe('test-rust runner', () => {
     it('selects cargo nextest run followed by cargo test --doc when nextest is available', () => {
@@ -88,5 +88,37 @@ describe('test-rust runner', () => {
                 args: ['nextest', 'run', '--manifest-path', 'native/Cargo.toml', '--locked', '-p', 'evb-native-support'],
             },
         ]);
+    });
+
+    it('caps Cargo build jobs and test threads on constrained memory budgets while honoring explicit overrides', () => {
+        const sixGbEnv = buildRustTestEnv({
+            env: { EVB_MEMORY_BUDGET_MB: '6144' },
+            extraArgs: [],
+        });
+        expect(Number(sixGbEnv.CARGO_BUILD_JOBS)).toBeLessThanOrEqual(2);
+        expect(Number(sixGbEnv.NEXTEST_TEST_THREADS)).toBeLessThanOrEqual(2);
+        expect(Number(sixGbEnv.RUST_TEST_THREADS)).toBeLessThanOrEqual(2);
+
+        const overriddenEnv = buildRustTestEnv({
+            env: { CARGO_BUILD_JOBS: '6', EVB_MEMORY_BUDGET_MB: '6144', NEXTEST_TEST_THREADS: '4' },
+            extraArgs: ['--test-threads=1'],
+        });
+        expect(overriddenEnv.CARGO_BUILD_JOBS).toBe('6');
+        expect(overriddenEnv.NEXTEST_TEST_THREADS).toBe('4');
+        expect(overriddenEnv.RUST_TEST_THREADS).toBeUndefined();
+
+        const cliJobsEnv = buildRustTestEnv({
+            env: { EVB_MEMORY_BUDGET_MB: '6144' },
+            extraArgs: ['-j4'],
+        });
+        expect(cliJobsEnv.CARGO_BUILD_JOBS).toBeUndefined();
+
+        const highMemEnv = buildRustTestEnv({
+            env: { EVB_MEMORY_BUDGET_MB: '16384' },
+            extraArgs: [],
+        });
+        expect(highMemEnv.CARGO_BUILD_JOBS).toBeUndefined();
+        expect(highMemEnv.NEXTEST_TEST_THREADS).toBeUndefined();
+        expect(highMemEnv.RUST_TEST_THREADS).toBeUndefined();
     });
 });

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { withTypecheckNodeHeap } from './typecheckNodeEnv.mjs';
 
 const ROOT_AUTO_IMPORT_DIRS = ['app/components', 'app/composables', 'app/utils', 'server', 'shared'];
@@ -95,7 +96,7 @@ function readStoredPrepareKey(keyPath) {
 }
 
 /**
- * @param {{argv?: string[], cwd?: string, env?: NodeJS.ProcessEnv}} options
+ * @param {{argv?: string[], cwd?: string, env?: NodeJS.ProcessEnv, memoryBudgetMb?: number}} options
  * @returns {{
  *   cacheDir: string,
  *   cold: boolean,
@@ -103,6 +104,7 @@ function readStoredPrepareKey(keyPath) {
  *   includeLanding: boolean,
  *   landingPrepareKey: string,
  *   landingPrepareKeyPath: string,
+ *   parallelPhases: boolean,
  *   prepareKey: string,
  *   prepareKeyPath: string,
  *   runLanding: boolean,
@@ -112,14 +114,23 @@ function readStoredPrepareKey(keyPath) {
  *   workspaceDir: string,
  * }}
  */
-export function resolveNuxtTypecheckRun({ argv = process.argv.slice(2), cwd = process.cwd(), env = process.env } = {}) {
+export function resolveNuxtTypecheckRun({
+    argv = process.argv.slice(2),
+    cwd = process.cwd(),
+    env = process.env,
+    memoryBudgetMb = undefined,
+} = {}) {
+    const budget = resolveHostResourceBudget({
+        env,
+        ...(memoryBudgetMb !== undefined ? { memoryBudgetMb } : {}),
+    });
     const cold = argv.includes('--cold') || env.EVB_TYPECHECK_COLD === '1' || env.EVB_GATE_NO_CACHE === '1';
     const scoped = argv.includes('--scoped');
     const includeLanding = argv.includes('--include-landing');
     const runLanding = !scoped || includeLanding;
     const workspaceArg = argv.find((argument) => !argument.startsWith('-'));
     const workspaceDir = workspaceArg ? path.resolve(cwd, workspaceArg) : cwd;
-    const childEnv = /** @type {NodeJS.ProcessEnv} */ (withTypecheckNodeHeap(env));
+    const childEnv = /** @type {NodeJS.ProcessEnv} */ (withTypecheckNodeHeap(env, budget.typecheckNodeHeapMb));
 
     // pnpm injects npm-specific config vars that newer npm versions warn about
     // when Nuxt shells out through npm internals during typecheck.
@@ -155,6 +166,7 @@ export function resolveNuxtTypecheckRun({ argv = process.argv.slice(2), cwd = pr
         includeLanding,
         landingPrepareKey,
         landingPrepareKeyPath,
+        parallelPhases: budget.typecheckParallelPhases,
         prepareKey,
         prepareKeyPath,
         runLanding,
@@ -193,6 +205,7 @@ async function runTypecheck() {
         env,
         landingPrepareKey,
         landingPrepareKeyPath,
+        parallelPhases,
         prepareKey,
         prepareKeyPath,
         runLanding,
@@ -243,7 +256,26 @@ async function runTypecheck() {
     }
 
     // All compilers read Nuxt declarations, so start them after generation.
-    const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, { ...env, NODE_ENV: env.NODE_ENV || 'production' });
+    const vueEnv = { ...env, NODE_ENV: env.NODE_ENV || 'production' };
+    const workspaceArgs = ['scripts/run-workspace-package-typecheck.mjs', '--all', ...(cold ? ['--cold'] : [])];
+
+    if (!parallelPhases) {
+        // Under tight memory budgets (<= 12 GiB), run compilers sequentially so
+        // vue-tsc (1.2 GiB) + landing (0.7 GiB) + ts7 (3.3 GiB) do not stack.
+        const vueResult = await runNode([vueTscBin, '--noEmit'], workspaceDir, vueEnv);
+        if (vueResult.code !== 0) {
+            return vueResult;
+        }
+        if (hasLandingWorkspace) {
+            const landingResult = await runNode([vueTscBin, '--build', ...(cold ? ['--force'] : [])], landingDir, landingEnv);
+            if (landingResult.code !== 0) {
+                return landingResult;
+            }
+        }
+        return runNode(workspaceArgs, workspaceDir, process.env);
+    }
+
+    const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, vueEnv);
     /** @type {ICompilerOutput[]} */
     const landingOutput = [];
     const landingTypecheck = hasLandingWorkspace
@@ -255,7 +287,6 @@ async function runTypecheck() {
     // Preserve the serial command's diagnostics and exit status when Vue fails.
     /** @type {ICompilerOutput[]} */
     const workspaceOutput = [];
-    const workspaceArgs = ['scripts/run-workspace-package-typecheck.mjs', '--all', ...(cold ? ['--cold'] : [])];
     const [vueResult, landingResult, workspaceResult] = await Promise.all([
         vueTypecheck,
         landingTypecheck,
