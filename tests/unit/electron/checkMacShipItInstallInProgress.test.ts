@@ -29,23 +29,23 @@ describe('parseMacShipItInstallRunning', () => {
     it('matches Squirrel ShipIt install commands from Squirrel.framework or ShipIt cache', () => {
         const frameworkPs = [
             '/sbin/launchd',
-            '/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.evb.viewer.ShipIt /Users/alice/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist',
+            '/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.evb.viewer.ShipIt /Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist',
         ].join('\n');
         expect(parseMacShipItInstallRunning(frameworkPs)).toBe(true);
 
         const versionedFrameworkPs =
-            '/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt com.evb.viewer.ShipIt /Users/My User/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist';
+            '/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt com.evb.viewer.ShipIt /Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist';
         expect(parseMacShipItInstallRunning(versionedFrameworkPs)).toBe(true);
 
         const cacheCopyPs =
-            '/Users/alice/Library/Caches/com.evb.viewer.ShipIt/ShipIt com.evb.viewer.ShipIt /Users/alice/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist';
+            '/Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipIt com.evb.viewer.ShipIt /Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist';
         expect(parseMacShipItInstallRunning(cacheCopyPs)).toBe(true);
     });
 
     it('ignores launch-only ShipIt invocations, other apps, and shell commands', () => {
         const nonMatchingPs = [
             '/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt file:///Applications/EVB%20Viewer.app/',
-            '/Applications/Other.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.other.app.ShipIt /Users/alice/Library/Caches/com.other.app.ShipIt/ShipItState.plist',
+            '/Applications/Other.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.other.app.ShipIt /Users/example/Library/Caches/com.other.app.ShipIt/ShipItState.plist',
             '/bin/zsh -c grep /ShipIt com.evb.viewer.ShipIt',
             'ShipIt com.evb.viewer.ShipIt',
         ].join('\n');
