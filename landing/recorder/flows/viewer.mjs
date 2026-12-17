@@ -103,14 +103,13 @@ export default async function flow(win, rec, { app, documentPath, folder, userDa
     });
 
     // Scan cleanup previews every page before it writes anything.
-    const cleanup = win.locator('.scan-cleanup-trigger:visible').first();
+    const cleanup = win.getByRole('button', { name: await t('scanCleanup.button'), exact: true }).first();
     await snap({
         dur: 22,
         cursor: await rec.center(cleanup),
         click: true,
     });
     await cleanup.click();
-    await win.getByRole('button', { name: await t('scanCleanup.firstRun.dismiss') }).click();
     const cleanUp = win.getByRole('button', {
         name: await t('scanCleanup.cleanUp'),
         exact: true,
@@ -214,7 +213,8 @@ export default async function flow(win, rec, { app, documentPath, folder, userDa
     });
     await allPages.click();
     await win.waitForTimeout(300);
-    const german = option('deu');
+    // Languages are checkbox chips; selecting German adds it to the recognition languages.
+    const german = dialog.locator('[data-language-code="deu"] [role=checkbox]');
     await german.scrollIntoViewIfNeeded();
     await win.waitForTimeout(300);
     await snap({
@@ -234,42 +234,21 @@ export default async function flow(win, rec, { app, documentPath, folder, userDa
     });
     await start.click();
 
-    // Real progress, one state per visible change, until the dialog reports completion.
-    const complete = await t('ocr.complete');
-    let last = '';
-    for (let tick = 0; tick < 600; tick++) {
-        await win.waitForTimeout(400);
-        const text = await dialog.innerText().catch(() => '');
-        if (text.includes(complete)) {
-            break;
-        }
-        const status = text.split('\n').find((line) => /\d+\s*\/\s*\d+/.test(line)) ?? '';
-        if (status && status !== last) {
-            last = status;
-            await snap({
-                dur: 22,
-                cursor: [1180, 740],
-            });
-        }
-    }
+    // The dialog closes on start; the run reports completion in a toast.
+    await dialog.waitFor({ state: 'hidden' });
+    await snap({
+        dur: 22,
+        cursor: [1180, 740],
+    });
+    await win
+        .getByText(await t('ocr.complete'))
+        .first()
+        .waitFor({ timeout: 240_000 });
     await win.waitForTimeout(500);
     await snap({
         dur: 40,
         cursor: [1180, 740],
     });
-    const close = dialog
-        .getByRole('button', {
-            name: await t('common.close'),
-            exact: true,
-        })
-        .last();
-    await snap({
-        dur: 18,
-        cursor: await rec.center(close),
-        click: true,
-    });
-    await close.click();
-    await dialog.waitFor({ state: 'hidden' });
     await win.waitForTimeout(2500);
     await snap({
         dur: 34,
@@ -280,7 +259,11 @@ export default async function flow(win, rec, { app, documentPath, folder, userDa
 
     // Search the recognised text.
     await win.keyboard.press('Control+f');
-    const search = win.getByPlaceholder(await t('search.placeholder')).first();
+    // The start tab keeps its own hidden recent-files search with the same placeholder.
+    const search = win
+        .getByPlaceholder(await t('search.placeholder'))
+        .filter({ visible: true })
+        .first();
     await search.waitFor();
     await win.waitForTimeout(600);
     await snap({

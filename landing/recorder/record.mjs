@@ -103,6 +103,8 @@ for (const { locale, theme } of variants) {
         env: {
             ...process.env,
             XDG_CONFIG_HOME: path.join(profile, 'config'),
+            // The app keeps its document store under XDG_STATE_HOME; a shared one restores the last run's document.
+            XDG_STATE_HOME: path.join(profile, 'state'),
             TMPDIR: appTemp,
         },
         timeout: 60_000,
