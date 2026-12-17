@@ -692,8 +692,8 @@ describe('PdfViewportSession behavior', () => {
                     pageHeight: 900,
                 },
             }),
-            render: ({ canvas, annotationMode }: { canvas: HTMLCanvasElement; annotationMode: number }) => {
-                canvas.dataset.annotations = String(annotationMode !== 0);
+            render: ({ canvas, annotations }: { canvas: HTMLCanvasElement; annotations?: 'include' | 'exclude' }) => {
+                canvas.dataset.annotations = String(annotations !== 'exclude');
                 preparationStarted.resolve(undefined);
                 return {
                     promise: Promise.resolve(),
@@ -1422,6 +1422,42 @@ describe('PdfViewportSession behavior', () => {
             await nextTick();
             expect(fixture.viewport.currentPage.value).toBe(page);
             expect(fixture.container.scrollTop).toBeCloseTo(top, 0);
+        } finally {
+            fixture.app.unmount();
+        }
+    });
+
+    it('keeps the committed horizontal centre when container width shrinks before isResizing turns true', async () => {
+        const isResizing = ref(false);
+        const fixture = createViewportFixture({
+            isResizing,
+            zoom: ref(2),
+            zoomMode: 'custom',
+        });
+        try {
+            await nextTick();
+            defineDimension(fixture.container, 'clientWidth', 870);
+            defineDimension(fixture.container, 'scrollWidth', 1240);
+            await fixture.viewport.whenLayoutPlaced();
+            // Centre horizontally on the 1200px page (+20px margin each side): scrollLeft = (1240 - 870) / 2 = 185.
+            fixture.container.scrollTop = 28_000;
+            fixture.container.scrollLeft = 185;
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
+            await nextTick();
+            const committedBefore = fixture.viewport.singlePageScroll.captureRelayoutAnchor();
+            expect(committedBefore?.pageXFraction).toBeCloseTo(0.5, 2);
+
+            // Simulate a sidebar layout patch shrinking the viewport before slide-start raises isResizing.
+            defineDimension(fixture.container, 'clientWidth', 590);
+            isResizing.value = true;
+            await nextTick();
+            await fixture.viewport.whenLayoutPlaced();
+            isResizing.value = false;
+            await nextTick();
+
+            // Shrinking by 280px must shift scrollLeft right by +140px (185 -> 325) to preserve the 0.5 horizontal centre.
+            expect(fixture.container.scrollLeft).toBeCloseTo(325, 0);
+            expect(fixture.viewport.singlePageScroll.captureRelayoutAnchor()?.pageXFraction).toBeCloseTo(0.5, 2);
         } finally {
             fixture.app.unmount();
         }

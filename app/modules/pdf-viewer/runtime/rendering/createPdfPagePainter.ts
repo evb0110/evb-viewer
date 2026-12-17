@@ -334,10 +334,10 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
 
         return {
             promise: run(canvas),
-            cancel(extraDelay) {
+            cancel() {
                 if (!signal.aborted) {
                     controller.abort();
-                    fallback?.cancel(extraDelay);
+                    fallback?.cancel();
                 }
             },
             get onContinue() {

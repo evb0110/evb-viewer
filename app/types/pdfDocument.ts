@@ -1,5 +1,8 @@
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
+import type { IPdfPageViewportRawDims } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+
+export type { IPdfPageViewportRawDims };
 
 /**
  * A PDF document session. Its two lifecycle operations are separate:
@@ -29,13 +32,6 @@ export interface IPdfRef {
     readonly gen: number;
 }
 
-export const AnnotationMode = {
-    DISABLE: 0,
-    ENABLE: 1,
-    ENABLE_FORMS: 2,
-    ENABLE_STORAGE: 3,
-} as const;
-
 export type TPdfAppearanceEdit =
     | Readonly<{ action: 'retain' | 'delete'; id: string }>
     | Readonly<{ action: 'replace' | 'append'; id: string; appearanceIndex: number; appearanceDocument?: number }>;
@@ -46,6 +42,9 @@ export interface IPdfNativeAnnotationAppearance {
     readonly pdf: Uint8Array | readonly Uint8Array[] | null;
     readonly annotations: readonly TPdfAppearanceEdit[];
 }
+
+export type TPdfPagePaintIntent = 'display' | 'print';
+export type TPdfPagePaintAnnotations = 'include' | 'exclude';
 
 export interface IPdfPageRenderOptions {
     canvas: HTMLCanvasElement | null;
@@ -58,12 +57,10 @@ export interface IPdfPageRenderOptions {
     };
     viewport: IPdfViewport;
     transform?: number[] | undefined;
-    intent?: 'display' | 'print' | undefined;
-    annotationMode?: number | undefined;
+    intent?: TPdfPagePaintIntent | undefined;
+    annotations?: TPdfPagePaintAnnotations | undefined;
     nativeAnnotationAppearance?: IPdfNativeAnnotationAppearance | null | undefined;
     hiddenAnnotationIds?: ReadonlySet<string> | undefined;
-    background?: string | undefined;
-    useRequestAnimationFrame?: boolean | undefined;
     layerPolicy?: TPdfRasterLayerPolicy | undefined;
     box?: 'view' | 'media' | undefined;
 }
@@ -110,7 +107,7 @@ export interface IPdfViewport {
     readonly dontFlip?: boolean;
     readonly width: number;
     readonly height: number;
-    readonly rawDims: object;
+    readonly rawDims: IPdfPageViewportRawDims;
     readonly transform: number[];
     convertToViewportPoint(x: number, y: number): number[];
     convertToPdfPoint(x: number, y: number): number[];
@@ -127,10 +124,8 @@ export interface IPdfAnnotation {
 }
 
 export interface IPdfRenderTask {
-    readonly imageCoordinates?: unknown;
-    readonly onError?: unknown;
     readonly promise: Promise<unknown>;
-    cancel(extraDelay?: number): void;
+    cancel(): void;
     onContinue?: ((resume: () => void) => void) | undefined;
 }
 
@@ -165,11 +160,6 @@ export interface IPdfTextStyle {
     readonly descent?: number;
     readonly vertical?: boolean;
     readonly charWidths?: Readonly<Record<string, number>> | undefined;
-}
-
-export interface IPdfOperatorList {
-    readonly fnArray: number[];
-    readonly argsArray: unknown[][];
 }
 
 export interface IPdfDocumentPageLease {

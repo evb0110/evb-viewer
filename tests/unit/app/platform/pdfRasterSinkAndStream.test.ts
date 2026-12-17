@@ -155,7 +155,7 @@ describe('browserPdfRaster shared streaming paint loop', () => {
             const viewport = cast<Parameters<typeof streamBrowserPdfRasterTiles>[1]>({ width: 200, height: 150 });
             const seenTiles: Array<{ tileIndex: number; left: number; top: number; tileWidth: number; tileHeight: number }> = [];
             const result = await streamBrowserPdfRasterTiles(page, viewport, new AbortController().signal, {
-                annotationMode: 0,
+                annotations: 'exclude',
                 intent: 'print',
                 maxPixels: 100_000,
                 maxDimensionPx: 1000,
@@ -224,7 +224,7 @@ describe('browserPdfRaster shared streaming paint loop', () => {
         });
         const consumed: ArrayBuffer[] = [];
         const result = await streamBrowserPdfRasterTiles(page, viewport, lifetime.signal, {
-            annotationMode: 0,
+            annotations: 'exclude',
             maxPixels: 100_000,
             maxDimensionPx: 1000,
             tileSizePx: 64,

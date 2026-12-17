@@ -740,4 +740,103 @@ describe('createPdfTextLayer', () => {
             }
         }
     });
+
+    it('compensates Android WebView textZoom and minimum font size, and updates live on evb:text-zoom-change', async () => {
+        const { container } = createTextLayerContainer(true);
+        let simulatedTextZoom = 1.15;
+        let simulatedMinFloor = 8;
+
+        const originalGetComputedStyle = window.getComputedStyle;
+        const mockedGetComputedStyle: typeof window.getComputedStyle = ((element: Element) => {
+            const base = originalGetComputedStyle.call(window, element);
+            const inlineFontSize = Number.parseFloat((element as HTMLElement).style.fontSize);
+            if (!Number.isFinite(inlineFontSize) || inlineFontSize <= 0) {
+                return base;
+            }
+            const effectivePx = Math.max(inlineFontSize, simulatedMinFloor) * simulatedTextZoom;
+            return new Proxy(base, {
+                get(target, prop, receiver) {
+                    if (prop === 'fontSize') {
+                        return `${String(effectivePx)}px`;
+                    }
+                    const value = Reflect.get(target, prop, receiver);
+                    return typeof value === 'function' ? value.bind(target) : value;
+                },
+            });
+        }) as typeof window.getComputedStyle;
+
+        const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation(mockedGetComputedStyle);
+        try {
+            const textContent: IPdfTextContent = {
+                lang: 'de',
+                styles: { f1: { fontFamily: 'monospace', ascent: 1, descent: -0.001 } },
+                items: [
+                    {
+                        str: 'in syrischer Sprache',
+                        dir: 'ltr',
+                        transform: [9, 0, 0, 9, 30, 500],
+                        width: 120,
+                        height: 9,
+                        fontName: 'f1',
+                        hasEOL: true,
+                    },
+                    {
+                        str: 'Footnote syrischen',
+                        dir: 'ltr',
+                        transform: [6, 0, 0, 6, 30, 120],
+                        width: 90,
+                        height: 6,
+                        fontName: 'f1',
+                        hasEOL: false,
+                    },
+                ],
+            };
+
+            const layer = createPdfTextLayer({
+                textContentSource: textContent,
+                container,
+                viewport: createViewport({ viewBox: [0, 0, 360, 560], scale: 1 }),
+            });
+            await layer.render();
+
+            // textZoom=1.15, floor=8px -> post-zoom floor is 9.2px; smallest item is 6px -> ceil(9.2/6*100)/100 = 1.54
+            expect(container.style.getPropertyValue('--text-zoom')).toBe('1.15');
+            expect(container.style.getPropertyValue('--min-font-size')).toBe('1.54');
+            expect(container.dataset.hasMinFontSize).toBe('1');
+
+            // Live system font scale change to 2.0 -> post-zoom floor is 16px -> ceil(16/6*100)/100 = 2.67
+            simulatedTextZoom = 2;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(container.style.getPropertyValue('--text-zoom')).toBe('2');
+            expect(container.style.getPropertyValue('--min-font-size')).toBe('2.67');
+            expect(container.dataset.hasMinFontSize).toBe('1');
+
+            // Live system font scale change to 0.85 -> post-zoom floor is 6.8px -> ceil(6.8/6*100)/100 = 1.14
+            simulatedTextZoom = 0.85;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(container.style.getPropertyValue('--text-zoom')).toBe('0.85');
+            expect(container.style.getPropertyValue('--min-font-size')).toBe('1.14');
+
+            // Text zoom without a minimum font floor leaves --min-font-size unset
+            simulatedMinFloor = 0;
+            simulatedTextZoom = 1.25;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(container.style.getPropertyValue('--text-zoom')).toBe('1.25');
+            expect(container.style.getPropertyValue('--min-font-size')).toBe('');
+            expect(container.dataset.hasMinFontSize).toBeUndefined();
+
+            // Returning to 1.0 clears --text-zoom
+            simulatedTextZoom = 1;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(container.style.getPropertyValue('--text-zoom')).toBe('');
+
+            // Cancelled layers stop reacting to future text-zoom changes
+            layer.cancel();
+            simulatedTextZoom = 1.5;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(container.style.getPropertyValue('--text-zoom')).toBe('');
+        } finally {
+            spy.mockRestore();
+        }
+    });
 });

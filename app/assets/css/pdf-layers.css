@@ -71,7 +71,9 @@
     z-index: var(--app-z-pdf-text-layer);
 
     --min-font-size: 1;
+    --text-zoom: 1;
     --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+    --font-size-scale-factor: calc(var(--text-scale-factor) / var(--text-zoom));
     --min-font-size-inv: calc(1 / var(--min-font-size));
 
     :is(span, br) {
@@ -86,7 +88,7 @@
     > :not(.markedContent),
     .markedContent span:not(.markedContent, .pdf-search-highlight) {
         --font-height: 0;
-        font-size: calc(var(--text-scale-factor) * var(--font-height));
+        font-size: calc(var(--font-size-scale-factor) * var(--font-height));
 
         --word-spacing: 0px;
         word-spacing: calc(var(--text-scale-factor) * var(--word-spacing));

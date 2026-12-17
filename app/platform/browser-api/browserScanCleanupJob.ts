@@ -1,5 +1,4 @@
 import type { IPdfDocument } from '@app/types/pdfDocument';
-import { AnnotationMode } from '@app/types/pdfDocument';
 import { createBrowserPdfBoxRaster, renderBrowserPdfRaster } from '@app/platform/browser-api/browserPdfRaster';
 import {
     estimateBrowserScanCleanupEngineBytes,
@@ -263,7 +262,7 @@ export async function renderPageRaster(
         const { viewport, ...box } = createBrowserPdfBoxRaster(page, pageSize, dpi, region);
         const painted = await renderBrowserPdfRaster(page, viewport, signal, {
             intent: 'display',
-            annotationMode: AnnotationMode.DISABLE,
+            annotations: 'exclude',
             layerPolicy: 'pdf-default',
             box: pageSize.renderBox === 'mediabox' ? 'media' : 'view',
             maxPixels,

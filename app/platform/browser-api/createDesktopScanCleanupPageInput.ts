@@ -1,4 +1,4 @@
-import { AnnotationMode, type IPdfPage } from '@app/types/pdfDocument';
+import type { IPdfPage } from '@app/types/pdfDocument';
 import { openRangePdfDocument } from '@app/platform/browser-api/openRangePdfDocument';
 import { createBrowserPdfBoxRaster, renderBrowserPdfRaster } from '@app/platform/browser-api/browserPdfRaster';
 import {
@@ -209,7 +209,7 @@ async function paintBorrowedPdfPage(input: {
     }
     const painted = await renderBrowserPdfRaster(input.page, viewport, input.signal, {
         intent: 'display',
-        annotationMode: AnnotationMode.DISABLE,
+        annotations: 'exclude',
         layerPolicy: 'pdf-default',
         box: renderBox === 'mediabox' ? 'media' : 'view',
         maxPixels: Math.min(input.maxPixels, SCAN_CLEANUP_PREVIEW_MAX_PIXELS),
