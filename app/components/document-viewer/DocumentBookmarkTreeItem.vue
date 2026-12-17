@@ -327,10 +327,6 @@ function handleDrop(event: DragEvent) {
     .document-bookmark-item__row.is-active.is-selected {
         border-inline-start-style: solid;
     }
-
-    .document-bookmark-item__row:focus-visible {
-        outline-color: Highlight;
-    }
 }
 
 .document-bookmark-item__row.is-dragging {

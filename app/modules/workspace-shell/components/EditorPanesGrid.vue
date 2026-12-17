@@ -366,13 +366,6 @@ onUnmounted(clearResizeListeners);
     cursor: row-resize;
 }
 
-@media (forced-colors: active) {
-    .editor-sash:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-}
-
 html[data-shell-layout='compact'] .editor-split-pane[data-contains-active='false'],
 html[data-shell-layout='compact'] .editor-split:has(> [data-contains-active]) > .editor-sash {
     display: none;

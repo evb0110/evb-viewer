@@ -733,13 +733,4 @@ defineExpose({ focusSearch });
         opacity: 0;
     }
 }
-
-@media (forced-colors: active) {
-    .rail-button:focus-visible,
-    .search-input:focus-visible,
-    .row-star:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-}
 </style>

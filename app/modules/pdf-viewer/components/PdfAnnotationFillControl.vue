@@ -124,11 +124,6 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
 .style-fill-well:has(.style-fill-input:focus-visible) {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .style-fill-swatch {
@@ -201,11 +196,6 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
 .style-action-button:focus-visible {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 @media (forced-colors: active) {

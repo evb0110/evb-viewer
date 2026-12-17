@@ -1547,11 +1547,6 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
     border-radius: var(--app-radius-xs);
     outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-3xs);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-3xs);
-    }
 }
 
 .scan-cleanup-details-popover {
@@ -1766,11 +1761,6 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
 .scan-cleanup-placement-trigger:focus-visible {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .scan-cleanup-placement-trigger.is-mixed {
@@ -1951,11 +1941,6 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
     z-index: var(--app-z-local-raised);
     outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(-1 * var(--app-drop-indicator-height));
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 @media (forced-colors: active) {

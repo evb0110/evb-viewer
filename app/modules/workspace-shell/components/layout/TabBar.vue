@@ -840,11 +840,6 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     opacity: 1;
     outline: 2px solid var(--app-toolbar-focus-ring);
     outline-offset: 2px;
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: 2px;
-    }
 }
 
 .tab.is-dirty .tab-close:disabled,
@@ -895,14 +890,6 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
 
 .tab-new:focus-visible {
     box-shadow: inset 0 0 0 2px var(--app-text);
-}
-
-.tab:focus-visible,
-.tab-new:focus-visible {
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .tab-bar:has(.is-dragging) .tab-list {

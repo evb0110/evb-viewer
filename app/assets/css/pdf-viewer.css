@@ -824,35 +824,13 @@
         /* stylelint-enable declaration-no-important */
     }
 
-    *,
-    &.is-dragging * {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor priority across page layers and child controls. */
-        cursor: inherit !important;
-        /* stylelint-enable declaration-no-important */
-    }
-
-    /* stylelint-disable no-descending-specificity -- drag mode uses !important on all props; specificity order is irrelevant */
-    .text-layer,
-    .text-layer *,
-    .textLayer,
-    .textLayer *,
-    .annotation-layer,
-    .annotation-layer *,
-    .annotation-layer a,
-    .pdf-annotation-editor-layer,
-    .pdf-annotation-editor-layer *,
-    .page_container,
-    .page_container canvas,
-    .annotationLayer,
-    .annotationLayer *,
-    .canvasWrapper {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode disables interaction across page layers while panning. */
+    * {
+        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor and disables page layer interaction while panning. */
         cursor: inherit !important;
         user-select: none !important;
         pointer-events: none !important;
         /* stylelint-enable declaration-no-important */
     }
-    /* stylelint-enable no-descending-specificity */
 }
 
 /*

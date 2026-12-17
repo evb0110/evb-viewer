@@ -1285,11 +1285,6 @@ function getLanguageModelStateIcon(state: string) {
 .language-chip-toggle:focus-visible {
     outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .chip-primary-badge {
@@ -1335,11 +1330,6 @@ function getLanguageModelStateIcon(state: string) {
 .chip-promote-button:focus-visible {
     outline: var(--app-drop-indicator-height) solid var(--app-primary);
     outline-offset: calc(var(--app-drop-indicator-height) * -1);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .chip-code {

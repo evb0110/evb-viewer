@@ -1503,9 +1503,7 @@ html[data-toast-dismiss-all] .app-toast-viewport {
         text-underline-offset: var(--app-space-xs);
     }
 
-    .app-choice:has(:focus-visible),
-    .app-choice-toggle:focus-visible,
-    .app-segmented-option:focus-visible {
+    .app-choice:has(:focus-visible) {
         outline: 2px solid Highlight;
         outline-offset: -2px;
     }
@@ -1606,13 +1604,6 @@ html[data-toast-dismiss-all] .app-toast-viewport {
     cursor: not-allowed;
 }
 
-@media (forced-colors: active) {
-    .app-disclosure:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-xs);
-    }
-}
-
 @media (prefers-reduced-motion: reduce) {
     .app-disclosure {
         transition: none;
@@ -1690,10 +1681,19 @@ html {
 
 /* Icons are masks painted with `background-color: currentColor`. A contrast
    theme forces backgrounds to the canvas colour, which erased every icon; the
-   icon keeps its own background and takes its parent's forced text colour. */
+   icon keeps its own background and takes its parent's forced text colour.
+   High-contrast mode also strips box-shadow focus rings and flattens custom
+   accent tokens, so every focus-visible control receives one Highlight outline
+   globally unless it uses SVG stroke or is a dialog container. */
 @media (forced-colors: active) {
     .iconify {
         forced-color-adjust: preserve-parent-color;
+    }
+
+    :focus-visible:not(svg, svg *, .app-modal) {
+        /* stylelint-disable-next-line declaration-no-important -- css-important-allow: Forced-colors strips box-shadow focus rings, so the global Highlight outline must override component `outline: none` rules. */
+        outline: 2px solid Highlight !important;
+        outline-offset: -2px;
     }
 }
 

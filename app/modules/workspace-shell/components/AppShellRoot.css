@@ -105,35 +105,9 @@
     color: var(--app-text);
 }
 
-.install-hint-enter-active {
-    transition: all 0.3s ease-out;
-}
-
-.install-hint-leave-active {
-    transition: all 0.2s ease-in;
-}
-
-.install-hint-enter-from {
-    opacity: 0;
-    transform: translateY(6px);
-}
-
-.install-hint-leave-to {
-    opacity: 0;
-    transform: translateY(4px);
-}
-
 @media (prefers-reduced-motion: reduce) {
-    .browser-install-hint,
-    .install-hint-enter-active,
-    .install-hint-leave-active {
+    .browser-install-hint {
         transition: none;
-    }
-
-    .install-hint-enter-from,
-    .install-hint-leave-to {
-        opacity: var(--app-opacity-subtle);
-        transform: none;
     }
 }
 

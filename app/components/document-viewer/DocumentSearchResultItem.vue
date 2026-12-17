@@ -90,17 +90,13 @@ function activate() {
 
 .document-search-result:focus-visible {
     outline: none;
+    outline-offset: -4px;
     box-shadow: inset 0 0 0 2px var(--app-document-search-result-focus-ring);
 }
 
 @media (forced-colors: active) {
     .document-search-result.is-active {
         border-color: currentcolor;
-    }
-
-    .document-search-result:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -4px;
     }
 }
 

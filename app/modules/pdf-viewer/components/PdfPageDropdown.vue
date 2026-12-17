@@ -296,11 +296,6 @@ onClickOutside(
 .page-controls-display:has(.page-controls-inline-input:focus-visible) {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .page-controls-display:not(.is-editing):hover:not(:disabled) {

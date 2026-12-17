@@ -283,11 +283,6 @@ html[data-shell-layout='compact'] .combine-file-list {
     box-shadow:
         inset 0 0 0 var(--app-hairline-height) var(--app-primary),
         var(--app-shadow-popup);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .combine-file-index {
@@ -344,11 +339,6 @@ html[data-shell-layout='compact'] .combine-file-list {
 .combine-row-actions :deep(button:focus-visible) {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 @container (max-width: 520px) {

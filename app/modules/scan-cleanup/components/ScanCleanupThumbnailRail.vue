@@ -803,11 +803,6 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-redetect:focus-visible {
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 .scan-thumbnail-needs-review:disabled,
@@ -927,11 +922,6 @@ html[data-shell-layout='compact'] .scan-thumbnail-needs-review-text {
 .scan-thumbnail-attention:focus-visible {
     outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-3xs);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-3xs);
-    }
 }
 
 /* Every row carries the same two label lines, so a page never changes height

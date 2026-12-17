@@ -419,13 +419,6 @@
 }
 
 @media (forced-colors: active) {
-    .preview-pane:focus-visible,
-    .preview-zoom-controls button:focus-visible,
-    .preview-zone-editor-toggle:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-
     .preview-zone-editor-toggle[aria-pressed='true'] {
         outline: 1px solid Highlight;
         outline-offset: -1px;

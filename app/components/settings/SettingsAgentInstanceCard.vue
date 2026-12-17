@@ -1122,11 +1122,6 @@ function removeCustomModel(slug: string) {
 .accent-trigger:focus-visible {
     outline: 2px solid var(--app-primary);
     outline-offset: 2px;
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: 2px;
-    }
 }
 
 .accent-popover {

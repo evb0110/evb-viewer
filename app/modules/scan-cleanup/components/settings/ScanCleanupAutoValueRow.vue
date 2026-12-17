@@ -146,11 +146,6 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     border-radius: var(--app-radius-full);
     outline: var(--app-hairline-height) solid var(--app-primary);
     outline-offset: var(--app-space-xs);
-
-    @media (forced-colors: active) {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-xs);
-    }
 }
 
 /* Compact stepper that shares the row with its state tag when space permits. */

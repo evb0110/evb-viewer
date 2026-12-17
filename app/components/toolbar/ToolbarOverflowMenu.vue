@@ -1099,13 +1099,6 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
     z-index: var(--app-z-local-raised);
 }
 
-@media (forced-colors: active) {
-    .toolbar-icon-button:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
-}
-
 .toolbar-popover-trigger {
     display: inline-flex;
 }

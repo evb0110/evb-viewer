@@ -120,13 +120,6 @@ function handleDismissAll() {
     pointer-events: none;
 }
 
-@media (forced-colors: active) {
-    .app-toast-dismiss-all-button:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: var(--app-space-xs);
-    }
-}
-
 @media (prefers-reduced-motion: reduce) {
     .app-toast-dismiss-all-button,
     .app-toast-dismiss-all-enter-active,

@@ -61,10 +61,5 @@ const { t } = useTypedI18n();
 
         forced-color-adjust: none;
     }
-
-    .accent-swatch:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: 2px;
-    }
 }
 </style>

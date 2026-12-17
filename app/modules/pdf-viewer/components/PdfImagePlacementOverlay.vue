@@ -645,11 +645,18 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-:global(html[data-pdf-image-placement-cursor]),
-:global(html[data-pdf-image-placement-cursor] *) {
+:global(html[data-pdf-image-placement-cursor]) {
     /* stylelint-disable declaration-no-important -- css-important-allow: Image placement locks the pointer cursor across native controls and PDF layers. */
     cursor: var(--pdf-image-placement-active-cursor) !important;
     /* stylelint-enable declaration-no-important */
+}
+
+:global(html[data-pdf-image-placement-cursor]::after) {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: var(--app-z-pdf-image-placement-virtual-cursor);
+    cursor: var(--pdf-image-placement-active-cursor);
 }
 
 :global(.pdf-image-placement-virtual-cursor) {
