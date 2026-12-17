@@ -10,6 +10,7 @@ import { EVB_ML_SIMD_ORACLE_PATH, SCAN_PRIMITIVES_SIMD_ORACLE_PATH } from './bui
 import { browserWasmCohorts } from './stage-browser-wasm.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
+    DESKTOP_VIEWER_WASM,
     getPrebuiltWasmPublicPaths,
     PREBUILT_WASM_FILES,
     REQUIRED_WEB_WASM_ASSETS,
@@ -52,10 +53,9 @@ const RELEASE_ENTRYPOINTS = [
     'dist-electron/main.js',
     'dist-electron/preload.cjs',
     'dist-electron/package.json',
-    'dist-electron/pdf-raster/rangePdf.worker.js',
     'nuxt-output/public/electron/index.html',
 ];
-const RELEASE_RENDERER_WASM_PATHS = ['wasm/evb-pdf-page-ops.wasm', 'wasm/evb-pdf-tile.wasm'];
+const RELEASE_RENDERER_WASM_PATHS = DESKTOP_VIEWER_WASM.map((name) => `wasm/${name}`);
 const WORKFLOWS = { browser: 'ci.yml', release: 'release.yml' };
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -92,7 +92,7 @@ function isReleaseOutput(relative) {
     if (rendererPath.startsWith('pdf/') || rendererPath.startsWith('pdfjs/')) {
         return false;
     }
-    if (/^wasm\/evb-(?:tesseract-\d.*\.(?:mjs|wasm)|pdf-image-combine-host\.wasm)$/u.test(rendererPath)) {
+    if (rendererPath.startsWith('wasm/') && !RELEASE_RENDERER_WASM_PATHS.includes(rendererPath)) {
         return false;
     }
     return (
@@ -418,7 +418,6 @@ export async function restoreWasmTransfer({
     archive,
     destination,
     expected,
-    desktop = false,
     verify = (file, workflow) =>
         JSON.parse(
             command(destination, 'gh', [
@@ -486,20 +485,13 @@ export async function restoreWasmTransfer({
         }
         assertWasmFiles(extracted, manifest);
         /** @param {string} relative */
-        function stage(relative, targetRelative = relative) {
-            const target = path.join(destination, targetRelative);
+        function stage(relative) {
+            const target = path.join(destination, relative);
             mkdirSync(path.dirname(target), { recursive: true });
             copyFileSync(path.join(extracted, relative), target);
         }
         for (const relative of paths) {
             stage(relative);
-        }
-        if (desktop || expected.kind === 'release') {
-            for (const artifact of WASM_ARTIFACTS) {
-                if (artifact.desktopRelativePath) {
-                    stage(artifact.publicRelativePath, artifact.desktopRelativePath);
-                }
-            }
         }
         writeFileSync(path.join(destination, VERIFIED_WASM_RECEIPT), `${JSON.stringify(manifest)}\n`);
         return manifest;

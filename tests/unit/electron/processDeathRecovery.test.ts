@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { configureProcessSafeMode, createProcessDeathRecovery, PROCESS_SAFE_MODE_ARGUMENT } from '@electron/processDeathRecovery';
-import { DESKTOP_ENGINE_HOST_SERVICE_NAMES, DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST } from '@electron/utils/desktopEngineHostProtocol';
 import { createShutdownCoordinator, type IShutdownContext } from '@electron/bootstrap/shutdown';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IMainFailureInput } from '@electron/features/diagnostics/public';
@@ -81,10 +80,6 @@ describe('processDeathRecovery', () => {
         ]);
     });
 
-    // Only named utility processes that the app forks are expected to be
-    // terminated during ordinary teardown. A signal that ended any other
-    // utility process came from outside the app, which is a fault the user
-    // should see.
     it('still reports a killed utility process the app did not fork', () => {
         const fixture = createFixture();
 
@@ -104,49 +99,6 @@ describe('processDeathRecovery', () => {
         expect(fixture.logger.warn).not.toHaveBeenCalled();
     });
 
-    it('demotes killed events for app-owned desktop engine utility processes matched by name or serviceName while still reporting crashes', () => {
-        const fixture = createReportingFixture();
-
-        for (const identity of DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST) {
-            expect(
-                fixture.recovery.handleChildProcessGone({
-                    type: 'Utility',
-                    reason: 'killed',
-                    exitCode: 15,
-                    name: identity,
-                }).action,
-            ).toBe('logged');
-            expect(
-                fixture.recovery.handleChildProcessGone({
-                    type: 'Utility',
-                    reason: 'killed',
-                    exitCode: 15,
-                    serviceName: identity,
-                }).action,
-            ).toBe('logged');
-        }
-
-        expect(fixture.logger.debug).toHaveBeenCalledTimes(DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST.length * 2);
-        expect(fixture.logger.error).not.toHaveBeenCalled();
-        expect(fixture.captureFailure).not.toHaveBeenCalled();
-
-        for (const reason of ['crashed', 'oom', 'abnormal-exit']) {
-            expect(
-                fixture.recovery.handleChildProcessGone({
-                    type: 'Utility',
-                    reason,
-                    exitCode: 134,
-                    name: DESKTOP_ENGINE_HOST_SERVICE_NAMES.djvu,
-                }).action,
-            ).toBe('logged');
-        }
-
-        expect(fixture.captureFailure).toHaveBeenCalledTimes(3);
-        expect(fixture.logger.error).toHaveBeenCalledTimes(3);
-    });
-
-    // Nothing in the app kills the GPU, so a killed GPU process is a fault like
-    // any other and still has to reach the relaunch decision below.
     it('reports a killed GPU process and still counts it toward safe mode', () => {
         const fixture = createFixture();
         const details = {

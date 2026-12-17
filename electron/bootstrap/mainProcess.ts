@@ -590,13 +590,6 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             },
         },
         {
-            label: 'qpdf-wasm-workers',
-            run: async () => {
-                const { shutdownQpdfWasmWorkers } = await import('@electron/native-tools/qpdfWasmWorkerClient');
-                await shutdownQpdfWasmWorkers();
-            },
-        },
-        {
             label: 'mcp-server',
             run: async () => {
                 if (!loadedSubsystems.has('agent')) {
@@ -657,12 +650,10 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             },
         },
         {
-            label: 'desktop-engine-hosts',
+            label: 'host-memory-pressure',
             run: async () => {
                 const { stopHostMemoryPressureMonitor } = await import('@electron/resources/hostMemoryPressureMonitor');
                 stopHostMemoryPressureMonitor();
-                const { shutdownDesktopEngineHosts } = await import('@electron/utils/desktopEngineHostClient');
-                await shutdownDesktopEngineHosts();
             },
         },
         {
@@ -989,10 +980,6 @@ void runInitSequence({
     sweepStalePdfAnnotationParseArtifacts: async () => {
         const { sweepStalePdfAnnotationParseArtifacts } = await import('@electron/features/documents/public');
         return sweepStalePdfAnnotationParseArtifacts();
-    },
-    sweepStaleScanCleanupScratchDirs: async () => {
-        const { recoverAndSweepAbandonedScanCleanupScratchDirs } = await import('@electron/features/scan-cleanup/public/scanCleanupEngine');
-        return recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), { log: (level, message) => logger[level](message) });
     },
     sweepStaleOcrTempArtifacts: async () => {
         const { sweepStaleOcrTempArtifacts } = await import('@electron/features/documents/public');

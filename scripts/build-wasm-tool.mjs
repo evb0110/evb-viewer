@@ -166,13 +166,7 @@ export async function buildWasmArtifact(artifact, { outputDir } = {}) {
         env,
     });
 
-    const wasmBytes = await stageWasmArtifact(sourcePath, artifact, plan.destinationPath);
-    // Electron packages the same build from its own path.
-    if (!outputDir && artifact.desktopRelativePath) {
-        const desktopPath = path.join(projectRoot, artifact.desktopRelativePath);
-        await writeWasmArtifact(desktopPath, wasmBytes, artifact);
-        console.log(`Staged ${plan.label} for desktop: ${artifact.desktopRelativePath}`);
-    }
+    await stageWasmArtifact(sourcePath, artifact, plan.destinationPath);
 }
 
 export async function runWasmToolBuilder(argv = process.argv.slice(2)) {

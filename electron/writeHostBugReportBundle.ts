@@ -1,15 +1,11 @@
 import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { app, type BrowserWindow } from 'electron';
-import { buildQpdfRewriteReplayReceipt, REPLAY_RECEIPT_FILE_NAME, type TReplayReceipt } from '@contracts/diagnostics/replayReceipt';
 import { projectViewerBugReport, type ISafeViewerBugReport } from '@contracts/diagnostics/viewerBugReport';
 import type { IHostBugReportBundle, IHostBugReportWriteResult } from '@contracts/hostPlatformFeature';
-import { readDesktopQpdfEngineAdmission } from '@electron/native-tools/qpdfWasmWorkerClient';
 import { isErrnoException } from '@contracts/runtimeGuards';
 import { createLogger } from '@electron/utils/createLogger';
 import { runtimeConfig } from '@electron/runtimeConfig';
-import { readQpdfArtifactDigests } from '@node-runtime/qpdfReplayReceipt';
-import { wasmJobTelemetryRing } from '@wasm-runtime/wasmJobTelemetry';
 
 const logger = createLogger('bug-report');
 const BUG_REPORT_ROOT_DIRECTORY = 'bug-reports';
@@ -47,29 +43,6 @@ function describeBuild() {
         dirty: !valid,
         gitSha: valid ? gitSha : null,
     };
-}
-
-/**
- * The replay receipt for the newest desktop qpdf refusal this process
- * recorded, or null. It names the registered synthetic reproducer and the
- * engine that was actually admitted, verified against the release pins; it
- * carries nothing from the job itself.
- */
-async function selectReplayReceipt(): Promise<TReplayReceipt | null> {
-    const refused = wasmJobTelemetryRing
-        .snapshot()
-        .some((record) => record.engine === 'qpdf' && record.host === 'desktop' && record.outcome === 'native-error');
-    const admission = readDesktopQpdfEngineAdmission();
-    if (!refused || admission === null) {
-        return null;
-    }
-    const { wasmSha256, glueSha256 } = await readQpdfArtifactDigests(admission.wasmPath);
-    return buildQpdfRewriteReplayReceipt({
-        wasmSha256,
-        glueSha256,
-        mode: admission.mode,
-        threads: admission.threads,
-    });
 }
 
 /** The errno code only: an fs error message carries the profile path. */
@@ -119,7 +92,7 @@ async function pruneOlderBundles(root: string) {
     }
 }
 
-async function writeStage(root: string, report: ISafeViewerBugReport, receipt: TReplayReceipt | null) {
+async function writeStage(root: string, report: ISafeViewerBugReport) {
     const stage = await mkdtemp(join(root, STAGE_PREFIX));
     try {
         await writeFile(join(stage, REPORT_FILE_NAME), `${JSON.stringify(report, null, 2)}\n`, {
@@ -127,13 +100,6 @@ async function writeStage(root: string, report: ISafeViewerBugReport, receipt: T
             flag: 'wx',
             mode: PRIVATE_FILE_MODE,
         });
-        if (receipt !== null) {
-            await writeFile(join(stage, REPLAY_RECEIPT_FILE_NAME), `${JSON.stringify(receipt, null, 2)}\n`, {
-                encoding: 'utf-8',
-                flag: 'wx',
-                mode: PRIVATE_FILE_MODE,
-            });
-        }
         return stage;
     } catch (error) {
         await rm(stage, { force: true, recursive: true });
@@ -173,9 +139,8 @@ export async function writeHostBugReportBundle(
     const root = join(app.getPath('userData'), BUG_REPORT_ROOT_DIRECTORY);
     let directoryName: string;
     try {
-        const receipt = await selectReplayReceipt();
         await mkdir(root, { mode: PRIVATE_DIRECTORY_MODE, recursive: true });
-        const stage = await writeStage(root, report, receipt);
+        const stage = await writeStage(root, report);
         try {
             directoryName = await publishStage(root, stage, now);
         } catch (error) {

@@ -9,9 +9,7 @@ import type {
     IDjvuRenderPageOptions,
 } from '@djvu-core/djvuTypes';
 import type { TBrowserDjvuWorkerRequest, TBrowserDjvuWorkerResponse } from '@app/platform/browser-api/browserDjvuEngine.worker';
-import type { IBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 import { getErrorMessage } from '@app/utils/error';
-import { BROWSER_RASTER_IO_WASM_PATH } from '@app/platform/browser-api/browserRasterIoWasm';
 import { postPrecompiledWasmModules, registerPrecompiledWasmModule, resolveWasmUrl } from '@app/platform/browser/loadWasmWithDeadline';
 import { isPrecompiledWasmModuleMessage, parsePrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
 import { readWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
@@ -57,8 +55,6 @@ export interface IDjvuWorker {
         width: number;
         height: number;
     } | null>;
-    /** Full-resolution PNG encoded in the worker, or `null` when the caller must encode through Canvas. */
-    renderPagePng(pageNumber: number): Promise<IBrowserDjvuPagePng | null>;
     getOutline(): Promise<IDjvuOutlineRawItem[]>;
     getPageNumberByUrl(url: string): Promise<number | null>;
     getPageText(pageNumber: number, options?: { includeZones?: boolean }): Promise<IDjvuPageTextRaw>;
@@ -159,14 +155,9 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
     };
 
     const handleWorkerMessage = (event: MessageEvent<TBrowserDjvuWorkerResponse>) => {
-        // Keep the PNG encoder a worker compiled, so the next export's worker
-        // starts with it instead of fetching and compiling it again.
         const precompiled = parsePrecompiledWasmModuleMessage(event.data);
         if (precompiled !== null) {
-            if (
-                precompiled.path === resolveWasmUrl(browserWasmPath('evb-djvu.wasm')) ||
-                precompiled.path === resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH)
-            ) {
+            if (precompiled.path === resolveWasmUrl(browserWasmPath('evb-djvu.wasm'))) {
                 registerPrecompiledWasmModule(precompiled.path, precompiled.module, precompiled.digest);
             }
             return;
@@ -336,7 +327,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
         return post<T>(activeWorker, { type: 'open', initBytes, hasComponents }, transfer);
     };
 
-    const call = <T>(payload: TWorkerCommand, preloadWasmPaths?: readonly string[]): Promise<T> => {
+    const call = <T>(payload: TWorkerCommand): Promise<T> => {
         if (terminated) {
             return Promise.reject(getTerminationError());
         }
@@ -364,9 +355,6 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 }
                 if (payload.type === 'open') {
                     return await openWorker<T>(activeWorker, payload.initBytes, payload.hasComponents);
-                }
-                if (preloadWasmPaths !== undefined && preloadWasmPaths.length > 0) {
-                    postPrecompiledWasmModules(activeWorker, preloadWasmPaths);
                 }
                 return await post<T>(activeWorker, payload, []);
             } finally {
@@ -417,14 +405,6 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 targetHeight,
                 quality,
             }),
-        renderPagePng: (pageNumber: number) =>
-            call<IBrowserDjvuPagePng | null>(
-                {
-                    type: 'renderPagePng',
-                    pageNumber,
-                },
-                [BROWSER_RASTER_IO_WASM_PATH],
-            ),
         getOutline: () => call<IDjvuOutlineRawItem[]>({ type: 'getOutline' }),
         getPageNumberByUrl: (url: string) =>
             call<number | null>({

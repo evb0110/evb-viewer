@@ -5,7 +5,6 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { WORKER_BUNDLES } from '../packages/electron-worker-bundles/electronWorkerBundles.js';
 import { getChangedFiles, selectLocalPrelandChecks } from './ci/classify-changed-areas.mjs';
 import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { resolveNuxtTypecheckRun } from './run-nuxt-typecheck.mjs';
@@ -147,9 +146,6 @@ const REQUIRED_ELECTRON_BUILD_FILES = [
     'dist-electron/preload.cjs',
     'dist-electron/package.json',
     'dist-electron/ephemeral-session-entry.mjs',
-    'dist-electron/pdf-raster/index.html',
-    'dist-electron/pdf-raster/preload.cjs',
-    ...WORKER_BUNDLES.map((bundle) => `dist-electron/${bundle.fileName}`),
 ];
 
 /** @param {string} cwd @returns {boolean} */
@@ -165,11 +161,7 @@ export function isElectronBuildStale(cwd) {
             oldestOutputMtime = mtime;
         }
     }
-    for (const referenceFile of [
-        path.join(cwd, 'scripts', 'build-electron.mjs'),
-        path.join(cwd, '.tmp', 'wasm-build-ids.json'),
-        path.join(cwd, 'public', 'wasm', 'evb-pdf-page-ops.wasm'),
-    ]) {
+    for (const referenceFile of [path.join(cwd, 'scripts', 'build-electron.mjs')]) {
         if (existsSync(referenceFile) && statSync(referenceFile).mtimeMs > oldestOutputMtime) {
             return true;
         }

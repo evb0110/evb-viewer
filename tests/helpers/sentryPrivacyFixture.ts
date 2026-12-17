@@ -1,19 +1,11 @@
-import { buildQpdfRewriteReplayReceipt, QPDF_REWRITE_REPLAY_PINS } from '@contracts/diagnostics/replayReceipt';
 import { pdfCanaryBytes, privacyPaths, privatePayload, privateText } from './diagnosticsPrivacyFixture';
 
 export const genuineAppFrame = 'app:///app.asar/dist-electron/main-chunk-save.js';
 
 export function sentryPrivacyFixture() {
     const nested = { ...privatePayload, message: privateText };
-    const receipt = buildQpdfRewriteReplayReceipt({
-        wasmSha256: QPDF_REWRITE_REPLAY_PINS.wasm,
-        glueSha256: QPDF_REWRITE_REPLAY_PINS.glue,
-        mode: 'desktop-node-wasm',
-        threads: 1,
-    });
-    if (receipt === null) {
-        throw new Error('Expected the registered qpdf replay receipt');
-    }
+    // Old diagnostic attachments must still be scrubbed from reports.
+    const receipt = { operation: 'qpdf-rewrite', fixture: 'bad-pdf-header-only-v1', path: privateText };
 
     const event = {
         message: privateText,

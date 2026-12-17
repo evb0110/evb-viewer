@@ -6,7 +6,6 @@ import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 import { createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
 import { normalizeExtractedPageText } from '@pdf-core/pdfSearchAlgorithms';
 import { openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis } from '@electron/pdf/inspectPdfPageTextVisibility';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import { isStaleRevisionError } from '@contracts/documentMutationErrors';
 import type { IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
 import { isAbortError } from '@electron/utils/abort';
@@ -87,14 +86,6 @@ function cropStatusFromPageSize(page: IPdfPageSize): TPdfPageCropStatus {
               }
             : null,
     );
-}
-
-function resolvePageOpsBinary() {
-    try {
-        return resolveNativePageOpsPath() ?? undefined;
-    } catch {
-        return undefined;
-    }
 }
 
 /**
@@ -320,10 +311,8 @@ async function* streamPdfPageTextWindows(
     let pageSizeStoreFailed = false;
     const prefetchController = new AbortController();
     const prefetchSignal = signal ? AbortSignal.any([signal, prefetchController.signal]) : prefetchController.signal;
-    const pdfPageOpsBinary = resolvePageOpsBinary();
     const visibilitySession = openPdfPageTextVisibilitySession({
         pdfPath,
-        pdfPageOpsBinary,
         withEvbOcrText: true,
         reuseSession: true,
     });
@@ -377,9 +366,8 @@ async function* streamPdfPageTextWindows(
             // non-bypassed pages.
             const cropStatuses = new Map<number, TPdfPageCropStatus>();
             if (visiblePageOnly && evbCandidatePages.length > 0) {
-                if (!pageSizeStoreFailed && pdfPageOpsBinary !== undefined) {
+                if (!pageSizeStoreFailed) {
                     pageSizeStore ??= createPdfPageSizeStore(pdfPath, {
-                        pdfPageOpsBinary,
                         tempDir: getAppTempDir(),
                         nativeMetadataOnly: true,
                         ...(signal === undefined ? {} : { signal }),

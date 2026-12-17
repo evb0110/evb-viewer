@@ -115,7 +115,6 @@ function clearVerifiedWasmTransferReceipt(root) {
  * The WASM files that are missing or were built from other inputs,
  * with the build identity each one must carry. Without native/ sources there
  * is no identity to compare, so only presence counts and the build ID is null.
- * Desktop copies follow their browser file (`syncDesktopWasmCopies`).
  * `rebuildAll` treats every artifact built from native/ sources as stale.
  * @param {string} [root]
  * @param {{env?: NodeJS.ProcessEnv, rebuildAll?: boolean}} [options]
@@ -420,48 +419,16 @@ export function storeCachedWasmArtifact({ artifact, bytes, cacheDir, cacheKey, s
 }
 
 /**
- * Copies each artifact's browser build to its desktop path (`desktopRelativePath`) where that copy is missing or
- * differs, so the file Electron packages is always the one the browser deploys.
- * @param {string} [root]
- */
-export function syncDesktopWasmCopies(root = projectRoot) {
-    for (const artifact of WASM_ARTIFACTS) {
-        if (!artifact.desktopRelativePath) {
-            continue;
-        }
-        const bytes = readLocalCacheFile(path.join(root, artifact.publicRelativePath));
-        if (!bytes) {
-            continue;
-        }
-        const desktopPath = path.join(root, artifact.desktopRelativePath);
-        const current = readLocalCacheFile(desktopPath);
-        const isCurrent = current !== null && Buffer.compare(current, bytes) === 0;
-        assertWasmBinaryAbi(isCurrent ? current : bytes, artifact.abi, `${artifact.label} (${artifact.desktopRelativePath})`);
-        if (isCurrent) {
-            continue;
-        }
-        writeWasmFileAtomic(desktopPath, bytes);
-        console.log(`Staged ${artifact.label} for desktop: ${artifact.desktopRelativePath}`);
-    }
-}
-
-/**
  * Builds the WASM files that are missing or were built from other
  * native sources, and fetches the prebuilt ones that are missing or differ from
  * their pin. Staged first-party files must pass ABI validation even when no
- * native/ sources are available. `browserOnly` leaves the desktop copies alone.
+ * native/ sources are available.
  * `restoreOnly` restores from the local artifact cache without invoking Cargo.
  * `rebuildAll` builds every Cargo WASM artifact without restoring any from
  * the local artifact cache, so CI saves a complete Rust dependency cache.
- * @param {{browserOnly?: boolean, rebuildAll?: boolean, restoreOnly?: boolean, env?: NodeJS.ProcessEnv, root?: string}} [options]
+ * @param {{rebuildAll?: boolean, restoreOnly?: boolean, env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
-export async function ensureWasmArtifacts({
-    browserOnly = false,
-    rebuildAll = false,
-    restoreOnly = false,
-    env = process.env,
-    root = projectRoot,
-} = {}) {
+export async function ensureWasmArtifacts({ rebuildAll = false, restoreOnly = false, env = process.env, root = projectRoot } = {}) {
     if (env.EVB_CONSUME_WASM_TRANSFER === '1') {
         assertTransferredWasm(root);
         stageBrowserWasmCohorts(root);
@@ -469,9 +436,6 @@ export async function ensureWasmArtifacts({
     }
     await ensureBrowserWasmArtifacts({ env, rebuildAll, restoreOnly, root });
     stageBrowserWasmCohorts(root);
-    if (!browserOnly) {
-        syncDesktopWasmCopies(root);
-    }
 }
 
 /** @param {{env: NodeJS.ProcessEnv, rebuildAll?: boolean, restoreOnly?: boolean, root?: string}} options */
@@ -597,7 +561,6 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     await ensureWasmArtifacts({
-        browserOnly: process.argv.includes('--browser-only'),
         rebuildAll: process.argv.includes('--rebuild-all'),
         restoreOnly: process.argv.includes('--restore-only'),
     }).catch((error) => {

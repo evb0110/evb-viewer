@@ -9,7 +9,6 @@ import { REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB
 import { scanPublicArtifactDirectory } from './check-build-artifacts-hygiene.mjs';
 import { assertBrowserWasmImportContract } from './check-wasm-import-contracts.mjs';
 import { countWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
-import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
 import { WASM_ARTIFACTS } from './wasm-artifacts.mjs';
 import { assertRouteShellModulePreloads, collectModulePreloadPaths, resolveLocalAssetPath } from './lib/routeShellModulePreloads.mjs';
 import { assertBrowserWasmMap, BROWSER_WASM_IMMUTABLE_CACHE } from './stage-browser-wasm.mjs';
@@ -138,18 +137,13 @@ async function assertFileAsset(rootPath, rootLabel, asset) {
 export async function assertWasmAsset(rootPath, rootLabel, asset) {
     const fileResult = await assertFileAsset(rootPath, rootLabel, asset);
     const wasmBytes = await readFile(fileResult.path);
-    if (asset.abi) {
-        assertWasmBinaryAbi(wasmBytes, asset.abi, `${rootLabel} asset ${asset.relativePath}`);
-    } else {
-        new WebAssembly.Module(wasmBytes);
-    }
-    assertBrowserWasmImportContract(rootPath, asset.relativePath, wasmBytes);
+    assertBrowserWasmImportContract(asset.relativePath, wasmBytes);
     if (LOWERED_WASM_RELATIVE_PATHS.has(`wasm/${path.basename(asset.relativePath)}`)) {
         const bulk = countWasmBulkMemory(wasmBytes);
         if (bulk.copy + bulk.fill > 0) {
             throw new Error(
                 `${rootLabel} asset ${asset.relativePath} has ${bulk.copy} memory.copy and ${bulk.fill} memory.fill; ` +
-                    'rebuild it with node scripts/build-wasm-tool.mjs scan-cleanup',
+                    'rebuild it with node scripts/build-wasm-tool.mjs evb-engine',
             );
         }
     }

@@ -116,7 +116,6 @@ export interface IRunInitSequenceOptions {
     shutdownCoordinator: IShutdownCoordinator | null;
     sweepStaleDefaultAppTempPdfs(): Promise<unknown>;
     sweepStalePdfAnnotationParseArtifacts?: () => Promise<unknown>;
-    sweepStaleScanCleanupScratchDirs?: () => Promise<unknown>;
     sweepStaleOcrTempArtifacts?: () => Promise<unknown>;
     pruneStaleDjvuArtifactJobs?: () => Promise<unknown>;
     refreshRecentFilesMetadata?: () => Promise<unknown>;
@@ -433,7 +432,6 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
         logger,
         sweepStaleDefaultAppTempPdfs,
         sweepStalePdfAnnotationParseArtifacts,
-        sweepStaleScanCleanupScratchDirs,
         sweepStaleOcrTempArtifacts,
         pruneStaleDjvuArtifactJobs,
         refreshRecentFilesMetadata,
@@ -507,14 +505,6 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
                   {
                       label: 'PDF annotation parse sidecars',
                       run: sweepStalePdfAnnotationParseArtifacts,
-                  },
-              ]
-            : []),
-        ...(sweepStaleScanCleanupScratchDirs
-            ? [
-                  {
-                      label: 'scan-cleanup scratch directories',
-                      run: sweepStaleScanCleanupScratchDirs,
                   },
               ]
             : []),

@@ -28,12 +28,6 @@ import { markUnprovenNativeTermination } from '@electron/utils/nativeTermination
 import { createLogger } from '@electron/utils/createLogger';
 import { isNativeErrorEnvelope, type TNativeErrorCode } from '@contracts/nativeErrors';
 import {
-    PDF_IMAGE_COMBINE_BINARY,
-    PDF_IMAGE_COMBINE_THREADS_ENV,
-    resolvePdfImageCombineResidentBytes,
-    resolvePdfImageCombineThreads,
-} from '@electron/native-tools/pdfImageCombineBudget';
-import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
     mergeTerminationProofSinks,
@@ -113,34 +107,6 @@ function getCommandBinaryName(command: string) {
 }
 
 /**
- * The image combiner encodes pages on as many threads as the lease running it
- * grants cores, and no more than its memory holds one prepared image per
- * thread. A caller or operator that set the thread count keeps it.
- */
-function withLeaseCommandEnv(
-    command: string,
-    options: IRunCommandOptions,
-    lease: Pick<IJobBrokerLease, 'resources'> | undefined,
-): IRunCommandOptions {
-    if (
-        lease === undefined ||
-        getCommandBinaryName(command) !== PDF_IMAGE_COMBINE_BINARY ||
-        options.env?.[PDF_IMAGE_COMBINE_THREADS_ENV] !== undefined ||
-        ((options.includeProcessEnv ?? true) && process.env[PDF_IMAGE_COMBINE_THREADS_ENV] !== undefined)
-    ) {
-        return options;
-    }
-    const threads = resolvePdfImageCombineThreads(lease.resources);
-    return {
-        ...options,
-        env: {
-            ...options.env,
-            [PDF_IMAGE_COMBINE_THREADS_ENV]: String(threads),
-        },
-    };
-}
-
-/**
  * Runs the command under the lease its caller holds or, in the process whose
  * host profile sized the main broker, under its own leaf lease. The lease
  * stays charged until the child is proven gone.
@@ -154,9 +120,8 @@ async function runNativeCommandUnderLease(
     const { signal } = options;
     const broker = heldLease === undefined ? getConfiguredMainJobBroker() : null;
     if (broker === null) {
-        return runNativeCommandCore(command, args, withLeaseCommandEnv(command, options, heldLease));
+        return runNativeCommandCore(command, args, options);
     }
-    const isImageCombine = getCommandBinaryName(command) === PDF_IMAGE_COMBINE_BINARY;
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
@@ -169,18 +134,13 @@ async function runNativeCommandUnderLease(
                 priority: 'user',
                 admissionClass: 'leaf',
                 memoryAdmissionTimeoutMs: null,
-                resources: {
-                    ...NATIVE_COMMAND_RESOURCES,
-                    ...(isImageCombine
-                        ? { estimatedResidentBytes: resolvePdfImageCombineResidentBytes(broker.getSnapshot().capacity) }
-                        : {}),
-                },
+                resources: NATIVE_COMMAND_RESOURCES,
                 ...(signal === undefined ? {} : { signal }),
             },
-            ({ lease, onTerminationProof }) => {
+            ({ onTerminationProof }) => {
                 admitted = true;
                 return runNativeCommandCore(command, args, {
-                    ...withLeaseCommandEnv(command, options, lease),
+                    ...options,
                     onTerminationProof: (proof) => {
                         try {
                             onTerminationProof(proof);
@@ -909,7 +869,7 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
     });
 }
 
-/** Cancels every native subprocess and WASM worker command in `cancelGroup`. */
+/** Cancels every native command in `cancelGroup`. */
 export function cancelNativeCommandGroup(cancelGroup: string) {
     return cancelCommandGroup(cancelGroup);
 }

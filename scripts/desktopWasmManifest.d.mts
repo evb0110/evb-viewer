@@ -1,10 +1,6 @@
-import type { TDesktopWasmRole } from '../packages/node-runtime/verifiedWasmLoader';
-
-type TDesktopWasmPins = Partial<Record<TDesktopWasmRole, string>>;
+type TDesktopWasmPins = Partial<Record<string, string>>;
 
 export function readDesktopWasmPins(root: string): TDesktopWasmPins;
-
-export function desktopWasmDefines(root: string, pins?: TDesktopWasmPins): Record<string, string>;
 
 export function readDesktopWasmManifest(root: string, options?: { allowMissing?: boolean }): TDesktopWasmPins;
 

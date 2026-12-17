@@ -71,7 +71,6 @@ if (isDirectRun) {
         await restoreWasmTransfer({
             archive,
             destination: root,
-            desktop: true,
             expected: buildExpectedRestoreTransfer({ kind, commit, tree, tag: tag ?? null }),
         });
         stageBrowserWasmCohorts(root);

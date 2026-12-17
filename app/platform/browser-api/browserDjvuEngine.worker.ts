@@ -16,8 +16,6 @@ import type {
 import { buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex } from '@djvu-core/djvuOutline';
 import { compileWasmWithDeadline, handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import { getErrorMessage } from '@app/utils/error';
-import { loadBrowserRasterIoWasmTool } from '@app/platform/browser-api/browserRasterIoWasm';
-import { encodeBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 import {
     createDjvuImageData,
     encodeDjvuCanvas,
@@ -63,11 +61,6 @@ export type TBrowserDjvuWorkerRequest =
           targetWidth: number;
           targetHeight: number;
           quality: number;
-      }
-    | {
-          id: number;
-          type: 'renderPagePng';
-          pageNumber: number;
       }
     | {
           id: number;
@@ -315,14 +308,6 @@ async function handleRequest(
             } finally {
                 releaseDjvuCanvas(canvas);
             }
-        }
-        case 'renderPagePng': {
-            const encoded = await encodeBrowserDjvuPagePng(await ensureActiveDoc(), loadBrowserRasterIoWasmTool, request.pageNumber);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: encoded,
-                ...(encoded ? { transfer: toTransferable(encoded.png) } : {}),
-            };
         }
         case 'getOutline': {
             const outline: IDjvuOutlineRawItem[] = await (await ensureActiveDoc()).getOutline();

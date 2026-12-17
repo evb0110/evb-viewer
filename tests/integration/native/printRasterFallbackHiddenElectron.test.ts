@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import esbuild from 'esbuild';
-import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
 import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
 import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import * as v from 'valibot';
@@ -497,7 +496,6 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
             format: 'esm',
             outfile: bundledHarnessPath,
             tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-            define: desktopWasmDefines(REPO_ROOT),
             external: ['electron'],
             plugins: [
                 {
