@@ -5,6 +5,7 @@ members = [
     "evb-image-codecs",
     "evb-ml",
     "evb-native-support",
+    "evb-ocr",
     "evb-raster-io",
     "jbig2-codec",
     "ocr-policy",
@@ -15,7 +16,7 @@ members = [
     "scan-primitives",
     "windows-job-launcher",
 ]
-exclude = ["jpeg-decoder-compat", "evb-djvu/vendor/djvu-iw44"]
+exclude = ["evb-ocr-inference", "jpeg-decoder-compat", "evb-djvu/vendor/djvu-iw44"]
 resolver = "2"
 
 # 0.5.15 loses chroma on valid sequential multi-scan JPEGs in both Hayro

@@ -487,6 +487,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "evb-ocr"
+version = "0.1.0"
+dependencies = [
+ "evb-ocr-inference",
+ "evb-ocr-policy",
+ "evb-raster-io",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "evb-ocr-inference"
+version = "0.1.0"
+
+[[package]]
 name = "evb-ocr-policy"
 version = "0.1.0"
 dependencies = [

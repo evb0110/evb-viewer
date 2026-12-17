@@ -1,0 +1,13 @@
+[package]
+name = "evb-ocr-inference"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+doctest = false
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(fuzzing)"]
