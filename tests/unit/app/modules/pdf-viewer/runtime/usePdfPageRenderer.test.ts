@@ -14,6 +14,11 @@ import type { IPdfLayerRenderResult, IUsePdfPageRendererOptions } from '@app/mod
 import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
 import { createPdfDocumentProxy } from '@tests/helpers/createPdfDocumentProxy';
+import {
+    ensurePdfPageIdentityScope,
+    pdfViewerDomSelectors,
+    registerPdfAnnotationLayerClearedListener,
+} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 
 const rendererFixture = vi.hoisted(() => ({
     canReuseTextLayer: vi.fn(() => false),
@@ -153,19 +158,12 @@ function createHarness() {
         getCommittedRender: () => committedRender,
         onRenderedPageStateChanged,
         onPageLayersCommitted,
-        requestSearchPageRaster: vi.fn(async () => undefined),
     };
     const renderer = usePdfPageRenderer(rendererOptions);
     const renderResult = {
         canvas,
         viewport: page.getViewport({ scale: 1 }),
-        annotationCanvasMap: null,
-        annotationOutput: Object.freeze({
-            annotationMode: 1,
-            requestedSeparateCanvas: false,
-            separateAnnots: false,
-            ownCanvases: Object.freeze([]),
-        }),
+        paintCompleted: true,
         scaleX: 1,
         scaleY: 1,
         rawDims: {
@@ -442,6 +440,74 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
             harness.root.remove();
         }
     });
+
+    it('retains one page identity scope across atomic staging and text-layer reuse, and notifies annotation clear on swap and teardown', async () => {
+        const harness = createHarness();
+        const stagedScopes: string[] = [];
+        const clearEvents: string[] = [];
+        const unregisterClear = registerPdfAnnotationLayerClearedListener(harness.pageContainer, () => {
+            clearEvents.push(harness.pageContainer.querySelector<HTMLElement>(pdfViewerDomSelectors.annotationLayer)?.id ?? 'cleared');
+        });
+        rendererFixture.renderTextLayer.mockImplementation(
+            async (
+                _page: unknown,
+                textLayerDiv: HTMLElement,
+                _viewport: unknown,
+                _options: unknown,
+                commitOptions?: { beforeCommit?: () => boolean },
+            ) => {
+                stagedScopes.push(ensurePdfPageIdentityScope(textLayerDiv));
+                commitOptions?.beforeCommit?.();
+            },
+        );
+        try {
+            const firstJob = createJob();
+            harness.pageResources.want(page1, firstJob);
+            harness.pageResources.beginRaster(page1, firstJob, harness.pageContainer);
+            await harness.renderer.renderCommittedPageLayers(
+                {
+                    pageNumber: page1,
+                    container: harness.pageContainer,
+                    renderResult: harness.renderResult,
+                    renderOptions: { prioritizeTextLayer: true },
+                },
+                (layers) => harness.pageResources.publish(page1, firstJob, publication(harness, layers)),
+            );
+
+            const initialScope = harness.pageContainer.dataset.pdfPageScope;
+            expect(initialScope).toBeTruthy();
+            expect(stagedScopes).toEqual([initialScope]);
+            expect(clearEvents).toHaveLength(1);
+            expect(rendererFixture.syncStructTreeAnnotationLinks).toHaveBeenCalledTimes(1);
+
+            // Second atomic render reuses the mounted text layer (zoom/scale path) and swaps the annotation layer.
+            rendererFixture.canReuseTextLayer.mockReturnValue(true);
+            const secondJob = createJob();
+            harness.pageResources.want(page1, secondJob);
+            harness.pageResources.beginRaster(page1, secondJob, harness.pageContainer);
+            await harness.renderer.renderCommittedPageLayers(
+                {
+                    pageNumber: page1,
+                    container: harness.pageContainer,
+                    renderResult: harness.renderResult,
+                    renderOptions: { prioritizeTextLayer: true },
+                },
+                (layers) => harness.pageResources.publish(page1, secondJob, publication(harness, layers)),
+            );
+
+            expect(harness.pageContainer.dataset.pdfPageScope).toBe(initialScope);
+            expect(stagedScopes).toEqual([initialScope, initialScope]);
+            expect(clearEvents).toHaveLength(2);
+            expect(rendererFixture.syncStructTreeAnnotationLinks).toHaveBeenCalledTimes(2);
+
+            await harness.renderer.cleanupAllLayers();
+            expect(clearEvents).toHaveLength(3);
+        } finally {
+            unregisterClear();
+            rendererFixture.canReuseTextLayer.mockReturnValue(false);
+            harness.root.remove();
+        }
+    });
 });
 
 const resourcePage = requirePageNumber(4);
@@ -508,5 +574,75 @@ describe('pdf page resources', () => {
         resources.setJobState(resourcePage, successor, 'failed');
         expect(resources.get(resourcePage).shown).toBe(shown);
         expect(resources.get(resourcePage).job?.rasterState).toBe('failed');
+    });
+
+    it('guards original and native text-box appearance queries on a completed painted raster', () => {
+        const resources = createPdfPageResources();
+        const container = document.createElement('div');
+        const canvas = document.createElement('canvas');
+        container.append(canvas);
+        document.body.append(container);
+        try {
+            const annotationInput = {
+                document: createPdfDocumentProxy(),
+                annotations: [{ id: '12R', subtype: 'FreeText', hasAppearance: true, hasOwnCanvas: false }],
+                semanticInputs: [{ id: 'tb-1', ref: '12R', fingerprint: 'fp-1' }],
+                excludedIds: new Set<string>(),
+                signature: 'sig-1',
+            };
+            const job = createResourceJob();
+            resources.want(resourcePage, job);
+            resources.beginRaster(resourcePage, job, container);
+
+            // Unpainted render fails closed (negative control).
+            resources.publish(
+                resourcePage,
+                job,
+                resourceReceipt(container, {
+                    render: cast<IPdfLayerRenderResult>({ canvas, annotationInput, paintCompleted: false }),
+                }),
+            );
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(false);
+
+            // Completed painted render with connected canvas reports original appearance.
+            resources.publish(
+                resourcePage,
+                job,
+                resourceReceipt(container, {
+                    render: cast<IPdfLayerRenderResult>({ canvas, annotationInput, paintCompleted: true }),
+                }),
+            );
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(true);
+            expect(resources.isNativeTextBoxAppearance(resourcePage, 'tb-1')).toBe(false);
+
+            // Replaced native appearance disables original appearance and enables native appearance.
+            resources.publish(
+                resourcePage,
+                job,
+                resourceReceipt(container, {
+                    render: cast<IPdfLayerRenderResult>({
+                        canvas,
+                        paintCompleted: true,
+                        annotationInput: {
+                            ...annotationInput,
+                            nativeAnnotationAppearance: {
+                                digest: 'digest-1',
+                                pdf: new Uint8Array([1, 2, 3]),
+                                annotations: [{ action: 'replace', id: '12R', appearanceIndex: 0 }],
+                            },
+                        },
+                    }),
+                }),
+            );
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(false);
+            expect(resources.isNativeTextBoxAppearance(resourcePage, 'tb-1')).toBe(true);
+
+            // Detached canvas fails closed even when paintCompleted is true.
+            canvas.remove();
+            expect(resources.isOriginalAppearance(resourcePage, '12 0 R')).toBe(false);
+            expect(resources.isNativeTextBoxAppearance(resourcePage, 'tb-1')).toBe(false);
+        } finally {
+            container.remove();
+        }
     });
 });

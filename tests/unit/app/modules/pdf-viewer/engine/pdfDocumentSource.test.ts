@@ -89,6 +89,13 @@ describe('createPdfDocumentSourceLoader', () => {
                         document: documentInfo,
                         page: pageInfo,
                         labels: { kind: 'labels', labels: ['i', '1'] },
+                        labelRanges: {
+                            kind: 'labelRanges',
+                            ranges: [
+                                { pageIndex: 0, style: 'r' },
+                                { pageIndex: 1, style: 'D', prefix: 'P-', start: 4_294_967_295 },
+                            ],
+                        },
                         text: { kind: 'text', content: text },
                         structure: { kind: 'structure', tree },
                         annotations: { kind: 'annotations', annotations },
@@ -110,6 +117,10 @@ describe('createPdfDocumentSourceLoader', () => {
         expect([viewport.width, viewport.height]).toEqual([300, 600]);
         expect(viewport.convertToViewportPoint(10, 20)).toEqual([0, 0]);
         await expect(document.getPageLabels()).resolves.toEqual(['i', '1']);
+        await expect(document.getPageLabelRanges?.()).resolves.toEqual([
+            { startPage: 1, style: 'r', prefix: '', startNumber: 1 },
+            { startPage: 2, style: 'D', prefix: 'P-', startNumber: 4_294_967_295 },
+        ]);
         await expect(document.getDestination('start')).resolves.toEqual([pageInfo.ref, { name: 'Fit' }]);
         await expect(document.getPageIndex(pageInfo.ref)).resolves.toBe(0);
         await expect(page.getAnnotations()).resolves.toEqual(annotations);
@@ -191,10 +202,29 @@ describe('createPdfDocumentSourceLoader', () => {
         const page = await document.getPage(1);
         await expect(page.getTextContent()).rejects.toThrow('extract complete text');
         await expect(page.getAnnotations()).rejects.toThrow('read annotations');
+        await expect(document.getPageLabelRanges?.()).rejects.toThrow('read PDF page label ranges');
         expect(mocks.documentFiles.getDocumentRevision).not.toHaveBeenCalled();
         expect(mocks.documentFiles.readFileRange).not.toHaveBeenCalled();
         expect(mocks.loadBlob).not.toHaveBeenCalled();
         await document.loadingTask.destroy();
+    });
+
+    it('fast-paths absent page label ranges with zero query and distinguishes empty from null', async () => {
+        const read = mocks.documentFiles.getPdfViewerData;
+        read.mockResolvedValueOnce({ kind: 'document', pageCount: 100_001, hasLabels: false, hasDestinations: false });
+        const noLabelsDoc = (await makeLoader().open(source, 1, revision))!;
+        await expect(noLabelsDoc.getPageLabelRanges?.()).resolves.toBeNull();
+        expect(read).toHaveBeenCalledTimes(1);
+        await noLabelsDoc.loadingTask.destroy();
+
+        read.mockResolvedValueOnce(documentInfo)
+            .mockResolvedValueOnce({ kind: 'labelRanges', ranges: null })
+            .mockResolvedValueOnce({ kind: 'labelRanges', ranges: [] });
+        const hasLabelsDoc = (await makeLoader().open(source, 1, revision))!;
+        await expect(hasLabelsDoc.getPageLabelRanges?.()).resolves.toBeNull();
+        await expect(hasLabelsDoc.getPageLabelRanges?.()).resolves.toEqual([]);
+        await hasLabelsDoc.loadingTask.destroy();
+        await expect(hasLabelsDoc.getPageLabelRanges?.()).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('pins an unbound path once and invalidates every handle when the source changes', async () => {
@@ -429,7 +459,7 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
                                   nativeAnnotationAppearance: scenario.appearance ? {} : undefined,
                                   semanticInputs: scenario.edited ? [{}] : [],
                               },
-                              annotationOutput: { ownCanvases: [] },
+                              paintCompleted: true,
                           }),
                 sourceId: 'thumb-rail',
                 request: {

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compileWasmBinary, openDocument } from 'evb-pdf-rs';
+import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IPdfTextContent, IPdfViewport } from '@app/types/pdfDocument';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {
@@ -319,8 +320,9 @@ describe('createPdfTextLayer', () => {
         expect(layer.textContentItemsStr).toEqual(['First', '', '', 'Second']);
         expect(layer.textDivs).toHaveLength(4);
 
-        const outerMc = container.querySelector<HTMLElement>('#p1_mc0');
-        const innerMc = container.querySelector<HTMLElement>('#p1_mc1');
+        const scope = ensurePdfPageIdentityScope(container);
+        const outerMc = container.querySelector<HTMLElement>(`#${formatPdfMarkedContentDomId(scope, 'p1_mc0')}`);
+        const innerMc = container.querySelector<HTMLElement>(`#${formatPdfMarkedContentDomId(scope, 'p1_mc1')}`);
         expect(outerMc?.classList.contains('markedContent')).toBe(true);
         expect(innerMc?.classList.contains('markedContent')).toBe(true);
         expect(outerMc?.contains(layer.textDivs[0]!)).toBe(true);
@@ -475,10 +477,12 @@ describe('createPdfTextLayer', () => {
 
             const { container: yieldedContainer } = createTextLayerContainer();
             let yields = 0;
+            const sharedScope = 'r03-batch-parity-scope';
             const yieldedLayer = createPdfTextLayer({
                 textContentSource: textContent,
                 container: yieldedContainer,
                 viewport: createViewport(),
+                identityScope: sharedScope,
                 yieldControl: async () => {
                     yields += 1;
                     await Promise.resolve();
@@ -492,6 +496,7 @@ describe('createPdfTextLayer', () => {
                 textContentSource: textContent,
                 container: directContainer,
                 viewport: createViewport(),
+                identityScope: sharedScope,
                 yieldControl: () => {},
             });
             await directLayer.render();
@@ -502,7 +507,8 @@ describe('createPdfTextLayer', () => {
             expect(yieldedLayer.textDivs.map((div) => [div.textContent, div.dir, div.style.fontFamily])).toEqual(
                 directLayer.textDivs.map((div) => [div.textContent, div.dir, div.style.fontFamily]),
             );
-            const mc = yieldedContainer.querySelector('#mc_cross_batch');
+            const mcScope = ensurePdfPageIdentityScope(yieldedContainer);
+            const mc = yieldedContainer.querySelector(`#${formatPdfMarkedContentDomId(mcScope, 'mc_cross_batch')}`);
             expect(mc?.querySelectorAll('span')).toHaveLength(totalItemCount - 2);
             expect(yieldedLayer.textDivs[yieldedLayer.textDivs.length - 1]!.parentElement).toBe(mc);
             expect(yieldedLayer.textDivs[yieldedLayer.textDivs.length - 1]!.style.fontFamily).toBe('serif');

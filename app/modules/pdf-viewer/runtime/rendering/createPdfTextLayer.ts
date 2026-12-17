@@ -1,3 +1,4 @@
+import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IPdfMarkedContent, IPdfTextContent, IPdfTextItem, IPdfTextStyle, IPdfViewport } from '@app/types/pdfDocument';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
@@ -12,6 +13,7 @@ export interface ICreatePdfTextLayerOptions {
     textContentSource: IPdfTextContent;
     container: HTMLElement;
     viewport: IPdfViewport;
+    identityScope?: string | undefined;
     /** Cooperative task yield invoked between bounded item batches; defaults to macrotask `yieldToBrowser`. */
     yieldControl?: (() => Promise<void> | void) | undefined;
 }
@@ -477,6 +479,8 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         const stylesByName: Record<string, IPdfTextStyle> = Object.create(null) as Record<string, IPdfTextStyle>;
         const metricsFontsByName = new Map<string, ILoadedPdfMetricsFont | null>();
         const markedContentStack: HTMLSpanElement[] = [];
+        const pageIdentityScope = ensurePdfPageIdentityScope(container, options.identityScope);
+        const assignedMarkedContentDomIds = new Set<string>();
 
         releaseAcquiredMetricsFonts();
         textDivs.length = 0;
@@ -541,8 +545,12 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                     if (rawItem.type === 'beginMarkedContent' || rawItem.type === 'beginMarkedContentProps') {
                         const mcSpan = doc.createElement('span');
                         mcSpan.className = 'markedContent';
-                        if (typeof rawItem.id === 'string' && rawItem.id.length > 0) {
-                            mcSpan.id = rawItem.id;
+                        if (typeof rawItem.id === 'string' && rawItem.id.trim().length > 0) {
+                            const domId = formatPdfMarkedContentDomId(pageIdentityScope, rawItem.id.trim());
+                            if (!assignedMarkedContentDomIds.has(domId)) {
+                                assignedMarkedContentDomIds.add(domId);
+                                mcSpan.id = domId;
+                            }
                         }
                         currentParent().appendChild(mcSpan);
                         markedContentStack.push(mcSpan);

@@ -151,6 +151,16 @@ const QUERY_REPLY_PAIRS: ReadonlyArray<{ query: TPdfViewerQuery; reply: TPdfView
     { query: { kind: 'page', pageNumber: 3 }, reply: SAMPLE_PAGE_DATA },
     { query: { kind: 'labels' }, reply: { kind: 'labels', labels: ['i', 'ii', '1'] } },
     {
+        query: { kind: 'labelRanges' },
+        reply: {
+            kind: 'labelRanges',
+            ranges: [
+                { pageIndex: 0, style: 'r' },
+                { pageIndex: 2, style: 'D', prefix: 'Ch-', start: 1 },
+            ],
+        },
+    },
+    {
         query: { kind: 'destination', name: 'chapter-1' },
         reply: { kind: 'destination', destination: [{ num: 7, gen: 0 }, { name: 'XYZ' }, 0, 720, null] },
     },

@@ -1,3 +1,4 @@
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
 
 /**
@@ -13,6 +14,7 @@ export interface IPdfDocument {
     readonly loadingTask: IPdfLoadingTask;
     getPage(pageNumber: number): Promise<IPdfPage>;
     getPageLabels(): Promise<string[] | null>;
+    getPageLabelRanges?(): Promise<IPdfPageLabelRange[] | null>;
     getDestination(destination: string): Promise<unknown[] | null>;
     getPageIndex(pageRef: IPdfRef): Promise<number>;
     cleanup(): Promise<void>;
@@ -58,7 +60,6 @@ export interface IPdfPageRenderOptions {
     transform?: number[] | undefined;
     intent?: 'display' | 'print' | undefined;
     annotationMode?: number | undefined;
-    annotationCanvasMap?: Map<string, HTMLCanvasElement> | undefined;
     nativeAnnotationAppearance?: IPdfNativeAnnotationAppearance | null | undefined;
     hiddenAnnotationIds?: ReadonlySet<string> | undefined;
     background?: string | undefined;
@@ -128,7 +129,6 @@ export interface IPdfAnnotation {
 export interface IPdfRenderTask {
     readonly imageCoordinates?: unknown;
     readonly onError?: unknown;
-    readonly separateAnnots?: unknown;
     readonly promise: Promise<unknown>;
     cancel(extraDelay?: number): void;
     onContinue?: ((resume: () => void) => void) | undefined;

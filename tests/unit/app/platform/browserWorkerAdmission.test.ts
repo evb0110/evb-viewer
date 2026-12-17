@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BrowserHeavyWorkerAdmission } from '@app/platform/browser-api/browserWorkerAdmission';
+import { BrowserHeavyWorkerAdmission, resolveBrowserHeavyWorkerLimit } from '@app/platform/browser-api/browserWorkerAdmission';
 import {
     DESKTOP_RENDERER_HEAVY_WORK_ENVELOPE_BYTES,
     RendererHeavyWorkClient,
@@ -864,5 +864,35 @@ describe('desktop renderer heavy work lease integration', () => {
         r1!();
         r2!();
         r3!();
+    });
+
+    it('resolves heavy-worker limits by RAM and CPU across phones and desktops', () => {
+        const androidUa =
+            'Mozilla/5.0 (Linux; Android 16; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/133.0.0.0 Mobile Safari/537.36';
+        const iosUa =
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+        const desktopUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
+
+        // High-RAM multi-core phones (8-24 GB -> deviceMemory: 8) scale like desktop Chromium.
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: true, deviceMemory: 8, hardwareConcurrency: 8, userAgent: androidUa })).toBe(7);
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: true, deviceMemory: 8, hardwareConcurrency: 6, userAgent: androidUa })).toBe(5);
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: false, deviceMemory: 8, hardwareConcurrency: 8, userAgent: desktopUa })).toBe(7);
+        // Modest 4 GB devices (desktop or phone) and unknown-RAM multi-core mobile (iPhone) get 3 (2 batch + 1 interactive).
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: true, deviceMemory: 4, hardwareConcurrency: 8, userAgent: androidUa })).toBe(3);
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: false, deviceMemory: 4, hardwareConcurrency: 8, userAgent: desktopUa })).toBe(3);
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: true, hardwareConcurrency: 6, userAgent: iosUa })).toBe(3);
+        // 2 GB devices, <=2 cores, and explicit lowMemory stay at 2 (1 batch + 1 interactive).
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: true, deviceMemory: 2, hardwareConcurrency: 4, userAgent: androidUa })).toBe(2);
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: false, deviceMemory: 2, hardwareConcurrency: 4, userAgent: desktopUa })).toBe(2);
+        expect(resolveBrowserHeavyWorkerLimit({ mobile: true, deviceMemory: 8, hardwareConcurrency: 2, userAgent: androidUa })).toBe(2);
+        expect(
+            resolveBrowserHeavyWorkerLimit({
+                mobile: true,
+                deviceMemory: 8,
+                hardwareConcurrency: 8,
+                userAgent: androidUa,
+                lowMemory: true,
+            }),
+        ).toBe(2);
     });
 });
