@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IPdfTextContent, IPdfTextContentChunk, IPdfViewport } from '@app/types/pdfDocument';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {
@@ -313,8 +314,9 @@ describe('createPdfTextLayer', () => {
         expect(layer.textContentItemsStr).toEqual(['First', '', '', 'Second']);
         expect(layer.textDivs).toHaveLength(4);
 
-        const outerMc = container.querySelector<HTMLElement>('#p1_mc0');
-        const innerMc = container.querySelector<HTMLElement>('#p1_mc1');
+        const scope = ensurePdfPageIdentityScope(container);
+        const outerMc = container.querySelector<HTMLElement>(`#${formatPdfMarkedContentDomId(scope, 'p1_mc0')}`);
+        const innerMc = container.querySelector<HTMLElement>(`#${formatPdfMarkedContentDomId(scope, 'p1_mc1')}`);
         expect(outerMc?.classList.contains('markedContent')).toBe(true);
         expect(innerMc?.classList.contains('markedContent')).toBe(true);
         expect(outerMc?.contains(layer.textDivs[0]!)).toBe(true);
@@ -469,7 +471,8 @@ describe('createPdfTextLayer', () => {
 
         await renderPromise;
         expect(layer.textContentItemsStr).toEqual(['Chunk1', 'Chunk2']);
-        const mc = container.querySelector('#stream_mc');
+        const streamScope = ensurePdfPageIdentityScope(container);
+        const mc = container.querySelector(`#${formatPdfMarkedContentDomId(streamScope, 'stream_mc')}`);
         expect(mc?.textContent).toBe('Chunk1Chunk2');
         expect(layer.textDivs[1]!.style.fontFamily).toBe('serif');
 

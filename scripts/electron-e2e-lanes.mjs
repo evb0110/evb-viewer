@@ -141,6 +141,7 @@ export const E2E_FILE_DURATION_SECONDS = new Map(
         annotationTextInteraction: 49,
         drawShapeLifecycle: 39,
         sharedPdfSplit: 80,
+        splitTaggedAccessibility: 25,
         compactPageLabelsStructuralOperations: 36,
         heavyInkSave: 24,
         moveDirtyTabSave: 15,
