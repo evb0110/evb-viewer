@@ -52,6 +52,7 @@ internal fun InputStream.copyExact(output: FileOutputStream, size: Long, progres
 
 internal interface Artifacts {
     fun blob(asset: Asset, consume: (InputStream) -> Unit)
+    fun blob(bundle: Bundle, asset: Asset, consume: (InputStream) -> Unit) = blob(asset, consume)
     fun zip(bundle: Bundle, consume: (InputStream) -> Unit)
 }
 
@@ -169,7 +170,7 @@ internal class SlotStore(
     ): StageResult {
         val before = state()
         require(before.pending == null && bundle.runtime.version !in before.quarantined)
-        require(bundle.runtime.track == before.selection.track)
+        require(before.selection.track.accepts(bundle.runtime.track))
         if (before.active != "apk") require(manifest(before.active).runtime.track == bundle.runtime.track)
         require(bundle.runtime.code > before.floor && before.writes.all { it in bundle.runtime.reads })
         val name = if (before.active == "A") "B" else "A"
@@ -180,7 +181,7 @@ internal class SlotStore(
         try {
             for (asset in missing) {
                 if (background != null && !background.canTransfer()) return StageResult.DEFERRED
-                remote.blob(asset) { stream ->
+                remote.blob(bundle, asset) { stream ->
                     GZIPInputStream(stream).use { cache(it, asset) }
                 }
                 downloaded += asset.gzSize

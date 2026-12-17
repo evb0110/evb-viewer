@@ -115,4 +115,142 @@ class UpdateTrackTest {
         assertEquals(candidate, newRequest.resolve(store, feed, 106060, 1, 124)?.bundle)
         assertEquals(1, feed.requests)
     }
+
+    @Test fun nightlyChannelSelectsNewerOfNightlyAndStableAndRoutesArtifactsByReleaseTrack() {
+        val oldStable = offer("0.1.606")
+        val nightlyBuild = offer("0.1.607-nightly.20261215.1")
+        val newerStable = offer("0.1.607")
+        val nextNightly = offer("0.1.608-nightly.20261216.1")
+
+        assertTrue(stable.accepts(stable))
+        assertFalse(stable.accepts(nightly))
+        assertTrue(nightly.accepts(nightly))
+        assertTrue(nightly.accepts(stable))
+
+        val blobRoutes = mutableListOf<UpdateTrack>()
+        val zipRoutes = mutableListOf<UpdateTrack>()
+        fun trackedFeed(track: UpdateTrack, bundle: Bundle?) = object : UpdateChannel {
+            override fun latest(allowMirror: Boolean) = bundle?.runtime?.version
+            override fun manifest(version: String) = requireNotNull(bundle).also { require(it.runtime.version == version) }
+            override fun blob(asset: Asset, consume: (InputStream) -> Unit) {
+                blobRoutes += track
+            }
+            override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) {
+                zipRoutes += track
+            }
+        }
+
+        // Nightly ahead of Stable -> picks Nightly
+        assertEquals(nightlyBuild.runtime.version, NightlyChannel(trackedFeed(nightly, nightlyBuild), trackedFeed(stable, oldStable)).latest())
+        // Stable ahead of Nightly -> picks Stable
+        val overtaken = NightlyChannel(trackedFeed(nightly, nightlyBuild), trackedFeed(stable, newerStable))
+        assertEquals(newerStable.runtime.version, overtaken.latest())
+        assertEquals(newerStable, overtaken.manifest(newerStable.runtime.version))
+        assertEquals(nightlyBuild, overtaken.manifest(nightlyBuild.runtime.version))
+        // Next Nightly ahead of Stable -> picks Nightly
+        assertEquals(nextNightly.runtime.version, NightlyChannel(trackedFeed(nightly, nextNightly), trackedFeed(stable, newerStable)).latest())
+        // Paused Nightly (null) -> falls back to Stable; paused Stable (null) -> falls back to Nightly; both null -> null
+        assertEquals(newerStable.runtime.version, NightlyChannel(trackedFeed(nightly, null), trackedFeed(stable, newerStable)).latest())
+        assertEquals(nightlyBuild.runtime.version, NightlyChannel(trackedFeed(nightly, nightlyBuild), trackedFeed(stable, null)).latest())
+        assertNull(NightlyChannel(trackedFeed(nightly, null), trackedFeed(stable, null)).latest())
+
+        // Artifact fetches dispatch by the bundle's own track, never the channel subscription.
+        val dummyAsset = Asset("index.html", "a".repeat(64), 4, 4)
+        overtaken.blob(newerStable, dummyAsset) {}
+        overtaken.blob(nightlyBuild, dummyAsset) {}
+        overtaken.zip(newerStable) {}
+        overtaken.zip(nightlyBuild) {}
+        assertEquals(listOf(stable, nightly), blobRoutes)
+        assertEquals(listOf(stable, nightly), zipRoutes)
+        assertThrows(IllegalStateException::class.java) { overtaken.blob(dummyAsset) {} }
+
+        // APK download URLs resolve against the bundle's mirror base (no parameter shadowing).
+        assertEquals(
+            "https://github.com/evb0110/evb-viewer/releases/download/v0.1.607/EVB-Viewer-0.1.607-android-arm64.apk",
+            packageDownloadUrl(stable.mirrorBase, newerStable, useMirror = false),
+        )
+        assertEquals(
+            "${stable.mirrorBase}/releases/v0.1.607/EVB-Viewer-0.1.607-android-arm64.apk",
+            packageDownloadUrl(stable.mirrorBase, newerStable, useMirror = true),
+        )
+        assertEquals(
+            "${nightly.mirrorBase}/releases/v0.1.607-nightly.20261215.1/EVB-Viewer-0.1.607-nightly.20261215.1-android-arm64.apk",
+            packageDownloadUrl(nightly.mirrorBase, nightlyBuild, useMirror = true),
+        )
+    }
+
+    @Test fun nightlySubscriberAcceptsNewerStableApkAndStableSubscriberStillRejectsNightly() {
+        val store = store()
+        val runningNightly = offer("0.1.607-nightly.20261215.1")
+        val newerStable = offer("0.1.607")
+        val selection = store.switchTrack(store.state().selection, nightly)
+        store.persist(store.state().copy(floor = runningNightly.apk.code, embedded = runningNightly.apk.code, writes = setOf(2)))
+
+        val channel = NightlyChannel(FakeFeed(runningNightly), FakeFeed(newerStable))
+        val offer = UpdateCheck(store, channel, runningNightly.apk.code, 1, 124, { true }, installedTrack = nightly).run(true, null)
+        assertEquals("available", offer.phase)
+        assertEquals(newerStable, offer.bundle)
+        assertTrue(offer.apk)
+
+        // Crossing Nightly -> Stable requires full APK; web-only ticket is rejected while APK ticket resolves.
+        val webTicket = DownloadRequest.from(offer.copy(apk = false), selection = selection)
+        assertNull(webTicket.resolve(store, channel, runningNightly.apk.code, 1, 124, installedTrack = nightly))
+        val apkTicket = DownloadRequest.from(offer, selection = selection)
+        assertEquals(newerStable, apkTicket.resolve(store, channel, runningNightly.apk.code, 1, 124, installedTrack = nightly)?.bundle)
+
+        // Switching back to Stable must still reject Nightly offers.
+        val stableSelection = store.switchTrack(selection, stable)
+        val nextNightly = offer("0.1.608-nightly.20261216.1")
+        val stableCheck = UpdateCheck(store, FakeFeed(nextNightly), newerStable.apk.code, 1, 124, { true }, installedTrack = stable).run(true, null)
+        assertEquals("no-update", stableCheck.phase)
+        assertThrows(IllegalArgumentException::class.java) {
+            DownloadRequest.from(UpdateOffer("available", nextNightly, apk = true), selection = stableSelection)
+        }
+    }
+
+    @Test fun stableApkSubscribedToNightlyCanStageAndBootSameTrackStableWebOta() {
+        val fixture = JSONObject(
+            generateSequence(File("").absoluteFile) { it.parentFile }
+                .map { File(it, "tests/fixtures/android/ota/nightly-vectors.json") }
+                .first { it.isFile }
+                .readText(),
+        )
+        val verifier = ManifestVerifier("test:" + fixture.getString("key"))
+        val stableObj = fixture.getJSONObject("stableCompanion")
+        val stableBundle = verifier.verify(
+            stableObj.getString("raw").toByteArray(),
+            stableObj.getJSONObject("signature").toString().toByteArray(),
+            stable,
+        )
+        val body = fixture.getString("body").toByteArray()
+        val gzBody = java.io.ByteArrayOutputStream().apply {
+            java.util.zip.GZIPOutputStream(this).use { it.write(body) }
+        }.toByteArray()
+        val olderStable = Runtime("0.1.611", stableBundle.runtime.abi, 124, 1, setOf(1, 2))
+        val store = SlotStore(tmp.newFolder(), verifier) { source, target -> Files.createLink(target.toPath(), source.toPath()) }
+        assertNull(store.select(olderStable, olderStable.code, olderStable.abi, 124, stableBundle.apk.cert).first)
+        store.switchTrack(store.state().selection, nightly)
+
+        val stableFeed = object : UpdateChannel {
+            override fun latest(allowMirror: Boolean) = stableBundle.runtime.version
+            override fun manifest(version: String) = stableBundle.also { require(version == it.runtime.version) }
+            override fun blob(asset: Asset, consume: (InputStream) -> Unit) = consume(gzBody.inputStream())
+            override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) = error("Unexpected ZIP fallback")
+        }
+        val pausedNightly = FakeFeed(null)
+        val channel = NightlyChannel(pausedNightly, stableFeed)
+
+        val offer = UpdateCheck(store, channel, olderStable.code, olderStable.abi, 124, { true }, installedTrack = stable).run(true, null)
+        assertEquals("downloaded", offer.phase)
+        assertEquals(stableBundle, offer.bundle)
+        assertFalse(offer.apk)
+        assertEquals("A", store.state().pending)
+
+        // Booting the staged Stable web slot while subscribed to Nightly succeeds without rollback.
+        val (dir, running) = store.select(olderStable, olderStable.code, olderStable.abi, 124, stableBundle.apk.cert)
+        assertNotNull(dir)
+        assertEquals(stableBundle.runtime, running)
+        assertEquals(nightly, store.state().selection.track)
+        assertEquals(emptySet<String>(), store.state().quarantined)
+    }
 }
