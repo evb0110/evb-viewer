@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as UTIF from 'utif';
+import { decodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import {
     BROWSER_RASTER_IO_WASM_PATH,
     encodeTiffRgbaStripDeflateWithWasm,
@@ -533,15 +533,15 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         expect(decoded[1]!.dpiY).toBeCloseTo(300.25, 4);
         expect(sha256(decoded[1]!.rgba)).toBe(sha256(page2Rgba));
 
-        // Verify UTIF also parses our IFDs cleanly.
-        const utifFrames = UTIF.decode(tiffBytes);
-        expect(utifFrames).toHaveLength(2);
-        expect(utifFrames[0]!.t256).toEqual([500]);
-        expect(utifFrames[0]!.t257).toEqual([300]);
-        expect(utifFrames[0]!.t259).toEqual([8]);
-        expect(utifFrames[0]!.t317).toEqual([2]);
+        // Verify Rust tiff decoder also parses our IFDs cleanly.
+        const decodedFrames = decodeTiff(tiffBytes);
+        expect(decodedFrames).toHaveLength(2);
+        expect(decodedFrames[0]!.width).toBe(500);
+        expect(decodedFrames[0]!.height).toBe(300);
+        expect(decodedFrames[0]!.compression).toBe(8);
+        expect(decodedFrames[0]!.predictor).toBe(2);
         // Unassociated (straight) alpha, as Canvas getImageData returns it.
-        expect(utifFrames.map((frame) => frame.t338)).toEqual([[2], [2]]);
+        expect(decodedFrames.map((frame) => frame.extraSamples)).toEqual([[2], [2]]);
 
         await session.cleanup();
         expect(root.openHandleCount).toBe(0);
@@ -952,15 +952,13 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 { openStageClient: async () => null },
             );
             expect(result.success).toBe(true);
-            const frames = UTIF.decode(outputBytes);
+            const frames = decodeTiff(outputBytes);
             expect(frames).toHaveLength(2);
             // Forward writer uses uncompressed TIFF (Compression = 1).
-            expect(frames[0]!.t259).toEqual([1]);
-            expect(frames[1]!.t259).toEqual([1]);
-            UTIF.decodeImage(outputBytes, frames[0]!);
-            UTIF.decodeImage(outputBytes, frames[1]!);
-            expect(new Uint8Array(UTIF.toRGBA8(frames[0]!))).toEqual(pages.get(1));
-            expect(new Uint8Array(UTIF.toRGBA8(frames[1]!))).toEqual(pages.get(2));
+            expect(frames[0]!.compression).toBe(1);
+            expect(frames[1]!.compression).toBe(1);
+            expect(frames[0]!.rgba).toEqual(pages.get(1));
+            expect(frames[1]!.rgba).toEqual(pages.get(2));
         } finally {
             createSpy.mockRestore();
             touchSpy.mockRestore();

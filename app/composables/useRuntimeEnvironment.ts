@@ -1,5 +1,4 @@
 import { hasElectronAPI, shouldPreferDesktopPlatform } from '@app/utils/platform';
-import { logicNot } from '@vueuse/math';
 
 export const useRuntimeEnvironment = () => {
     const route = useRoute();
@@ -9,6 +8,6 @@ export const useRuntimeEnvironment = () => {
 
     return {
         isDesktopRuntime,
-        isBrowserRuntime: logicNot(isDesktopRuntime),
+        isBrowserRuntime: computed(() => !isDesktopRuntime.value),
     };
 };

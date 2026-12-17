@@ -1,4 +1,4 @@
-import { encode } from 'fast-png';
+import { encodePng as encode } from '@scripts/lib/raster-io-codec.mjs';
 import { validateCanonicalAnnotationRecovery } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
 import {
     appendFileSync,

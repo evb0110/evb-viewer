@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import { encodePngFromPpm, readPpmDimensions, readPpmRaster, writePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 
 const temporaryDirectories: string[] = [];

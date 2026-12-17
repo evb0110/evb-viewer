@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encode as encodePng } from 'fast-png';
+import { encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { decodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
 import { runProductionOcrQualityCase } from '@electron/features/ocr/pipeline/runProductionOcrQualityCase';

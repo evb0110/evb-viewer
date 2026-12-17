@@ -8,7 +8,7 @@
 
 use std::io::Cursor;
 
-use hayro_jpeg2000::{DecodeSettings, Image};
+use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
 use zune_jpeg::{
     zune_core::{colorspace::ColorSpace, options::DecoderOptions},
     JpegDecoder,
@@ -411,8 +411,12 @@ pub fn decode_jpx(
     if (image.width(), image.height()) != (width, height) {
         return Err("JPEG 2000 image does not match its image dictionary".into());
     }
-    let data = image
-        .decode()
+    let mut context = DecoderContext::default();
+    let decoded = image
+        .decode(&mut context)
+        .map_err(|error| format!("JPEG 2000 image is not decodable: {error}"))?;
+    let data = decoded
+        .data_u8()
         .map_err(|error| format!("JPEG 2000 image is not decodable: {error}"))?;
     Ok(Some(DecodedSamples {
         width,

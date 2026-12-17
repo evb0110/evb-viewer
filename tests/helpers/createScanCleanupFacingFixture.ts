@@ -1,4 +1,4 @@
-import { decode, encode } from 'fast-png';
+import { decodePng as decode, encodePng as encode } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, StandardFonts, type PDFImage } from 'pdf-lib';
 
 export const FACING_FIXTURE_DPI = 150;

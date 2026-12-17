@@ -88,6 +88,7 @@ const DESKTOP_WASM_ROLES = [
     'ocr-threads',
     'scan-cleanup',
     'scan-cleanup-threads',
+    'raster-io',
     'pdf-image-combine-host',
 ] as const satisfies readonly TDesktopWasmRole[];
 

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import * as v from 'valibot';
 import { sha256, type TCapture } from './capture';
 

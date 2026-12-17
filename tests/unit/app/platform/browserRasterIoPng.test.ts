@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { decode as decodePng, encode as encodePng } from 'fast-png';
+import { decodePng, decodeTiff, encodePng, encodeTiff } from '@scripts/lib/raster-io-codec.mjs';
+import { encodeRgbPngFallback } from '@app/platform/browser-api/encodeRgbPngFallback';
 import { resolveWasmUrl } from '@app/platform/browser/loadWasmWithDeadline';
 import { PRECOMPILED_WASM_MODULE_MESSAGE_TYPE } from '@contracts/precompiledWasmModule';
 import {
@@ -43,7 +44,7 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
         resetBrowserRasterIoWasmForTests();
     });
 
-    it('encodes exact RGB pixels via Rust Up-filtered fast PNG when ready and matches fast-png decoded pixels', () => {
+    it('encodes exact RGB pixels via Rust Up-filtered fast PNG when ready and matches pure-JS fallback decoded pixels', () => {
         const width = 47;
         const height = 31;
         const rgb = new Uint8Array(width * height * 3);
@@ -65,7 +66,7 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
             expect(inflated[y * rowStride]).toBe(2);
         }
 
-        const jsPng = encodePng({ width, height, data: rgb, channels: 3, depth: 8 }, { zlib: { level: 1 } });
+        const jsPng = encodeRgbPngFallback(width, height, rgb);
         const decodedWasm = decodePng(wasmPng!);
         const decodedJs = decodePng(jsPng);
         expect(decodedWasm.width).toBe(width);
@@ -74,6 +75,9 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
         expect(decodedWasm.depth).toBe(8);
         expect(new Uint8Array(decodedWasm.data)).toEqual(rgb);
         expect(new Uint8Array(decodedWasm.data)).toEqual(new Uint8Array(decodedJs.data));
+        // Also verify general Rust PNG encoder produces bit-identical pixels.
+        const rustGeneralPng = encodePng({ width, height, data: rgb, channels: 3, depth: 8 }, { zlib: { level: 1 } });
+        expect(new Uint8Array(decodePng(rustGeneralPng).data)).toEqual(rgb);
     });
 
     it('falls back cleanly (returns null) on invalid dimensions, mismatched payload length, or incompatible module', () => {
@@ -137,7 +141,7 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
                     messageListener!({ data: { id, type: 'encode-png', payload: { ppm: makePpm() } } } as MessageEvent<unknown>);
                 });
 
-            // 1. Before precompiled Wasm module arrives: uses fast-png JS fallback immediately (filter type 0).
+            // 1. Before precompiled Wasm module arrives: uses pure-JS fallback immediately (filter type 0).
             const jsReply = await dispatchEncode(1);
             const jsPayload = jsReply.message as { ok: boolean; data: { png: Uint8Array } };
             expect(jsPayload.ok).toBe(true);
@@ -171,5 +175,108 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
                 Reflect.set(globalThis, 'self', previousSelf);
             }
         }
+    });
+
+    it('round-trips pure-JS RGB8 PNG fallback across multi-block (>65535 byte) images without WASM or OffscreenCanvas', () => {
+        const width = 200;
+        const height = 130;
+        const rgb = new Uint8Array(width * height * 3);
+        for (let i = 0; i < rgb.byteLength; i += 1) {
+            rgb[i] = (i * 131 + 7) & 0xff;
+        }
+        const png = encodeRgbPngFallback(width, height, rgb);
+        const decoded = decodePng(png, { checkCrc: true });
+        expect(decoded.width).toBe(width);
+        expect(decoded.height).toBe(height);
+        expect(decoded.channels).toBe(3);
+        expect(decoded.depth).toBe(8);
+        expect(new Uint8Array(decoded.data)).toEqual(rgb);
+    });
+
+    it('preserves bit-identical PNG samples across bit depths, alpha, palette+tRNS, 16-bit, pHYs, tEXt, and CRC checks', () => {
+        // 1-bit packed gray
+        const gray1 = Uint8Array.of(0b10110000, 0b01001000);
+        const dGray1 = decodePng(encodePng({ width: 5, height: 2, depth: 1, channels: 1, data: gray1 }));
+        expect({ width: dGray1.width, height: dGray1.height, depth: dGray1.depth, channels: dGray1.channels }).toEqual({
+            width: 5,
+            height: 2,
+            depth: 1,
+            channels: 1,
+        });
+        expect(new Uint8Array(dGray1.data)).toEqual(gray1);
+
+        // 2-bit and 4-bit packed gray
+        const gray2 = Uint8Array.of(0b11100100);
+        expect(new Uint8Array(decodePng(encodePng({ width: 4, height: 1, depth: 2, channels: 1, data: gray2 })).data)).toEqual(gray2);
+        const gray4 = Uint8Array.of(0xf0, 0x3a);
+        expect(new Uint8Array(decodePng(encodePng({ width: 4, height: 1, depth: 4, channels: 1, data: gray4 })).data)).toEqual(gray4);
+
+        // 8-bit GrayAlpha and RGBA
+        const ga8 = Uint8Array.of(12, 64, 240, 200);
+        const dGa8 = decodePng(encodePng({ width: 2, height: 1, depth: 8, channels: 2, data: ga8 }));
+        expect(dGa8.channels).toBe(2);
+        expect(new Uint8Array(dGa8.data)).toEqual(ga8);
+        const rgba8 = Uint8Array.of(255, 0, 128, 85, 10, 20, 30, 255);
+        const dRgba8 = decodePng(encodePng({ width: 2, height: 1, depth: 8, channels: 4, data: rgba8 }));
+        expect(dRgba8.channels).toBe(4);
+        expect(new Uint8Array(dRgba8.data)).toEqual(rgba8);
+
+        // 16-bit RGB and RGBA
+        const rgb16 = Uint16Array.of(0x1234, 0x5678, 0x9abc, 0x00ff, 0xff00, 0xffff);
+        const dRgb16 = decodePng(encodePng({ width: 2, height: 1, depth: 16, channels: 3, data: rgb16 }));
+        expect(dRgb16.depth).toBe(16);
+        expect(dRgb16.data).toBeInstanceOf(Uint16Array);
+        expect(dRgb16.data).toEqual(rgb16);
+
+        // Indexed palette with and without tRNS alpha
+        const paletteRgb = [
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+        ];
+        const idx = Uint8Array.of(0, 1, 2, 1);
+        const dPal = decodePng(encodePng({ width: 2, height: 2, depth: 8, channels: 1, data: idx, palette: paletteRgb }));
+        expect(dPal.palette).toEqual(paletteRgb);
+        expect(new Uint8Array(dPal.data)).toEqual(idx);
+
+        const paletteRgba = [
+            [255, 0, 0, 0],
+            [0, 255, 0, 128],
+            [0, 0, 255, 255],
+        ];
+        const dPalAlpha = decodePng(encodePng({ width: 2, height: 2, depth: 8, channels: 1, data: idx, palette: paletteRgba }));
+        expect(dPalAlpha.palette).toEqual(paletteRgba);
+        expect(new Uint8Array(dPalAlpha.data)).toEqual(idx);
+
+        // pHYs + tEXt + CRC validation
+        const withMeta = encodePng({
+            width: 1,
+            height: 1,
+            channels: 3,
+            data: Uint8Array.of(9, 8, 7),
+            resolution: { x: 11811, y: 11811, unit: 1 },
+            text: { Title: 'Demo' },
+        });
+        const dMeta = decodePng(withMeta, { checkCrc: true });
+        expect(dMeta.resolution).toEqual({ x: 11811, y: 11811, unit: 1 });
+        expect(dMeta.text).toEqual({ Title: 'Demo' });
+        const corrupted = withMeta.slice();
+        corrupted[corrupted.byteLength - 13]! ^= 0xff;
+        expect(() => decodePng(corrupted, { checkCrc: true })).toThrow();
+    });
+
+    it('round-trips straight-alpha RGBA8 TIFF with DPI tags through Rust tiff codec', () => {
+        const rgba = Uint8Array.of(255, 0, 128, 0, 255, 0, 128, 85, 255, 0, 128, 170, 255, 0, 128, 255);
+        const tiffBytes = encodeTiff(rgba, 4, 1, { dpiX: 288, dpiY: 144, resolutionUnit: 2 });
+        expect(Array.from(tiffBytes.subarray(0, 4))).toEqual([0x49, 0x49, 42, 0]);
+        const [frame] = decodeTiff(tiffBytes);
+        expect(frame?.width).toBe(4);
+        expect(frame?.height).toBe(1);
+        expect(frame?.samplesPerPixel).toBe(4);
+        expect(frame?.extraSamples).toEqual([2]);
+        expect(frame?.resolutionUnit).toBe(2);
+        expect(frame?.xResolution).toBe(288);
+        expect(frame?.yResolution).toBe(144);
+        expect(Array.from(frame!.rgba)).toEqual(Array.from(rgba));
     });
 });

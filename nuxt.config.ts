@@ -753,7 +753,7 @@ export default defineNuxtConfig({
                         groups: [
                             {
                                 name: 'vendor-vueuse',
-                                test: /node_modules[\\/]@vueuse[\\/](?:core|math)[\\/]/,
+                                test: /node_modules[\\/]@vueuse[\\/]core[\\/]/,
                             },
                         ],
                     },
@@ -763,7 +763,6 @@ export default defineNuxtConfig({
         optimizeDeps: {
             include: [
                 '@vueuse/core',
-                '@vueuse/math',
                 'agentation-vue3',
                 'entities',
                 'es-toolkit',
@@ -774,7 +773,6 @@ export default defineNuxtConfig({
                 'es-toolkit/predicate',
                 'es-toolkit/promise',
                 'es-toolkit/string',
-                'fast-png',
                 'marked',
                 'unhead',
                 'scule',

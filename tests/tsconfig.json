@@ -5,13 +5,6 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": [
-    "./**/*.ts",
-    "../vitest.config.ts",
-    "../app/types/*.d.ts",
-    "../types/vendor/utif.d.ts",
-    "../types/vendor/pdfjs-worker.d.ts",
-    "../.nuxt/nuxt.d.ts"
-  ],
+  "include": ["./**/*.ts", "../vitest.config.ts", "../app/types/*.d.ts", "../types/vendor/pdfjs-worker.d.ts", "../.nuxt/nuxt.d.ts"],
   "exclude": ["node_modules"]
 }

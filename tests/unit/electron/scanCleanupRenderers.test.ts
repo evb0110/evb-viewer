@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type * as FsPromises from 'node:fs/promises';
-import { decode } from 'fast-png';
+import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import type * as RasterLayerDimensions from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import { createScanCleanupRenderers } from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 

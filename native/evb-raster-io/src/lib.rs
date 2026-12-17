@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 #[cfg(any(test, feature = "wasm"))]
+mod codec_ops;
+#[cfg(any(test, feature = "wasm"))]
 mod wasm;
 
 use std::{

@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { decode as decodePng } from 'fast-png';
+import { decodePngWithWasm } from '@node-runtime/rasterIoWasm';
 import type { IOcrSearchablePdfOptions } from '@contracts/electronApiOcr';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { getOcrScanCleanupMode } from '@contracts/scan-cleanup/ocrPreprocessing';
@@ -31,7 +31,7 @@ async function writeQualityCasePnm(inputPath: string, outputDirectory: string) {
     if (bytes[0] === 0x50) {
         return inputPath;
     }
-    const png = decodePng(bytes);
+    const png = await decodePngWithWasm(bytes);
     if (png.depth !== 8 || (png.channels !== 1 && png.channels !== 3)) {
         throw new Error(`OCR quality page is an unsupported ${png.depth}-bit, ${png.channels}-channel PNG`);
     }

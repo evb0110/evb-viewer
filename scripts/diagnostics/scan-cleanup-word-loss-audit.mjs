@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
-import { decode as decodePngImage } from 'fast-png';
+import { decodePng as decodePngImage } from '../lib/raster-io-codec.mjs';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

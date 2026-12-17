@@ -1,4 +1,4 @@
-import { decode as decodePng, encode as encodePng } from 'fast-png';
+import { decodePng, encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SerializableError } from '@contracts/serializableError';
 import type { IRecompressImagesInstructions } from '@contracts/browserPageOpsWriters';

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 import { cast } from '@tests/helpers/cast';
 import { assertNightlyCandidate, main, nextSequence, planNightly } from '@scripts/release/cut-nightly.mjs';
 import { assertNoReleaseInFlight, parseCutReleaseArgs, planFromNightly } from '@scripts/release/cut-release.mjs';
@@ -300,7 +300,7 @@ const workflow = cast<{
     concurrency: { group: string; 'cancel-in-progress': boolean };
     jobs: Record<string, IJob>;
     on: { push: { tags: string[] } };
-}>(getStaticYAMLValue(parseYAML(readFileSync('.github/workflows/release.yml', 'utf8'))));
+}>(parseYaml(readFileSync('.github/workflows/release.yml', 'utf8')));
 function step(job: string, name: string) {
     const result = workflow.jobs[job]?.steps.find((item) => item.name === name || item.id === name);
     if (!result) {

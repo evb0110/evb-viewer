@@ -13,7 +13,7 @@ import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOp
 import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { decode, encode } from 'fast-png';
+import { decodePng as decode, encodePng as encode } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument } from 'pdf-lib';
 import type { BrowserContext, Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';

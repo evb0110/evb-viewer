@@ -1,9 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createCanvas, ImageData } from '@napi-rs/canvas';
-import { decode as decodePng } from 'fast-png';
+import { decodePng, decodeTiff, type IDecodedTiffFrame } from '@scripts/lib/raster-io-codec.mjs';
 import { PDFDocument, rgb } from 'pdf-lib';
-import UTIF, { type IUtifFrame } from 'utif';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { discardPdfPageOpsWasm } from '@app/platform/browser/pdfPageEngine';
@@ -40,14 +39,8 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async () => {
 const PAGE_DPI = { x: 300, y: 300 };
 const SOURCE = requireDocumentRef('browser://documents/raster-export-source.pdf');
 
-function firstTag(frame: IUtifFrame, tag: string) {
-    const values: unknown = Reflect.get(frame, tag);
-    const first: unknown = Array.isArray(values) ? values[0] : undefined;
-    return typeof first === 'number' ? first : null;
-}
-
-function readTiffDpi(frame: IUtifFrame) {
-    return firstTag(frame, 't296') === 2 ? { x: firstTag(frame, 't282'), y: firstTag(frame, 't283') } : null;
+function readTiffDpi(frame: IDecodedTiffFrame) {
+    return frame.resolutionUnit === 2 ? { x: frame.xResolution ?? null, y: frame.yResolution ?? null } : null;
 }
 
 async function openDjvu(fixture: string) {
@@ -176,11 +169,10 @@ it.each(['pdf', 'djvu'] as const)('exports one Classic TIFF frame for %s under e
             await createBrowserImageExportCapability().exportPdfToImages(SOURCE, selectedPages(1), undefined, kind);
             const bytes = output.pop()!;
             expect(Array.from(bytes.subarray(0, 4))).toEqual([77, 77, 0, 42]);
-            const frames = UTIF.decode(bytes);
+            const frames = decodeTiff(bytes);
             expect(frames).toHaveLength(1);
             expect(frames.map(readTiffDpi)).toEqual([PAGE_DPI]);
-            UTIF.decodeImage(bytes, frames[0]!);
-            expect(UTIF.toRGBA8(frames[0]!).byteLength).toBeGreaterThan(0);
+            expect(frames[0]!.rgba.byteLength).toBeGreaterThan(0);
         }
     } finally {
         dispose?.();
@@ -200,17 +192,16 @@ it.each(['pdf', 'djvu'] as const)('streams all five %s pages with bounded strips
             split(pages, tiffEncoding.estimateMultiPageTiffByteLength(pages.slice(0, 2))),
         );
         await createBrowserImageExportCapability().exportPdfToMultiPageTiff(SOURCE, selectedPages(5), undefined, kind);
-        expect(output.map((part) => UTIF.decode(part).length)).toEqual([2, 2, 1]);
+        expect(output.map((part) => decodeTiff(part).length)).toEqual([2, 2, 1]);
         let pageNumber = 0;
         for (const part of output) {
-            for (const frame of UTIF.decode(part)) {
-                const offset = firstTag(frame, 't273')!;
-                const length = firstTag(frame, 't279')!;
+            for (const frame of decodeTiff(part)) {
+                const offset = frame.stripOffsets[0]!;
+                const length = frame.stripByteCounts[0]!;
                 expect(offset).toBeGreaterThan(8);
                 expect(offset + length).toBeLessThanOrEqual(part.byteLength);
                 expect(readTiffDpi(frame)).toEqual(PAGE_DPI);
-                UTIF.decodeImage(part, frame);
-                const rgba = UTIF.toRGBA8(frame);
+                const rgba = frame.rgba;
                 pageNumber += 1;
                 if (kind === 'pdf') {
                     expect(Math.abs(rgba[0]! - Math.round(pageNumber * 25.5))).toBeLessThanOrEqual(1);
@@ -227,8 +218,8 @@ it('encodes the 1 by 2 inch PDF page into a 300 by 600 pixel TIFF at 300 DPI', a
     await stagePatternedPdf(1);
     chooseFile('density.tif');
     await createBrowserImageExportCapability().exportPdfToImages(SOURCE, selectedPages(1), undefined, 'pdf');
-    const [frame] = UTIF.decode(output[0]!);
-    expect({ width: firstTag(frame!, 't256'), height: firstTag(frame!, 't257'), dpi: readTiffDpi(frame!) }).toEqual({
+    const [frame] = decodeTiff(output[0]!);
+    expect({ width: frame!.width, height: frame!.height, dpi: readTiffDpi(frame!) }).toEqual({
         width: 300,
         height: 600,
         dpi: PAGE_DPI,

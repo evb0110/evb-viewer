@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { parse as parseYaml } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { cast } from '@tests/helpers/cast';
 
@@ -13,9 +13,7 @@ interface IStep {
     if?: string;
     run?: string;
 }
-const { jobs } = cast<{ jobs: Record<string, { steps: IStep[] }> }>(
-    getStaticYAMLValue(parseYAML(readFileSync('.github/workflows/release.yml', 'utf8'))),
-);
+const { jobs } = cast<{ jobs: Record<string, { steps: IStep[] }> }>(parseYaml(readFileSync('.github/workflows/release.yml', 'utf8')));
 function step(jobName: string, stepName: string) {
     const found = jobs[jobName]?.steps.find(({ name }) => name === stepName);
     if (!found) {
