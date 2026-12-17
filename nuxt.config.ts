@@ -117,6 +117,17 @@ const workspaceCameraHeaders = isBrowserExtensionBuild
     ? {}
     : { 'Permissions-Policy': appSecurityHeaders['Permissions-Policy'].replace('camera=()', 'camera=(self)') };
 const appDir = fileURLToPath(new URL('./app', import.meta.url));
+const encodeLightningCssVersion = (major: number, minor = 0, patch = 0) => (major << 16) | (minor << 8) | patch;
+// Matches the supported browser floor in README.md and ANDROID_MIN_WEBVIEW_MAJOR:
+// Chrome / Android WebView 124+, Edge 128+, Firefox 115 ESR+, Safari / iOS Safari 17.4+.
+const lightningCssTargets = {
+    android: encodeLightningCssVersion(124),
+    chrome: encodeLightningCssVersion(124),
+    edge: encodeLightningCssVersion(128),
+    firefox: encodeLightningCssVersion(115),
+    ios_saf: encodeLightningCssVersion(17, 4),
+    safari: encodeLightningCssVersion(17, 4),
+} as const;
 const knownSourcemapWarningPlugins = new Set(['nuxt:module-preload-polyfill', 'nuxt:server-devonly:transform']);
 
 interface IRollupLog {
@@ -557,6 +568,12 @@ export default defineNuxtConfig({
 
     vite: {
         ...(isolatedNuxtViteCacheDir ? { cacheDir: isolatedNuxtViteCacheDir } : {}),
+        css: {
+            transformer: 'lightningcss',
+            lightningcss: {
+                targets: lightningCssTargets,
+            },
+        },
         plugins: [
             {
                 // Vite's preload-helper substitutes __VITE_PRELOAD__ dependency
@@ -711,4 +728,18 @@ export default defineNuxtConfig({
     },
 
     compatibilityDate: '2025-01-01',
+
+    // Single-pass CSS via Lightning CSS: turn off Nuxt's legacy PostCSS
+    // autoprefixer and cssnano plugins so Vite does not minify CSS twice.
+    postcss: {
+        plugins: {
+            autoprefixer: false,
+            cssnano: false,
+        },
+    },
+
+    // All app code uses Composition API / <script setup>; drop the Options API runtime.
+    vue: {
+        optionsApi: false,
+    },
 });
