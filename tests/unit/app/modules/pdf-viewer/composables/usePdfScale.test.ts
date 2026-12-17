@@ -233,7 +233,7 @@ describe('usePdfScale', () => {
         expect(scale.effectiveScale.value * 700).toBeCloseTo(600 - 44 - 40, 6);
     });
 
-    it('preserves the BHS fit-height scale when switching to manual zoom', () => {
+    it('preserves a tall-page fit-height scale when switching to manual zoom', () => {
         const { scale } = createScaleComposable({
             width: 4_766.9,
             height: 6_355.86,

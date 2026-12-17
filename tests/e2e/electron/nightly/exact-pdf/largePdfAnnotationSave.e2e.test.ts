@@ -50,8 +50,8 @@ import {
     validateExactPdfFixtureIdentity,
 } from '@scripts/ci/stageExactPdfFixture';
 
-const EXACT_ZALIZNYAK_EXPECTATION = resolveExactPdfFixtureExpectation();
-const exactZaliznyakSourcePath = process.env.EVB_E2E_LARGE_PDF_FIXTURE?.trim() ?? null;
+const EXACT_LARGE_FIXTURE_EXPECTATION = resolveExactPdfFixtureExpectation();
+const exactLargeFixtureSourcePath = process.env.EVB_E2E_LARGE_PDF_FIXTURE?.trim() ?? null;
 
 const IMPORTED_TEXT_POPUP_NAME = 'evb-pdf-003-text-parent';
 
@@ -913,14 +913,14 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
         'imports a Text annotation with its Popup and preserves it through a clean save and hard restart',
         async () => {
             const session = sessionFixture.getSession();
-            if (exactZaliznyakSourcePath === null || !existsSync(exactZaliznyakSourcePath)) {
-                throw new Error('Set EVB_E2E_LARGE_PDF_FIXTURE to the exact Zaliznyak fixture');
+            if (exactLargeFixtureSourcePath === null || !existsSync(exactLargeFixtureSourcePath)) {
+                throw new Error('Set EVB_E2E_LARGE_PDF_FIXTURE to the exact large-PDF fixture');
             }
 
-            const exactSourceIdentity = await readExactPdfFixtureIdentity(exactZaliznyakSourcePath, {
+            const exactSourceIdentity = await readExactPdfFixtureIdentity(exactLargeFixtureSourcePath, {
                 timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
             });
-            validateExactPdfFixtureIdentity(exactSourceIdentity, EXACT_ZALIZNYAK_EXPECTATION);
+            validateExactPdfFixtureIdentity(exactSourceIdentity, EXACT_LARGE_FIXTURE_EXPECTATION);
             expect(exactSourceIdentity.pages).toBe(882);
 
             const artifactDirectory = mkdtempSync(join(tmpdir(), '.evb-pdf-003-text-popup-'));
@@ -933,9 +933,9 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             const onePageFixturePath = join(artifactDirectory, 'text-popup-one-page.pdf');
             const fixturePath = join(artifactDirectory, 'text-popup-882-pages.pdf');
             const fixture = await createImportedTextPopupFixture(onePageFixturePath);
-            await combineImportedTextPopupWithExactFixture(onePageFixturePath, exactZaliznyakSourcePath, fixturePath);
+            await combineImportedTextPopupWithExactFixture(onePageFixturePath, exactLargeFixtureSourcePath, fixturePath);
             const fixtureRealPath = realpathSync(fixturePath);
-            expect(await qpdfPageCount(fixtureRealPath)).toBe(EXACT_ZALIZNYAK_EXPECTATION.pages);
+            expect(await qpdfPageCount(fixtureRealPath)).toBe(EXACT_LARGE_FIXTURE_EXPECTATION.pages);
             await qpdfCheck(fixtureRealPath);
             await inspectImportedTextPopupStructure(fixtureRealPath, fixture);
 
@@ -944,7 +944,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             await waitForViewerInteractive(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
             await expect
                 .poll(async () => (await getWorkspaceToolbarSnapshot(session.page))?.totalPages, { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS })
-                .toBe(EXACT_ZALIZNYAK_EXPECTATION.pages);
+                .toBe(EXACT_LARGE_FIXTURE_EXPECTATION.pages);
             await waitForCanonicalImportedTextPopupComment(session.page, fixture, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
             await expect
                 .poll(
@@ -1008,11 +1008,11 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
         'keeps ordinary FreeText visible through issue 139 save and layout transitions',
         async () => {
             let session = sessionFixture.getSession();
-            if (exactZaliznyakSourcePath === null || !existsSync(exactZaliznyakSourcePath)) {
-                throw new Error('Set EVB_E2E_LARGE_PDF_FIXTURE to the exact Zaliznyak fixture');
+            if (exactLargeFixtureSourcePath === null || !existsSync(exactLargeFixtureSourcePath)) {
+                throw new Error('Set EVB_E2E_LARGE_PDF_FIXTURE to the exact large-PDF fixture');
             }
-            const exactSourceIdentity = await readExactPdfFixtureIdentity(exactZaliznyakSourcePath);
-            validateExactPdfFixtureIdentity(exactSourceIdentity, EXACT_ZALIZNYAK_EXPECTATION);
+            const exactSourceIdentity = await readExactPdfFixtureIdentity(exactLargeFixtureSourcePath);
+            validateExactPdfFixtureIdentity(exactSourceIdentity, EXACT_LARGE_FIXTURE_EXPECTATION);
             const artifactDirectory = mkdtempSync(join(tmpdir(), '.evb-issue-139-visibility-'));
             onTestFinished(() =>
                 rmSync(artifactDirectory, {
@@ -1021,7 +1021,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                 }),
             );
             const fixturePath = join(artifactDirectory, 'issue-139-visibility.pdf');
-            copyFileSync(exactZaliznyakSourcePath, fixturePath);
+            copyFileSync(exactLargeFixtureSourcePath, fixturePath);
             const sentinels = ['issue139-a', 'issue139-b', 'issue139-c', 'issue139-d', 'adsfadsf'];
             const persistedSentinels = sentinels.slice(0, -1);
 

@@ -24,16 +24,16 @@ afterEach(() => {
 describe('worktree-ready helpers', () => {
     it('extracts the primary worktree path from porcelain output', () => {
         const porcelain = [
-            'worktree /Users/evb/WebstormProjects/evb-viewer',
+            'worktree /Users/example/WebstormProjects/evb-viewer',
             'HEAD 1234567890abcdef',
             'branch refs/heads/main',
             '',
-            'worktree /Users/evb/.t3/worktrees/evb-viewer/t3-abc',
+            'worktree /Users/example/.t3/worktrees/evb-viewer/t3-abc',
             'HEAD fedcba0987654321',
             'branch refs/heads/t3/s3b-worktree-contract',
         ].join('\n');
 
-        expect(parsePrimaryWorktreePath(porcelain)).toBe('/Users/evb/WebstormProjects/evb-viewer');
+        expect(parsePrimaryWorktreePath(porcelain)).toBe('/Users/example/WebstormProjects/evb-viewer');
         expect(parsePrimaryWorktreePath('')).toBeNull();
     });
 

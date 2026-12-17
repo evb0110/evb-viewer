@@ -6,13 +6,14 @@ import { spawn } from 'node:child_process';
 import { access, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultManifestPath = join(projectRoot, '.devkit', 'scan-cleanup-regress.json');
 const defaultModeMatrixConfigPath = join(projectRoot, 'scripts/diagnostics/rome-mode-matrix-corpus-config.json');
-const defaultExpectedPath = join(projectRoot, 'scripts/diagnostics/scan-cleanup-corpus-expected-results.json');
+const defaultExpectedPath = join(homedir(), '.config', 'evb-viewer', 'scan-cleanup-corpus-expected-results.json');
 const wordLossAuditPath = join(projectRoot, 'scripts/diagnostics/scan-cleanup-word-loss-audit.mjs');
 const headerPages = [46, 49, 52, 56];
 const requiredCorpusNames = ['acceptance2', 'regress', 'canvas-trio', 'headers2'];
