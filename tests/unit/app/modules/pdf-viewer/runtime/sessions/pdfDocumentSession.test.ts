@@ -1412,7 +1412,6 @@ describe('PdfDocumentSession document loading', () => {
             onContinue: vi.fn(),
             onError: vi.fn(),
             promise: render.promise,
-            separateAnnots: false,
         };
         scheduler.setDemand({
             sourceId: 'viewport',
