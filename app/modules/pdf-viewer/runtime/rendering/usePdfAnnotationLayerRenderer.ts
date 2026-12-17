@@ -413,7 +413,6 @@ export const usePdfAnnotationLayerRenderer = (deps: {
         annotationLayerDiv: HTMLElement,
         viewport: ReturnType<IPdfPage['getViewport']>,
         pageNumber: number,
-        annotationCanvasMap?: Map<string, HTMLCanvasElement> | null,
         options?: IAnnotationLayerRenderOptions,
     ): Promise<IPdfAnnotationLayer | null> {
         if (!shouldContinueLayerRender(options)) {
@@ -429,10 +428,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
         const visibleAnnotations =
             hiddenIds.size === 0
                 ? annotations
-                : annotations.filter(
-                      (annotation) =>
-                          !hiddenIds.has(normalizePdfAnnotationId(annotation.id) ?? '') || annotationCanvasMap?.has(annotation.id ?? ''),
-                  );
+                : annotations.filter((annotation) => !hiddenIds.has(normalizePdfAnnotationId(annotation.id) ?? ''));
         // The writer parse is the authority for which PDF annotations the Vue
         // surface owns. Until it finishes, keep foreign links usable but do
         // not paint any other annotation that may also be mounted by
@@ -491,7 +487,6 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             div: annotationLayerDiv,
             page: pdfPage,
             viewport,
-            annotationCanvasMap: annotationCanvasMap ?? null,
             linkService: simpleLinkService,
             annotations: renderableAnnotations,
             renderForms: false,
@@ -500,11 +495,6 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             annotationLayer.destroy();
             return null;
         }
-        annotationLayerDiv.querySelectorAll<HTMLElement>('[data-annotation-id]').forEach((element) => {
-            if (hiddenIds.has(normalizePdfAnnotationId(element.dataset.annotationId) ?? '')) {
-                element.style.pointerEvents = 'none';
-            }
-        });
         enhanceNativeLinkAnchors(annotationLayerDiv, renderableAnnotations, hiddenIds, pageNumber);
         return annotationLayer;
     }

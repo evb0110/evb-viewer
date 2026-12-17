@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Ref } from 'vue';
+import type { IPdfPage, TPdfPageRenderOptions } from '@app/types/pdfDocument';
+import type { IPdfLayerRenderResult } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import { AnnotationMode } from '@app/types/pdfDocument';
-import { isNativeCanvas2dContextLost, usePdfCanvasRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
+import {
+    isNativeCanvas2dContextLost,
+    tryDownsamplePdfDrawing,
+    usePdfCanvasRenderer,
+} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 import { resolvePdfPagePixelGrid } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import { cast } from '@tests/helpers/cast';
 
@@ -389,27 +395,14 @@ describe('usePdfCanvasRenderer', () => {
         expect(page.render.mock.calls[0]?.[0].transform).toEqual([82 / 180, 0, 0, 16_384 / 36_000, -41, -8_192]);
     });
 
-    it('cleans prepared canvases when renderCanvas fails before mounting', async () => {
+    it('cleans the prepared page canvas when renderCanvas fails before mounting', async () => {
         const { canvas } = installCanvasDocument();
-        const annotationCanvas = {
-            width: 32,
-            height: 16,
-            style: {
-                setProperty(property: string, value: string) {
-                    Reflect.set(this, property, value);
-                },
-            } as CSSStyleDeclaration,
-            remove: vi.fn(),
-        };
         const renderError = new Error('cancelled');
         const pdfPage = createPdfPage({
-            render: vi.fn((context: { annotationCanvasMap: Map<string, HTMLCanvasElement> }) => {
-                context.annotationCanvasMap.set('annotation-1', annotationCanvas as never);
-                return {
-                    cancel: vi.fn(),
-                    promise: Promise.reject(renderError),
-                };
-            }),
+            render: vi.fn(() => ({
+                cancel: vi.fn(),
+                promise: Promise.reject(renderError),
+            })),
         });
 
         const renderer = usePdfCanvasRenderer({ outputScale: 1 });
@@ -417,32 +410,84 @@ describe('usePdfCanvasRenderer', () => {
         await expect(renderer.renderCanvas(pdfPage as never, 1)).rejects.toBe(renderError);
         expect([canvas.width, canvas.height]).toEqual([0, 0]);
         expect(canvas.remove).toHaveBeenCalled();
-        expect([annotationCanvas.width, annotationCanvas.height]).toEqual([0, 0]);
-        expect(annotationCanvas.remove).toHaveBeenCalled();
     });
 
-    it.each(['checkbox'])('reclaims both %s appearances when a half-drawn page is discarded', async () => {
-        const { canvas } = installCanvasDocument();
-        const appearances = [createCanvas(), createCanvas()];
-        for (const appearance of appearances) {
-            appearance.width = 32;
-            appearance.height = 16;
-        }
+    it('reclaims the page canvas and reservation on discard and never reuses an unpainted raster', async () => {
+        const created: Array<ReturnType<typeof createCanvas>> = [];
+        const createElement = vi.fn(() => {
+            const nextCanvas = createCanvas();
+            created.push(nextCanvas);
+            return nextCanvas;
+        });
+        (globalThis as Record<string, unknown>).document = Object.assign(new EventTarget(), {
+            createElement,
+            visibilityState: 'visible',
+        });
+        const release = vi.fn();
+        const page = createPdfPage({ largeContentSpan: true });
         const renderer = usePdfCanvasRenderer({ outputScale: 1 });
-        const prepared = await renderer.prepareCanvasRender(createPdfPage() as never, 1);
+        const prepared = await renderer.prepareCanvasRender(page as never, 1, {
+            reserveSurface: () => ({ release }),
+        });
         expect(prepared).not.toBeNull();
-        // PDF.js 6.3 puts the checked and unchecked appearances in one map entry.
-        prepared!.annotationCanvasMap!.set('widget', cast(appearances));
-        prepared!.annotationCanvasMap!.set('page', cast(canvas));
+        expect(prepared?.preferDetail).toBe(true);
+        expect(prepared?.paintCompleted).toBe(false);
+        expect('annotationCanvasMap' in prepared!).toBe(false);
+
+        // An unpainted raster is never reused even when preferDetail matches.
+        const next = await renderer.prepareCanvasRender(page as never, 1, {
+            reuseCanvasOf: prepared!,
+        });
+        expect(next?.canvas).not.toBe(prepared!.canvas);
+        expect(createElement).toHaveBeenCalledTimes(2);
+        await next!.startRender().promise;
+        expect(next?.paintCompleted).toBe(true);
+        expect(page.render).toHaveBeenCalledTimes(1);
+
+        // Once painted, the same raster can be reused without painting again.
+        const reused = await renderer.prepareCanvasRender(page as never, 1, {
+            reuseCanvasOf: next!,
+        });
+        expect(reused?.canvas).toBe(next!.canvas);
+        expect(reused?.paintCompleted).toBe(true);
+        await reused!.startRender().promise;
+        expect(page.render).toHaveBeenCalledTimes(1);
 
         renderer.cleanupCanvasRenderResult(prepared!);
+        expect([created[0]!.width, created[0]!.height]).toEqual([0, 0]);
+        expect(created[0]!.remove).toHaveBeenCalled();
+        expect(release).toHaveBeenCalledOnce();
+        renderer.cleanupCanvasRenderResult(next!);
+    });
 
-        expect([canvas, ...appearances].map((item) => [item.width, item.height])).toEqual([
-            [0, 0],
-            [0, 0],
-            [0, 0],
-        ]);
-        expect(prepared!.annotationCanvasMap!.size).toBe(0);
+    it('downsamples a large unannotated drawing only when paintCompleted is true', () => {
+        const drawImage = vi.fn();
+        const targetContext = { imageSmoothingQuality: 'low', drawImage };
+        const targetCanvas = { width: 100, height: 50, getContext: vi.fn(() => targetContext) };
+        const sourceCanvas = { width: 400, height: 200, getContext: vi.fn(() => ({})) };
+        const page = cast<IPdfPage>({ pageNumber: 1, largeContentSpan: true, hasAnnotations: false });
+        const targetOptions = cast<TPdfPageRenderOptions>({
+            canvas: targetCanvas,
+            canvasContext: targetContext,
+            viewport: { rotation: 0 },
+        });
+        const baseSource = cast<IPdfLayerRenderResult>({
+            canvas: sourceCanvas,
+            viewport: { rotation: 0 },
+            paintCompleted: false,
+        });
+
+        expect(tryDownsamplePdfDrawing(page, baseSource, targetOptions)).toBeNull();
+        expect(drawImage).not.toHaveBeenCalled();
+
+        const paintedSource = cast<IPdfLayerRenderResult>({
+            canvas: sourceCanvas,
+            viewport: { rotation: 0 },
+            paintCompleted: true,
+        });
+        const task = tryDownsamplePdfDrawing(page, paintedSource, targetOptions);
+        expect(task).not.toBeNull();
+        expect(drawImage).toHaveBeenCalledWith(sourceCanvas, 0, 0, 100, 50);
     });
 
     // PDF.js matches hiddenAnnotationIds against the ids getAnnotations()

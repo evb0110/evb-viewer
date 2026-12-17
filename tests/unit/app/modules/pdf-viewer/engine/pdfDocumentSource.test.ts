@@ -430,7 +430,7 @@ describe('createPdfDocumentPageCache rail-only thumbnail isolation', () => {
                                   nativeAnnotationAppearance: scenario.appearance ? {} : undefined,
                                   semanticInputs: scenario.edited ? [{}] : [],
                               },
-                              annotationOutput: { ownCanvases: [] },
+                              paintCompleted: true,
                           }),
                 sourceId: 'thumb-rail',
                 request: {

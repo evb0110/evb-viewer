@@ -17,7 +17,6 @@ import {
     resolveLinkCaption,
     type IAnnotationRenderContext,
     type IRenderablePdfAnnotation,
-    type TAnnotationCanvasMap,
     type TAnnotationElementKind,
 } from './annotationTypes';
 
@@ -79,37 +78,6 @@ function assignElementIdentity(element: HTMLElement, annotationId: string | unde
     }
     element.id = `${PDF_ANNOTATION_ELEMENT_ID_PREFIX}${annotationId}`;
     element.setAttribute('data-element-id', annotationId);
-}
-
-export function mountOwnCanvases(
-    section: HTMLElement,
-    annotationId: string | undefined,
-    annotationCanvasMap: TAnnotationCanvasMap | null,
-): number {
-    if (!annotationId || !annotationCanvasMap) {
-        return 0;
-    }
-    const entry = annotationCanvasMap.get(annotationId);
-    if (!entry) {
-        return 0;
-    }
-    const canvases = Array.isArray(entry) ? entry : [entry];
-    let mounted = 0;
-    for (const canvas of canvases) {
-        if (!canvas) {
-            continue;
-        }
-        canvas.classList.add('annotationContent');
-        if (!canvas.hasAttribute('aria-label')) {
-            canvas.setAttribute('aria-hidden', 'true');
-        }
-        section.append(canvas);
-        mounted += 1;
-    }
-    if (mounted > 0) {
-        section.classList.add('hasOwnCanvas');
-    }
-    return mounted;
 }
 
 function hasNavigableLinkTarget(annotation: IRenderablePdfAnnotation): boolean {
@@ -214,10 +182,8 @@ export function renderLinkAnnotationElement(
     rect: IPdfRect,
     context: IAnnotationRenderContext,
 ): void {
-    const annotationId = resolveAnnotationId(annotation);
     section.classList.add('linkAnnotation');
     applyAnnotationBorderStyle(section, annotation);
-    mountOwnCanvases(section, annotationId, context.annotationCanvasMap);
 
     const quadShapes = extractQuadClipShapes(annotation.quadPoints, rect, context.dontFlip, context.pageBounds);
     if (quadShapes.length > 0) {
@@ -331,10 +297,6 @@ export function renderWidgetAnnotationElement(
         section.classList.add('widgetAnnotation');
     }
 
-    // Mount any own appearance canvases before interactive controls so CSS
-    // `:has(~ input:checked)` selectors continue to toggle checkbox/radio states.
-    const mountedCanvases = mountOwnCanvases(section, annotationId, context.annotationCanvasMap);
-
     // Push buttons with safe destinations/URLs remain navigable even when form editing is off.
     if (isPushButton && hasNavigableLinkTarget(annotation)) {
         const anchor = context.doc.createElement('a');
@@ -347,17 +309,9 @@ export function renderWidgetAnnotationElement(
     }
 
     // When forms are disabled (EVB Viewer default), omit non-navigable widgets
-    // whose appearance is already painted on the page raster, while still
-    // mounting any separate own canvases supplied in `annotationCanvasMap`.
+    // whose appearance is already painted on the page raster.
     if (!context.renderForms || fieldType === 'Sig') {
-        if (mountedCanvases === 0) {
-            return false;
-        }
-        section.style.pointerEvents = 'none';
-        if (label) {
-            section.setAttribute('aria-label', label);
-        }
-        return true;
+        return false;
     }
 
     if (fieldType === 'Tx') {
@@ -481,7 +435,7 @@ export function renderWidgetAnnotationElement(
         return true;
     }
 
-    return mountedCanvases > 0;
+    return false;
 }
 
 export function renderIconAnnotationElement(
@@ -490,15 +444,13 @@ export function renderIconAnnotationElement(
     kind: 'text' | 'fileattachment',
     context: IAnnotationRenderContext,
 ): void {
-    const annotationId = resolveAnnotationId(annotation);
     section.classList.add(kind === 'text' ? 'textAnnotation' : 'fileAttachmentAnnotation');
 
-    const mountedCanvases = mountOwnCanvases(section, annotationId, context.annotationCanvasMap);
     const contents = resolveAnnotationContents(annotation);
     const filename = normalizeText(annotation.file?.filename);
 
     if (kind === 'text') {
-        if (annotation.hasAppearance !== true && mountedCanvases === 0) {
+        if (annotation.hasAppearance !== true) {
             const img = context.doc.createElement('img');
             img.src = resolveAnnotationIconSrc('text', annotation.name, context.imageResourcesPath);
             img.alt = contents ?? normalizeText(annotation.name) ?? 'Text annotation';
@@ -515,7 +467,7 @@ export function renderIconAnnotationElement(
     trigger.setAttribute('aria-label', label);
     trigger.title = label;
 
-    if (annotation.hasAppearance !== true && mountedCanvases === 0) {
+    if (annotation.hasAppearance !== true) {
         const img = context.doc.createElement('img');
         img.src = resolveAnnotationIconSrc('fileattachment', annotation.name, context.imageResourcesPath);
         img.alt = '';
@@ -533,14 +485,12 @@ export function renderStaticAnnotationElement(
     rect: IPdfRect,
     context: IAnnotationRenderContext,
 ): void {
-    const annotationId = resolveAnnotationId(annotation);
     const className = STATIC_KIND_CLASS_NAMES.get(kind);
     if (className) {
         section.classList.add(className);
     }
 
     applyAnnotationBorderStyle(section, annotation);
-    mountOwnCanvases(section, annotationId, context.annotationCanvasMap);
 
     if (MARKUP_KINDS.has(kind)) {
         const quadShapes = extractQuadClipShapes(annotation.quadPoints, rect, context.dontFlip, context.pageBounds);

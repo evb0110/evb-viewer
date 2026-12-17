@@ -463,33 +463,21 @@ describe('renderPdfAnnotationLayer', () => {
         expect(div.querySelector('[data-annotation-id="inside-crop"]')).toBe(inside);
     });
 
-    it('mounts own canvases from annotationCanvasMap without mutating the map and preserves order for form widgets', async () => {
+    it('ignores hasOwnCanvas wire flags while rendering static and interactive form widget DOM', async () => {
         const { div } = createLayerHost();
         const linkService = createLinkService();
-
-        const stampCanvas = document.createElement('canvas');
-        const checkedCanvas = document.createElement('canvas');
-        checkedCanvas.dataset.canvasName = 'checked';
-        const uncheckedCanvas = document.createElement('canvas');
-        uncheckedCanvas.dataset.canvasName = 'unchecked';
-
-        const canvasMap = new Map<string, HTMLCanvasElement | HTMLCanvasElement[]>([
-            ['stamp-1', stampCanvas],
-            ['check-1', [checkedCanvas, uncheckedCanvas]],
-        ]);
 
         await renderPdfAnnotationLayer({
             div,
             page: createMockPage(),
             viewport: createViewport(),
-            annotationCanvasMap: canvasMap,
             linkService,
             annotations: [
                 {
                     id: 'stamp-1',
                     annotationType: 13,
                     subtype: 'Stamp',
-                    hasOwnCanvas: true,
+                    hasOwnCanvas: false,
                     rect: [100, 100, 200, 160],
                 },
                 {
@@ -500,26 +488,23 @@ describe('renderPdfAnnotationLayer', () => {
                     checkBox: true,
                     fieldName: 'agree',
                     fieldValue: 'Yes',
-                    hasOwnCanvas: true,
+                    hasOwnCanvas: false,
                     rect: [220, 100, 240, 120],
                 },
             ],
             renderForms: true,
         });
 
-        expect(canvasMap.size).toBe(2);
-
         const stampSection = div.querySelector<HTMLElement>('section.stampAnnotation[data-annotation-id="stamp-1"]')!;
-        expect(stampSection.classList.contains('hasOwnCanvas')).toBe(true);
-        expect(stampSection.contains(stampCanvas)).toBe(true);
-        expect(stampCanvas.classList.contains('annotationContent')).toBe(true);
+        expect(stampSection.classList.contains('hasOwnCanvas')).toBe(false);
+        expect(stampSection.querySelector('canvas')).toBeNull();
 
         const checkSection = div.querySelector<HTMLElement>('section.buttonWidgetAnnotation.checkBox[data-annotation-id="check-1"]')!;
+        expect(checkSection.querySelector('canvas')).toBeNull();
         const children = Array.from(checkSection.children);
-        expect(children[0]).toBe(checkedCanvas);
-        expect(children[1]).toBe(uncheckedCanvas);
-        expect(children[2]).toBeInstanceOf(HTMLInputElement);
-        expect((children[2] as HTMLInputElement).checked).toBe(true);
+        expect(children).toHaveLength(1);
+        expect(children[0]).toBeInstanceOf(HTMLInputElement);
+        expect((children[0] as HTMLInputElement).checked).toBe(true);
     });
 
     it('respects renderForms=false (EVB default) vs renderForms=true without hidden storage or popup overlays', async () => {
@@ -594,12 +579,10 @@ describe('renderPdfAnnotationLayer', () => {
         ];
 
         // 1) EVB default: renderForms=false
-        const ownTxCanvas = document.createElement('canvas');
         await renderPdfAnnotationLayer({
             div,
             page: createMockPage(),
             viewport: createViewport(),
-            annotationCanvasMap: new Map([['tx-1', ownTxCanvas]]),
             linkService,
             annotations,
             renderForms: false,
@@ -607,9 +590,8 @@ describe('renderPdfAnnotationLayer', () => {
 
         expect(div.querySelectorAll('input, textarea, select')).toHaveLength(0);
         expect(div.querySelector('.popupAnnotation, .commentPopup, .annotationCommentButton, .editToolbar')).toBeNull();
-        // Widget with own canvas is mounted non-interactively; widget without own canvas is omitted.
-        expect(div.querySelector<HTMLElement>('[data-annotation-id="tx-1"]')?.style.pointerEvents).toBe('none');
-        expect(div.querySelector<HTMLElement>('[data-annotation-id="tx-1"]')?.contains(ownTxCanvas)).toBe(true);
+        // Non-navigable widgets are omitted when forms are disabled because their appearances paint on the page raster.
+        expect(div.querySelector('[data-annotation-id="tx-1"]')).toBeNull();
         expect(div.querySelector('[data-annotation-id="tx-multi"]')).toBeNull();
         expect(div.querySelector('[data-annotation-id="ch-1"]')).toBeNull();
 
