@@ -112,15 +112,6 @@ texts are included in the `licenses/` directory alongside this file.
   `scripts/build-djvulibre-wasm.sh`.
 - This software is based in part on the work of the Independent JPEG Group.
 
-## libjpeg-turbo 3.1.2 (browser page tool engine)
-
-- Upstream: https://libjpeg-turbo.org/
-- License: IJG and Modified (3-clause) BSD licenses
-  (`licenses/libjpeg-turbo-3.1.2.txt`, `licenses/libjpeg-turbo-3.1.2-README.ijg.txt`)
-- Bundled as: its 8-bit decompressor, statically linked into the page tool
-  WebAssembly engine `evb-pdf-page-ops.wasm`, unmodified.
-- This software is based in part on the work of the Independent JPEG Group.
-
 ## OpenJPEG 2.5.4 and wasi-libc (browser page tool engine)
 
 - Upstream: https://www.openjpeg.org/, https://github.com/WebAssembly/wasi-libc
@@ -130,7 +121,7 @@ texts are included in the `licenses/` directory alongside this file.
 - Bundled as: OpenJPEG's decoder and the wasi-libc members `strcmp`, `atoi`,
   `lrintf`, `qsort` and `fmaf`, statically linked into the page tool
   WebAssembly engine `evb-pdf-page-ops.wasm`. OpenJPEG carries one change, the
-  patch `native/pdf-image-combine/src/jpx_wasm/openjpeg-2.5.4-dwt-fma.patch`
+  patch `native/evb-image-codecs/src/jpx_wasm/openjpeg-2.5.4-dwt-fma.patch`
   in the EVB Viewer repository.
 
 ## Microsoft Visual C++ runtime (Windows)

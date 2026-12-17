@@ -1425,7 +1425,6 @@ describe('browser page-ops WASM fast path', () => {
                 preferNativeSamples: true,
             },
         ],
-        // JPEG samples come from the libjpeg-turbo the engine links, as Poppler's.
         [
             'jpeg-gray',
             {
@@ -1461,6 +1460,26 @@ describe('browser page-ops WASM fast path', () => {
         expect(rendered.report).toEqual(renderedReportOf(expected));
         expect(rendered.data).toEqual(expected);
         expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('preserves the full JPEG color scan across MCU rows and the partial bottom row', async () => {
+        const pdf = await PDFDocument.create();
+        const jpeg = await readFile(join(process.cwd(), 'native/evb-image-codecs/tests/fixtures/color-page-scan.jpg'));
+        const image = await pdf.embedJpg(jpeg);
+        pdf.addPage([image.width, image.height]).drawImage(image);
+        const wasm = await loadRangeWasmRunner();
+        const rendered = await wasm.run('renderScanCleanupRaster', {
+            source: rangeBlob(await pdf.save()),
+            request: { pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 736 * 1155, preferNativeSamples: true },
+        });
+        if (isBrowserPageOpsWasmFailure(rendered)) {
+            throw new Error(rendered.error.message);
+        }
+        expect(rendered.report).toMatchObject({ status: 'rendered', compatibility: 'exact', width: 736, height: 1155 });
+        // SHA-256 of the full P6 file from djpeg color-page-scan.jpg (libjpeg-turbo 3.2.1).
+        expect(createHash('sha256').update(rendered.data).digest('hex')).toBe(
+            '4f808e02d525816f1cdcfc5a93f5d6cd4265ad3c1db4920bc8906071b21775c5',
+        );
     });
 
     it('keeps the decoded JPEG samples of a native-size scan, while OCR still declines the lossy source', async () => {
@@ -1624,7 +1643,7 @@ describe('browser page-ops WASM fast path', () => {
         expect(rendered.report).toMatchObject({ status: 'rendered', compatibility: 'near' });
     });
 
-    it('fails a scan raster whose JPEG libjpeg rejects, and paints the next page with a fresh engine', async () => {
+    it('reports a corrupt JPEG as a decode failure and paints the next page exactly', async () => {
         const fixture = join(process.cwd(), 'native/scan-cleanup/tests/fixtures/source-raster/jpeg-gray');
         const valid = new Uint8Array(await readFile(join(fixture, 'input.pdf')));
         // The same page with its JPEG's start-of-image marker broken.
@@ -1649,16 +1668,13 @@ describe('browser page-ops WASM fast path', () => {
             request,
         });
 
-        // libjpeg's fatal error traps; the bridge reports a trap as the engine
-        // running out and loads a fresh one.
+        // A malformed stream is a decode error. A WASM trap would surface as too-large.
         expect(failed).toMatchObject({
             status: 'failed',
-            error: { code: 'too-large' },
+            error: { code: 'native-failure', message: expect.stringContaining('JPEG image is not decodable') },
         });
-        if (isBrowserPageOpsWasmFailure(rendered)) {
-            throw new Error(`raster failed: ${rendered.error.message}`);
-        }
-        expect(rendered.report).toMatchObject({ status: 'rendered', compatibility: 'exact' });
+        const expected = new Uint8Array(await readFile(join(fixture, 'expected.ppm')));
+        expect(rendered).toEqual({ report: renderedReportOf(expected), data: expected });
     });
 
     it('reports a page with vector content unsupported, for PDF.js to paint', async () => {
