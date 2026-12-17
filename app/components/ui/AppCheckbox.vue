@@ -4,39 +4,52 @@
         :for="variant === 'card' ? field.id.value : undefined"
         class="app-checkbox"
         :class="[...sizeClasses, `app-checkbox--${variant}`, `app-checkbox--${color}`, { 'is-disabled': disabled }, rootClass]"
+        :data-state="state"
         data-slot="root"
     >
         <div
             class="app-checkbox__container"
             data-slot="container"
         >
-            <CheckboxRoot
+            <button
                 :id="field.id.value"
-                :model-value="modelValue"
-                :disabled="disabled"
-                :aria-labelledby="variant === 'card' && (label || slots.label) ? `${field.id.value}-label` : undefined"
+                type="button"
+                role="checkbox"
+                :aria-checked="ariaChecked"
+                :aria-labelledby="
+                    attrs['aria-label']
+                        ? undefined
+                        : variant === 'card' && (label || slots.label)
+                          ? `${field.id.value}-label`
+                          : field.labelledBy.value
+                "
                 :aria-describedby="
                     [field.describedBy.value, description ? `${field.id.value}-description` : undefined].filter(Boolean).join(' ') ||
                     undefined
                 "
+                :data-state="state"
+                :data-disabled="disabled ? '' : undefined"
+                :disabled="disabled"
                 class="app-checkbox__base"
                 data-slot="base"
                 v-bind="$attrs"
-                @update:model-value="emit('update:modelValue', $event)"
+                @click="toggle"
+                @keydown.enter.prevent
             >
-                <template #default="{ state }">
-                    <CheckboxIndicator
-                        class="app-checkbox__indicator"
-                        data-slot="indicator"
-                    >
-                        <AppIcon
-                            :name="state === 'indeterminate' ? 'i-ph-minus' : 'i-ph-check'"
-                            class="app-checkbox__icon"
-                            data-slot="icon"
-                        />
-                    </CheckboxIndicator>
-                </template>
-            </CheckboxRoot>
+                <span
+                    v-if="modelValue !== false"
+                    class="app-checkbox__indicator"
+                    :data-state="state"
+                    :data-disabled="disabled ? '' : undefined"
+                    data-slot="indicator"
+                >
+                    <AppIcon
+                        :name="modelValue === 'indeterminate' ? 'i-ph-minus' : 'i-ph-check'"
+                        class="app-checkbox__icon"
+                        data-slot="icon"
+                    />
+                </span>
+            </button>
         </div>
         <div
             v-if="label || slots.label || description"
@@ -67,7 +80,6 @@
 
 <script setup lang="ts">
 import type { TClassValue } from '@app/types/controls';
-import { CheckboxIndicator, CheckboxRoot } from 'reka-ui';
 import { useAppFormField } from '@app/composables/useAppFormField';
 
 defineOptions({ inheritAttrs: false });
@@ -98,10 +110,22 @@ const {
 }>();
 
 const emit = defineEmits<{ 'update:modelValue': [value: boolean | 'indeterminate'] }>();
+const attrs = useAttrs();
 const slots = useSlots();
 const field = useAppFormField(() => id);
 // xs shares sm's row and type and shrinks the box.
 const sizeClasses = computed(() => (size === 'xs' ? ['app-checkbox--sm', 'app-checkbox--xs'] : [`app-checkbox--${size}`]));
+const state = computed<'checked' | 'unchecked' | 'indeterminate'>(() =>
+    modelValue === 'indeterminate' ? 'indeterminate' : modelValue ? 'checked' : 'unchecked',
+);
+const ariaChecked = computed<'mixed' | boolean>(() => (modelValue === 'indeterminate' ? 'mixed' : modelValue));
+
+function toggle() {
+    if (disabled) {
+        return;
+    }
+    emit('update:modelValue', modelValue === 'indeterminate' ? true : !modelValue);
+}
 </script>
 
 <style scoped>
@@ -126,12 +150,12 @@ const sizeClasses = computed(() => (size === 'xs' ? ['app-checkbox--sm', 'app-ch
         transition-timing-function: var(--app-ease-standard);
     }
 
-    .app-checkbox--card:hover:not(:has(:disabled, :focus-visible, [data-state='checked'])) {
+    .app-checkbox--card:hover:not(.is-disabled, [data-state='checked'], :has(:focus-visible)) {
         border-color: var(--app-border-accented);
         background-color: color-mix(in oklab, var(--app-bg-elevated) 50%, transparent);
     }
 
-    .app-checkbox--card:has([data-state='checked']) {
+    .app-checkbox--card[data-state='checked'] {
         border-color: color-mix(in oklab, var(--app-primary) 50%, transparent);
         background-color: color-mix(in oklab, var(--app-primary) 10%, transparent);
     }
@@ -142,7 +166,7 @@ const sizeClasses = computed(() => (size === 'xs' ? ['app-checkbox--sm', 'app-ch
         outline-width: var(--app-focus-ring-width);
     }
 
-    .app-checkbox--card:has(:focus-visible):not(:has(:disabled)) {
+    .app-checkbox--card:not(.is-disabled):has(:focus-visible) {
         border-color: var(--app-primary);
     }
 

@@ -26,7 +26,6 @@ UBUNTU_PACKAGE_GROUPS=(
     'chromium:--playwright-chromium'
     'chromium-pdf:--playwright-chromium poppler-utils qpdf'
     'chromium-djvu-print:--playwright-chromium djvulibre-bin poppler-utils qpdf'
-    'scan-cleanup-oracles:img2pdf poppler-utils python3-numpy python3-opencv python3-pil qpdf'
 )
 
 list_package_groups() {
@@ -147,7 +146,6 @@ configure_apt_mirrors() {
             candidates=(
                 http://archive.ubuntu.com/ubuntu/
                 http://mirrors.edge.kernel.org/ubuntu/
-                http://mirrors.mit.edu/ubuntu/
                 http://ubuntu.mirrors.ovh.net/ubuntu/
             )
             ;;

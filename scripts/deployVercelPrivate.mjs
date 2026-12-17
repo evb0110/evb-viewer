@@ -36,10 +36,16 @@ import { BROWSER_WASM_PUBLIC_PATHS } from './wasm-artifacts.mjs';
 export { promoteLandingVercelOutput } from './promoteLandingVercelOutput.mjs';
 
 const defaultProjectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const supportedDeployTargets = new Set(['landing', 'viewer']);
+const supportedDeployTargets = new Set(['landing', 'viewer', 'viewer-nightly']);
+const NIGHTLY_VERCEL_PROJECT_NAME = 'evb-viewer-nightly';
+const NIGHTLY_VERCEL_SITE_URL = 'https://nightly.web.evb-viewer.com';
 const landingBuildCommand = ['pnpm --dir landing run build', 'node scripts/promoteLandingVercelOutput.mjs'].join(' && ');
 const PRODUCTION_DEPLOY_LOCK_WAIT_MS = 15 * 60_000;
 const PRODUCTION_DEPLOY_LOCK_POLL_MS = 250;
+
+export function isViewerDeployTarget(deployTarget) {
+    return deployTarget === 'viewer' || deployTarget === 'viewer-nightly';
+}
 
 // The copy filter and the `check-web-deploy-source.mjs` walker share one entry
 // predicate, so what this deploy uploads is what that check measured: local-only
@@ -201,8 +207,58 @@ function copyTrackedDeploySource(projectRoot, sourceRoot, deployTarget) {
     }
 }
 
+function resolveVercelProjectLinkContent({ deployTarget, env, projectRoot }) {
+    if (deployTarget === 'viewer-nightly') {
+        const nightlyProjectJson = path.join(projectRoot, '.vercel', 'project.nightly.json');
+        if (existsSync(nightlyProjectJson)) {
+            const raw = readFileSync(nightlyProjectJson, 'utf8');
+            let parsed;
+            try {
+                parsed = JSON.parse(raw);
+            } catch (error) {
+                throw new Error(`Invalid Vercel nightly project linkage in ${nightlyProjectJson}.`, { cause: error });
+            }
+            if (parsed?.projectName !== NIGHTLY_VERCEL_PROJECT_NAME) {
+                throw new Error(
+                    `Refusing viewer-nightly deploy: ${nightlyProjectJson} targets ${String(parsed?.projectName ?? 'unknown')}, expected ${NIGHTLY_VERCEL_PROJECT_NAME}.`,
+                );
+            }
+            return raw;
+        }
+        const orgId = env.VERCEL_ORG_ID?.trim();
+        const projectId = env.VERCEL_PROJECT_ID?.trim();
+        if (orgId && projectId) {
+            return `${JSON.stringify({ orgId, projectId, projectName: NIGHTLY_VERCEL_PROJECT_NAME }, null, 2)}\n`;
+        }
+        throw new Error(
+            `Missing ${nightlyProjectJson}. Link ${NIGHTLY_VERCEL_PROJECT_NAME} to .vercel/project.nightly.json (or set VERCEL_ORG_ID and VERCEL_PROJECT_ID) first.`,
+        );
+    }
+
+    const projectLinkRoot = deployTarget === 'landing' ? path.join(projectRoot, 'landing') : projectRoot;
+    const projectJson = path.join(projectLinkRoot, '.vercel', 'project.json');
+    if (!existsSync(projectJson)) {
+        throw new Error(`Missing ${projectJson}. Run \`vercel link\` in this project first.`);
+    }
+    const raw = readFileSync(projectJson, 'utf8');
+    if (deployTarget === 'viewer') {
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed?.projectName === NIGHTLY_VERCEL_PROJECT_NAME) {
+                throw new Error(`Refusing viewer deploy: ${projectJson} targets ${NIGHTLY_VERCEL_PROJECT_NAME}.`);
+            }
+        } catch (error) {
+            if (error instanceof Error && error.message.startsWith('Refusing viewer deploy:')) {
+                throw error;
+            }
+        }
+    }
+    return raw;
+}
+
 export function preparePrivateDeploySource({
     deployTarget = 'viewer',
+    env = process.env,
     prebuilt = false,
     projectRoot = defaultProjectRoot,
     verifiedWasmRoot,
@@ -210,21 +266,17 @@ export function preparePrivateDeploySource({
     if (!supportedDeployTargets.has(deployTarget)) {
         throw new Error(`Unsupported deploy target: ${deployTarget}`);
     }
-    if (prebuilt && deployTarget !== 'viewer') {
-        throw new Error('Prebuilt deployment is supported only for the viewer target.');
+    const viewerTarget = isViewerDeployTarget(deployTarget);
+    if (prebuilt && !viewerTarget) {
+        throw new Error('Prebuilt deployment is supported only for viewer targets.');
     }
 
-    const projectLinkRoot = deployTarget === 'landing' ? path.join(projectRoot, 'landing') : projectRoot;
-    const projectJson = path.join(projectLinkRoot, '.vercel', 'project.json');
-
-    if (!existsSync(projectJson)) {
-        throw new Error(`Missing ${projectJson}. Run \`vercel link\` in this project first.`);
-    }
+    const projectJsonContent = resolveVercelProjectLinkContent({ deployTarget, env, projectRoot });
 
     assertCleanTrackedWebDeploySource(projectRoot);
     if (verifiedWasmRoot) {
         assertTransferredWasm(verifiedWasmRoot);
-    } else if (deployTarget === 'viewer') {
+    } else if (viewerTarget) {
         assertWasmArtifactsCurrent(projectRoot);
     }
 
@@ -241,11 +293,11 @@ export function preparePrivateDeploySource({
     try {
         mkdirSync(sourceRoot, { recursive: true });
         copyTrackedDeploySource(projectRoot, sourceRoot, deployTarget);
-        if (deployTarget === 'viewer' && !prebuilt) {
+        if (viewerTarget && !prebuilt) {
             copyBrowserWasm(verifiedWasmRoot ?? projectRoot, sourceRoot);
         }
         mkdirSync(path.join(sourceRoot, '.vercel'), { recursive: true });
-        cpSync(projectJson, path.join(sourceRoot, '.vercel', 'project.json'));
+        writeFileSync(path.join(sourceRoot, '.vercel', 'project.json'), projectJsonContent, 'utf8');
         if (prebuilt) {
             const outputRoot = path.join(projectRoot, '.vercel', 'output');
             if (!existsSync(path.join(outputRoot, 'config.json'))) {
@@ -285,6 +337,7 @@ export function parsePrivateDeployOptions(rawArgs = []) {
 
     const deployTarget = targetArgs[0]?.slice('--target='.length) || 'viewer';
     const prebuiltArgs = rawArgs.filter((arg) => arg === '--prebuilt');
+    const skipWasmPromoteArgs = rawArgs.filter((arg) => arg === '--skip-ci-wasm-promote');
 
     if (!supportedDeployTargets.has(deployTarget)) {
         throw new Error(`Unsupported deploy target: ${deployTarget}`);
@@ -292,21 +345,31 @@ export function parsePrivateDeployOptions(rawArgs = []) {
     if (prebuiltArgs.length > 1) {
         throw new Error('Expected at most one --prebuilt deploy option.');
     }
-    if (prebuiltArgs.length === 1 && deployTarget !== 'viewer') {
-        throw new Error('Prebuilt deployment is supported only for the viewer target.');
+    if (skipWasmPromoteArgs.length > 1) {
+        throw new Error('Expected at most one --skip-ci-wasm-promote deploy option.');
+    }
+    if (prebuiltArgs.length === 1 && !isViewerDeployTarget(deployTarget)) {
+        throw new Error('Prebuilt deployment is supported only for viewer targets.');
     }
 
     return {
-        deployArgs: rawArgs.filter((arg) => !arg.startsWith('--target=') && arg !== '--prebuilt'),
+        deployArgs: rawArgs.filter((arg) => !arg.startsWith('--target=') && arg !== '--prebuilt' && arg !== '--skip-ci-wasm-promote'),
         deployTarget,
         prebuilt: prebuiltArgs.length === 1,
+        skipCiWasmPromote: skipWasmPromoteArgs.length === 1,
     };
 }
 
-export function buildPrivateDeployArgs(sourceRoot, rawArgs = [], { appVersion, prebuilt = false } = {}) {
+export function buildPrivateDeployArgs(sourceRoot, rawArgs = [], { appVersion, buildEnv = {}, prebuilt = false } = {}) {
     const deployArgs = [...rawArgs];
     const hasArchive = deployArgs.some((arg) => arg === '--archive' || arg.startsWith('--archive='));
     const hasYes = deployArgs.includes('--yes') || deployArgs.includes('-y');
+    const buildEnvArgs = prebuilt
+        ? []
+        : [
+              ...(appVersion ? ['--build-env', `EVB_APP_VERSION=${appVersion}`] : []),
+              ...Object.entries(buildEnv).flatMap(([key, value]) => (value ? ['--build-env', `${key}=${value}`] : [])),
+          ];
 
     return [
         'deploy',
@@ -314,22 +377,23 @@ export function buildPrivateDeployArgs(sourceRoot, rawArgs = [], { appVersion, p
         ...(hasYes ? [] : ['--yes']),
         ...(prebuilt || hasArchive ? [] : ['--archive=tgz']),
         ...(prebuilt ? ['--prebuilt'] : []),
-        ...(appVersion && !prebuilt ? ['--build-env', `EVB_APP_VERSION=${appVersion}`] : []),
+        ...buildEnvArgs,
         ...(deployArgs.includes('--prod') && !deployArgs.includes('--skip-domain') ? ['--skip-domain'] : []),
         ...deployArgs,
     ];
 }
 
-function getViewerBuildEnvironment(env, isProduction, appVersion) {
+function getViewerBuildEnvironment(env, isProduction, appVersion, extraBuildEnv = {}) {
     return {
         ...env,
+        ...extraBuildEnv,
         EVB_APP_VERSION: appVersion,
         VERCEL: '1',
         VERCEL_ENV: isProduction ? 'production' : 'preview',
     };
 }
 
-function runViewerPrebuiltBuild({ appVersion, env, isProduction, projectRoot, spawnSyncImpl }) {
+function runViewerPrebuiltBuild({ appVersion, env, extraBuildEnv = {}, isProduction, projectRoot, spawnSyncImpl }) {
     // Windows command shims require cmd.exe. Pass one fixed command string
     // so shell argument concatenation cannot reinterpret dynamic values.
     const result = spawnSyncImpl(
@@ -337,7 +401,7 @@ function runViewerPrebuiltBuild({ appVersion, env, isProduction, projectRoot, sp
         process.platform === 'win32' ? ['/d', '/s', '/c', 'pnpm.cmd run build'] : ['run', 'build'],
         {
             cwd: projectRoot,
-            env: getViewerBuildEnvironment(env, isProduction, appVersion),
+            env: getViewerBuildEnvironment(env, isProduction, appVersion, extraBuildEnv),
             shell: false,
             stdio: 'inherit',
         },
@@ -357,6 +421,7 @@ export function extractVercelDeploymentUrl(output) {
 const DEFAULT_PRODUCTION_ACCEPTANCE_URLS = Object.freeze({
     landing: 'https://evb-viewer.com/',
     viewer: 'https://web.evb-viewer.com/',
+    'viewer-nightly': `${NIGHTLY_VERCEL_SITE_URL}/`,
 });
 
 function parseHttpsAcceptanceUrls(rawValue) {
@@ -718,18 +783,34 @@ export async function runPrivateVercelDeploy({
     spawnSyncImpl = spawnSync,
     promoteWasm,
 } = {}) {
-    const { deployArgs, deployTarget, prebuilt: explicitPrebuilt } = parsePrivateDeployOptions(rawArgs);
+    const { deployArgs, deployTarget, prebuilt: explicitPrebuilt, skipCiWasmPromote } = parsePrivateDeployOptions(rawArgs);
+    const viewerTarget = isViewerDeployTarget(deployTarget);
     // A viewer deploy that reports to Sentry builds locally so its source maps
     // can be uploaded and removed before the prebuilt output is deployed.
-    const reportsToSentry = deployTarget === 'viewer' && Boolean(env.SENTRY_BROWSER_DSN?.trim());
+    const reportsToSentry = viewerTarget && Boolean(env.SENTRY_BROWSER_DSN?.trim());
     if (reportsToSentry && !env.SENTRY_AUTH_TOKEN) {
         throw new Error('Refusing a viewer deploy with SENTRY_BROWSER_DSN but no SENTRY_AUTH_TOKEN: its stacks could not be symbolicated.');
     }
     const prebuilt = explicitPrebuilt || reportsToSentry;
     const isProduction = deployArgs.includes('--prod');
-    const appVersion = deployTarget === 'viewer' ? resolveViewerAppVersion(projectRoot) : undefined;
+    const appVersion =
+        deployTarget === 'viewer-nightly'
+            ? env.EVB_APP_VERSION?.trim() || resolveViewerAppVersion(projectRoot)
+            : deployTarget === 'viewer'
+              ? resolveViewerAppVersion(projectRoot)
+              : undefined;
+    const extraBuildEnv =
+        deployTarget === 'viewer-nightly'
+            ? {
+                  EVB_NOINDEX: '1',
+                  EVB_SENTRY_ENVIRONMENT: env.EVB_SENTRY_ENVIRONMENT?.trim() || (isProduction ? 'nightly' : 'preview'),
+                  ...(env.NUXT_PUBLIC_SITE_URL?.trim() || isProduction
+                      ? { NUXT_PUBLIC_SITE_URL: env.NUXT_PUBLIC_SITE_URL?.trim() || NIGHTLY_VERCEL_SITE_URL }
+                      : {}),
+              }
+            : {};
     const verifiedWasmRoot =
-        deployTarget === 'viewer' && promoteWasm
+        viewerTarget && promoteWasm && !skipCiWasmPromote
             ? reportsToSentry
                 ? projectRoot
                 : mkdtempSync(path.join(tmpdir(), 'evb-vercel-wasm-'))
@@ -744,6 +825,7 @@ export async function runPrivateVercelDeploy({
             runViewerPrebuiltBuild({
                 appVersion,
                 env: verifiedWasmRoot ? { ...env, EVB_CONSUME_WASM_TRANSFER: '1' } : env,
+                extraBuildEnv,
                 isProduction,
                 projectRoot,
                 spawnSyncImpl,
@@ -752,7 +834,7 @@ export async function runPrivateVercelDeploy({
         if (verifiedWasmRoot && prebuilt) {
             assertTransferredWasmOutput(verifiedWasmRoot, path.join(projectRoot, '.vercel/output/static'));
         }
-        prepared = preparePrivateDeploySource({ deployTarget, prebuilt, projectRoot, verifiedWasmRoot });
+        prepared = preparePrivateDeploySource({ deployTarget, env, prebuilt, projectRoot, verifiedWasmRoot });
     } finally {
         if (verifiedWasmRoot && verifiedWasmRoot !== projectRoot) {
             rmSync(verifiedWasmRoot, { recursive: true, force: true });
@@ -760,6 +842,7 @@ export async function runPrivateVercelDeploy({
     }
     const commandArgs = buildPrivateDeployArgs(prepared.sourceRoot, deployArgs, {
         appVersion,
+        buildEnv: extraBuildEnv,
         prebuilt,
     });
     const vercelEnv = withScratchGitCeiling(env, prepared.scratchRoot);
