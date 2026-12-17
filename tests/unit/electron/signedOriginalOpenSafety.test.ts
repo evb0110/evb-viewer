@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
 import type { IDocumentsDialogContext } from '@electron/features/documents/documentsContexts';
 
@@ -246,5 +247,45 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
 
         const normalizeOptions = mocks.normalizePdfAppendBase.mock.calls[0]?.[2] as Record<string, unknown> | undefined;
         expect(normalizeOptions?.initialAdmission).toBeUndefined();
+    });
+
+    it('refuses a 0-byte PDF as empty-pdf without running encryption, admission, signature, or rewrite probes', async () => {
+        const emptyPath = join(tempRoot, 'empty.pdf') as TOpenPath;
+        await writeFile(emptyPath, new Uint8Array());
+
+        await expect(openFileAsDocument(emptyPath, 11)).rejects.toMatchObject({
+            name: 'DocumentOpenRefusalError',
+            code: 'empty-pdf',
+        });
+
+        expect(mocks.isPdfFileEncrypted).not.toHaveBeenCalled();
+        expect(mocks.probePdfAppendAdmission).not.toHaveBeenCalled();
+        expect(mocks.analyzePdfConformancePath).not.toHaveBeenCalled();
+        expect(mocks.normalizePdfAppendBase).not.toHaveBeenCalled();
+        expect(mocks.loggerWarn).not.toHaveBeenCalled();
+        expect(store.openDocuments.size).toBe(0);
+    });
+
+    it('skips the pre-rewrite signature probe when an unencrypted damaged PDF is refused during rewrite', async () => {
+        const damagedPath = join(tempRoot, 'damaged.pdf') as TOpenPath;
+        await writeFile(damagedPath, new TextEncoder().encode('not a pdf header'));
+        mocks.probePdfAppendAdmission.mockResolvedValueOnce({
+            verdict: 'repairable',
+            repairKind: 'xref',
+            reason: 'missing startxref',
+        });
+        mocks.normalizePdfAppendBase.mockRejectedValueOnce(
+            new DocumentOpenRefusalError('invalid-pdf', 'PDF rewrite failed: qpdf(rewrite) exited with code 2'),
+        );
+
+        await expect(openFileAsDocument(damagedPath, 11)).rejects.toMatchObject({
+            name: 'DocumentOpenRefusalError',
+            code: 'invalid-pdf',
+        });
+
+        expect(mocks.normalizePdfAppendBase).toHaveBeenCalledTimes(1);
+        expect(mocks.analyzePdfConformancePath).not.toHaveBeenCalled();
+        expect(mocks.loggerWarn).not.toHaveBeenCalled();
+        expect(store.openDocuments.size).toBe(0);
     });
 });
