@@ -1,3 +1,8 @@
+import {
+    ensurePdfPageIdentityScope,
+    formatPdfAnnotationDomId,
+    notifyPdfAnnotationLayerCleared,
+} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IPdfViewport } from '@app/types/pdfDocument';
 import {
     renderIconAnnotationElement,
@@ -93,6 +98,7 @@ function cleanupActiveLayer(container: HTMLElement, expectedState?: IActiveAnnot
     activeAnnotationLayers.delete(container);
     active.controller.abort();
     container.replaceChildren();
+    notifyPdfAnnotationLayerCleared(container);
     if (active.ownsScaleCssVars) {
         container.style.removeProperty('--scale-factor');
         container.style.removeProperty('--user-unit');
@@ -132,6 +138,7 @@ export async function renderPdfAnnotationLayer({
     annotations,
     renderForms = false,
     imageResourcesPath,
+    identityScope,
 }: IRenderPdfAnnotationLayerOptions): Promise<IPdfAnnotationLayer> {
     // Abort any prior render's callbacks and clear stale DOM owned by this container.
     cleanupActiveLayer(div);
@@ -151,6 +158,8 @@ export async function renderPdfAnnotationLayer({
     const doc = div.ownerDocument;
     const scopeId = ++nextClipPathScopeId;
     let clipIndex = 0;
+    const pageIdentityScope = ensurePdfPageIdentityScope(div, identityScope);
+    const assignedAnnotationDomIds = new Set<string>();
 
     const context: IAnnotationRenderContext = {
         doc,
@@ -161,6 +170,14 @@ export async function renderPdfAnnotationLayer({
         pageBounds: currentBounds,
         dontFlip: currentViewport.dontFlip === true,
         allocateClipPathId: () => `clippath_evb_${scopeId}_${++clipIndex}`,
+        allocateElementDomId: (annotationId: string) => {
+            const domId = formatPdfAnnotationDomId(pageIdentityScope, annotationId);
+            if (assignedAnnotationDomIds.has(domId)) {
+                return null;
+            }
+            assignedAnnotationDomIds.add(domId);
+            return domId;
+        },
     };
 
     const fragment = doc.createDocumentFragment();

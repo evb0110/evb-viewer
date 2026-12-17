@@ -3,6 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PDFDocument, PDFName, PDFNumber, PDFString } from 'pdf-lib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+    allocatePdfPageIdentityScope,
+    ensurePdfPageIdentityScope,
+    formatPdfAnnotationDomId,
+    formatPdfMarkedContentDomId,
+    pdfViewerDomClasses,
+} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type { IPdfPage, IPdfTextContent } from '@app/types/pdfDocument';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import { createPdfTextLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
@@ -121,31 +128,32 @@ describe('createPdfStructTreeLayer', () => {
         const docEl = dom!.querySelector('[role="document"]');
         expect(docEl).not.toBeNull();
 
+        const mc = (id: string) => formatPdfMarkedContentDomId(layer.identityScope, id);
         const headings = Array.from(dom!.querySelectorAll('[role="heading"]'));
         expect(headings.map((el) => [el.getAttribute('aria-level'), el.getAttribute('aria-owns')])).toEqual([
-            ['1', 'mc_title'],
-            ['1', 'mc_h1'],
-            ['2', 'mc_h2'],
-            ['7', 'mc_h7'],
-            [null, 'mc_h'],
+            ['1', mc('mc_title')],
+            ['1', mc('mc_h1')],
+            ['2', mc('mc_h2')],
+            ['7', mc('mc_h7')],
+            [null, mc('mc_h')],
         ]);
 
         expect(dom!.querySelector('[role="region"][aria-label="Introduction"]')).not.toBeNull();
         expect(dom!.querySelector('[role="group"] [role="paragraph"][aria-label="Replacement text"]')).not.toBeNull();
-        expect(dom!.querySelector('[role="paragraph"][lang="fr"][aria-owns="mc_p"]')).not.toBeNull();
-        expect(dom!.querySelector('[role="blockquote"][aria-owns="mc_bq"]')).not.toBeNull();
-        expect(dom!.querySelector('[role="complementary"][aria-owns="mc_aside"]')).not.toBeNull();
+        expect(dom!.querySelector(`[role="paragraph"][lang="fr"][aria-owns="${mc('mc_p')}"]`)).not.toBeNull();
+        expect(dom!.querySelector(`[role="blockquote"][aria-owns="${mc('mc_bq')}"]`)).not.toBeNull();
+        expect(dom!.querySelector(`[role="complementary"][aria-owns="${mc('mc_aside')}"]`)).not.toBeNull();
         expect(dom!.querySelectorAll('[role="note"]')).toHaveLength(2);
-        expect(dom!.querySelector('[role="code"][aria-owns="mc_code"]')).not.toBeNull();
-        expect(dom!.querySelector('[role="emphasis"][aria-owns="mc_em"]')).not.toBeNull();
-        expect(dom!.querySelector('[role="strong"][aria-owns="mc_strong"]')).not.toBeNull();
-        expect(dom!.querySelector('[role="subscript"][aria-owns="mc_sub"]')).not.toBeNull();
+        expect(dom!.querySelector(`[role="code"][aria-owns="${mc('mc_code')}"]`)).not.toBeNull();
+        expect(dom!.querySelector(`[role="emphasis"][aria-owns="${mc('mc_em')}"]`)).not.toBeNull();
+        expect(dom!.querySelector(`[role="strong"][aria-owns="${mc('mc_strong')}"]`)).not.toBeNull();
+        expect(dom!.querySelector(`[role="subscript"][aria-owns="${mc('mc_sub')}"]`)).not.toBeNull();
         expect(dom!.querySelector('[role="math"][aria-label="E equals m c squared"]')).not.toBeNull();
         expect(dom!.querySelector('[role="form"][aria-label="Contact form"]')).not.toBeNull();
         // Unknown custom roles still preserve their tagged content without invalid ARIA roles.
-        expect(dom!.querySelector('[aria-owns="mc_custom"]')?.hasAttribute('role')).toBe(false);
+        expect(dom!.querySelector(`[aria-owns="${mc('mc_custom')}"]`)?.hasAttribute('role')).toBe(false);
         // Artifacts are omitted from the accessible structure tree.
-        expect(dom!.querySelector('[aria-owns="mc_artifact"]')).toBeNull();
+        expect(dom!.querySelector(`[aria-owns="${mc('mc_artifact')}"]`)).toBeNull();
         // Lists and TOCs map to list / listitem.
         expect(dom!.querySelectorAll('[role="list"]')).toHaveLength(2);
         expect(dom!.querySelectorAll('[role="listitem"]')).toHaveLength(2);
@@ -213,7 +221,9 @@ describe('createPdfStructTreeLayer', () => {
 
         const table = dom!.querySelector('[role="table"]');
         expect(table?.getAttribute('aria-description')).toBe('Quarterly financial breakdown');
-        expect(table?.querySelector('[role="caption"][aria-owns="mc_cap"]')).not.toBeNull();
+        expect(
+            table?.querySelector(`[role="caption"][aria-owns="${formatPdfMarkedContentDomId(layer.identityScope, 'mc_cap')}"]`),
+        ).not.toBeNull();
         expect(table?.querySelectorAll('[role="rowgroup"]')).toHaveLength(2);
 
         const colHeader = table!.querySelector<HTMLElement>('[role="columnheader"]')!;
@@ -253,21 +263,23 @@ describe('createPdfStructTreeLayer', () => {
 
         const layer = createPdfStructTreeLayer({ page: createMockPage(tree) });
         const dom = await layer.render();
+        const mc = (id: string) => formatPdfMarkedContentDomId(layer.identityScope, id);
         const paragraph = dom!.querySelector('[role="paragraph"]')!;
         const childOwned = Array.from(paragraph.children).map((el) => [el.getAttribute('role'), el.getAttribute('aria-owns')]);
         expect(childOwned).toEqual([
-            [null, 'mc_second_visually'],
-            ['strong', 'mc_emphasis'],
-            [null, 'mc_first_visually'],
+            [null, mc('mc_second_visually')],
+            ['strong', mc('mc_emphasis')],
+            [null, mc('mc_first_visually')],
         ]);
     });
 
     it('positions figure bbox overlays in the text layer using rawDims and stays idempotent', async () => {
+        const identityScope = allocatePdfPageIdentityScope();
         const textLayerDiv = document.createElement('div');
-        textLayerDiv.className = 'text-layer';
+        textLayerDiv.className = pdfViewerDomClasses.textLayer;
         const mcSpan = document.createElement('span');
         mcSpan.className = 'markedContent';
-        mcSpan.id = 'p1_fig_0';
+        mcSpan.id = formatPdfMarkedContentDomId(identityScope, 'p1_fig_0');
         textLayerDiv.append(mcSpan);
         const otherView = textLayerDiv.cloneNode(true);
         document.body.append(otherView);
@@ -295,6 +307,7 @@ describe('createPdfStructTreeLayer', () => {
         const layer = createPdfStructTreeLayer({
             page: createMockPage(tree),
             rawDims: { pageX: 50, pageY: 100, pageWidth: 600, pageHeight: 800 },
+            identityScope,
         });
         const dom = await layer.render();
         expect(dom?.querySelectorAll('[role="figure"]')).toHaveLength(2);
@@ -346,7 +359,7 @@ describe('createPdfStructTreeLayer', () => {
                             alt: 'Nested annot wrapper link',
                             children: [
                                 { type: 'content', id: 'p1_link_mc2' },
-                                { role: 'Annot', children: [{ type: 'object', id: 'wrapped-1' }] },
+                                { role: 'Annot', children: [{ type: 'annotation', id: 'wrapped-1' }] },
                             ],
                         },
                         {
@@ -383,7 +396,7 @@ describe('createPdfStructTreeLayer', () => {
         expect(firstLink!.hasAttribute('aria-label')).toBe(false);
         // Owned child is the content leaf, never the annotation leaf itself (no cycle).
         const ownedEl = dom!.querySelector(`#${ownedId}`);
-        expect(ownedEl?.getAttribute('aria-owns')).toBe('p1_link_mc0');
+        expect(ownedEl?.getAttribute('aria-owns')).toBe(formatPdfMarkedContentDomId(layer.identityScope, 'p1_link_mc0'));
 
         // 3. Repeated calls (e.g. annotation layer re-render) are idempotent.
         const repeatedAttrs = await layer.getAriaAttributes?.('pdfjs_internal_id_tagged-1', { enableLinkOwnership: true });
@@ -444,18 +457,20 @@ describe('createPdfStructTreeLayer', () => {
 
     it('integrates cleanly with usePdfTextLayerRenderer marked-content naming and annotation link sync', async () => {
         const pageContainer = document.createElement('div');
-        pageContainer.className = 'page_container';
+        pageContainer.className = pdfViewerDomClasses.pageContainer;
         pageContainer.dataset.page = '1';
         const renderLayer = document.createElement('div');
         renderLayer.className = 'page_canvas__render-layer';
         const textLayerDiv = document.createElement('div');
-        textLayerDiv.className = 'text-layer';
+        textLayerDiv.className = pdfViewerDomClasses.textLayer;
         const annotationLayerDiv = document.createElement('div');
-        annotationLayerDiv.className = 'annotation-layer';
+        annotationLayerDiv.className = pdfViewerDomClasses.annotationLayer;
         const linkSection = document.createElement('section');
         linkSection.className = 'linkAnnotation';
         const anchor = document.createElement('a');
         anchor.dataset.elementId = 'link-7';
+        const pageScope = ensurePdfPageIdentityScope(pageContainer);
+        anchor.id = formatPdfAnnotationDomId(pageScope, 'link-7');
         anchor.setAttribute('aria-label', 'Link to another place in this document');
         linkSection.append(anchor);
         annotationLayerDiv.append(linkSection);
@@ -572,9 +587,12 @@ describe('createPdfStructTreeLayer', () => {
             role: 'Root',
             children: [{ role: 'P', children: [{ type: 'content', id: 'mc_shallow' }] }, deepLeaf],
         };
-        const deepDom = await createPdfStructTreeLayer({ page: createMockPage(deepTree) }).render();
+        const deepLayer = createPdfStructTreeLayer({ page: createMockPage(deepTree) });
+        const deepDom = await deepLayer.render();
         expect(deepDom).not.toBeNull();
-        expect(deepDom!.querySelector('[aria-owns="mc_shallow"]')).not.toBeNull();
+        expect(
+            deepDom!.querySelector(`[aria-owns="${formatPdfMarkedContentDomId(deepLayer.identityScope, 'mc_shallow')}"]`),
+        ).not.toBeNull();
         expect(measureMaxDomDepth(deepDom!)).toBeLessThanOrEqual(128);
 
         // 2. Direct object cycle terminates cleanly while preserving valid siblings.
@@ -585,8 +603,11 @@ describe('createPdfStructTreeLayer', () => {
             role: 'Root',
             children: [cycleA, { role: 'P', children: [{ type: 'content', id: 'mc_after_cycle' }] }],
         };
-        const cyclicDom = await createPdfStructTreeLayer({ page: createMockPage(cyclicTree) }).render();
-        expect(cyclicDom?.querySelector('[aria-owns="mc_after_cycle"]')).not.toBeNull();
+        const cyclicLayer = createPdfStructTreeLayer({ page: createMockPage(cyclicTree) });
+        const cyclicDom = await cyclicLayer.render();
+        expect(
+            cyclicDom?.querySelector(`[aria-owns="${formatPdfMarkedContentDomId(cyclicLayer.identityScope, 'mc_after_cycle')}"]`),
+        ).not.toBeNull();
 
         // 3. Invalid / empty / missing / rejecting structures return null safely.
         expect(await createPdfStructTreeLayer({ page: createMockPage(null, { omitMethod: true }) }).render()).toBeNull();
@@ -611,11 +632,16 @@ describe('createPdfStructTreeLayer', () => {
         expect(await failingLayer.getAriaAttributes?.('pdfjs_internal_id_1R', { enableLinkOwnership: true })).toBeNull();
 
         // 5. Non-Root top-level node is wrapped in .structTree cleanly.
-        const unwrappedDom = await createPdfStructTreeLayer({
+        const unwrappedLayer = createPdfStructTreeLayer({
             page: createMockPage({ role: 'P', children: [{ type: 'content', id: 'mc_direct' }] }),
-        }).render();
+        });
+        const unwrappedDom = await unwrappedLayer.render();
         expect(unwrappedDom?.className).toBe('structTree');
-        expect(unwrappedDom?.querySelector('[role="paragraph"][aria-owns="mc_direct"]')).not.toBeNull();
+        expect(
+            unwrappedDom?.querySelector(
+                `[role="paragraph"][aria-owns="${formatPdfMarkedContentDomId(unwrappedLayer.identityScope, 'mc_direct')}"]`,
+            ),
+        ).not.toBeNull();
     });
 
     it('renders real tagged PDF fixtures paired with the standalone text layer and tagged Link OBJR PDFs', async () => {
@@ -632,13 +658,15 @@ describe('createPdfStructTreeLayer', () => {
                 const textContent = (await page.getTextContent({ includeMarkedContent: true })) as unknown as IPdfTextContent;
 
                 const textLayerDiv = document.createElement('div');
-                textLayerDiv.className = 'text-layer';
+                textLayerDiv.className = pdfViewerDomClasses.textLayer;
                 document.body.append(textLayerDiv);
-                await createPdfTextLayer({ textContentSource: textContent, container: textLayerDiv, viewport }).render();
+                const identityScope = ensurePdfPageIdentityScope(textLayerDiv);
+                await createPdfTextLayer({ textContentSource: textContent, container: textLayerDiv, viewport, identityScope }).render();
 
                 const structLayer = createPdfStructTreeLayer({
                     page: cast<IPdfPage>(page),
                     rawDims: viewport.rawDims,
+                    identityScope,
                 });
                 const dom = await structLayer.render();
                 expect(dom).not.toBeNull();
