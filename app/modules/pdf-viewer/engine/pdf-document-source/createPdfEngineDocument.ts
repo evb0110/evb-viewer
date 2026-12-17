@@ -1,4 +1,4 @@
-import type { IPdfDocument, IPdfPage, IPdfTextContentChunk } from '@app/types/pdfDocument';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { TPdfViewerAnnotation } from '@contracts/pdfViewerAnnotations';
 import type { TPdfViewerData, TPdfViewerQuery } from '@contracts/pdfViewerData';
@@ -67,17 +67,6 @@ export function createPdfEngineDocument({ info, controller, read, readTile, onPa
                     throw new Error(`Unable to extract complete text from PDF page ${pageNumber}`);
                 }
                 return result.content;
-            },
-            streamTextContent(options) {
-                return new ReadableStream<IPdfTextContentChunk>({
-                    async pull(stream) {
-                        const content = await page.getTextContent(options);
-                        if (stream.desiredSize !== null && stream.desiredSize > 0) {
-                            stream.enqueue({ ...content, last: true });
-                            stream.close();
-                        }
-                    },
-                });
             },
             async getAnnotations(options) {
                 signal.throwIfAborted();

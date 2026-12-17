@@ -38,6 +38,7 @@ import {
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { PDF_SELECTABLE_TEXT_OPTIONS, UnsupportedPdfPageTextError, type IPdfPageTextOptions } from '@pdf-core/pdfPageText';
 import { measureDevPerf } from '@app/modules/pdf-viewer/engine/devPerf';
 import { logPdfNav } from '@app/modules/pdf-viewer/runtime/logPdfNav';
@@ -50,7 +51,7 @@ import {
 } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import { isEligibleForStructTreeLinkOwnership } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import { PDF_PAGE_SCALE_CSS_VARS } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import { coalescePdfTextLayerContent, createPdfTextLayerCoalesceTransformStream } from '@pdf-core/pdfTextItems';
+import { coalescePdfTextLayerContent } from '@pdf-core/pdfTextItems';
 import { isAutomationSession } from '@app/utils/isAutomationSession';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
@@ -450,8 +451,8 @@ export const usePdfTextLayerRenderer = (deps: {
         return Boolean(textContent?.items.some((item) => 'str' in item && String(item.str ?? '').trim().length > 0));
     }
 
-    async function getPdfTextContentSource(pdfPage: IPdfPage): Promise<TTextLayerTextContentSource> {
-        return pdfPage.streamTextContent?.(PDF_TEXT_LAYER_OPTIONS) ?? pdfPage.getTextContent(PDF_TEXT_LAYER_OPTIONS);
+    async function getPdfTextContentSource(pdfPage: IPdfPage, signal?: AbortSignal): Promise<TTextLayerTextContentSource> {
+        return awaitWithAbort(pdfPage.getTextContent(PDF_TEXT_LAYER_OPTIONS), signal);
     }
 
     function exposeMarkedContentNames(structure: HTMLElement, textLayerDiv: HTMLElement) {
@@ -1008,7 +1009,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 identityScope: record.identityScope,
             });
             throwIfAborted(signal);
-            const renderedStructure = await structTreeLayer.render();
+            const renderedStructure = await awaitWithAbort(structTreeLayer.render(), signal);
             throwIfAborted(signal);
             const structTreeDom = typeof HTMLElement !== 'undefined' && renderedStructure instanceof HTMLElement ? renderedStructure : null;
             return structTreeDom
@@ -1143,16 +1144,16 @@ export const usePdfTextLayerRenderer = (deps: {
         const { pdfPage, viewport, workingCopyPath, documentRevisionToken } = record;
         const pageNumber = requirePageNumber(pdfPage.pageNumber);
         if (!workingCopyPath || !documentRevisionToken) {
-            return getPdfTextContentSource(pdfPage);
+            return getPdfTextContentSource(pdfPage, signal);
         }
         const cachedPageOcrAvailability = peekPageOcrData(workingCopyPath, documentRevisionToken, pageNumber);
         if (cachedPageOcrAvailability === false) {
-            return getPdfTextContentSource(pdfPage);
+            return getPdfTextContentSource(pdfPage, signal);
         }
         let hasOcrFallbackForPage = cachedPageOcrAvailability === true;
         if (cachedPageOcrAvailability === null) {
             try {
-                hasOcrFallbackForPage = await hasPageOcrData(workingCopyPath, documentRevisionToken, pageNumber);
+                hasOcrFallbackForPage = await awaitWithAbort(hasPageOcrData(workingCopyPath, documentRevisionToken, pageNumber), signal);
                 throwIfAborted(signal);
             } catch (ocrAvailabilityError) {
                 if (signal?.aborted) {
@@ -1162,10 +1163,10 @@ export const usePdfTextLayerRenderer = (deps: {
             }
         }
         if (!hasOcrFallbackForPage) {
-            return getPdfTextContentSource(pdfPage);
+            return getPdfTextContentSource(pdfPage, signal);
         }
         // Native PDF text wins; OCR text stands in only for a page without any.
-        const pageTextContent = await pdfPage.getTextContent(PDF_TEXT_LAYER_OPTIONS).catch((error: unknown) => {
+        const pageTextContent = await awaitWithAbort(pdfPage.getTextContent(PDF_TEXT_LAYER_OPTIONS), signal).catch((error: unknown) => {
             if (error instanceof UnsupportedPdfPageTextError) {
                 return { items: [], styles: {}, lang: null };
             }
@@ -1176,7 +1177,10 @@ export const usePdfTextLayerRenderer = (deps: {
             return pageTextContent;
         }
         try {
-            const ocrTextContent = await getOcrTextContent(workingCopyPath, documentRevisionToken, pageNumber, viewport);
+            const ocrTextContent = await awaitWithAbort(
+                getOcrTextContent(workingCopyPath, documentRevisionToken, pageNumber, viewport),
+                signal,
+            );
             throwIfAborted(signal);
             if (ocrTextContent) {
                 return ocrTextContent;
@@ -1241,10 +1245,7 @@ export const usePdfTextLayerRenderer = (deps: {
             if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
                 throw createAbortError();
             }
-            const textContentSource: TTextLayerTextContentSource =
-                rawTextContentSource instanceof ReadableStream
-                    ? rawTextContentSource.pipeThrough(createPdfTextLayerCoalesceTransformStream())
-                    : coalescePdfTextLayerContent(rawTextContentSource);
+            const textContentSource: TTextLayerTextContentSource = coalescePdfTextLayerContent(rawTextContentSource);
 
             const createdTextLayer = createPdfTextLayer({
                 textContentSource,
@@ -1289,26 +1290,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 : undefined;
             if (heldTextLayerPublication) {
                 document.body.dataset.textLayerPublication = 'held';
-                await new Promise<void>((resolveHold, rejectHold) => {
-                    if (signal?.aborted) {
-                        rejectHold(createAbortError());
-                        return;
-                    }
-                    const onAbort = () => {
-                        rejectHold(createAbortError());
-                    };
-                    signal?.addEventListener('abort', onAbort, { once: true });
-                    void heldTextLayerPublication.then(
-                        () => {
-                            signal?.removeEventListener('abort', onAbort);
-                            resolveHold();
-                        },
-                        (error) => {
-                            signal?.removeEventListener('abort', onAbort);
-                            rejectHold(error);
-                        },
-                    );
-                });
+                await awaitWithAbort(heldTextLayerPublication, signal);
                 if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
                     throw createAbortError();
                 }

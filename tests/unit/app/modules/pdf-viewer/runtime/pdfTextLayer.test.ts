@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { compileWasmBinary, openDocument } from 'evb-pdf-rs';
 import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import type { IPdfTextContent, IPdfTextContentChunk, IPdfViewport } from '@app/types/pdfDocument';
+import type { IPdfTextContent, IPdfViewport } from '@app/types/pdfDocument';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {
     clearTextLayerTextMapping,
@@ -16,6 +19,9 @@ import {
     syncPdfTextLayerTransformFromPageContainer,
     type ICreatePdfTextLayerOptions,
 } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
+import * as pdfMetricsFontModule from '@app/modules/pdf-viewer/runtime/rendering/pdfMetricsFont';
+import { coalescePdfTextLayerContent } from '@pdf-core/pdfTextItems';
+import { PDF_SELECTABLE_TEXT_OPTIONS } from '@pdf-core/pdfPageText';
 import { isAbortError } from '@contracts/isAbortError';
 
 function createViewport(
@@ -434,85 +440,205 @@ describe('createPdfTextLayer', () => {
         expect(standaloneContainer.style.getPropertyValue('--total-scale-factor')).toBe('4');
     });
 
-    it('streams chunks with cross-chunk styles and marked content, and cancels cleanly mid-stream', async () => {
-        const { container } = createTextLayerContainer();
-        let controllerRef!: ReadableStreamDefaultController<IPdfTextContentChunk>;
-        const stream = new ReadableStream<IPdfTextContentChunk>({
-            start(controller) {
-                controllerRef = controller;
-            },
-        });
+    it('cooperatively batches coalesced output on 127/128/129/257 boundaries with real task yields, carrying styles, lang, marked parents, bidi, and offsets', async () => {
+        installCanvasMeasureStub();
 
-        const layer = createPdfTextLayer({
-            textContentSource: stream,
-            container,
+        const makeMarkedTextContent = (textItemCount: number): IPdfTextContent => {
+            const items: IPdfTextContent['items'] = [{ type: 'beginMarkedContentProps', id: 'mc_cross_batch' }];
+            for (let index = 0; index < textItemCount; index += 1) {
+                const isRtl = index % 5 === 0;
+                items.push({
+                    str: isRtl ? `א${index}` : `W${index}`,
+                    dir: isRtl ? 'rtl' : 'ltr',
+                    transform: [12, 0, 0, 12, 40, 760 - index * 2],
+                    width: 24,
+                    height: 12,
+                    fontName: 'f1',
+                    hasEOL: true,
+                });
+            }
+            items.push({ type: 'endMarkedContent' });
+            return {
+                lang: 'he',
+                styles: { f1: { fontFamily: 'serif', ascent: 0.8 } },
+                items,
+            };
+        };
+
+        // Exact 127 / 128 / 129 / 257 item boundaries (total items including 2 marked-content markers).
+        for (const [totalItemCount, expectedYields] of [
+            [127, 0],
+            [128, 0],
+            [129, 1],
+            [257, 2],
+        ] as const) {
+            const textContent = makeMarkedTextContent(totalItemCount - 2);
+            expect(textContent.items).toHaveLength(totalItemCount);
+
+            const { container: yieldedContainer } = createTextLayerContainer();
+            let yields = 0;
+            const sharedScope = 'r03-batch-parity-scope';
+            const yieldedLayer = createPdfTextLayer({
+                textContentSource: textContent,
+                container: yieldedContainer,
+                viewport: createViewport(),
+                identityScope: sharedScope,
+                yieldControl: async () => {
+                    yields += 1;
+                    await Promise.resolve();
+                },
+            });
+            await yieldedLayer.render();
+            expect(yields, `items=${totalItemCount}`).toBe(expectedYields);
+
+            const { container: directContainer } = createTextLayerContainer();
+            const directLayer = createPdfTextLayer({
+                textContentSource: textContent,
+                container: directContainer,
+                viewport: createViewport(),
+                identityScope: sharedScope,
+                yieldControl: () => {},
+            });
+            await directLayer.render();
+
+            expect(yieldedContainer.lang).toBe('he');
+            expect(yieldedContainer.innerHTML).toBe(directContainer.innerHTML);
+            expect(yieldedLayer.textContentItemsStr).toEqual(directLayer.textContentItemsStr);
+            expect(yieldedLayer.textDivs.map((div) => [div.textContent, div.dir, div.style.fontFamily])).toEqual(
+                directLayer.textDivs.map((div) => [div.textContent, div.dir, div.style.fontFamily]),
+            );
+            const mcScope = ensurePdfPageIdentityScope(yieldedContainer);
+            const mc = yieldedContainer.querySelector(`#${formatPdfMarkedContentDomId(mcScope, 'mc_cross_batch')}`);
+            expect(mc?.querySelectorAll('span')).toHaveLength(totalItemCount - 2);
+            expect(yieldedLayer.textDivs[yieldedLayer.textDivs.length - 1]!.parentElement).toBe(mc);
+            expect(yieldedLayer.textDivs[yieldedLayer.textDivs.length - 1]!.style.fontFamily).toBe('serif');
+
+            // Search highlight range across batch boundary resolves identically.
+            registerTextLayerTextMapping(yieldedContainer, yieldedLayer);
+            registerTextLayerTextMapping(directContainer, directLayer);
+            const lastIndex = totalItemCount - 3;
+            const lastToken = lastIndex % 5 === 0 ? `א${lastIndex}` : `W${lastIndex}`;
+            const yieldedIndex = getCachedTextLayerIndex(yieldedContainer);
+            const directIndex = getCachedTextLayerIndex(directContainer);
+            expect(yieldedIndex.text).toBe(directIndex.text);
+            expect(yieldedIndex.text).toContain(lastToken);
+            const range = createTextLayerRangeForSearchOccurrence(yieldedContainer, {
+                text: lastToken,
+                pageMatchIndex: 0,
+            });
+            expect(range?.toString()).toBe(lastToken);
+            clearTextLayerTextMapping(yieldedContainer);
+            clearTextLayerTextMapping(directContainer);
+        }
+
+        // Default yieldControl performs a real macrotask yield (not only microtasks) on >128 items.
+        const { container: macroContainer } = createTextLayerContainer();
+        const macroContent = makeMarkedTextContent(129);
+        const macroLayer = createPdfTextLayer({
+            textContentSource: macroContent,
+            container: macroContainer,
             viewport: createViewport(),
         });
-        const renderPromise = layer.render();
-
-        controllerRef.enqueue({
-            lang: 'en',
-            styles: { f1: { fontFamily: 'serif', ascent: 0.8 } },
-            items: [
-                { type: 'beginMarkedContentProps', id: 'stream_mc' },
-                { str: 'Chunk1', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 40, height: 12, fontName: 'f1', hasEOL: false },
-            ],
+        let microtasksSettledBeforeRender = false;
+        let renderFinished = false;
+        const macroRender = macroLayer.render().then(() => {
+            renderFinished = true;
         });
-        controllerRef.enqueue({
-            lang: null,
-            styles: {},
-            items: [
-                { str: 'Chunk2', dir: 'ltr', transform: [12, 0, 0, 12, 120, 720], width: 40, height: 12, fontName: 'f1', hasEOL: true },
-                { type: 'endMarkedContent' },
-            ],
-            last: true,
-        });
-        controllerRef.close();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        microtasksSettledBeforeRender = !renderFinished;
+        await macroRender;
+        expect(microtasksSettledBeforeRender).toBe(true);
+        expect(macroLayer.textDivs).toHaveLength(129);
+    });
 
-        await renderPromise;
-        expect(layer.textContentItemsStr).toEqual(['Chunk1', 'Chunk2']);
-        const streamScope = ensurePdfPageIdentityScope(container);
-        const mc = container.querySelector(`#${formatPdfMarkedContentDomId(streamScope, 'stream_mc')}`);
-        expect(mc?.textContent).toBe('Chunk1Chunk2');
-        expect(layer.textDivs[1]!.style.fontFamily).toBe('serif');
+    it('aborts promptly during held font load or mid-batch yield without leaking fonts or committing stale DOM', async () => {
+        installCanvasMeasureStub();
 
-        // Mid-stream cancellation
+        // 1. Held font promise: cancel() rejects render() before font resolves and releases late font.
+        const fontRelease = vi.fn();
+        const fontHold = Promise.withResolvers<pdfMetricsFontModule.ILoadedPdfMetricsFont | null>();
+        const ensureFontSpy = vi.spyOn(pdfMetricsFontModule, 'ensurePdfMetricsFont').mockImplementation(() => fontHold.promise);
+        try {
+            const { container } = createTextLayerContainer();
+            const layer = createPdfTextLayer({
+                textContentSource: {
+                    lang: 'en',
+                    styles: { f1: { fontFamily: 'sans-serif', charWidths: { A: 600 } } },
+                    items: [
+                        { str: 'A', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 8, height: 12, fontName: 'f1', hasEOL: false },
+                    ],
+                },
+                container,
+                viewport: createViewport(),
+            });
+            const renderPromise = layer.render();
+            await Promise.resolve();
+            layer.cancel();
+            await expect(renderPromise).rejects.toSatisfy((error: unknown) => isAbortError(error));
+            expect(container.childNodes).toHaveLength(0);
+            expect(container.lang).toBe('');
+            expect(layer.textDivs).toHaveLength(0);
+            expect(layer.textContentItemsStr).toHaveLength(0);
+
+            // Resolve the held font late: must immediately release with zero leaked lease.
+            fontHold.resolve({
+                familyName: 'evb-metrics-late',
+                ascender: 800,
+                descender: -200,
+                spaceAdvance: 250,
+                charWidths: new Map([[65, 600]]),
+                release: fontRelease,
+            });
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(fontRelease).toHaveBeenCalledTimes(1);
+        } finally {
+            ensureFontSpy.mockRestore();
+        }
+
+        // 2. Mid-batch yield cancellation commits zero partial spans to container.
         const { container: cancelContainer } = createTextLayerContainer();
-        const cancelSpy = vi.fn();
-        let cancelController!: ReadableStreamDefaultController<IPdfTextContentChunk>;
-        const cancellableStream = new ReadableStream<IPdfTextContentChunk>({
-            start(controller) {
-                cancelController = controller;
-            },
-            cancel() {
-                cancelSpy();
-            },
-        });
-
+        const yieldEntered = Promise.withResolvers<void>();
+        const yieldHold = Promise.withResolvers<void>();
+        const largeContent: IPdfTextContent = {
+            lang: 'en',
+            styles: { f1: { fontFamily: 'sans-serif' } },
+            items: Array.from({ length: 140 }, (_, index) => ({
+                str: `Item${index}`,
+                dir: 'ltr',
+                transform: [12, 0, 0, 12, 72, 720 - index * 2],
+                width: 40,
+                height: 12,
+                fontName: 'f1',
+                hasEOL: true,
+            })),
+        };
         const cancelledLayer = createPdfTextLayer({
-            textContentSource: cancellableStream,
+            textContentSource: largeContent,
             container: cancelContainer,
             viewport: createViewport(),
+            yieldControl: () => {
+                yieldEntered.resolve();
+                return yieldHold.promise;
+            },
         });
         const cancelledPromise = cancelledLayer.render();
-        cancelController.enqueue({
-            lang: null,
-            styles: { f1: { fontFamily: 'sans-serif' } },
-            items: [
-                { str: 'Partial', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 40, height: 12, fontName: 'f1', hasEOL: false },
-            ],
-        });
-
+        await yieldEntered.promise;
         cancelledLayer.cancel();
         await expect(cancelledPromise).rejects.toSatisfy((error: unknown) => isAbortError(error));
-        expect(cancelSpy).toHaveBeenCalledTimes(1);
+        expect(cancelContainer.childNodes).toHaveLength(0);
+        expect(cancelContainer.lang).toBe('');
+        expect(cancelledLayer.textDivs).toHaveLength(0);
+        yieldHold.resolve();
 
-        // Update after cancel is a no-op
+        // Update after cancel is a no-op.
         const rotationBefore = cancelContainer.getAttribute('data-main-rotation');
         cancelledLayer.update({ viewport: createViewport({ rotation: 90 }) });
         expect(cancelContainer.getAttribute('data-main-rotation')).toBe(rotationBefore);
 
-        // Pre-cancelled render rejects immediately
+        // Pre-cancelled render rejects immediately.
         const preCancelled = createPdfTextLayer({
             textContentSource: { lang: null, styles: {}, items: [] },
             container: cancelContainer,
@@ -520,5 +646,98 @@ describe('createPdfTextLayer', () => {
         });
         preCancelled.cancel();
         await expect(preCancelled.render()).rejects.toSatisfy((error: unknown) => isAbortError(error));
+    });
+
+    it('produces identical strings, item/div offsets, and search highlight ranges on real Rust-backed fixtures across scripts and layouts', async () => {
+        installCanvasMeasureStub();
+        const repoRoot = resolve(import.meta.dirname, '../../../../../..');
+        const [readerWasm, tileWasm] = await Promise.all([
+            compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-reader.wasm'))),
+            compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-tile.wasm'))),
+        ]);
+        const fixtures = [
+            'tests/fixtures/pdf-text/tagged-prose-table.pdf',
+            'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf',
+            'tests/fixtures/browser/search/foreign-rtl.pdf',
+            'tests/fixtures/browser/search/vertical.pdf',
+            'tests/fixtures/browser/search/mixed-vertical.pdf',
+            'tests/fixtures/pdf-text/adversarial-columns.pdf',
+            'tests/fixtures/electron/pdf-preservation/layers-and-tags.pdf',
+        ];
+        for (const rel of fixtures) {
+            const doc = await openDocument({ data: readFileSync(resolve(repoRoot, rel)), readerWasm, tileWasm });
+            try {
+                const page = await doc.getPage(1);
+                const rawContent = (await page.getTextContent({
+                    ...PDF_SELECTABLE_TEXT_OPTIONS,
+                    includeCharMetrics: true,
+                })) as IPdfTextContent;
+                const coalesced = coalescePdfTextLayerContent(rawContent);
+                const viewport = page.getViewport({ scale: 1 }) as IPdfViewport;
+
+                const { container: yieldedContainer } = createTextLayerContainer();
+                const { container: baselineContainer } = createTextLayerContainer();
+
+                const sharedFixtureScope = 'r03-fixture-parity-scope';
+                const yieldedLayer = createPdfTextLayer({
+                    textContentSource: coalesced,
+                    container: yieldedContainer,
+                    viewport,
+                    identityScope: sharedFixtureScope,
+                });
+                const baselineLayer = createPdfTextLayer({
+                    textContentSource: coalesced,
+                    container: baselineContainer,
+                    viewport,
+                    identityScope: sharedFixtureScope,
+                    yieldControl: () => {},
+                });
+                await Promise.all([yieldedLayer.render(), baselineLayer.render()]);
+
+                expect(yieldedLayer.textContentItemsStr, rel).toEqual(baselineLayer.textContentItemsStr);
+                expect(yieldedContainer.innerHTML, rel).toBe(baselineContainer.innerHTML);
+                registerTextLayerTextMapping(yieldedContainer, yieldedLayer);
+                registerTextLayerTextMapping(baselineContainer, baselineLayer);
+                const yieldedIndex = getCachedTextLayerIndex(yieldedContainer);
+                const baselineIndex = getCachedTextLayerIndex(baselineContainer);
+                expect(yieldedIndex.text, rel).toBe(baselineIndex.text);
+                const firstWord = yieldedIndex.text.trim().split(/\s+/u)[0];
+                if (firstWord && firstWord.length > 0) {
+                    const yRange = createTextLayerRangeForSearchOccurrence(yieldedContainer, {
+                        text: firstWord,
+                        pageMatchIndex: 0,
+                    });
+                    const bRange = createTextLayerRangeForSearchOccurrence(baselineContainer, {
+                        text: firstWord,
+                        pageMatchIndex: 0,
+                    });
+                    expect(yRange?.toString(), rel).toBe(bRange?.toString());
+                }
+                const pageRotation = page.rotate === 90 || page.rotate === 180 || page.rotate === 270 ? page.rotate : 0;
+                const yBoxes = buildTextLineBoxesFromTextContent({
+                    textContent: coalesced,
+                    textMapping: {
+                        textDivs: yieldedLayer.textDivs,
+                        textContentItemsStr: yieldedLayer.textContentItemsStr,
+                    },
+                    pageView: page.view,
+                    pageRotation,
+                });
+                const bBoxes = buildTextLineBoxesFromTextContent({
+                    textContent: coalesced,
+                    textMapping: {
+                        textDivs: baselineLayer.textDivs,
+                        textContentItemsStr: baselineLayer.textContentItemsStr,
+                    },
+                    pageView: page.view,
+                    pageRotation,
+                });
+                expect(yBoxes, rel).toEqual(bBoxes);
+                clearTextLayerTextMapping(yieldedContainer);
+                clearTextLayerTextMapping(baselineContainer);
+            } finally {
+                await doc.loadingTask.destroy();
+            }
+        }
     });
 });

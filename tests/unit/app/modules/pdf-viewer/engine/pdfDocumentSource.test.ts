@@ -137,9 +137,8 @@ describe('createPdfDocumentSourceLoader', () => {
                 request: { pageNumber: 1, width: 2, height: 1, matrix: [1, 0, 0, -1, 0, 1], opaque: false, intent: 'none', stamp },
             }),
         );
-        const reader = page.streamTextContent({ includeMarkedContent: true }).getReader();
-        await expect(reader.read()).resolves.toEqual({ done: false, value: { ...text, last: true } });
-        await expect(reader.read()).resolves.toMatchObject({ done: true });
+        expect('streamTextContent' in page).toBe(false);
+        await expect(page.getTextContent({ includeMarkedContent: true })).resolves.toEqual(text);
         expect(queries).toContainEqual({ kind: 'text', pageNumber: 1, options: { includeMarkedContent: true } });
         expect(queries).toContainEqual({ kind: 'annotations', pageNumber: 1, intent: 'display', startIndex: 0, includeLinkText: true });
         await document.cleanup();

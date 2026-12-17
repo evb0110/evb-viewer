@@ -6,12 +6,15 @@ import type { MaybeRefOrGetter } from 'vue';
 import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TPdfViewerData } from '@contracts/pdfViewerData';
 import { UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
 import type { IPdfSearchMatch } from '@app/types/pdfUi';
 import { describe, expect, it, vi } from 'vitest';
 import { cast } from '@tests/helpers/cast';
 import { usePdfRendererTextLayerController } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererTextLayerController';
 import { usePdfTextLayerRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
+import * as pdfMetricsFontModule from '@app/modules/pdf-viewer/runtime/rendering/pdfMetricsFont';
+import { createPdfEngineDocument } from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
 import {
     createPdfViewportScrollActivityTracker,
     type IPdfViewportScrollActivity,
@@ -394,7 +397,7 @@ describe('usePdfRendererTextLayerController', () => {
         }
     });
 
-    it('coalesces streamed mirrored RTL OCR glyphs into unified positive-scale dir=rtl spans', async () => {
+    it('coalesces direct mirrored RTL OCR glyphs into unified positive-scale dir=rtl spans', async () => {
         const harness = createHarness();
         try {
             const items = [
@@ -403,22 +406,15 @@ describe('usePdfRendererTextLayerController', () => {
                 { str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 284, 600], width: 8, height: 0, fontName: 'f1', hasEOL: false },
                 { str: 'ܐ', dir: 'rtl', transform: [-16, 0, 0, 12, 276, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false },
             ];
+            const getTextContent = vi.fn(async () => ({ items, styles: { f1: { fontFamily: 'sans-serif' } }, lang: null }));
             const page = cast<IPdfPage>({
                 pageNumber: 1,
-                streamTextContent: vi.fn(
-                    () =>
-                        new ReadableStream({
-                            start(controller) {
-                                controller.enqueue({ items: items.slice(0, 2), styles: { f1: { fontFamily: 'sans-serif' } }, lang: null });
-                                controller.enqueue({ items: items.slice(2), styles: { f1: { fontFamily: 'sans-serif' } }, lang: null });
-                                controller.close();
-                            },
-                        }),
-                ),
+                getTextContent,
             });
 
             const result = await harness.render(page, 1);
             expect(result).toBe(true);
+            expect(getTextContent).toHaveBeenCalledTimes(1);
             const spans = Array.from(harness.textLayerDiv.querySelectorAll('span'));
             expect(spans).toHaveLength(1);
             expect(spans[0]!.textContent).toBe('ܕܣ̈ܐ');
@@ -427,6 +423,311 @@ describe('usePdfRendererTextLayerController', () => {
             expect(spans[0]!.style.getPropertyValue('--scale-x') || '1').toBe('1');
         } finally {
             harness.dispose();
+        }
+    });
+
+    it('releases waiter, slot, and fonts on abort during held extraction, font, structure, and publication without aborting a sibling pane', async () => {
+        // Shared engine document across Pane A and Pane B.
+        type TEngineTextContent = Extract<TPdfViewerData, { kind: 'text' }>['content'];
+        const page1TextHold = Promise.withResolvers<TEngineTextContent>();
+        const docController = new AbortController();
+        const sharedDoc = createPdfEngineDocument({
+            info: { kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false },
+            controller: docController,
+            read: async (query): Promise<TPdfViewerData> => {
+                if (query.kind === 'page') {
+                    return {
+                        kind: 'page',
+                        pageNumber: query.pageNumber,
+                        view: [0, 0, 612, 792],
+                        rotation: 0,
+                        userUnit: 1,
+                        ref: { num: query.pageNumber, gen: 0 },
+                        hasAnnotations: false,
+                        hasStructure: false,
+                    };
+                }
+                if (query.kind === 'text' && query.pageNumber === 1) {
+                    const content = await page1TextHold.promise;
+                    return { kind: 'text', content };
+                }
+                if (query.kind === 'text' && query.pageNumber === 2) {
+                    return {
+                        kind: 'text',
+                        content: {
+                            lang: 'en',
+                            styles: { f1: { fontFamily: 'sans-serif' } },
+                            items: [
+                                {
+                                    str: 'Pane B live text',
+                                    dir: 'ltr',
+                                    transform: [12, 0, 0, 12, 20, 700],
+                                    width: 80,
+                                    height: 12,
+                                    fontName: 'f1',
+                                    hasEOL: false,
+                                },
+                            ],
+                        },
+                    };
+                }
+                throw new Error(`Unexpected query ${query.kind}`);
+            },
+            readTile: async () => ({ pixels: new Uint8Array(0) }),
+        });
+
+        const paneA = createHarness();
+        const paneB = createHarness();
+        const prevRenderStruct = pdfjsStructure.renderStructElement;
+        const prevAutomation = Reflect.get(window, '__allowRendererFileOpenForAutomation');
+        try {
+            const page1 = await sharedDoc.getPage(1);
+            const page2 = await sharedDoc.getPage(2);
+
+            // Stage 1: Held extraction promise on Pane A -> abort Pane A; verify waiter releases, slot frees, shared doc stays alive, Pane B succeeds.
+            const abortA = new AbortController();
+            const pendingA = paneA.textLayerRenderer.renderTextLayer(
+                page1,
+                paneA.textLayerDiv,
+                page1.getViewport({ scale: 1 }),
+                abortA.signal,
+            );
+            await Promise.resolve();
+            abortA.abort(new DOMException('Pane A navigated away', 'AbortError'));
+            await expect(pendingA).rejects.toMatchObject({ name: 'AbortError' });
+            expect(sharedDoc.destroyed).toBe(false);
+            expect(paneA.textLayerDiv.childNodes).toHaveLength(0);
+
+            const renderPage2WithResolvedStruct = async (harness: ReturnType<typeof createHarness>) => {
+                const holdsBefore = pdfjsStructure.holds.length;
+                const renderPromise = harness.textLayerRenderer.renderTextLayer(
+                    page2,
+                    harness.textLayerDiv,
+                    page2.getViewport({ scale: 1 }),
+                );
+                await vi.waitFor(() => {
+                    expect(pdfjsStructure.holds.length).toBeGreaterThan(holdsBefore);
+                });
+                pdfjsStructure.holds[pdfjsStructure.holds.length - 1]!.resolve();
+                await renderPromise;
+            };
+
+            // Pane B reads from the exact same shared document independently while Pane A's old extraction is still unresolved.
+            paneB.container.dataset.page = '2';
+            await renderPage2WithResolvedStruct(paneB);
+            expect(paneB.textLayerDiv.textContent).toBe('Pane B live text');
+
+            // Background slot on Pane A must not be leaked: a subsequent background render completes immediately.
+            paneA.container.dataset.page = '2';
+            await renderPage2WithResolvedStruct(paneA);
+            expect(paneA.textLayerDiv.textContent).toBe('Pane B live text');
+
+            // Resolving Pane A's old extraction late must not overwrite Pane A.
+            page1TextHold.resolve({
+                lang: 'en',
+                styles: { f1: { fontFamily: 'sans-serif' } },
+                items: [
+                    {
+                        str: 'Stale Pane A',
+                        dir: 'ltr',
+                        transform: [12, 0, 0, 12, 20, 700],
+                        width: 60,
+                        height: 12,
+                        fontName: 'f1',
+                        hasEOL: false,
+                    },
+                ],
+            });
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(paneA.textLayerDiv.textContent).toBe('Pane B live text');
+            paneA.container.dataset.page = '1';
+
+            // Stage 2: Held font promise -> abort releases waiter, frees slot, and releases late font.
+            const fontHold = Promise.withResolvers<pdfMetricsFontModule.ILoadedPdfMetricsFont | null>();
+            const fontEntered = Promise.withResolvers<void>();
+            const fontRelease = vi.fn();
+            const fontSpy = vi.spyOn(pdfMetricsFontModule, 'ensurePdfMetricsFont').mockImplementation(() => {
+                fontEntered.resolve();
+                return fontHold.promise;
+            });
+            try {
+                const fontPage = cast<IPdfPage>({
+                    pageNumber: 1,
+                    getTextContent: vi.fn(async () => ({
+                        lang: 'en',
+                        styles: { f1: { fontFamily: 'sans-serif', charWidths: { F: 600 } } },
+                        items: [
+                            {
+                                str: 'F',
+                                dir: 'ltr',
+                                transform: [12, 0, 0, 12, 10, 20],
+                                width: 8,
+                                height: 12,
+                                fontName: 'f1',
+                                hasEOL: false,
+                            },
+                        ],
+                    })),
+                });
+                const abortFont = new AbortController();
+                const pendingFont = paneA.textLayerRenderer.renderTextLayer(
+                    fontPage,
+                    paneA.textLayerDiv,
+                    page1.getViewport({ scale: 1 }),
+                    abortFont.signal,
+                );
+                await fontEntered.promise;
+                abortFont.abort(new DOMException('aborted on font', 'AbortError'));
+                await expect(pendingFont).rejects.toMatchObject({ name: 'AbortError' });
+                expect(paneA.textLayerDiv.childNodes).toHaveLength(0);
+
+                fontHold.resolve({
+                    familyName: 'evb-metrics-abort',
+                    ascender: 800,
+                    descender: -200,
+                    spaceAdvance: 250,
+                    charWidths: new Map([[70, 600]]),
+                    release: fontRelease,
+                });
+                await Promise.resolve();
+                await Promise.resolve();
+                expect(fontRelease).toHaveBeenCalledTimes(1);
+            } finally {
+                fontSpy.mockRestore();
+            }
+
+            // Stage 3: Held structure promise -> abort releases waiter, cleans DOM, releases acquired font, prevents late structTree attach.
+            pdfjsStructure.renderStructElement = true;
+            const structFontRelease = vi.fn();
+            const structFontSpy = vi.spyOn(pdfMetricsFontModule, 'ensurePdfMetricsFont').mockResolvedValue({
+                familyName: 'evb-metrics-struct',
+                ascender: 800,
+                descender: -200,
+                spaceAdvance: 250,
+                charWidths: new Map([[83, 600]]),
+                release: structFontRelease,
+            });
+            try {
+                const holdsBefore = pdfjsStructure.holds.length;
+                const structPage = cast<IPdfPage>({
+                    pageNumber: 1,
+                    getTextContent: vi.fn(async () => ({
+                        lang: 'en',
+                        styles: { f1: { fontFamily: 'sans-serif', charWidths: { S: 600 } } },
+                        items: [
+                            {
+                                str: 'S',
+                                dir: 'ltr',
+                                transform: [12, 0, 0, 12, 10, 20],
+                                width: 8,
+                                height: 12,
+                                fontName: 'f1',
+                                hasEOL: false,
+                            },
+                        ],
+                    })),
+                    getStructTree: vi.fn(async () => ({ role: 'Root', children: [] })),
+                });
+                const abortStruct = new AbortController();
+                const pendingStruct = paneA.textLayerRenderer.renderTextLayer(
+                    structPage,
+                    paneA.textLayerDiv,
+                    page1.getViewport({ scale: 1 }),
+                    abortStruct.signal,
+                );
+                await vi.waitFor(() => {
+                    expect(pdfjsStructure.holds.length).toBeGreaterThan(holdsBefore);
+                });
+                const heldStruct = pdfjsStructure.holds[pdfjsStructure.holds.length - 1]!;
+                abortStruct.abort(new DOMException('aborted on structure', 'AbortError'));
+                await expect(pendingStruct).rejects.toMatchObject({ name: 'AbortError' });
+                expect(paneA.textLayerDiv.childNodes).toHaveLength(0);
+                expect(structFontRelease).toHaveBeenCalledTimes(1);
+
+                // Resolve structure late: must not attach stale .structTree DOM.
+                heldStruct.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+                expect(paneA.container.querySelector('.structTree')).toBeNull();
+            } finally {
+                structFontSpy.mockRestore();
+            }
+
+            // Stage 4: Held publication promise -> abort releases waiter, cleans DOM & font, prevents publication.
+            const pubHold = Promise.withResolvers<void>();
+            const pubFontRelease = vi.fn();
+            const pubFontSpy = vi.spyOn(pdfMetricsFontModule, 'ensurePdfMetricsFont').mockResolvedValue({
+                familyName: 'evb-metrics-pub',
+                ascender: 800,
+                descender: -200,
+                spaceAdvance: 250,
+                charWidths: new Map([[80, 600]]),
+                release: pubFontRelease,
+            });
+            try {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => {});
+                Reflect.set(window, '__heldTextLayerPublication', pubHold.promise);
+                const pubPage = cast<IPdfPage>({
+                    pageNumber: 1,
+                    getTextContent: vi.fn(async () => ({
+                        lang: 'en',
+                        styles: { f1: { fontFamily: 'sans-serif', charWidths: { P: 600 } } },
+                        items: [
+                            {
+                                str: 'P',
+                                dir: 'ltr',
+                                transform: [12, 0, 0, 12, 10, 20],
+                                width: 8,
+                                height: 12,
+                                fontName: 'f1',
+                                hasEOL: false,
+                            },
+                        ],
+                    })),
+                });
+                const abortPub = new AbortController();
+                const pendingPub = paneA.textLayerRenderer.renderTextLayer(
+                    pubPage,
+                    paneA.textLayerDiv,
+                    page1.getViewport({ scale: 1 }),
+                    abortPub.signal,
+                );
+                await vi.waitFor(() => {
+                    expect(document.body.dataset.textLayerPublication).toBe('held');
+                });
+                abortPub.abort(new DOMException('aborted on publication', 'AbortError'));
+                await expect(pendingPub).rejects.toMatchObject({ name: 'AbortError' });
+                expect(paneA.textLayerDiv.childNodes).toHaveLength(0);
+                expect(pubFontRelease).toHaveBeenCalledTimes(1);
+                expect(paneA.textLayerRenderer.canReuseTextLayer(pubPage, paneA.textLayerDiv)).toBe(false);
+
+                pubHold.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+                expect(document.body.dataset.textLayerPublication).toBe('held');
+                expect(paneA.textLayerDiv.childNodes).toHaveLength(0);
+
+                // Final check: background slot is still free after all 4 aborts.
+                Reflect.deleteProperty(window, '__heldTextLayerPublication');
+                paneA.container.dataset.page = '2';
+                await renderPage2WithResolvedStruct(paneA);
+                expect(paneA.textLayerDiv.textContent).toBe('Pane B live text');
+            } finally {
+                Reflect.deleteProperty(window, '__heldTextLayerPublication');
+                delete document.body.dataset.textLayerPublication;
+                pubFontSpy.mockRestore();
+            }
+        } finally {
+            pdfjsStructure.renderStructElement = prevRenderStruct;
+            if (prevAutomation === undefined) {
+                Reflect.deleteProperty(window, '__allowRendererFileOpenForAutomation');
+            } else {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', prevAutomation);
+            }
+            await sharedDoc.loadingTask.destroy();
+            paneA.dispose();
+            paneB.dispose();
         }
     });
 });

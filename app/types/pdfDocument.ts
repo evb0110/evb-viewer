@@ -92,7 +92,6 @@ export interface IPdfPage {
     readonly view: readonly number[];
     getViewport(options: { scale: number; rotation?: number }): IPdfViewport;
     getTextContent(options?: IPdfTextContentOptions): Promise<IPdfTextContent>;
-    streamTextContent(options?: IPdfTextContentOptions): ReadableStream<IPdfTextContentChunk>;
     getStructTree?(): Promise<unknown | null>;
     getAnnotations(options?: { intent?: string }): Promise<readonly IPdfAnnotation[]>;
     getSourceDpi(): Promise<number | undefined>;
@@ -141,10 +140,6 @@ export interface IPdfTextContent {
     readonly lang: string | null;
     readonly hasUnsupportedActualText?: boolean | undefined;
     readonly hasUnmappedText?: boolean | undefined;
-}
-
-export interface IPdfTextContentChunk extends IPdfTextContent {
-    readonly last?: boolean | undefined;
 }
 
 export interface IPdfTextItem {

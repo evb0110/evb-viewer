@@ -36,7 +36,6 @@ function createMockPage(view: readonly number[] = [0, 0, 600, 800], rotate = 0):
         view,
         getViewport: (options) => createViewport({ viewBox: view, scale: options.scale, rotation: options.rotation ?? rotate }),
         getTextContent: vi.fn(async () => ({ items: [], styles: {}, lang: null })),
-        streamTextContent: vi.fn(() => new ReadableStream()),
         getAnnotations: vi.fn(async () => []),
         getSourceDpi: vi.fn(async () => undefined),
         getStampImage: vi.fn(async () => null),

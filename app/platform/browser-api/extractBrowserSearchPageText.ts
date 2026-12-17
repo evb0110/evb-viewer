@@ -106,11 +106,6 @@ async function runVisibleSearchRead(
     try {
         const adaptedPage: IPdfPageTextSource = {
             ...(includeViewBox && page.view !== undefined ? { view: page.view } : {}),
-            ...(typeof page.streamTextContent === 'function'
-                ? {
-                      streamTextContent: (textOptions) => page.streamTextContent!(textOptions),
-                  }
-                : {}),
             ...(typeof page.getStructTree === 'function'
                 ? {
                       getStructTree: async () => {
