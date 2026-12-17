@@ -253,10 +253,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             textLayerRenderer.cleanupTextLayerDom(textLayer);
         }
         if (annotationLayer) {
-            for (const canvas of annotationLayer.querySelectorAll<HTMLCanvasElement>('canvas')) {
-                canvas.width = 0;
-                canvas.height = 0;
-            }
             annotationLayer.replaceChildren();
         }
         if (container) {
@@ -356,11 +352,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             return shouldContinue();
         }
         const viewportContainer = options.container.value;
-        if (
-            !context.renderResult.annotationOutput?.ownCanvases.length &&
-            viewportContainer &&
-            pdfViewportScrollActivity.isMotionActive(viewportContainer)
-        ) {
+        if (viewportContainer && pdfViewportScrollActivity.isMotionActive(viewportContainer)) {
             try {
                 await pdfViewportScrollActivity.waitUntilSettled(viewportContainer, hydration.controller.signal);
             } catch (error) {
@@ -385,7 +377,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                     annotationLayerDiv,
                     context.renderResult.viewport,
                     pageNumber,
-                    context.renderResult.annotationCanvasMap,
                     {
                         signal,
                         shouldContinue,
@@ -454,14 +445,13 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         // creation. Connected promotion then hydrates layers asynchronously
         // (and defers/aborts automatically while scroll motion is active).
         // Atomic staging stays active for prioritized text-first targets,
-        // active search matches, annotation commits, separate annotation
-        // canvases, and already-ready pages whose text layer can be reused.
+        // active search matches, annotation commits, and already-ready pages
+        // whose text layer can be reused.
         const deferFreshLayerHydration =
             Boolean(publishRaster) &&
             renderOptions.prioritizeTextLayer !== true &&
             !renderOptions.annotationCommit &&
             currentMatchPage !== pageNumber &&
-            (renderResult.annotationOutput?.ownCanvases.length ?? 0) === 0 &&
             resources.get(pageNumber).layers !== 'ready';
         if (
             renderOptions.contentIntent === 'canvas-only-buffer' ||
@@ -471,7 +461,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             if (!publishRaster?.(renderOptions.contentIntent === 'canvas-only-refine' ? 'retain' : 'canvas-only')) {
                 return;
             }
-            container.querySelectorAll('.annotation-layer canvas').forEach((canvas) => canvas.remove());
             options.onRenderedPageStateChanged?.(pageNumber);
             return;
         }
@@ -489,9 +478,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         let incomingText = outgoingText;
         const outgoingAnnotations = container.querySelector<HTMLElement>('.annotation-layer');
         const incomingAnnotations = textHost && outgoingAnnotations ? (outgoingAnnotations.cloneNode(false) as HTMLElement) : null;
-        if (textHost && incomingAnnotations) {
-            textHost.append(incomingAnnotations);
-        }
         let lease: Awaited<ReturnType<typeof options.document.leasePage>> | null = null;
         try {
             lease = await options.document.leasePage(pageNumber).catch((error: unknown) => {
@@ -519,27 +505,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                 textLayerDiv: incomingText,
                 eagerTextLayer: renderOptions.prioritizeTextLayer === true,
             };
-            const stagedAnnotations =
-                publishRaster && renderResult.annotationOutput?.ownCanvases.length !== 0
-                    ? await renderAnnotationLayerForPage(
-                          pageNumber,
-                          {
-                              ...context,
-                              container: textHost ?? container,
-                          },
-                          hydration,
-                          shouldContinue,
-                      )
-                    : null;
-            if (typeof stagedAnnotations === 'object' && stagedAnnotations !== null) {
-                throw stagedAnnotations.error;
-            }
-            if (stagedAnnotations === false) {
-                return;
-            }
-            if (stagedAnnotations && renderResult.annotationOutput?.ownCanvases.some((entry) => !incomingAnnotations?.contains(entry[1]))) {
-                return;
-            }
             const textReady = await renderTextLayerForPage(pageNumber, context, hydration.controller.signal, shouldContinue, () => {
                 if (!shouldContinue()) {
                     return false;
@@ -588,7 +553,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                 }
                 options.onRenderedPageStateChanged?.(pageNumber);
             }
-            const annotation = stagedAnnotations ?? (await renderAnnotationLayerForPage(pageNumber, context, hydration, shouldContinue));
+            const annotation = await renderAnnotationLayerForPage(pageNumber, context, hydration, shouldContinue);
             const failure = typeof textReady === 'object' ? textReady : typeof annotation === 'object' ? annotation : null;
             if (failure) {
                 if (shouldContinue()) {
@@ -649,10 +614,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                 isPdfPageBusy(resource) ||
                 (resource.layers !== 'canvas-only' && resource.layers !== 'failed')
             ) {
-                continue;
-            }
-            if (renderResult.annotationOutput?.ownCanvases.length) {
-                await options.requestSearchPageRaster(pageNumber, true);
                 continue;
             }
             layerPromotions.push(

@@ -82,21 +82,6 @@ const MULTI_PAGE_OVERVIEW_TEXT_THRESHOLD = 3;
 // Chromium hibernates 2D canvases shortly after a tab hides and can discard
 // their backing store on backgrounded/mobile tabs without firing `contextlost`.
 const BACKGROUND_CANVAS_REVALIDATE_MS = 5_000;
-function collectRenderCanvases(render: IPdfLayerRenderResult) {
-    const canvases = [render.canvas];
-    for (const [, ownCanvas] of render.annotationOutput?.ownCanvases ?? []) {
-        if (ownCanvas !== render.canvas) {
-            canvases.push(ownCanvas);
-        }
-    }
-    return canvases;
-}
-function isRenderContextLost(render: IPdfLayerRenderResult) {
-    return collectRenderCanvases(render).some(isCanvasContextLost);
-}
-function isRenderNativeContextLost(render: IPdfLayerRenderResult) {
-    return collectRenderCanvases(render).some(isNativeCanvas2dContextLost);
-}
 const singlePageRange = (pageNumber: number) => ({
     start: pageNumber,
     end: pageNumber,
@@ -459,7 +444,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             canvas.isConnected &&
             canvas.width > 0 &&
             canvas.height > 0 &&
-            !isRenderContextLost(shown.render) &&
+            !isCanvasContextLost(shown.render.canvas) &&
             (!geometry ||
                 rotationPreviewCanvases.has(pageNumber) ||
                 (isRasterScaleCurrent(geometry.width * shown.targetScale, layout.width) &&
@@ -493,7 +478,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             shown.quality.wasClamped ||
             !shown.quality.paintsAnnotations ||
             shown.render.hasNoZoomAnnotations !== false ||
-            shown.render.annotationOutput?.ownCanvases.length !== 0 ||
+            shown.render.paintCompleted !== true ||
             Boolean(shown.render.annotationInput?.nativeAnnotationAppearance) ||
             rotationPreviewCanvases.has(pageNumber) ||
             isAwaitingRotationRevision(pageNumber)
@@ -543,7 +528,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             // A NoZoom appearance stays fixed on screen. A failed annotation
             // read also rules out sharing until the next successful paint.
             render.hasNoZoomAnnotations !== false ||
-            render.annotationOutput?.ownCanvases.length !== 0 ||
+            render.paintCompleted !== true ||
             render.annotationInput?.nativeAnnotationAppearance ||
             rotationPreviewCanvases.has(pageNumber) ||
             isAwaitingRotationRevision(pageNumber) ||
@@ -604,7 +589,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             prepared.container.isConnected !== false &&
             prepared.container.dataset.page === String(prepared.job.demand.pageNumber) &&
             prepared.canvasHost.closest('.page_container') === prepared.container &&
-            !isRenderContextLost(prepared.render) &&
+            !isCanvasContextLost(prepared.render.canvas) &&
             isViewportRasterDemanded(prepared.job.demand.pageNumber, prepared.job.demand.lane)
         );
     }
@@ -692,7 +677,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     : {}),
                 hiddenAnnotationIds: () => pageRenderer.canvasHiddenAnnotationIds.value,
                 ...(sourceMaxPixels === null ? {} : { sourceMaxPixels }),
-                onContextLost: (canvas) => watchPendingContextRestore(demand.pageNumber, [canvas]),
+                onContextLost: (canvas) => watchPendingContextRestore(demand.pageNumber, canvas),
                 onRenderStall: (payload) => handlePageRenderStall(payload),
                 pageRenderCoordination: {
                     owner: viewportRasterSourceId,
@@ -798,7 +783,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         },
         async commit(prepared, demand, commitRaster) {
             if (!isPreparedRasterCurrent(prepared) || prepared.job.demand !== demand) {
-                if (isRenderContextLost(prepared.render)) {
+                if (isCanvasContextLost(prepared.render.canvas)) {
                     scheduleRecoveryAfterInFlightContextLoss(demand.pageNumber, prepared.render);
                 }
                 return false;
@@ -896,7 +881,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             );
             // Accepted only through its publication receipt.
             const accepted = pageResources.get(pageNumber).shown?.render === prepared.render;
-            if (!accepted && isRenderContextLost(prepared.render)) {
+            if (!accepted && isCanvasContextLost(prepared.render.canvas)) {
                 scheduleRecoveryAfterInFlightContextLoss(pageNumber, prepared.render);
             }
             return accepted;
@@ -1249,16 +1234,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         },
         pageResources,
         getCommittedRender,
-        requestSearchPageRaster: async (pageNumber, replace) => {
-            if (replace) {
-                await cancelInFlightRenders();
-            }
-            return renderVisiblePages(singlePageRange(pageNumber), {
-                bufferOverride: 0,
-                prioritizeTextLayer: true,
-                ...(replace ? { forceRerender: true } : {}),
-            });
-        },
     });
     function bumpRenderVersion(
         reauthorizeCommittedCanvases = true,
@@ -1445,7 +1420,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             render &&
             render.canvas.width > 0 &&
             render.canvas.height > 0 &&
-            !isRenderContextLost(render) &&
+            !isCanvasContextLost(render.canvas) &&
             documentSession.pdfDocument.value !== null &&
             isRasterScaleCurrent(shown.targetScale, viewport.getPageRenderScale(pageNumber))
         ) {
@@ -1536,7 +1511,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         pendingContextRestoreDisposers.get(pageNumber)?.();
         pendingContextRestoreDisposers.delete(pageNumber);
     }
-    function watchPendingContextRestore(pageNumber: TPageNumber, canvases: readonly HTMLCanvasElement[]) {
+    function watchPendingContextRestore(pageNumber: TPageNumber, canvas: HTMLCanvasElement) {
         if (disposed) {
             return;
         }
@@ -1545,24 +1520,18 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         clearPendingContextRestore(pageNumber);
-        const disposers = canvases.map((canvas) =>
-            watchCanvasContextRestore(canvas, () => {
-                if (disposed) {
-                    return;
-                }
-                clearPendingContextRestore(pageNumber);
-                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-                    pendingVisibilityReconcile = true;
-                    return;
-                }
-                queueFrame();
-            }),
-        );
-        if (disposers.length > 0) {
-            pendingContextRestoreDisposers.set(pageNumber, () => {
-                disposers.forEach((dispose) => dispose());
-            });
-        }
+        const dispose = watchCanvasContextRestore(canvas, () => {
+            if (disposed) {
+                return;
+            }
+            clearPendingContextRestore(pageNumber);
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                pendingVisibilityReconcile = true;
+                return;
+            }
+            queueFrame();
+        });
+        pendingContextRestoreDisposers.set(pageNumber, dispose);
     }
     function scheduleRecoveryAfterInFlightContextLoss(pageNumber: TPageNumber, render: IPdfLayerRenderResult) {
         if (disposed) {
@@ -1572,8 +1541,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pendingVisibilityReconcile = true;
             return;
         }
-        if (isRenderNativeContextLost(render)) {
-            watchPendingContextRestore(pageNumber, collectRenderCanvases(render).filter(isNativeCanvas2dContextLost));
+        if (isNativeCanvas2dContextLost(render.canvas)) {
+            watchPendingContextRestore(pageNumber, render.canvas);
             return;
         }
         if (!retriedContextLostPages.has(pageNumber)) {
@@ -1583,23 +1552,19 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     }
     function watchShownPageCanvases(pageNumber: TPageNumber, render: IPdfLayerRenderResult) {
         unwatchShownPageCanvases(pageNumber);
-        const disposers = collectRenderCanvases(render).map((canvas) =>
-            watchCanvasContextLoss(canvas, () => {
-                if (disposed || pageResources.get(pageNumber).shown?.render !== render) {
-                    return;
-                }
-                markPageStateChanged(pageNumber);
-                clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
-                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-                    pendingVisibilityReconcile = true;
-                    return;
-                }
-                queueFrame();
-            }),
-        );
-        shownCanvasContextDisposers.set(pageNumber, () => {
-            disposers.forEach((dispose) => dispose());
+        const dispose = watchCanvasContextLoss(render.canvas, () => {
+            if (disposed || pageResources.get(pageNumber).shown?.render !== render) {
+                return;
+            }
+            markPageStateChanged(pageNumber);
+            clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                pendingVisibilityReconcile = true;
+                return;
+            }
+            queueFrame();
         });
+        shownCanvasContextDisposers.set(pageNumber, dispose);
     }
     function recoverAfterDocumentResume(forceRevalidate: boolean) {
         if (disposed) {
@@ -1626,7 +1591,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         }
 
         for (const [pageNumber, resource] of [...pageResources.resources]) {
-            if (resource.shown && isRenderContextLost(resource.shown.render)) {
+            if (resource.shown && isCanvasContextLost(resource.shown.render.canvas)) {
                 markPageStateChanged(pageNumber);
                 clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
                 needsReconcile = true;
@@ -2163,7 +2128,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         }
         let cleared = false;
         for (const [pageNumber, resource] of [...pageResources.resources]) {
-            if (resource.shown && isRenderContextLost(resource.shown.render)) {
+            if (resource.shown && isCanvasContextLost(resource.shown.render.canvas)) {
                 markPageStateChanged(pageNumber);
                 clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
                 cleared = true;

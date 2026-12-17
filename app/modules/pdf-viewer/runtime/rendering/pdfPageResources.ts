@@ -303,24 +303,18 @@ export function createPdfPageResources() {
             const shown = get(pageNumber).shown;
             const id = normalizePdfAnnotationId(pdfRef);
             const input = shown?.render.annotationInput;
-            const output = shown?.render.annotationOutput;
             const annotation = id && input ? annotationsByNormalizedId(input.annotations).get(id) : undefined;
-            if (
-                !shown ||
-                !id ||
-                !input ||
-                !output ||
-                input.excludedIds.has(id) ||
-                !annotation ||
-                input.nativeAnnotationAppearance?.annotations.some((entry) => entry.id === id && entry.action !== 'retain')
-            ) {
-                return false;
-            }
-            if (!annotation.hasOwnCanvas || !output.requestedSeparateCanvas) {
-                return true;
-            }
-            const canvas = output.ownCanvases.find(([ref]) => normalizePdfAnnotationId(ref) === id)?.[1];
-            return Boolean(canvas?.isConnected && shown.container.contains(canvas));
+            return Boolean(
+                shown &&
+                shown.render.paintCompleted === true &&
+                shown.render.canvas.isConnected &&
+                shown.container.contains(shown.render.canvas) &&
+                id &&
+                input &&
+                !input.excludedIds.has(id) &&
+                annotation &&
+                !input.nativeAnnotationAppearance?.annotations.some((entry) => entry.id === id && entry.action !== 'retain'),
+            );
         },
         isNativeTextBoxAppearance(pageNumber: TPageNumber, annotationId: string) {
             const shown = get(pageNumber).shown;
@@ -328,7 +322,8 @@ export function createPdfPageResources() {
             const entity = input?.semanticInputs.find((entry) => entry.id === annotationId);
             const id = entity?.ref ?? annotationId;
             return (
-                shown?.render.canvas.isConnected === true &&
+                shown?.render.paintCompleted === true &&
+                shown.render.canvas.isConnected === true &&
                 shown.container.contains(shown.render.canvas) &&
                 Boolean(
                     entity &&

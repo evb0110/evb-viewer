@@ -36,7 +36,7 @@ function setup() {
         path,
         revision,
     };
-    const fallback: IPdfRenderTask = { promise: Promise.resolve(), cancel: vi.fn(), separateAnnots: true };
+    const fallback: IPdfRenderTask = { promise: Promise.resolve(), cancel: vi.fn() };
     const render = vi.fn(() => fallback);
     const page = cast<IPdfPage>({ pageNumber: 1, render });
     const context = {
@@ -206,7 +206,7 @@ describe('PDF page painting on a scheduler lease', () => {
         expect(render).not.toHaveBeenCalled();
     });
 
-    it('keeps cancellations, continuation and separate annotation results attached to a deferred fallback', async () => {
+    it('keeps cancellations and continuation attached to a deferred fallback', async () => {
         const { paint, page, fallback, render, options } = setup();
         const settled = Promise.withResolvers<void>();
         const started = Promise.withResolvers<void>();
@@ -224,7 +224,6 @@ describe('PDF page painting on a scheduler lease', () => {
         expect(fallback.cancel).toHaveBeenCalledExactlyOnceWith(7);
         settled.reject(new Error('render cancelled'));
         await expect(task.promise).rejects.toThrow('render cancelled');
-        expect(task.separateAnnots).toBe(true);
     });
 });
 
@@ -289,7 +288,7 @@ describe('decoded page images across repaints', () => {
         return { document, revision: documentRevision, pages };
     }
 
-    const fallback: IPdfRenderTask = { promise: Promise.resolve(), cancel: vi.fn(), separateAnnots: false };
+    const fallback: IPdfRenderTask = { promise: Promise.resolve(), cancel: vi.fn() };
     const render = vi.fn(() => fallback);
 
     function createView(initial: ReturnType<typeof openDocument>, canvas = { width: 1200, height: 900 }) {
