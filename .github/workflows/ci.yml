@@ -1354,6 +1354,10 @@ jobs:
     needs: [changed_areas, strict_build]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    env:
+      # Disable bundled Intel IPPICV in PyPI manylinux OpenCV wheels so x86_64
+      # distanceTransform matches non-IPP OpenCV (Ubuntu distro and Apple Silicon).
+      OPENCV_IPP: disabled
 
     steps:
       - name: Checkout
