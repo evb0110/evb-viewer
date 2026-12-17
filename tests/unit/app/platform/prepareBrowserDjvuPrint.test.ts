@@ -119,7 +119,7 @@ vi.mock('@app/platform/browserDocumentStore', () => {
     };
 });
 
-vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
+vi.mock('@app/platform/browser-api/browserDjvuConversion', () => ({
     runBrowserDjvuConversion: state.convert,
 }));
 

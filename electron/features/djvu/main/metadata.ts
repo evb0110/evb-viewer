@@ -1,5 +1,6 @@
-import { open } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
+import { isIndirectDjvuHeader } from '@djvu-core/djvuSourceLayout';
 import { DEFAULT_DJVU_SOURCE_DPI } from '@contracts/djvuConversionPolicy';
 import { resolveHostTimeoutScale } from '@contracts/hostResourceProfile';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
@@ -119,7 +120,7 @@ export async function getDjvuMetadata(filePath: string, options: IDjvuMetadataOp
  * The files an indirect document's pages and shared dictionaries live in, or
  * none for a bundled or single-page document, whose one file holds them all.
  */
-export async function getDjvuIndirectComponentPaths(filePath: string, options: IDjvuMetadataOptions = {}) {
+export async function getDjvuIndirectComponents(filePath: string, options: IDjvuMetadataOptions = {}) {
     const header = Buffer.alloc(25);
     const file = await open(filePath, 'r');
     try {
@@ -127,9 +128,7 @@ export async function getDjvuIndirectComponentPaths(filePath: string, options: I
     } finally {
         await file.close();
     }
-    const isIndirect =
-        header.toString('latin1', 0, 4) === 'AT&T' && header.toString('latin1', 12, 20) === 'DJVMDIRM' && (header[24]! & 0x80) === 0;
-    if (!isIndirect) {
+    if (!isIndirectDjvuHeader(header)) {
         return [];
     }
     const info = await runDjvuEngine(
@@ -143,11 +142,21 @@ export async function getDjvuIndirectComponentPaths(filePath: string, options: I
             memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
         },
     );
-    const names = info.files.map((entry) => entry.id || entry.name).filter(Boolean);
-    if (names.some((name) => name !== basename(name) || name === '.' || name === '..')) {
-        throw new Error('Indirect DjVu names a component outside its folder');
+    const ids = new Set(info.files.map((entry) => entry.id || entry.name).filter(Boolean));
+    const parent = await realpath(dirname(filePath));
+    const components = [];
+    for (const id of ids) {
+        options.signal?.throwIfAborted();
+        if (id !== basename(id) || id === '.' || id === '..') {
+            throw new Error('Indirect DjVu names a component outside its folder');
+        }
+        const path = await realpath(resolve(parent, id));
+        if (dirname(path) !== parent) {
+            throw new Error('Indirect DjVu component resolves outside its folder');
+        }
+        components.push({ id, path });
     }
-    return [...new Set(names.map((name) => resolve(dirname(filePath), name)))];
+    return components;
 }
 
 export async function getDjvuResolution(filePath: string, options: IDjvuMetadataOptions = {}) {

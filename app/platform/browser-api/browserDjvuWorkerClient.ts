@@ -4,7 +4,6 @@ import type {
     IDjvuDocInfo,
     IDjvuOutlineRawItem,
     IDjvuPageInfo,
-    IDjvuPageLayerSummary,
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
@@ -31,7 +30,6 @@ export type {
     IDjvuDocInfo,
     IDjvuOutlineRawItem,
     IDjvuPageInfo,
-    IDjvuPageLayerSummary,
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
@@ -48,7 +46,6 @@ export interface IDjvuWorker {
     getComponentDirectory(): Promise<IDjvuComponentDirectory | null>;
     getDocInfo(): Promise<IDjvuDocInfo>;
     getPageInfo(pageNumber: number): Promise<IDjvuPageInfo>;
-    getPageLayerSummary(pageNumber: number, defaultForegroundSubsample?: number): Promise<IDjvuPageLayerSummary>;
     renderPage(pageNumber: number, options?: IDjvuRenderPageOptions): Promise<IDjvuRenderedPage>;
     renderPageJpeg(
         pageNumber: number,
@@ -62,20 +59,6 @@ export interface IDjvuWorker {
     } | null>;
     /** Full-resolution PNG encoded in the worker, or `null` when the caller must encode through Canvas. */
     renderPagePng(pageNumber: number): Promise<IBrowserDjvuPagePng | null>;
-    renderMaskPbm(pageNumber: number): Promise<Uint8Array | null>;
-    renderBackgroundRgb(pageNumber: number): Promise<{
-        width: number;
-        height: number;
-        rgb: Uint8Array;
-    } | null>;
-    renderPagePpm(
-        pageNumber: number,
-        options?: Omit<IDjvuRenderPageOptions, 'pixelFormat'>,
-    ): Promise<{
-        width: number;
-        height: number;
-        ppm: Uint8Array;
-    } | null>;
     getOutline(): Promise<IDjvuOutlineRawItem[]>;
     getPageNumberByUrl(url: string): Promise<number | null>;
     getPageText(pageNumber: number, options?: { includeZones?: boolean }): Promise<IDjvuPageTextRaw>;
@@ -420,12 +403,6 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 type: 'getPageInfo',
                 pageNumber,
             }),
-        getPageLayerSummary: (pageNumber: number, defaultForegroundSubsample?: number) =>
-            call<IDjvuPageLayerSummary>({
-                type: 'getPageLayerSummary',
-                pageNumber,
-                ...(defaultForegroundSubsample === undefined ? {} : { defaultForegroundSubsample }),
-            }),
         renderPage: (pageNumber: number, options?: IDjvuRenderPageOptions) =>
             call<IDjvuRenderedPage>({
                 type: 'renderPage',
@@ -448,30 +425,6 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 },
                 [BROWSER_RASTER_IO_WASM_PATH],
             ),
-        renderMaskPbm: (pageNumber: number) =>
-            call<Uint8Array | null>({
-                type: 'renderMaskPbm',
-                pageNumber,
-            }),
-        renderBackgroundRgb: (pageNumber: number) =>
-            call<{
-                width: number;
-                height: number;
-                rgb: Uint8Array;
-            } | null>({
-                type: 'renderBackgroundRgb',
-                pageNumber,
-            }),
-        renderPagePpm: (pageNumber: number, options?: Omit<IDjvuRenderPageOptions, 'pixelFormat'>) =>
-            call<{
-                width: number;
-                height: number;
-                ppm: Uint8Array;
-            } | null>({
-                type: 'renderPagePpm',
-                pageNumber,
-                ...(options ? { options } : {}),
-            }),
         getOutline: () => call<IDjvuOutlineRawItem[]>({ type: 'getOutline' }),
         getPageNumberByUrl: (url: string) =>
             call<number | null>({

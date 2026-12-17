@@ -2,7 +2,7 @@ import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import { requireJobId } from '@contracts/shared';
 import type * as TViMockOriginalModule from '@app/modules/document-viewer/public/projection';
-import type * as TDjvuConversionPipelineModule from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import type * as TDjvuConversionModule from '@app/platform/browser-api/browserDjvuConversion';
 import type * as TPageOpsWorkerClientModule from '@app/platform/browser-api/browserPageOpsWorkerClient';
 
 import { computed, ref } from 'vue';
@@ -68,8 +68,8 @@ const platformApi = createElectronPlatformApiFixture({
         }) as never,
     },
 });
-vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', async (importOriginal) => ({
-    ...(await importOriginal<typeof TDjvuConversionPipelineModule>()),
+vi.mock('@app/platform/browser-api/browserDjvuConversion', async (importOriginal) => ({
+    ...(await importOriginal<typeof TDjvuConversionModule>()),
     runBrowserDjvuConversion: driverMocks.runBrowserDjvuConversion,
 }));
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOriginal) => {

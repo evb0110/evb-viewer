@@ -3,7 +3,7 @@
 import '@app/platform/legacyBrowserBuiltins';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
-import { createDjvuEngine, type IDjvuDocument, type IDjvuPageLayerSummary } from '@djvu-core/djvuEngine';
+import { createDjvuEngine, type IDjvuDocument } from '@djvu-core/djvuEngine';
 import type {
     IDjvuComponentDirectory,
     IDjvuDocInfo,
@@ -52,12 +52,6 @@ export type TBrowserDjvuWorkerRequest =
       }
     | {
           id: number;
-          type: 'getPageLayerSummary';
-          pageNumber: number;
-          defaultForegroundSubsample?: number;
-      }
-    | {
-          id: number;
           type: 'renderPage';
           pageNumber: number;
           options?: IDjvuRenderPageOptions;
@@ -74,22 +68,6 @@ export type TBrowserDjvuWorkerRequest =
           id: number;
           type: 'renderPagePng';
           pageNumber: number;
-      }
-    | {
-          id: number;
-          type: 'renderMaskPbm';
-          pageNumber: number;
-      }
-    | {
-          id: number;
-          type: 'renderBackgroundRgb';
-          pageNumber: number;
-      }
-    | {
-          id: number;
-          type: 'renderPagePpm';
-          pageNumber: number;
-          options?: Omit<IDjvuRenderPageOptions, 'pixelFormat'>;
       }
     | {
           id: number;
@@ -307,12 +285,6 @@ async function handleRequest(
             const info: IDjvuPageInfo = await (await ensureActiveDoc()).getPageInfo(request.pageNumber);
             return { data: info };
         }
-        case 'getPageLayerSummary': {
-            const summary: IDjvuPageLayerSummary = await (
-                await ensureActiveDoc()
-            ).getPageLayerSummary(request.pageNumber, request.defaultForegroundSubsample);
-            return { data: summary };
-        }
         case 'renderPage': {
             const doc = await ensureActiveDoc();
             const rendered: IDjvuRenderedPage = await doc.renderPage(request.pageNumber, request.options);
@@ -350,31 +322,6 @@ async function handleRequest(
             return {
                 data: encoded,
                 ...(encoded ? { transfer: toTransferable(encoded.png) } : {}),
-            };
-        }
-        case 'renderMaskPbm': {
-            const pbm = await (await ensureActiveDoc()).renderMaskPbm(request.pageNumber);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: pbm,
-                ...(pbm ? { transfer: toTransferable(pbm) } : {}),
-            };
-        }
-        case 'renderBackgroundRgb': {
-            const bg = await (await ensureActiveDoc()).renderBackgroundRgb(request.pageNumber);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: bg,
-                ...(bg ? { transfer: toTransferable(bg.rgb) } : {}),
-            };
-        }
-        case 'renderPagePpm': {
-            const doc = await ensureActiveDoc();
-            const result = await doc.renderPagePpm(request.pageNumber, request.options);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: result,
-                ...(result ? { transfer: toTransferable(result.ppm) } : {}),
             };
         }
         case 'getOutline': {

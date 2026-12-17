@@ -119,10 +119,6 @@ const browserPdfCombineWorkerMock = vi.hoisted(() => ({
     })),
     run: vi.fn(),
 }));
-const browserDjvuCapabilityMock = vi.hoisted(() => ({
-    cancel: vi.fn(async () => ({ canceled: true })),
-    runConversion: vi.fn(),
-}));
 const browserAnnotationParseMock = vi.hoisted(() => ({ run: vi.fn() }));
 /** The bytes the engine appends after a document for a native edit. */
 const nativeEditTail = vi.hoisted(() => ({ bytes: Uint8Array.of(2, 3) }));
@@ -141,10 +137,6 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
     canUseBrowserPdfCombineWorker: () => browserPdfCombineWorkerMock.canUse(),
     cloneCombineWorkerInput: (fileName: string, data: Uint8Array) => browserPdfCombineWorkerMock.cloneInput(fileName, data),
     runBrowserPdfCombineWorkerRequest: (type: string, payload: unknown) => browserPdfCombineWorkerMock.run(type, payload),
-}));
-vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({ browserDjvuCapability: { cancel: browserDjvuCapabilityMock.cancel } }));
-vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
-    runBrowserDjvuConversion: browserDjvuCapabilityMock.runConversion,
 }));
 // The engine's range SHA-256 of a staged output is the same digest over the Blob's bytes.
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
@@ -329,7 +321,6 @@ describe('createBrowserDocumentsFileCapability', () => {
         browserPdfCombineWorkerMock.canUse.mockReturnValue(false);
         browserPdfCombineWorkerMock.cloneInput.mockClear();
         browserPdfCombineWorkerMock.run.mockReset();
-        browserDjvuCapabilityMock.runConversion.mockReset();
         browserAnnotationParseMock.run.mockReset();
         browserAnnotationParseMock.run.mockImplementation(async (type: string) =>
             type === 'decrypt'

@@ -6,7 +6,9 @@ import { browserDurableDjvuJobs } from '@app/platform/browser-api/browserDurable
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import type { IDjvuConvertResult, IDjvuOpenResult } from '@contracts/electronApiDjvu';
 import { requireRequestId } from '@contracts/shared';
-import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { openPickedIndirectDjvu, completeBrowserDjvuOpeningLease } from '@app/platform/browser-api/browserDjvuComponents';
+import { openDocumentPaths } from '@app/platform/browser-api/browserWorkingCopyService';
+import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversion';
 import { createBrowserImageExportCapability } from '@app/platform/browser-api/createBrowserImageExportCapability';
 import { requirePageNumber } from '@contracts/pageNumbers';
 
@@ -114,8 +116,24 @@ async function stageDjvuFixture(fixturePath: string) {
     );
 }
 
-async function installDirectDjvuJpegAcceptance() {
-    const source = await stageDjvuFixture('/fixtures/mixed-dpi.djvu');
+async function stageIndirectDjvu() {
+    async function file(name: string) {
+        const response = await fetch(`/fixtures/indirect/${name}`);
+        return new File([await response.blob()], name);
+    }
+    const result = await openPickedIndirectDjvu(
+        { file: await file('index.djvu') },
+        [await file('high-dpi.djvu'), await file('low-dpi.djvu')],
+        openDocumentPaths,
+    );
+    if (result?.kind !== 'djvu') {
+        throw new Error('Indirect DjVu did not open');
+    }
+    return result.originalPath;
+}
+
+async function installDirectDjvuJpegAcceptance(indirect: boolean) {
+    const source = indirect ? await stageIndirectDjvu() : await stageDjvuFixture('/fixtures/mixed-dpi.djvu');
     const output = await browserDocumentStore.createStoredDocument('direct-jpeg.pdf', new Uint8Array(), {
         mimeType: 'application/pdf',
         kind: 'working',
@@ -134,15 +152,17 @@ async function installDirectDjvuJpegAcceptance() {
                     output,
                     { pdfStrategy: 'direct', preserveBookmarks: false, subsample: 2 },
                     [2, 1],
+                    { reportSourceText: true },
                 );
                 if (!result.success || !result.pdfPath) {
                     throw new Error(result.error ?? 'Direct DjVu export did not produce a PDF');
                 }
                 const bytes = await browserDocumentStore.read(result.pdfPath);
-                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { pdf: encodeBase64(bytes) });
+                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { pdf: encodeBase64(bytes), notice: result.notice });
             } catch (error) {
                 Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { error: String(error) });
             } finally {
+                completeBrowserDjvuOpeningLease(source);
                 await browserDocumentStore.remove(output);
                 await browserDocumentStore.remove(source);
             }

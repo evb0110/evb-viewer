@@ -107,6 +107,7 @@ function digestDjvuBytes(bytes: Uint8Array): string {
 }
 
 interface IDjvuWorkerReadOptions {
+    onIndirectComponents?: (components: Array<{ id: string; file: File }>) => void;
     signal?: AbortSignal;
     /** Conversion and export run as `batch`; viewing stays `interactive`. */
     priority?: TBrowserHeavyWorkerPriority;
@@ -727,6 +728,9 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
             ? await readValidatedDjvuComponentDirectory(openedWorker, isBrowserRef && layout.isIndirect)
             : null;
         reader.setDirectory(directory);
+        if (components && layout.isIndirect && directory) {
+            options.onIndirectComponents?.(components.engineInputs(directory));
+        }
         throwIfCanceled(options.signal);
         const pageTable = await readCachedDjvuPageTable(
             components ? components.versionKey(source.versionKey) : source.versionKey,

@@ -44,6 +44,7 @@ export async function createCombinedPdfFromPaths(
         saveKind: 'pdf',
     });
     try {
+        signal?.throwIfAborted();
         const { token } = await browserDocumentStore.getDocumentRevision(ref);
         await browserDocumentStore.rewrite(
             ref,

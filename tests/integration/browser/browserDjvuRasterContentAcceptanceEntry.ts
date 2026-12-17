@@ -2,7 +2,7 @@
 
 import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import { runBrowserDjvuConversion, withBrowserDjvuWorker } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { runBrowserDjvuConversion, withBrowserDjvuWorker } from '@app/platform/browser-api/browserDjvuConversion';
 import { requireJobId } from '@contracts/shared';
 
 function countInkPixels(pixels: Uint8ClampedArray) {

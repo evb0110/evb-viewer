@@ -20,7 +20,6 @@ const mocks = vi.hoisted(() => ({
     createStagedFilePublicationLedger: vi.fn<(scratchPath?: string | null) => { promotedFiles: unknown[] }>(() => ({ promotedFiles: [] })),
     commitStagedFilePublications: vi.fn(),
     rollbackStagedFilePublications: vi.fn(),
-    estimateTask: vi.fn(),
     appTempDir: '',
     beforeAppend: null as ((path: string, data: string) => Promise<void>) | null,
 }));
@@ -52,7 +51,6 @@ vi.mock('@electron/features/djvu/main/metadata', () => ({
     getDjvuPageCount: mocks.getPageCount,
     getDjvuResolution: async () => 300,
 }));
-vi.mock('@electron/features/djvu/main/buildOptimizedPdf', () => ({ buildOptimizedPdf: mocks.estimateTask }));
 vi.mock('@electron/features/djvu/public', () => ({
     cancelConversion: vi.fn(async () => undefined),
     convertDjvuPageToImage: mocks.convertPage,

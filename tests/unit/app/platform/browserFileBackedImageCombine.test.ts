@@ -54,8 +54,6 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
     runBrowserPdfCombineWorkerRequest: combineMock.inMemory,
 }));
 vi.mock('@app/platform/browser-api/createBrowserPageOpsCapability', () => ({ writePageStructureDocument: mergeMock }));
-vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({ browserDjvuCapability: { cancel: vi.fn() } }));
-vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({ runBrowserDjvuConversion: vi.fn() }));
 
 describe('browser image combine into a stored document', () => {
     beforeEach(() => {

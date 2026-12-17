@@ -26,23 +26,22 @@ beforeAll(async () => {
         sourcemap: false,
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
     });
-    const workerPath = join(temporaryDirectory, 'browserPdfCombine.worker.ts');
+    const workerPath = join(temporaryDirectory, 'engine.worker.ts');
     await build({
         bundle: true,
-        entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/browserPdfCombine.worker.ts')],
+        entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/engine.worker.ts')],
         format: 'esm',
         outfile: workerPath,
         platform: 'browser',
         sourcemap: false,
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
     });
-    // The export joins its pages in the page-ops worker and decodes DjVu in the DjVu WASM worker.
-    const pageOpsWorkerPath = join(temporaryDirectory, 'browserPageOps.worker.ts');
+    const storeWorkerPath = join(temporaryDirectory, 'opfsStore.worker.ts');
     await build({
         bundle: true,
-        entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/browserPageOps.worker.ts')],
+        entryPoints: [resolve(process.cwd(), 'app/platform/browser/opfsStore.worker.ts')],
         format: 'esm',
-        outfile: pageOpsWorkerPath,
+        outfile: storeWorkerPath,
         platform: 'browser',
         sourcemap: false,
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
@@ -59,17 +58,17 @@ beforeAll(async () => {
     });
     const assets = new Map([
         [
-            '/browserPdfCombine.worker.ts',
+            '/engine.worker.ts',
             {
                 type: 'text/javascript',
                 bytes: await readFile(workerPath),
             },
         ],
         [
-            '/browserPageOps.worker.ts',
+            '/opfsStore.worker.ts',
             {
                 type: 'text/javascript',
-                bytes: await readFile(pageOpsWorkerPath),
+                bytes: await readFile(storeWorkerPath),
             },
         ],
         [
@@ -80,10 +79,10 @@ beforeAll(async () => {
             },
         ],
         [
-            browserWasmPath('evb-pdf-page-ops.wasm'),
+            browserWasmPath('evb-engine.wasm'),
             {
                 type: 'application/wasm',
-                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm')),
+                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-engine.wasm')),
             },
         ],
         [
@@ -98,13 +97,6 @@ beforeAll(async () => {
             {
                 type: 'application/octet-stream',
                 bytes: await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu')),
-            },
-        ],
-        [
-            browserWasmPath('evb-pdf-image-combine-host.wasm'),
-            {
-                type: 'application/wasm',
-                bytes: await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm')),
             },
         ],
     ]);

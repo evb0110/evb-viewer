@@ -1,3 +1,7 @@
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+
 export {
     DJVU_PAGE_SIZE_ARRAY_MAX_PAGES,
     DjvuPageSizeArrayLimitError,
@@ -6,7 +10,7 @@ export {
     getDjvuPageSizeForViewing,
     renderDjvuPagePreview,
 } from '@electron/features/djvu/main/pagePreview';
-export { cancelConversion, convertDjvuPageToImage, convertDjvuToPdfFile } from '@electron/features/djvu/main/ddjvuConversion';
+export { cancelConversion, convertDjvuPageToImage } from '@electron/features/djvu/main/ddjvuConversion';
 export {
     handleDjvuCancel,
     handleDjvuConvertToPdf,
@@ -21,8 +25,10 @@ export {
     isAllowedDjvuViewingPath,
     releaseDjvuViewingPath,
 } from '@electron/features/djvu/main/viewing';
-export { pruneStaleDjvuArtifactJobs } from '@electron/features/djvu/main/djvuArtifactManifest';
-export { buildCompactDjvuAwarePdfFromDjvu } from '@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu';
+// Discard pre-engine conversion checkpoints on upgrade.
+export function pruneStaleDjvuArtifactJobs() {
+    return rm(join(getAppTempDir(), 'djvu-artifact-jobs'), { recursive: true, force: true });
+}
 export { getDjvuOutlineBookmarks, getDjvuPageCount, getDjvuResolution } from '@electron/features/djvu/main/metadata';
 export { shutdownDjvuEnginePool } from '@electron/features/djvu/main/djvuEnginePool';
 export { allowDjvuWritePath } from '@electron/features/djvu/main/exportPaths';

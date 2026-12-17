@@ -29,7 +29,7 @@ import {
     onBrowserDjvuConversionProgress,
     runBrowserDjvuConversion,
     withBrowserDjvuWorker,
-} from '@app/platform/browser-api/browserDjvuConversionPipeline';
+} from '@app/platform/browser-api/browserDjvuConversion';
 
 // The browser open reports the typed reason a page or document was refused,
 // whichever worker route it took, and keeps the diagnostic message.
