@@ -17,7 +17,7 @@ import {
 } from './lib/local-artifact-cache.mjs';
 import { countWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
 import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
-import { assertWasmCodecArchivesCurrent, computeNativeWasmBuildId } from './native-build-id.mjs';
+import { computeNativeWasmBuildId } from './native-build-id.mjs';
 import { stageBrowserWasmCohorts } from './stage-browser-wasm.mjs';
 import { assertTransferredWasm, VERIFIED_WASM_RECEIPT } from './wasm-transfer.mjs';
 import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
@@ -130,7 +130,6 @@ export function findWasmArtifactsToBuild(root = projectRoot, { env = process.env
     }
     const recorded = readWasmStageRecords(root);
     return WASM_ARTIFACTS.map((artifact) => {
-        assertWasmCodecArchivesCurrent(root, artifact.crateName);
         return {
             artifact,
             buildId: computeWasmBuildIdentity(root, artifact, env),
@@ -369,7 +368,6 @@ export function restoreCachedWasmArtifact({ artifact, cacheDir, cacheKey, root }
     if (!bytes || !digestBytes) {
         return null;
     }
-    assertWasmCodecArchivesCurrent(root, artifact.crateName);
     const sha256 = sha256Hex(bytes);
     try {
         if (sha256 !== digestBytes.toString('utf8').trim()) {

@@ -106,18 +106,6 @@ Upstream https://github.com/matyushkin/djvu-rs
 MIT license, Copyright (c) 2026 Lev Matyushkin.
 See `licenses/djvu-rs-MIT.txt`.
 
-## OpenJPEG 2.5.4 and wasi-libc (browser page tool engine)
-
-- Upstream: https://www.openjpeg.org/, https://github.com/WebAssembly/wasi-libc
-- License: BSD 2-Clause (`licenses/OpenJPEG-2.5.4.txt`); wasi-libc under
-  MIT (`licenses/wasi-libc.txt`), its musl parts under MIT
-  (`licenses/musl.txt`).
-- Bundled as: OpenJPEG's decoder and the wasi-libc members `strcmp`, `atoi`,
-  `lrintf`, `qsort` and `fmaf`, statically linked into the page tool
-  WebAssembly engine `evb-pdf-page-ops.wasm`. OpenJPEG carries one change, the
-  patch `native/evb-image-codecs/src/jpx_wasm/openjpeg-2.5.4-dwt-fma.patch`
-  in the EVB Viewer repository.
-
 ## Microsoft Visual C++ runtime (Windows)
 
 - Upstream: https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

@@ -9,7 +9,7 @@ evb-pdf-reader.wasm, and evb-pdf-tile.wasm with Hayro 0.10, embedded
 PDFium/Foxit standard fonts, Adobe CMap resources, and CC0 ICC profiles;
 Vello/Linebender; Brotli; and ICU4X Unicode-3.0 crates), PDF page operations
 (including PDFium/Foxit fallback fonts, Tesseract glyphless pdf.ttf,
-zune-jpeg, OpenJPEG, and wasi-libc/musl), adapted Mozilla PDF.js page layer
+zune-jpeg, and hayro-jpeg2000), adapted Mozilla PDF.js page layer
 CSS and font tables (Apache License 2.0), OCR, DjVu, qpdf, bundled
 UI/annotation fonts, and packaged desktop workflows.
 

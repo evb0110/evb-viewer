@@ -1,4 +1,3 @@
-import { getCliErrorMessage } from './lib/cli-error.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -7,16 +6,25 @@ const NATIVE_TOOL_CRATES = ['pdf-image-combine', 'pdf-page-ops', 'scan-cleanup']
 
 const WORKSPACE_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
 
-const CODEC_CRATE = 'evb-image-codecs';
-const OPENJPEG_SCRIPT = 'scripts/build-openjpeg-wasm32.sh';
+// Cargo metadata --no-deps omits transitive [patch.crates-io] sources.
+function patchedCodecInputs() {
+    return ['jpeg-decoder-compat', 'hayro-jpeg2000'].flatMap((name) => {
+        const directory = path.resolve(import.meta.dirname, '..', 'native', name);
+        return [
+            `native/${name}/Cargo.toml`,
+            ...listFiles(path.join(directory, 'src')).map((file) =>
+                path
+                    .relative(path.resolve(import.meta.dirname, '..'), file)
+                    .split(path.sep)
+                    .join('/'),
+            ),
+        ];
+    });
+}
 
 /** @param {string} crateName @returns {string[]} */
 export function getNativeExternalBuildInputs(crateName) {
-    // Cargo metadata --no-deps omits the workspace's transitive path patch.
-    // Include its source in both build IDs and native binary cache receipts.
-    const inputs = ['pdf-page-ops', 'pdf-image-combine', 'evb-engine', 'evb-djvu'].includes(crateName)
-        ? ['native/jpeg-decoder-compat/Cargo.toml', 'native/jpeg-decoder-compat/src/lib.rs']
-        : [];
+    const inputs = ['pdf-page-ops', 'pdf-image-combine', 'evb-engine', 'evb-djvu'].includes(crateName) ? patchedCodecInputs() : [];
     if (crateName === 'pdf-page-ops' || crateName === 'evb-engine') {
         inputs.push(
             // Text-box fonts in layout order: the script faces, then the
@@ -48,39 +56,6 @@ function crateClosure(nativeRoot, crateName) {
     return [...closure].sort();
 }
 
-/**
- * In the WASM target the codec crate links the checked-in OpenJPEG archive. Check the
- * same bytes as its Cargo build script before a cache hit can skip Cargo.
- * @param {string} projectRoot
- * @param {string} crateName
- */
-export function assertWasmCodecArchivesCurrent(projectRoot, crateName) {
-    const nativeRoot = path.join(projectRoot, 'native');
-    if (!crateClosure(nativeRoot, crateName).includes(CODEC_CRATE)) {
-        return;
-    }
-    const codecRoot = path.join(nativeRoot, CODEC_CRATE);
-    const receiptPath = 'src/jpx_wasm/SOURCE.json';
-    const archivePath = 'src/jpx_wasm/libevb_jpx.a';
-    const recipePath = `../../${OPENJPEG_SCRIPT}`;
-    try {
-        const { inputs, archive: archives } = JSON.parse(readFileSync(path.join(codecRoot, receiptPath), 'utf8'));
-        if (!inputs?.[recipePath] || !archives?.[archivePath]) {
-            throw new Error(`${receiptPath} must record ${OPENJPEG_SCRIPT} and ${archivePath}`);
-        }
-        for (const [file, expected] of [...Object.entries(inputs), ...Object.entries(archives)]) {
-            const actual = createHash('sha256')
-                .update(readFileSync(path.join(codecRoot, file)))
-                .digest('hex');
-            if (actual !== expected) {
-                throw new Error(`${file} differs from its archive's receipt`);
-            }
-        }
-    } catch (error) {
-        throw new Error(`Stale WASM codec archive ${archivePath}: ${getCliErrorMessage(error)}. Run ${OPENJPEG_SCRIPT}.`, { cause: error });
-    }
-}
-
 /** @param {string} directory @returns {string[]} */
 function listFiles(directory) {
     return readdirSync(directory, {
@@ -94,14 +69,12 @@ function listFiles(directory) {
 /**
  * Hash of the sources one native tool is compiled from: the workspace manifests
  * and the manifest, build script and `src/` of every workspace crate it links.
- * The OpenJPEG archive and receipt are in the codec crate's `src/` tree.
  *
  * @param {string} projectRoot
  * @param {string} crateName
- * @param {{wasm?: boolean}} [options]
  * @returns {string}
  */
-function hashNativeBuildInputs(projectRoot, crateName, { wasm = false } = {}) {
+function hashNativeBuildInputs(projectRoot, crateName) {
     const nativeRoot = path.join(projectRoot, 'native');
     const closure = crateClosure(nativeRoot, crateName);
     const files = WORKSPACE_FILES.map((name) => path.join(nativeRoot, name));
@@ -117,9 +90,6 @@ function hashNativeBuildInputs(projectRoot, crateName, { wasm = false } = {}) {
     }
     for (const input of getNativeExternalBuildInputs(crateName)) {
         files.push(path.join(projectRoot, input));
-    }
-    if (wasm && closure.includes(CODEC_CRATE)) {
-        files.push(path.join(projectRoot, OPENJPEG_SCRIPT));
     }
     const hash = createHash('sha256');
     for (const file of files.map((filePath) => path.relative(nativeRoot, filePath).split(path.sep).join('/')).sort()) {
@@ -140,12 +110,12 @@ export function computeNativeBuildId(projectRoot, crateName) {
 }
 
 /**
- * WASM source fingerprint, including the OpenJPEG build recipe.
+ * WASM source fingerprint.
  * @param {string} projectRoot
  * @param {string} crateName
  */
 export function computeNativeWasmBuildId(projectRoot, crateName) {
-    return hashNativeBuildInputs(projectRoot, crateName, { wasm: true });
+    return hashNativeBuildInputs(projectRoot, crateName);
 }
 
 /** Build IDs keyed by binary name, as the app embeds them. @param {string} projectRoot @returns {Record<string, string>} */

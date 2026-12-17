@@ -15,6 +15,7 @@ evb-pdf-page-ops = { path = ".." }
 
 [patch.crates-io]
 zune-jpeg = { path = "../../jpeg-decoder-compat" }
+hayro-jpeg2000 = { path = "../../hayro-jpeg2000" }
 
 [[bin]]
 name = "xref-table"

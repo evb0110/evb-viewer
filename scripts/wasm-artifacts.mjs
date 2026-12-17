@@ -103,11 +103,6 @@ const firstPartyAbis = {
             ...functionImports('wasi_snapshot_preview1', {
                 clock_time_get: wasmFunction(['i32', 'i64', 'i32']),
                 fd_write: wasmFunction(['i32', 'i32', 'i32', 'i32']),
-                fd_close: wasmFunction(['i32']),
-                fd_fdstat_get: wasmFunction(['i32', 'i32']),
-                fd_prestat_get: wasmFunction(['i32', 'i32']),
-                fd_prestat_dir_name: wasmFunction(['i32', 'i32', 'i32']),
-                fd_seek: wasmFunction(['i32', 'i64', 'i32', 'i32']),
                 sched_yield: wasmFunction([]),
                 random_get: wasmFunction(['i32', 'i32']),
                 environ_get: wasmFunction(['i32', 'i32']),

@@ -126,12 +126,6 @@ export function createNativeWasmThreadImports({
                 data.setUint32(unsigned(writtenPointer), written, true);
                 return WASI_ESUCCESS;
             },
-            // WASI libc probes for preopened directories. The job API owns all files.
-            fd_close: () => WASI_EBADF,
-            fd_fdstat_get: () => WASI_EBADF,
-            fd_prestat_get: () => WASI_EBADF,
-            fd_prestat_dir_name: () => WASI_EBADF,
-            fd_seek: () => WASI_EBADF,
             sched_yield: () => WASI_ESUCCESS,
             random_get(pointer: number, length: number) {
                 // getRandomValues rejects shared views; fill a private array and copy.

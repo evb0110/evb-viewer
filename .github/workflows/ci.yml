@@ -162,7 +162,7 @@ jobs:
             public/wasm
             resources/wasm
             .tmp/wasm-build-ids.json
-          key: wasm-v6-${{ runner.os }}-${{ steps.wasm_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-openjpeg-wasm32.sh') }}
+          key: wasm-v6-${{ runner.os }}-${{ steps.wasm_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs') }}
 
       - name: Check SIMD oracle cache
         id: wasm_simd_lookup
