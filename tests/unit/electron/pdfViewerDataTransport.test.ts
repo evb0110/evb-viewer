@@ -661,6 +661,51 @@ describe('desktop PageOps worker client readViewerData transport', () => {
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
 
+    it('roundtrips a catalog whose 3,300-entry outline exceeds the host frame node bound', async () => {
+        // A book's table of contents: 300 chapters of 10 sections each. The whole
+        // catalog crosses in one reply, so its page labels and opening page must
+        // arrive with it.
+        const catalog = {
+            bookmarks: Array.from({ length: 300 }, (_, chapter) => ({
+                title: `Chapter ${chapter + 1}`,
+                pageIndex: chapter,
+                bold: false,
+                italic: false,
+                color: null,
+                expanded: false,
+                children: Array.from({ length: 10 }, (__, section) => ({
+                    title: `Section ${chapter + 1}.${section + 1}`,
+                    pageIndex: chapter,
+                    bold: false,
+                    italic: false,
+                    color: null,
+                    expanded: false,
+                    children: [],
+                })),
+            })),
+            pageLabels: [{ startPageIndex: 0, style: 'D', prefix: '', firstNumber: 1 }],
+            openingPageIndex: 4,
+        };
+        expect(isBoundedDesktopEnginePlainData({ id: 1, kind: 'readCatalog', ok: true, data: catalog })).toBe(false);
+
+        mocks.workerRunFileRequest = () => encodeJsonReply(JSON.stringify(catalog));
+        const { lane, replies } = createRealWorkerRoundtripLane();
+        setDesktopWasmOpenLaneForTests(lane.openLane);
+        const { readNativePdfCatalogPart, readNativePdfOpeningPageIndex } =
+            await import('@electron/features/page-ops/main/readNativePdfCatalog');
+        const options = { commandLabel: 'catalog-transport-test' };
+
+        await expect(readNativePdfCatalogPart('/wasm/evb-pdf-page-ops.wasm', inputPath, 'bookmarks', options)).resolves.toEqual(
+            catalog.bookmarks,
+        );
+        await expect(readNativePdfCatalogPart('/wasm/evb-pdf-page-ops.wasm', inputPath, 'pageLabels', options)).resolves.toEqual(
+            catalog.pageLabels,
+        );
+        await expect(readNativePdfOpeningPageIndex('/wasm/evb-pdf-page-ops.wasm', inputPath, options)).resolves.toBe(4);
+        expect((replies[0]!.data as { catalogJsonChunks: string[] }).catalogJsonChunks.length).toBeGreaterThan(1);
+        expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
+    });
+
     it('propagates worker native errors and forwards the guest reply text verbatim within its byte bound', async () => {
         mocks.workerRunFileRequest = () => {
             throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
