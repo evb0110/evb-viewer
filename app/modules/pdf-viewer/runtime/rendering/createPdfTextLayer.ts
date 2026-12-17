@@ -55,7 +55,7 @@ const TEXT_ZOOM_EPSILON = 1e-3;
 const MIN_VALID_TEXT_ZOOM = 0.25;
 const MAX_VALID_TEXT_ZOOM = 5;
 const MIN_FONT_FLOOR_EPSILON = 1e-2;
-const ANDROID_TEXT_ZOOM_CHANGE_EVENT = 'evb:text-zoom-change';
+const ANDROID_TEXT_ZOOM_CHANGE_EVENT_NAME = 'evb:text-zoom-change';
 
 interface IBrowserFontMetrics {
     readonly minFontSizePx: number;
@@ -275,7 +275,7 @@ function registerTextZoomListener(doc: Document, callback: () => void): () => vo
         };
         entry = { view, callbacks, onTextZoomChange };
         textZoomListenersByDoc.set(doc, entry);
-        view.addEventListener(ANDROID_TEXT_ZOOM_CHANGE_EVENT, onTextZoomChange);
+        view.addEventListener(ANDROID_TEXT_ZOOM_CHANGE_EVENT_NAME, onTextZoomChange);
     }
     entry.callbacks.add(callback);
     return () => {
@@ -285,7 +285,7 @@ function registerTextZoomListener(doc: Document, callback: () => void): () => vo
         }
         current.callbacks.delete(callback);
         if (current.callbacks.size === 0) {
-            current.view.removeEventListener(ANDROID_TEXT_ZOOM_CHANGE_EVENT, current.onTextZoomChange);
+            current.view.removeEventListener(ANDROID_TEXT_ZOOM_CHANGE_EVENT_NAME, current.onTextZoomChange);
             textZoomListenersByDoc.delete(doc);
         }
     };
