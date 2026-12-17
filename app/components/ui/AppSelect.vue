@@ -314,9 +314,8 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         animation: app-scale-in var(--app-duration-menu) var(--app-ease-out);
     }
 
-    :global(.app-select-content[data-state='closed']) {
-        animation: app-scale-out var(--app-duration-menu) var(--app-ease-out);
-    }
+    /* No exit animation: a select holds pointer events on the page until its
+       list unmounts, so the click that follows a choice must not wait for it. */
 
     .app-select-content__viewport {
         position: relative;
