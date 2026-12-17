@@ -1,9 +1,10 @@
 import { defineConfig } from 'vitest/config';
-import { electronE2ETeardownTimeoutMs, unitSlowTestThresholdMs, vitestProjects } from './vitest.shared.config.ts';
+import { defaultVitestMaxWorkers, electronE2ETeardownTimeoutMs, unitSlowTestThresholdMs, vitestProjects } from './vitest.shared.config.ts';
 
 export default defineConfig({
     test: {
         fsModuleCache: true,
+        maxWorkers: defaultVitestMaxWorkers,
         projects: vitestProjects,
         slowTestThreshold: unitSlowTestThresholdMs,
         teardownTimeout: electronE2ETeardownTimeoutMs,

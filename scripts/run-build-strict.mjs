@@ -1,4 +1,5 @@
 import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -7,7 +8,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, '..');
 const buildLogPath = path.join(projectRoot, '.tmp', 'build.log');
-const STRICT_BUILD_NODE_OPTIONS = '--max-old-space-size=6144';
 const strictBuildNuxtArtifactsDir = path.join(projectRoot, '.devkit', 'cache', 'strict-build');
 
 /** @typedef {import('node:child_process').SpawnOptions & {preserveExistingBuildLog?: boolean}} IBuildSpawnOptions */
@@ -32,10 +32,11 @@ export function getPnpmInvocation(args, platform = process.platform) {
 export function getStrictBuildEnv(env = process.env) {
     const nodeOptions = env.NODE_OPTIONS?.trim();
     const hasHeapLimit = nodeOptions ? /(?:^|\s)--max-old-space-size(?:=|\s)/u.test(nodeOptions) : false;
+    const heapMb = resolveHostResourceBudget({ env }).strictBuildNodeHeapMb;
 
     return {
         ...env,
-        NODE_OPTIONS: hasHeapLimit ? nodeOptions : [nodeOptions, STRICT_BUILD_NODE_OPTIONS].filter(Boolean).join(' '),
+        NODE_OPTIONS: hasHeapLimit ? nodeOptions : [nodeOptions, `--max-old-space-size=${heapMb}`].filter(Boolean).join(' '),
         EVB_NUXT_BUILD_DIR: env.EVB_NUXT_BUILD_DIR ?? path.join(strictBuildNuxtArtifactsDir, 'nuxt-build'),
         EVB_NUXT_VITE_CACHE_DIR: env.EVB_NUXT_VITE_CACHE_DIR ?? path.join(strictBuildNuxtArtifactsDir, 'vite-cache'),
     };
@@ -138,34 +139,40 @@ async function runParallelDesktopStrictBuild(strictEnv) {
     const generateInvocation = getPnpmInvocation(['run', 'generate:build-artifacts']);
     await runChecked(generateInvocation.command, generateInvocation.args);
 
-    // Phase 2: build disjoint output roots in parallel:
-    // nuxi build -> nuxt-output/, build:electron -> dist-electron/, build:native -> .tmp/windows-job-launcher/.
+    // Phase 2: build disjoint output roots (in parallel on large hosts,
+    // sequentially on memory-constrained containers/machines so nuxi + electron
+    // + native builds do not stack above 6 GiB).
     const nuxiInvocation = getPnpmInvocation(['exec', 'nuxi', 'build']);
     const electronInvocation = getPnpmInvocation(['run', 'build:electron']);
     const nativeInvocation = getPnpmInvocation(['run', 'build:native']);
-    const parallelResults = await Promise.allSettled([
-        run(nuxiInvocation.command, nuxiInvocation.args, { env: strictEnv }),
-        run(electronInvocation.command, electronInvocation.args, { env: strictEnv }),
-        run(nativeInvocation.command, nativeInvocation.args, { env: strictEnv }),
-    ]);
-    /** @type {unknown[]} */
-    const failures = [];
-    for (const result of parallelResults) {
-        if (result.status === 'fulfilled') {
-            combinedOutput += result.value;
-        } else {
-            if (isBuildError(result.reason) && result.reason.output.length > 0) {
-                combinedOutput += result.reason.output;
+    const phase2Invocations = [nuxiInvocation, electronInvocation, nativeInvocation];
+    if (!resolveHostResourceBudget({ env: strictEnv }).strictBuildParallelPhase2) {
+        for (const invocation of phase2Invocations) {
+            await runChecked(invocation.command, invocation.args);
+        }
+    } else {
+        const parallelResults = await Promise.allSettled(
+            phase2Invocations.map((invocation) => run(invocation.command, invocation.args, { env: strictEnv })),
+        );
+        /** @type {unknown[]} */
+        const failures = [];
+        for (const result of parallelResults) {
+            if (result.status === 'fulfilled') {
+                combinedOutput += result.value;
+            } else {
+                if (isBuildError(result.reason) && result.reason.output.length > 0) {
+                    combinedOutput += result.reason.output;
+                }
+                failures.push(result.reason);
             }
-            failures.push(result.reason);
         }
-    }
-    if (failures.length > 0) {
-        const primary = failures[0];
-        if (isBuildError(primary) && !primary.preserveExistingBuildLog) {
-            primary.output = combinedOutput;
+        if (failures.length > 0) {
+            const primary = failures[0];
+            if (isBuildError(primary) && !primary.preserveExistingBuildLog) {
+                primary.output = combinedOutput;
+            }
+            throw primary;
         }
-        throw primary;
     }
 
     // Phase 3: sourcemap upload, artifact pruning, and web deploy verification.

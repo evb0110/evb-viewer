@@ -1,7 +1,12 @@
-const DEFAULT_NODE_HEAP_MB = 4096;
+import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
+
 const MAX_OLD_SPACE_OPTION_PATTERN = /(?:^|\s)--max-old-space-size(?:=|\s+)\d+(?=\s|$)/u;
 
-export function withNodeHeap(env = process.env, heapMb = DEFAULT_NODE_HEAP_MB) {
+/**
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {number} [heapMb]
+ */
+export function withNodeHeap(env = process.env, heapMb = resolveHostResourceBudget({ env }).typecheckNodeHeapMb) {
     const nodeOptions = env.NODE_OPTIONS?.trim() ?? '';
     if (MAX_OLD_SPACE_OPTION_PATTERN.test(nodeOptions)) {
         return { ...env };

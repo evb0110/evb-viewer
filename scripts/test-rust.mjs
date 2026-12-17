@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 
 const DEFAULT_MANIFEST_ARGS = ['--manifest-path', 'native/Cargo.toml'];
 const NEXTEST_INCOMPATIBLE_FLAGS = new Set(['--doc', '--show-output', '--test-threads']);
@@ -106,21 +107,69 @@ export function selectRustTestCommands({ extraArgs = [], nextestAvailable }) {
 }
 
 /**
+ * @param {string[]} extraArgs
+ * @returns {boolean}
+ */
+function hasExplicitJobsFlag(extraArgs) {
+    return extraArgs.some((arg) => arg === '-j' || arg === '--jobs' || arg.startsWith('--jobs=') || /^-j\d+$/u.test(arg));
+}
+
+/**
+ * @param {string[]} extraArgs
+ * @returns {boolean}
+ */
+function hasExplicitTestThreadsFlag(extraArgs) {
+    return extraArgs.some((arg) => arg === '--test-threads' || arg.startsWith('--test-threads='));
+}
+
+/**
+ * Builds the child environment for Rust compilation and test execution, capping
+ * Cargo build jobs and test thread counts on memory-constrained hosts/containers
+ * unless explicitly overridden by the caller.
+ *
  * @param {{
+ *   budget?: import('./lib/host-resource-budget.mjs').IHostResourceBudget;
+ *   env?: NodeJS.ProcessEnv;
+ *   extraArgs?: string[];
+ * }} [options]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildRustTestEnv({ env = process.env, extraArgs = [], budget = resolveHostResourceBudget({ env }) } = {}) {
+    /** @type {NodeJS.ProcessEnv} */
+    const childEnv = { ...env };
+    if (budget.cargoBuildJobs !== null && !childEnv.CARGO_BUILD_JOBS && !hasExplicitJobsFlag(extraArgs)) {
+        childEnv.CARGO_BUILD_JOBS = String(budget.cargoBuildJobs);
+    }
+    if (budget.rustTestThreads !== null && !hasExplicitTestThreadsFlag(extraArgs)) {
+        if (!childEnv.NEXTEST_TEST_THREADS) {
+            childEnv.NEXTEST_TEST_THREADS = String(budget.rustTestThreads);
+        }
+        if (!childEnv.RUST_TEST_THREADS) {
+            childEnv.RUST_TEST_THREADS = String(budget.rustTestThreads);
+        }
+    }
+    return childEnv;
+}
+
+/**
+ * @param {{
+ *   env?: NodeJS.ProcessEnv;
  *   extraArgs?: string[];
  *   runCommand?: typeof spawnSync;
  * }} [options]
  * @returns {number}
  */
-export function runRustTests({ extraArgs = process.argv.slice(2), runCommand = spawnSync } = {}) {
+export function runRustTests({ env = process.env, extraArgs = process.argv.slice(2), runCommand = spawnSync } = {}) {
     const nextestAvailable = hasCargoNextest(runCommand);
     const commands = selectRustTestCommands({
         extraArgs,
         nextestAvailable,
     });
+    const childEnv = buildRustTestEnv({ env, extraArgs });
 
     for (const { command, args } of commands) {
         const result = runCommand(command, args, {
+            env: childEnv,
             stdio: 'inherit',
         });
         if (result.error) {
