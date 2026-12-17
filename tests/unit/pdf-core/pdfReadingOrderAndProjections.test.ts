@@ -11,8 +11,6 @@ import {
     coalesceMirroredRtlTextLayerItems,
     coalescePdfTextLayerContent,
     coalescePdfTextLayerItems,
-    createMirroredRtlTextContentTransformStream,
-    createPdfTextLayerCoalesceTransformStream,
     mergePositionedPdfGlyphItems,
     type IPositionedPdfTextItem,
     type IPdfTextLayerRawItem,
@@ -761,27 +759,6 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         expect(col1.transform[4]).toBeCloseTo(384, 4);
         expect(col2.transform[4]).toBeCloseTo(314, 4);
 
-        // Streaming across chunk boundaries keeps a split mirrored RTL line together.
-        const chunk1 = { items: rawItems.slice(0, 5), styles: { g_d0_f1: { vertical: false } }, lang: null };
-        const chunk2 = { items: rawItems.slice(5), styles: { g_d0_f1: { vertical: false } }, lang: null };
-        const stream = new ReadableStream({
-            start(controller) {
-                controller.enqueue(chunk1);
-                controller.enqueue(chunk2);
-                controller.close();
-            },
-        }).pipeThrough(createMirroredRtlTextContentTransformStream());
-        const reader = stream.getReader();
-        const streamedItems: IPdfTextLayerRawItem[] = [];
-        for (;;) {
-            const { value, done } = await reader.read();
-            if (done) {
-                break;
-            }
-            streamedItems.push(...(value.items as IPdfTextLayerRawItem[]));
-        }
-        expect(streamedItems.map((item) => item.str)).toEqual(['ܕܣ̈ܐ ܠܗܼ.', 'ܡܢ', 'ܗܘ']);
-
         // Non-mirrored visual-order RTL and LTR text passes through by reference without allocation.
         const normalContent = {
             items: [
@@ -881,23 +858,27 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const justifiedOut = coalescePdfTextLayerContent({ items: justified, styles, lang: 'en' }).items as IPdfTextLayerRawItem[];
         expect(justifiedOut.map((item) => item.str)).toEqual(['One Two', ' ', 'Three']);
 
-        // Streaming transform matches array coalescing.
-        const stream = new ReadableStream({
-            start(controller) {
-                controller.enqueue({ items, styles, lang: 'en' });
-                controller.close();
-            },
-        }).pipeThrough(createPdfTextLayerCoalesceTransformStream());
-        const reader = stream.getReader();
-        const streamed: IPdfTextLayerRawItem[] = [];
-        for (;;) {
-            const { value, done } = await reader.read();
-            if (done) {
-                break;
-            }
-            streamed.push(...(value.items as IPdfTextLayerRawItem[]));
+        // Whole-page coalescing merges a 257-item continuous line into one span instead of splitting across 128-item slice boundaries.
+        const continuousLine: IPdfTextLayerRawItem[] = [];
+        let cursorX = 10;
+        for (let index = 0; index < 257; index += 1) {
+            const isSpace = index % 2 === 1;
+            const width = isSpace ? 3 : 5;
+            continuousLine.push({
+                str: isSpace ? ' ' : 'A',
+                dir: 'ltr',
+                transform: [10, 0, 0, 10, cursorX, 450],
+                width,
+                height: 10,
+                fontName: 'f1',
+                hasEOL: index === 256,
+            });
+            cursorX += width;
         }
-        expect(streamed.map((item) => item.str)).toEqual(['Alpha Beta Gamma', ' ', 'Col2', 'Bold']);
+        const wholeLine = coalescePdfTextLayerContent({ items: continuousLine, styles, lang: 'en' }).items as IPdfTextLayerRawItem[];
+        expect(wholeLine).toHaveLength(1);
+        expect(wholeLine[0]!.str).toBe(continuousLine.map((item) => item.str).join(''));
+        expect(wholeLine[0]!.hasEOL).toBe(true);
 
         // Balanced ID-less marked-content markers are elided without breaking coalescing, while ID-bearing MCIDs are preserved.
         const withMarkedContent = [

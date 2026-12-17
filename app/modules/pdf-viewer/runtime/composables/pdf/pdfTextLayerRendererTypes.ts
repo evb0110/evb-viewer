@@ -8,5 +8,5 @@ export interface IPageHighlightSignatureState {
     refreshVersion: number;
 }
 
-export type TTextLayerTextContentSource = IPdfTextContent | ReadableStream;
+export type TTextLayerTextContentSource = IPdfTextContent;
 export type TPageMatchEntry = IPdfPageMatches['matches'][number];

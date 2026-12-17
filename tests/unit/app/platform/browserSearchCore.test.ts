@@ -1006,13 +1006,13 @@ describe('browserSearchCore', () => {
         expect(mocks.destroyDocument).toHaveBeenCalledTimes(1);
     });
 
-    it('S3: propagates post-open range read failures to pending getTextContent, streamTextContent, word-box, and catalogStream extractions without hanging', async () => {
+    it('S3: propagates post-open range read failures to pending getTextContent, word-box, and catalog extractions without hanging', async () => {
         const actualExtract = await vi.importActual<typeof TExtractBrowserSearchPageTextModule>(
             '@app/platform/browser-api/extractBrowserSearchPageText',
         );
         mocks.extractBrowserSearchPageData.mockImplementation(actualExtract.extractBrowserSearchPageData);
 
-        const triggerPostOpenRangeFailure = async (mode: 'getTextContent' | 'streamTextContent' | 'wordBoxes' | 'catalogStream') => {
+        const triggerPostOpenRangeFailure = async (mode: 'getTextContent' | 'wordBoxes' | 'catalog') => {
             let fireRangeFailure: ((error: Error) => void) | undefined;
             const destroyTask = vi.fn(async () => {});
             const neverSettling = () => new Promise<never>(() => {});
@@ -1027,23 +1027,10 @@ describe('browserSearchCore', () => {
                         getPage: async () => ({
                             view: [0, 0, 200, 200],
                             cleanup: vi.fn(),
-                            ...(mode === 'getTextContent' || mode === 'wordBoxes'
-                                ? {
-                                      getTextContent: () => {
-                                          pageEntered.resolve();
-                                          return neverSettling();
-                                      },
-                                  }
-                                : {
-                                      getTextContent: neverSettling,
-                                      streamTextContent: () =>
-                                          new ReadableStream({
-                                              pull() {
-                                                  pageEntered.resolve();
-                                                  return neverSettling();
-                                              },
-                                          }),
-                                  }),
+                            getTextContent: () => {
+                                pageEntered.resolve();
+                                return neverSettling();
+                            },
                         }),
                     };
                 },
@@ -1051,7 +1038,7 @@ describe('browserSearchCore', () => {
 
             const rangeError = new Error(`post-open range read failed during ${mode}`);
             let pendingOp: Promise<unknown>;
-            if (mode === 'catalogStream') {
+            if (mode === 'catalog') {
                 const { readBrowserDocumentTextSnapshot } = await import('@app/platform/browser-api/browserOcrTextCatalog');
                 const { requireDocumentRef } = await import('@contracts/documentRef');
                 const { requireDocumentRevisionToken } = await import('@contracts/documentRevision');
@@ -1074,9 +1061,8 @@ describe('browserSearchCore', () => {
         };
 
         await triggerPostOpenRangeFailure('getTextContent');
-        await triggerPostOpenRangeFailure('streamTextContent');
         await triggerPostOpenRangeFailure('wordBoxes');
-        await triggerPostOpenRangeFailure('catalogStream');
+        await triggerPostOpenRangeFailure('catalog');
     });
 
     it('reuses positioned word boxes from a single text-extraction pass without rereading the page and reports actual word-box support', async () => {

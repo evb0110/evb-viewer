@@ -1,11 +1,11 @@
 import '@tests/helpers/pdfjsNodeOracleDomPolyfill';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
 import { resolve } from 'node:path';
 import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
-import { readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
+import { readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource, type IPdfRawTextItem } from '@pdf-core/pdfPageText';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 
 function buildSyntheticPdf({
@@ -150,19 +150,12 @@ describe('shared pdfPageText owner', () => {
         }
     });
 
-    it('keeps mapped spans for visible search and catalog while keeping ocr-probe strict, including omissions on an empty final chunk', async () => {
+    it('keeps mapped spans for visible search and catalog while keeping ocr-probe strict on partial unmapped text', async () => {
         const page: IPdfPageTextSource = {
-            getTextContent: async () => {
-                throw new Error('expected streaming');
-            },
-            streamTextContent: () =>
-                new ReadableStream({
-                    start(controller) {
-                        controller.enqueue({ items: [{ str: 'legible' }] });
-                        controller.enqueue({ items: [], hasUnmappedText: true });
-                        controller.close();
-                    },
-                }),
+            getTextContent: async () => ({
+                items: [{ str: 'legible' }],
+                hasUnmappedText: true,
+            }),
         };
         for (const purpose of ['visible-search', 'catalog'] as const) {
             await expect(readPdfPageText(page, { purpose })).resolves.toEqual({
@@ -568,44 +561,34 @@ describe('shared pdfPageText owner', () => {
             });
         }
 
-        // Streaming maxOutputBytes in visible-search cancels immediately on overflow.
-        let chunksProduced = 0;
-        let cancelled = false;
+        // Incremental maxOutputBytes in visible-search stops early without iterating remaining cooperative batches.
+        let yieldCount = 0;
+        const oversizedItems = Array.from({ length: 300 }, () => ({
+            str: 'y'.repeat(1024),
+            dir: 'ltr',
+            hasEOL: false,
+        }));
         const oversizedVisiblePage: IPdfPageTextSource = {
             view: [0, 0, 600, 800],
-            getTextContent: async () => {
-                throw new Error('should use streamTextContent');
-            },
-            streamTextContent: () =>
-                new ReadableStream({
-                    pull(controller) {
-                        chunksProduced += 1;
-                        if (chunksProduced > 50) {
-                            controller.close();
-                            return;
-                        }
-                        controller.enqueue({
-                            items: [{ str: 'y'.repeat(1024), dir: 'ltr', hasEOL: false }],
-                            styles: {},
-                        });
-                    },
-                    cancel() {
-                        cancelled = true;
-                    },
-                }),
+            getTextContent: async () => ({
+                items: oversizedItems,
+                styles: {},
+            }),
         };
         expect(
             await readPdfPageText(oversizedVisiblePage, {
                 purpose: 'visible-search',
                 maxOutputBytes: 4096,
+                yieldControl: () => {
+                    yieldCount += 1;
+                },
             }),
         ).toEqual({
             status: 'unavailable',
             reason: 'output-budget-exceeded',
             message: 'Page text output exceeded 4096 bytes',
         });
-        expect(cancelled).toBe(true);
-        expect(chunksProduced).toBeLessThanOrEqual(6);
+        expect(yieldCount).toBe(0);
     });
 
     it('S1: joins touching vertical CJK (ttb) spans in one column without spurious newlines while breaking distinct vertical columns', async () => {
@@ -639,5 +622,120 @@ describe('shared pdfPageText owner', () => {
             status: 'available',
             text: '日本語文\n次列',
         });
+    });
+
+    it('releases consumer waiters promptly on abort during held extraction or structure reads, removes abort listeners, and yields on 127/128/129 boundaries', async () => {
+        // 1. Held getTextContent settles immediately on abort without hanging or leaking listeners.
+        const extractionHold = Promise.withResolvers<{ items: []; styles: Record<string, never> }>();
+        const extractionController = new AbortController();
+        const addSpy = vi.spyOn(extractionController.signal, 'addEventListener');
+        const removeSpy = vi.spyOn(extractionController.signal, 'removeEventListener');
+        const heldExtractionPage: IPdfPageTextSource = {
+            getTextContent: () => extractionHold.promise,
+        };
+        const pendingExtraction = readPdfPageText(heldExtractionPage, {
+            purpose: 'visible-search',
+            signal: extractionController.signal,
+        });
+        extractionController.abort(new DOMException('pane navigated away', 'AbortError'));
+        await expect(pendingExtraction).rejects.toMatchObject({ name: 'AbortError' });
+        // Resolving or rejecting the underlying extraction late must not cause unhandled errors.
+        extractionHold.resolve({ items: [], styles: {} });
+        await Promise.resolve();
+        expect(addSpy).toHaveBeenCalledTimes(1);
+        expect(removeSpy).toHaveBeenCalledTimes(1);
+
+        // 2. Listener removal on normal completion and error.
+        const cleanController = new AbortController();
+        const cleanAdd = vi.spyOn(cleanController.signal, 'addEventListener');
+        const cleanRemove = vi.spyOn(cleanController.signal, 'removeEventListener');
+        const queryCount = vi.fn(async () => ({
+            items: [{ str: 'Clean', dir: 'ltr', transform: [10, 0, 0, 10, 10, 700], width: 25, height: 10, hasEOL: true }],
+            styles: {},
+        }));
+        const cleanResult = await readPdfPageText({ getTextContent: queryCount }, { purpose: 'catalog', signal: cleanController.signal });
+        expect(cleanResult).toEqual({ status: 'available', text: 'Clean' });
+        expect(queryCount).toHaveBeenCalledTimes(1);
+        expect(cleanRemove).toHaveBeenCalledTimes(cleanAdd.mock.calls.length);
+
+        const errorController = new AbortController();
+        const errorAdd = vi.spyOn(errorController.signal, 'addEventListener');
+        const errorRemove = vi.spyOn(errorController.signal, 'removeEventListener');
+        const failingResult = await readPdfPageText(
+            { getTextContent: async () => Promise.reject(new Error('disk read error')) },
+            { purpose: 'catalog', signal: errorController.signal },
+        );
+        expect(failingResult).toEqual({ status: 'unavailable', reason: 'extraction-failed', message: 'disk read error' });
+        expect(errorRemove).toHaveBeenCalledTimes(errorAdd.mock.calls.length);
+
+        // 3. Held getStructTree during catalog tagged-table veto settles immediately on abort.
+        const structHold = Promise.withResolvers<unknown>();
+        const structController = new AbortController();
+        const twoColItems: IPdfRawTextItem[] = [];
+        for (let row = 0; row < 6; row += 1) {
+            const y = 700 - row * 16;
+            twoColItems.push(
+                {
+                    str: `Left column prose sentence ${row} here.`,
+                    dir: 'ltr',
+                    transform: [10, 0, 0, 10, 40, y],
+                    width: 210,
+                    height: 10,
+                    hasEOL: false,
+                },
+                {
+                    str: `Right column prose sentence ${row} here.`,
+                    dir: 'ltr',
+                    transform: [10, 0, 0, 10, 320, y],
+                    width: 210,
+                    height: 10,
+                    hasEOL: true,
+                },
+            );
+        }
+        const heldStructPage: IPdfPageTextSource = {
+            getTextContent: async () => ({ items: twoColItems, styles: {} }),
+            getStructTree: () => {
+                structController.abort(new DOMException('aborted during structTree', 'AbortError'));
+                return structHold.promise;
+            },
+        };
+        await expect(readPdfPageText(heldStructPage, { purpose: 'catalog', signal: structController.signal })).rejects.toMatchObject({
+            name: 'AbortError',
+        });
+        structHold.resolve(null);
+        await Promise.resolve();
+
+        // 4. Cooperative yield counts on exact 127 / 128 / 129 / 257 item boundaries with identical text output.
+        for (const [count, expectedYields] of [
+            [127, 0],
+            [128, 0],
+            [129, 1],
+            [257, 2],
+        ] as const) {
+            const items = Array.from({ length: count }, (_, idx) => ({
+                str: `w${idx}`,
+                dir: 'ltr',
+                transform: [10, 0, 0, 10, 20, 780 - idx * 2],
+                width: 20,
+                height: 10,
+                hasEOL: true,
+            }));
+            const getTextContent = vi.fn(async () => ({ items, styles: {} }));
+            const page: IPdfPageTextSource = { getTextContent };
+            let yields = 0;
+            const [withYield, withoutYield] = await Promise.all([
+                readPdfPageText(page, {
+                    purpose: 'visible-search',
+                    yieldControl: async () => {
+                        yields += 1;
+                    },
+                }),
+                readPdfPageText(page, { purpose: 'visible-search' }),
+            ]);
+            expect(yields, `count=${count}`).toBe(expectedYields);
+            expect(withYield).toEqual(withoutYield);
+            expect(getTextContent).toHaveBeenCalledTimes(2);
+        }
     });
 });

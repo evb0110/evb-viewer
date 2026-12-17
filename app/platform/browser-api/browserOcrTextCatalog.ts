@@ -230,16 +230,10 @@ async function readTextPages(
                 let pageLayout: IDocumentTextPageLayout | undefined;
                 let pageIncompleteText: true | undefined;
                 try {
-                    const streamTextContent = page.streamTextContent;
                     const getStructTree = page.getStructTree;
                     const adaptedPage: IPdfPageTextSource = {
                         view: page.view,
                         getTextContent: (textOptions) => page.getTextContent(textOptions),
-                        ...(typeof streamTextContent === 'function'
-                            ? {
-                                  streamTextContent: (textOptions) => streamTextContent.call(page, textOptions),
-                              }
-                            : {}),
                         ...(typeof getStructTree === 'function'
                             ? {
                                   getStructTree: () => getStructTree.call(page),

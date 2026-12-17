@@ -1329,14 +1329,10 @@ describe('createBrowserSearchCapability', () => {
                 getPage: async () => ({
                     view: searchPageView,
                     cleanup: vi.fn(),
-                    streamTextContent: () =>
-                        new ReadableStream({
-                            pull() {
-                                extractionStarted.resolve();
-                                return new Promise<never>(() => {});
-                            },
-                        }),
-                    getTextContent: () => new Promise<never>(() => {}),
+                    getTextContent: () => {
+                        extractionStarted.resolve();
+                        return new Promise<never>(() => {});
+                    },
                 }),
             };
         });

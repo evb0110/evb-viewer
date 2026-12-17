@@ -63,7 +63,6 @@ function createStampPageFixture(getStampImage: (ref: IPdfRef, signal: AbortSigna
         getStampImage: vi.fn(getStampImage),
         getViewport: vi.fn(),
         getTextContent: vi.fn(),
-        streamTextContent: vi.fn(),
         getAnnotations: vi.fn(),
         getSourceDpi: vi.fn(),
         render: vi.fn(),

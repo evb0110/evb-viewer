@@ -151,7 +151,6 @@ export const PDF_SELECTABLE_TEXT_OPTIONS = {
 
 export interface IPdfPageTextSource {
     getTextContent(options?: IPdfPageTextOptions): Promise<IPdfRawTextContent>;
-    streamTextContent?(options?: IPdfPageTextOptions): ReadableStream<IPdfRawTextContent>;
     getStructTree?(): Promise<unknown>;
     readonly view?: unknown;
 }
@@ -164,7 +163,7 @@ export interface IReadPdfPageTextOptions {
     /** Pre-decoded EVB OCR layer from `packages/ocr-core/readOcrLayerLayout.ts`, supplied by the caller. */
     evbLayer?: IPdfPageTextEvbLayer;
     cropStatus?: TPdfPageCropStatus;
-    /** Optional UTF-8 byte ceiling enforced incrementally while streaming chunks. */
+    /** Optional UTF-8 byte ceiling enforced incrementally while scanning page text items. */
     maxOutputBytes?: number | undefined;
     signal?: AbortSignal;
     yieldControl?: () => Promise<void> | void;
@@ -193,10 +192,42 @@ const ITEM_YIELD_BATCH_SIZE = 128;
 const BOUNDED_ITEM_FLUSH_BATCH_SIZE = 256;
 const BOUNDED_ITEM_FLUSH_THRESHOLD = BOUNDED_ITEM_FLUSH_BATCH_SIZE + 2;
 
+function abortReason(signal: AbortSignal): Error {
+    return signal.reason instanceof Error ? signal.reason : createAbortError();
+}
+
 function throwIfAborted(signal: AbortSignal | undefined) {
     if (signal?.aborted) {
-        throw signal.reason instanceof Error ? signal.reason : createAbortError();
+        throw abortReason(signal);
     }
+}
+
+/**
+ * Ends the consumer wait immediately when `signal` aborts without cancelling
+ * shared underlying extraction work; removes the listener on every exit path.
+ */
+function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (signal === undefined) {
+        return promise;
+    }
+    if (signal.aborted) {
+        promise.catch(() => undefined);
+        return Promise.reject(abortReason(signal));
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(abortReason(signal));
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (value) => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            (error) => {
+                signal.removeEventListener('abort', onAbort);
+                reject(error);
+            },
+        );
+    });
 }
 
 function isTextItem(item: IPdfRawTextItem | IPdfRawMarkedContentItem): item is IPdfRawTextItem {
@@ -556,73 +587,37 @@ function createBoundedWholePageFinalizer(purpose: 'catalog' | 'ocr-probe'): IBou
  */
 const D12_STRUCT_TREE_MAX_PAGE_ITEMS = 100_000;
 
-type TPdfTextChunkAction<TStop> = { cancelReason: string; result: TStop } | undefined;
-
-async function consumePdfTextChunks<TStop>(
+async function consumePdfPageText<TStop>(
     page: IPdfPageTextSource,
     textContentOptions: IPdfPageTextOptions,
     options: {
         signal: AbortSignal | undefined;
         yieldControl?: IReadPdfPageTextOptions['yieldControl'];
-        onChunk: (chunk: IPdfRawTextContent) => TPdfTextChunkAction<TStop>;
+        onHeader?: (content: IPdfRawTextContent) => TStop | undefined;
+        onItemRange: (items: ReadonlyArray<IPdfRawTextItem | IPdfRawMarkedContentItem>, start: number, end: number) => TStop | undefined;
     },
 ): Promise<TStop | undefined> {
-    const { signal, yieldControl, onChunk } = options;
-    if (typeof page.streamTextContent === 'function') {
-        const reader = page.streamTextContent(textContentOptions).getReader();
-        const cancelReader = (reason: unknown) => {
-            const errorReason = reason instanceof Error ? reason : new Error(getErrorMessage(reason));
-            return reader.cancel(errorReason).catch(() => undefined);
-        };
-        const onAbort = () => {
-            void cancelReader(signal?.reason instanceof Error ? signal.reason : createAbortError());
-        };
-        signal?.addEventListener('abort', onAbort, { once: true });
-        try {
-            while (true) {
-                throwIfAborted(signal);
-                const { value, done } = await reader.read();
-                throwIfAborted(signal);
-                if (done) {
-                    return undefined;
-                }
-                const action = onChunk(value);
-                if (action) {
-                    await cancelReader(new Error(action.cancelReason));
-                    return action.result;
-                }
-                if (yieldControl) {
-                    await yieldControl();
-                    throwIfAborted(signal);
-                }
-            }
-        } catch (error) {
-            await cancelReader(error);
-            throw error;
-        } finally {
-            signal?.removeEventListener('abort', onAbort);
-            reader.releaseLock();
-        }
-    }
-
-    const content = await page.getTextContent(textContentOptions);
+    const { signal, yieldControl, onHeader, onItemRange } = options;
     throwIfAborted(signal);
-    if (!yieldControl || content.items.length <= ITEM_YIELD_BATCH_SIZE) {
-        return onChunk(content)?.result;
+    const content = await awaitWithSignal(page.getTextContent(textContentOptions), signal);
+    throwIfAborted(signal);
+    const headerStop = onHeader?.(content);
+    if (headerStop !== undefined) {
+        return headerStop;
     }
-    for (let index = 0; index < content.items.length; index += ITEM_YIELD_BATCH_SIZE) {
+    const totalItems = content.items.length;
+    if (!yieldControl || totalItems <= ITEM_YIELD_BATCH_SIZE) {
+        return onItemRange(content.items, 0, totalItems);
+    }
+    for (let index = 0; index < totalItems; index += ITEM_YIELD_BATCH_SIZE) {
         throwIfAborted(signal);
-        const end = Math.min(index + ITEM_YIELD_BATCH_SIZE, content.items.length);
-        const action = onChunk({
-            ...content,
-            items: content.items.slice(index, end),
-            ...(index > 0 ? { styles: undefined, hasUnsupportedActualText: undefined, hasUnmappedText: undefined } : {}),
-        });
-        if (action) {
-            return action.result;
+        const end = Math.min(index + ITEM_YIELD_BATCH_SIZE, totalItems);
+        const stop = onItemRange(content.items, index, end);
+        if (stop !== undefined) {
+            return stop;
         }
-        if (end < content.items.length) {
-            await yieldControl();
+        if (end < totalItems) {
+            await awaitWithSignal(Promise.resolve(yieldControl()), signal);
             throwIfAborted(signal);
         }
     }
@@ -636,6 +631,7 @@ async function resolveDeferredBandTableVetoes(
     primaryItemCount: number,
     maxOutputBytes: number | undefined,
     signal: AbortSignal | undefined,
+    yieldControl: IReadPdfPageTextOptions['yieldControl'],
 ): Promise<{ ok: true } | { ok: false; message: string }> {
     if (deferredBands.length === 0 || typeof page.getStructTree !== 'function') {
         return { ok: true };
@@ -650,7 +646,7 @@ async function resolveDeferredBandTableVetoes(
     let tableMcids: Map<string, number>;
     try {
         throwIfAborted(signal);
-        const structTree = await page.getStructTree();
+        const structTree = await awaitWithSignal(page.getStructTree(), signal);
         throwIfAborted(signal);
         tableMcids = collectStructTreeTableMcids(structTree);
     } catch (error) {
@@ -693,8 +689,13 @@ async function resolveDeferredBandTableVetoes(
     let remainingTargets = streamTargets.length;
     let scannedBytes = 0;
 
-    const inspectItems = (items: ReadonlyArray<IPdfRawTextItem | IPdfRawMarkedContentItem>): 'continue' | 'done' | 'budget-exceeded' => {
-        for (const item of items) {
+    const inspectItems = (
+        items: ReadonlyArray<IPdfRawTextItem | IPdfRawMarkedContentItem>,
+        start: number,
+        end: number,
+    ): 'continue' | 'done' | 'budget-exceeded' => {
+        for (let index = start; index < end; index += 1) {
+            const item = items[index]!;
             if (!isTextItem(item)) {
                 applyMarkedContentMarker(stack, item);
                 continue;
@@ -745,16 +746,17 @@ async function resolveDeferredBandTableVetoes(
     };
 
     try {
-        const consumed = await consumePdfTextChunks<{ ok: true } | { ok: false; message: string }>(page, markedOptions, {
+        const consumed = await consumePdfPageText<{ ok: true } | { ok: false; message: string }>(page, markedOptions, {
             signal,
-            onChunk(chunk) {
-                const step = inspectItems(chunk.items);
+            yieldControl,
+            onItemRange(items, start, end) {
+                const step = inspectItems(items, start, end);
                 if (step === 'budget-exceeded') {
                     const message = formatOutputBudgetMessage('catalog', maxOutputBytes!);
-                    return { cancelReason: message, result: { ok: false, message } };
+                    return { ok: false, message };
                 }
                 if (step === 'done') {
-                    return { cancelReason: 'All tagged-table band vetoes resolved', result: { ok: true } };
+                    return { ok: true };
                 }
                 return undefined;
             },
@@ -802,28 +804,29 @@ async function readWholePageText(
     let accumulatedBytes = 0;
     let primaryItemCount = 0;
 
-    const consumed = await consumePdfTextChunks<TPdfPageTextResult>(page, textContentOptions, {
+    const consumed = await consumePdfPageText<TPdfPageTextResult>(page, textContentOptions, {
         signal,
         yieldControl,
-        onChunk(chunk) {
-            if (chunk.hasUnmappedText) {
+        onHeader(content) {
+            if (content.hasUnmappedText) {
                 if (purpose === 'ocr-probe') {
-                    return { cancelReason: UNMAPPED_TEXT.message, result: UNMAPPED_TEXT };
+                    return UNMAPPED_TEXT;
                 }
                 hasUnmappedText = true;
             }
-            if (chunk.hasUnsupportedActualText === true) {
+            if (content.hasUnsupportedActualText === true) {
                 const message = 'Page contains /ActualText that cannot be associated with a source text span';
                 return {
-                    cancelReason: message,
-                    result: {
-                        status: 'unavailable',
-                        reason: 'unsupported-actual-text',
-                        message,
-                    },
+                    status: 'unavailable',
+                    reason: 'unsupported-actual-text',
+                    message,
                 };
             }
-            for (const item of chunk.items) {
+            return undefined;
+        },
+        onItemRange(items, start, end) {
+            for (let index = start; index < end; index += 1) {
+                const item = items[index]!;
                 if (!isTextItem(item)) {
                     applyMarkedContentMarker(markedStack, item);
                     continue;
@@ -834,12 +837,9 @@ async function readWholePageText(
                     if (accumulatedBytes > maxOutputBytes) {
                         const message = formatOutputBudgetMessage(purpose, maxOutputBytes);
                         return {
-                            cancelReason: message,
-                            result: {
-                                status: 'unavailable',
-                                reason: 'output-budget-exceeded',
-                                message,
-                            },
+                            status: 'unavailable',
+                            reason: 'output-budget-exceeded',
+                            message,
                         };
                     }
                 }
@@ -865,6 +865,7 @@ async function readWholePageText(
             primaryItemCount,
             maxOutputBytes,
             signal,
+            yieldControl,
         );
         if (!vetoResolution.ok) {
             return {
@@ -1053,15 +1054,19 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
     let accumulatedBytes = 0;
 
     const mergedStyles: Record<string, IPdfRawTextStyle> = {};
-    const consumed = await consumePdfTextChunks<TPdfPageTextResult>(page, PDF_SELECTABLE_TEXT_OPTIONS, {
+    const consumed = await consumePdfPageText<TPdfPageTextResult>(page, PDF_SELECTABLE_TEXT_OPTIONS, {
         signal,
         yieldControl,
-        onChunk(chunk) {
-            hasUnmappedText ||= chunk.hasUnmappedText === true;
-            if (chunk.styles) {
-                Object.assign(mergedStyles, chunk.styles);
+        onHeader(content) {
+            hasUnmappedText ||= content.hasUnmappedText === true;
+            if (content.styles) {
+                Object.assign(mergedStyles, content.styles);
             }
-            for (const item of chunk.items) {
+            return undefined;
+        },
+        onItemRange(items, start, end) {
+            for (let index = start; index < end; index += 1) {
+                const item = items[index]!;
                 if (!isTextItem(item)) {
                     continue;
                 }
@@ -1078,12 +1083,9 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
                     if (accumulatedBytes > maxOutputBytes) {
                         const message = formatOutputBudgetMessage('visible-search', maxOutputBytes);
                         return {
-                            cancelReason: message,
-                            result: {
-                                status: 'unavailable',
-                                reason: 'output-budget-exceeded',
-                                message,
-                            },
+                            status: 'unavailable',
+                            reason: 'output-budget-exceeded',
+                            message,
                         };
                     }
                 }
