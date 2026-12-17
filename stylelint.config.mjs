@@ -7,6 +7,7 @@ const CUSTOM_PROPERTY_RULE = 'evb/known-custom-properties';
 const IMPORTANT_POLICY_RULE = 'evb/important-policy';
 const STYLE_ASSET_RULE = 'evb/style-asset-conventions';
 const CHROME_VALUE_RULE = 'evb/chrome-values';
+const NO_BODY_HAS_RULE = 'evb/no-body-has';
 const IMPORTANT_ALLOWANCE_WINDOW_LINES = 8;
 const STYLE_ASSET_FILE_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*\.css$/u;
 const CUSTOM_PROPERTY_DECLARATION_PATTERN = /(?:^|[^A-Za-z0-9_-])['"]?(--[A-Za-z0-9_-]+)['"]?\s*:/gu;
@@ -205,11 +206,34 @@ const chromeValuesRule = () => (root, result) => {
 };
 chromeValuesRule.ruleName = CHROME_VALUE_RULE;
 
+const noBodyHasRule = () => (root, result) => {
+    const absolutePath = root.source?.input?.file;
+    if (absolutePath) {
+        const repoPath = path.relative(process.cwd(), absolutePath).split(path.sep).join('/');
+        if (!repoPath.startsWith('app/')) {
+            return;
+        }
+    }
+
+    root.walkRules((rule) => {
+        if (/\bbody:has\(/iu.test(rule.selector)) {
+            stylelint.utils.report({
+                message: 'Do not anchor :has() on body; set an explicit attribute on html from the state owner.',
+                node: rule,
+                result,
+                ruleName: NO_BODY_HAS_RULE,
+            });
+        }
+    });
+};
+noBodyHasRule.ruleName = NO_BODY_HAS_RULE;
+
 export const stylelintCustomPlugins = [
     stylelint.createPlugin(CUSTOM_PROPERTY_RULE, knownCustomPropertiesRule),
     stylelint.createPlugin(IMPORTANT_POLICY_RULE, importantPolicyRule),
     stylelint.createPlugin(STYLE_ASSET_RULE, styleAssetConventionsRule),
     stylelint.createPlugin(CHROME_VALUE_RULE, chromeValuesRule),
+    stylelint.createPlugin(NO_BODY_HAS_RULE, noBodyHasRule),
 ];
 
 const RAW_COLOR_VALUE_PATTERNS = [
@@ -230,6 +254,7 @@ export default {
         [IMPORTANT_POLICY_RULE]: true,
         [STYLE_ASSET_RULE]: true,
         [CHROME_VALUE_RULE]: true,
+        [NO_BODY_HAS_RULE]: true,
         'declaration-property-value-disallowed-list': RAW_STYLE_VALUE_RULES,
         // Disallow parent selector concatenation (&- and &_), which native CSS
         // nesting does not support. Vue scoped styles use flat class names.

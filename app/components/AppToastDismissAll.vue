@@ -30,6 +30,21 @@ const { t } = useTypedI18n();
 
 const showDismissAll = computed(() => getDismissibleToasts(toast.toasts.value).length >= 2);
 
+watch(
+    showDismissAll,
+    (visible) => {
+        if (typeof document !== 'undefined') {
+            document.documentElement.toggleAttribute('data-toast-dismiss-all', visible);
+        }
+    },
+    { immediate: true, flush: 'sync' },
+);
+onScopeDispose(() => {
+    if (typeof document !== 'undefined') {
+        document.documentElement.removeAttribute('data-toast-dismiss-all');
+    }
+});
+
 function handleDismissAll() {
     dismissAllToasts(toast);
 }

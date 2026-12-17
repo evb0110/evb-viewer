@@ -162,6 +162,8 @@ const emit = defineEmits<{
 
 const slots = useSlots();
 const { t } = useTypedI18n();
+const { trackModalOpen } = useOpenModalState();
+trackModalOpen(() => open);
 
 function preventDismissal(event: Event) {
     event.preventDefault();

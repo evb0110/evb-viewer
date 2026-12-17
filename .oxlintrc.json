@@ -240,6 +240,7 @@
     "invariants/no-useless-async": "error",
     "invariants/no-core-correctness-timers": "error",
     "invariants/object-curly-spacing": "error",
+    "invariants/no-body-mutation-observer": "error",
     "invariants/single-renderer-app-version-owner": "error",
     "no-restricted-imports": [
       "error",
