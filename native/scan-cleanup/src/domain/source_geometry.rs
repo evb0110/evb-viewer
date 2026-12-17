@@ -26,7 +26,6 @@ const BOUNDARY_EPSILON: f64 = 1e-6;
 
 /// How the engine arrived at a certified automatic cut.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum CutterCertification {
     /// The proposed cut and its fold exclusion touch no protected support.
@@ -42,7 +41,6 @@ pub enum CutterCertification {
 /// The certified split's leaf boundaries, normalized on the upright sheet's
 /// width. The cut itself is the page's `automaticSplit`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CertifiedLeafBoundaries {
     pub left_end_x_normalized: f64,
@@ -53,14 +51,12 @@ pub struct CertifiedLeafBoundaries {
 /// One owned ribbon: base64 of packed little-endian u16 `(y, left, right)`
 /// knots in strictly increasing `y`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnershipRibbon {
     pub knots: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceCleanupGeometry {
     pub schema_version: u32,
@@ -70,7 +66,6 @@ pub struct SourceCleanupGeometry {
     pub grid_width_px: u32,
     pub grid_height_px: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub leaf_boundaries: Option<CertifiedLeafBoundaries>,
     /// Empty is a measured verdict: the page owns no vertical mark.
     pub vertical_ownership: Vec<OwnershipRibbon>,

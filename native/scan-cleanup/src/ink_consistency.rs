@@ -16,7 +16,6 @@ const MINIMUM_RAW_EDGE_DEPTH: u8 = 12;
 const PROJECTED_SURVIVAL_SAFETY_MARGIN: f64 = 0.018;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StrokeMassMetrics {
     pub ink_fraction: f64,
@@ -24,7 +23,6 @@ pub struct StrokeMassMetrics {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentInkPrior {
     pub sample_count: usize,
@@ -36,7 +34,6 @@ pub struct DocumentInkPrior {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentInkSample {
     pub metrics: StrokeMassMetrics,
@@ -49,7 +46,6 @@ pub struct DocumentInkSample {
 /// the uncropped mask coordinate system; crop geometry must not change whether
 /// a page belongs to the document's body-text population.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PageInkConsistencyContext {
     pub prior: DocumentInkPrior,
@@ -57,7 +53,6 @@ pub struct PageInkConsistencyContext {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InkConsistencyDiagnostics {
     pub prior_sample_count: usize,

@@ -27,7 +27,6 @@ const MAX_REPORTED_ROWS: u32 = 4096;
 
 /// The estimated full text frame from the longest coherent body spans.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EstimatedFrame {
     pub left_x_normalized: f64,
@@ -36,20 +35,15 @@ pub struct EstimatedFrame {
 
 /// One leaf's landmarks on the entire upright source sheet.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PrintLandmarks {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub body_left: Option<SheetPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub body_right: Option<SheetPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub head_center: Option<SheetPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub estimated_frame: Option<EstimatedFrame>,
     pub body_rows: u32,
     pub left_support: u32,

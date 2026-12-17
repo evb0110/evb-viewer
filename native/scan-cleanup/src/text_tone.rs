@@ -217,7 +217,6 @@ fn curve_for_ink_anchor(ink_anchor: u8) -> (f64, f64) {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum TextToneRule {
     Applied,
@@ -228,7 +227,6 @@ pub enum TextToneRule {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TextToneDiagnostics {
     pub applied: bool,
@@ -240,11 +238,8 @@ pub struct TextToneDiagnostics {
     pub outside_midtone_largest_component_fraction: f64,
     pub outside_midtone_largest_component_width_fraction: f64,
     pub outside_midtone_largest_component_height_fraction: f64,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub ink_anchor: Option<u8>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub black_point: Option<f64>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub slope: Option<f64>,
 }
 

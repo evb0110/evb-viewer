@@ -44,7 +44,6 @@ const ALTERNATE_CENTRAL_BAND: (f64, f64) = (0.15, 0.85);
 /// A wider view of the page than the one its primary analysis reads: the PDF
 /// MediaBox around a CropBox. Sizes are in PDF points.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AlternateView {
     pub primary_width_points: f64,
@@ -122,7 +121,6 @@ fn proves_spread(alternate: &PageResultMetadata) -> bool {
 
 /// Which raster of the page a job reads.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum AnalysisView {
     Primary,
@@ -131,7 +129,6 @@ pub(crate) enum AnalysisView {
 
 /// One page analysis the engine needs next.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AnalysisJob {
     /// The page's position in the document.
@@ -140,7 +137,6 @@ pub(crate) struct AnalysisJob {
     /// Whether this analyzes the view again under the prior reconciliation chose.
     pub(crate) rerun: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) document_prior: Option<DocumentPrior>,
 }
 

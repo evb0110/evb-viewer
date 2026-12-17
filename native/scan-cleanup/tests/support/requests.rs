@@ -1,162 +1,118 @@
 use evb_native_support::NativeErrorEnvelope;
-use evb_scan_cleanup::{execute_request, Attachment, PlaneEncoding, Request, RequestOperation};
-use serde_json::{json, Value};
+use evb_scan_cleanup::{
+    engine::lossless_placement::PdfPageGeometry,
+    ink_consistency::PageInkConsistencyContext,
+    io::raster,
+    job::{self, AnalysisInput, BackgroundFile, OutputPlanes, Rasters, RenderPlan},
+    protocol::manifest_v3::{CanvasScope, DocumentCanvas},
+    split::DocumentPrior,
+    CleanupOptions,
+};
+use serde_json::Value;
 use std::{error::Error, fs, io, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-struct Output<'a> {
-    metadata: &'a [u8],
-    planes: Vec<(u32, &'a [u8])>,
-}
+const PLANE_KEYS: [(&str, &str); 7] = [
+    ("path", "outputPath"),
+    ("bilevelPath", "bilevelOutputPath"),
+    ("backgroundPath", "backgroundOutputPath"),
+    ("foregroundMaskPath", "foregroundMaskOutputPath"),
+    ("foregroundAlphaPath", "foregroundAlphaOutputPath"),
+    ("pictureMask", "pictureMaskOutputPath"),
+    ("tonePreservationAlpha", "tonePreservationAlphaOutputPath"),
+];
 
-struct Response<'a> {
-    page: &'a [u8],
-    details: &'a [u8],
-    outputs: Vec<Output<'a>>,
-}
-
-impl<'a> Response<'a> {
-    fn decode(bytes: &'a [u8]) -> Self {
-        fn number(bytes: &mut &[u8]) -> usize {
-            let (word, tail) = bytes.split_at(4);
-            *bytes = tail;
-            u32::from_le_bytes(word.try_into().unwrap()) as usize
-        }
-        fn take<'a>(bytes: &mut &'a [u8], len: usize) -> &'a [u8] {
-            let (part, tail) = bytes.split_at(len);
-            *bytes = tail;
-            part
-        }
-        let mut rest = bytes;
-        let page_len = number(&mut rest);
-        let details_len = number(&mut rest);
-        let count = number(&mut rest);
-        let page = take(&mut rest, page_len);
-        let details = take(&mut rest, details_len);
-        let outputs = (0..count)
-            .map(|_| {
-                let metadata_len = number(&mut rest);
-                let plane_count = number(&mut rest);
-                let metadata = take(&mut rest, metadata_len);
-                let planes = (0..plane_count)
-                    .map(|_| {
-                        let role = number(&mut rest) as u32;
-                        take(&mut rest, 16);
-                        let len = number(&mut rest);
-                        (role, take(&mut rest, len))
-                    })
-                    .collect();
-                Output { metadata, planes }
-            })
-            .collect();
-        assert!(rest.is_empty());
-        Self {
-            page,
-            details,
-            outputs,
-        }
+fn optional_value<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Result<Option<T>> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(item) => Ok(Some(serde_json::from_value(item.clone())?)),
     }
 }
 
-fn request(
-    operation: RequestOperation,
-    encoding: PlaneEncoding,
-    metadata: Value,
-    data: &[(Attachment, Vec<u8>)],
-) -> Result<Vec<u8>> {
-    let attachments = data
-        .iter()
-        .map(|(role, bytes)| (*role, bytes.as_slice()))
-        .collect::<Vec<_>>();
-    execute_request(Request {
-        operation,
-        plane_encoding: encoding,
-        metadata: &serde_json::to_vec(&metadata)?,
-        attachments: &attachments,
-    })
+fn fixture_path<'a>(object: &'a Value, key: &str) -> &'a Path {
+    Path::new(object[key].as_str().unwrap())
 }
-
-const PLANE_PATHS: [&str; 7] = [
-    "outputPath",
-    "bilevelOutputPath",
-    "backgroundOutputPath",
-    "foregroundMaskOutputPath",
-    "foregroundAlphaOutputPath",
-    "pictureMaskOutputPath",
-    "tonePreservationAlphaOutputPath",
-];
 
 fn capture_render(fixture: &Value, page: &Value) -> Result<()> {
     let destinations = page["outputs"].as_array().unwrap();
-    let mut attachments = vec![(
-        Attachment::Input,
-        fs::read(fixture_path(page, "inputPath"))?,
-    )];
-    for (role, key) in [
-        (Attachment::Analysis, "analysisInputPath"),
-        (Attachment::TrustedForeground, "trustedForegroundMaskPath"),
-        (Attachment::TrustedBackground, "trustedMrcBackgroundPath"),
-    ] {
-        if let Some(path) = page[key].as_str() {
-            attachments.push((role, fs::read(path)?));
-        }
-    }
-    let planes = destinations
+    let input = fs::read(fixture_path(page, "inputPath"))?;
+    let analysis = page["analysisInputPath"]
+        .as_str()
+        .map(fs::read)
+        .transpose()?;
+    let mask = page["trustedForegroundMaskPath"]
+        .as_str()
+        .map(fs::read)
+        .transpose()?;
+    let background = page["trustedMrcBackgroundPath"]
+        .as_str()
+        .map(fs::read)
+        .transpose()?;
+    let options: CleanupOptions = serde_json::from_value(page["options"].clone())?;
+    let canvas_scope: CanvasScope = serde_json::from_value(fixture["canvasScope"].clone())?;
+    let document_canvas: Option<DocumentCanvas> = optional_value(fixture, "documentCanvas")?;
+    let document_prior: Option<DocumentPrior> = optional_value(page, "documentPrior")?;
+    let pdf_page: Option<PdfPageGeometry> = optional_value(page, "pdfPage")?;
+    let ink: Option<PageInkConsistencyContext> = optional_value(page, "inkConsistency")?;
+    let outputs = destinations
         .iter()
         .map(|output| {
             let background = output["backgroundOutputPath"].as_str().map(|path| {
                 match Path::new(path).extension().and_then(|ext| ext.to_str()) {
-                    Some("ppm") => "ppm",
-                    Some("pgm") => "pgm",
-                    _ => "png",
+                    Some("ppm") => BackgroundFile::Ppm,
+                    Some("pgm") => BackgroundFile::Pgm,
+                    _ => BackgroundFile::Png,
                 }
             });
-            let mut planes = json!({
-                "bilevel": !output["bilevelOutputPath"].is_null(),
-                "background": background,
-                "foregroundMask": !output["foregroundMaskOutputPath"].is_null(),
-                "foregroundAlpha": !output["foregroundAlphaOutputPath"].is_null(),
-                "pictureMask": !output["pictureMaskOutputPath"].is_null(),
-                "tonePreservationAlpha": !output["tonePreservationAlphaOutputPath"].is_null(),
-            });
-            if let Some(value) = output.get("allowPdfPlacement") {
-                planes["allowPdfPlacement"] = value.clone();
+            OutputPlanes {
+                allow_pdf_placement: output
+                    .get("allowPdfPlacement")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                bilevel: !output["bilevelOutputPath"].is_null(),
+                background,
+                foreground_mask: !output["foregroundMaskOutputPath"].is_null(),
+                foreground_alpha: !output["foregroundAlphaOutputPath"].is_null(),
+                picture_mask: !output["pictureMaskOutputPath"].is_null(),
+                tone_preservation_alpha: !output["tonePreservationAlphaOutputPath"].is_null(),
             }
-            planes
         })
         .collect::<Vec<_>>();
-    let mut metadata = json!({
-        "sourcePageIndex": page["sourcePageIndex"],
-        "renderMode": fixture["renderMode"],
-        "canvasScope": fixture["canvasScope"],
-        "documentCanvas": fixture["documentCanvas"],
-        "options": page["options"],
-        "outputs": planes,
-    });
-    for key in ["documentPrior", "analysisDpi", "pdfPage", "inkConsistency"] {
-        if let Some(value) = page.get(key) {
-            metadata[key] = value.clone();
-        }
-    }
-    if page["trustedForegroundMaskPath"]
+    let trusted_foreground_jbig2 = page["trustedForegroundMaskPath"]
         .as_str()
-        .is_some_and(|path| path.ends_with(".jb2e"))
-    {
-        metadata["trustedForegroundJbig2"] = json!(true);
-    }
-    let bytes = request(
-        RequestOperation::RenderPage,
-        PlaneEncoding::Encoded,
-        metadata,
-        &attachments,
+        .is_some_and(|path| path.ends_with(".jb2e"));
+    let (page_metadata, rendered_outputs) = job::render_planes(RenderPlan {
+        source_page_index: page["sourcePageIndex"].as_u64().unwrap() as usize,
+        options: &options,
+        rasters: Rasters {
+            input: &input,
+            analysis: analysis.as_deref(),
+            mask: mask.as_deref(),
+            background: background.as_deref(),
+        },
+        trusted_foreground_jbig2,
+        analysis_dpi: page.get("analysisDpi").and_then(Value::as_f64),
+        document_prior,
+        canvas_scope,
+        document_canvas,
+        pdf_page,
+        ink,
+        final_render: fixture["renderMode"] == "final",
+        outputs,
+    })?;
+    fs::write(
+        fixture_path(page, "pageMetadataPath"),
+        serde_json::to_vec(&page_metadata)?,
     )?;
-    let response = Response::decode(&bytes);
-    fs::write(fixture_path(page, "pageMetadataPath"), response.page)?;
-    for (output, dest) in response.outputs.into_iter().zip(destinations) {
-        fs::write(fixture_path(dest, "metadataPath"), output.metadata)?;
-        for (role, bytes) in output.planes {
-            if let Some(path) = dest[PLANE_PATHS[role as usize - 1]].as_str() {
+    for (output, dest) in rendered_outputs.into_iter().zip(destinations) {
+        fs::write(
+            fixture_path(dest, "metadataPath"),
+            serde_json::to_vec(&output.metadata)?,
+        )?;
+        for (plane_key, path_key) in PLANE_KEYS {
+            if let (Some(bytes), Some(path)) = (output.planes.get(plane_key), dest[path_key].as_str())
+            {
                 fs::write(path, bytes)?;
             }
         }
@@ -165,83 +121,57 @@ fn capture_render(fixture: &Value, page: &Value) -> Result<()> {
 }
 
 fn capture_analysis(fixture: &Value, pages: &[Value]) -> Result<()> {
-    let mut plan = json!({
-        "renderMode": fixture["renderMode"],
-        "documentCanvas": fixture["documentCanvas"],
-        "pages": pages.iter().map(|page| json!({
-            "sourcePageIndex": page["sourcePageIndex"],
-            "options": page["options"],
-            "documentPrior": page["documentPrior"],
-            "alternateView": page["alternateView"],
-            "pdfPage": page["pdfPage"],
-        })).collect::<Vec<_>>(),
-        "analyses": [],
-    });
-    loop {
-        let result = request(
-            RequestOperation::PlanAnalysis,
-            PlaneEncoding::Raw,
-            plan.clone(),
-            &[],
-        )?;
-        let result: Value = serde_json::from_slice(Response::decode(&result).details)?;
-        if result["kind"] == "finished" {
-            for (metadata, page) in result["pages"].as_array().unwrap().iter().zip(pages) {
-                fs::write(
-                    fixture_path(page, "pageMetadataPath"),
-                    metadata.as_str().unwrap(),
-                )?;
-            }
-            return Ok(());
-        }
-        for job in result["jobs"].as_array().unwrap() {
-            let page = &pages[job["index"].as_u64().unwrap() as usize];
-            let alternate = job["view"] == "alternate";
-            let input_key = if alternate {
+    let canvas_scope: CanvasScope = serde_json::from_value(fixture["canvasScope"].clone())?;
+    let document_canvas: Option<DocumentCanvas> = optional_value(fixture, "documentCanvas")?;
+    let preview = fixture["renderMode"] == "preview";
+    let page_plan = fixture
+        .get("analysisPurpose")
+        .and_then(Value::as_str)
+        .unwrap_or("page-plan")
+        != "classification";
+    let inputs = pages
+        .iter()
+        .map(|page| -> Result<AnalysisInput> {
+            Ok(AnalysisInput {
+                source_page_index: page["sourcePageIndex"].as_u64().unwrap() as usize,
+                options: serde_json::from_value(page["options"].clone())?,
+                document_prior: optional_value(page, "documentPrior")?,
+                alternate: optional_value(page, "alternateView")?,
+                pdf_page: optional_value(page, "pdfPage")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let results = job::analyze_pages(
+        &inputs,
+        canvas_scope,
+        document_canvas,
+        preview,
+        page_plan,
+        |index, alternate| {
+            let key = if alternate {
                 "alternateInputPath"
             } else {
                 "inputPath"
             };
-            let raster = page[input_key]
+            let bytes = pages[index][key]
                 .as_str()
                 .map(fs::read)
                 .transpose()?
-                .unwrap_or_default();
-            let mut recorded = json!({"job": job});
-            if !raster.is_empty() {
-                let mut options = page["options"].clone();
-                if alternate {
-                    options = page["alternateView"]["options"].clone();
-                }
-                let metadata = json!({
-                    "sourcePageIndex": page["sourcePageIndex"],
-                    "canvasScope": fixture["canvasScope"],
-                    "analysisPurpose": fixture.get("analysisPurpose").cloned().unwrap_or(json!("page-plan")),
-                    "options": options,
-                    "documentPrior": job["documentPrior"],
-                });
-                let result = request(
-                    RequestOperation::AnalyzePage,
-                    PlaneEncoding::Raw,
-                    metadata,
-                    &[(Attachment::Input, raster)],
-                )?;
-                let result = Response::decode(&result);
-                let details: Value = serde_json::from_slice(result.details)?;
-                recorded["pageMetadataJson"] = json!(std::str::from_utf8(result.page)?);
-                recorded["reconciliation"] = details["reconciliation"].clone();
-            }
-            plan["analyses"].as_array_mut().unwrap().push(recorded);
-        }
+                .filter(|bytes| !bytes.is_empty());
+            Ok(bytes)
+        },
+    )?;
+    for (metadata, page) in results.into_iter().zip(pages) {
+        fs::write(
+            fixture_path(page, "pageMetadataPath"),
+            serde_json::to_vec(&metadata)?,
+        )?;
     }
-}
-
-fn fixture_path<'a>(object: &'a Value, key: &str) -> &'a Path {
-    Path::new(object[key].as_str().unwrap())
+    Ok(())
 }
 
 /// Run a synthetic page fixture, saving requested metadata and plane bytes as
-/// test evidence. All analysis and rendering uses the shared request entry.
+/// test evidence through the typed Rust job entry.
 pub(super) fn capture_fixture(fixture: &Value) -> Result<()> {
     let pages = fixture["pages"]
         .as_array()
@@ -263,77 +193,61 @@ pub(super) fn calibrate_ink(pages: &mut [Value]) -> Result<()> {
     let samples = pages
         .iter()
         .map(|page| {
-            let options = &page["options"];
-            let bytes = request(
-                RequestOperation::SampleInk,
-                PlaneEncoding::Raw,
-                json!({
-                    "sourcePageIndex": page["sourcePageIndex"],
-                    "outputMode": options["outputMode"],
-                    "sourceHasBilevelLayer": options["sourceHasBilevelLayer"],
-                    "thickness": options["thickness"],
-                    "maxPixels": options["maxPixels"],
-                    "maxDimensionPx": options["maxDimensionPx"],
-                }),
-                &[
-                    (
-                        Attachment::TrustedForeground,
-                        fs::read(fixture_path(page, "trustedForegroundMaskPath"))?,
-                    ),
-                    (
-                        Attachment::TrustedBackground,
-                        fs::read(fixture_path(page, "trustedMrcBackgroundPath"))?,
-                    ),
-                ],
+            let options: CleanupOptions = serde_json::from_value(page["options"].clone())?;
+            let mask = fs::read(fixture_path(page, "trustedForegroundMaskPath"))?;
+            let background = fs::read(fixture_path(page, "trustedMrcBackgroundPath"))?;
+            let (background_width, _) = raster::decode_dimensions_bytes(
+                &background,
+                options.max_pixels,
+                options.max_dimension,
             )?;
-            let report: Value = serde_json::from_slice(Response::decode(&bytes).details)?;
-            assert!(!report["sample"].is_null());
-            Ok(report["sample"].clone())
+            let sample = job::sample(&options, &mask, background_width)?;
+            assert!(sample.is_some());
+            Ok(sample)
         })
         .collect::<Result<Vec<_>>>()?;
-    let bytes = request(
-        RequestOperation::ReduceInkPrior,
-        PlaneEncoding::Raw,
-        json!({"samples": samples}),
-        &[],
-    )?;
-    let report: Value = serde_json::from_slice(Response::decode(&bytes).details)?;
-    let prior = &report["documentInkPrior"];
-    assert_eq!(prior["status"], "calibrated");
-    assert_eq!(prior["sampleCount"], pages.len());
-    for (page, sample) in pages.iter_mut().zip(samples) {
-        page["inkConsistency"] = json!({"documentInkPrior": prior, "sourceSample": sample});
+    let contexts = job::calibrate(&samples);
+    let page_count = pages.len();
+    assert_eq!(contexts.len(), page_count);
+    for (page, context) in pages.iter_mut().zip(contexts) {
+        let context = context.expect("calibrated document ink context");
+        assert_eq!(context.prior.sample_count, page_count);
+        page["inkConsistency"] = serde_json::to_value(context)?;
     }
     Ok(())
 }
 
 /// A saved B&W render passes through page_workflow's density reconciliation
 /// before thresholding. The lower-level clean_page entry does not.
-pub(super) fn render_final_bilevel(
-    input: Vec<u8>,
-    options: evb_scan_cleanup::CleanupOptions,
-) -> (Value, Vec<u8>) {
-    let response = request(
-        RequestOperation::RenderPage,
-        PlaneEncoding::Encoded,
-        json!({
-            "sourcePageIndex": 0,
-            "renderMode": "final",
-            "canvasScope": "document",
-            "options": options,
-            "outputs": [{ "bilevel": true }],
-        }),
-        &[(Attachment::Input, input)],
-    )
+pub(super) fn render_final_bilevel(input: Vec<u8>, options: CleanupOptions) -> (Value, Vec<u8>) {
+    let (_, mut outputs) = job::render_planes(RenderPlan {
+        source_page_index: 0,
+        options: &options,
+        rasters: Rasters {
+            input: &input,
+            analysis: None,
+            mask: None,
+            background: None,
+        },
+        trusted_foreground_jbig2: false,
+        analysis_dpi: None,
+        document_prior: None,
+        canvas_scope: CanvasScope::Document,
+        document_canvas: None,
+        pdf_page: None,
+        ink: None,
+        final_render: true,
+        outputs: vec![OutputPlanes {
+            bilevel: true,
+            ..OutputPlanes::default()
+        }],
+    })
     .unwrap();
-    let result = Response::decode(&response);
-    assert_eq!(result.outputs.len(), 1);
-    let output = &result.outputs[0];
-    let metadata = serde_json::from_slice(output.metadata).unwrap();
+    assert_eq!(outputs.len(), 1);
+    let mut output = outputs.remove(0);
     let bits = output
         .planes
-        .iter()
-        .find(|(role, _)| PLANE_PATHS[*role as usize - 1] == "bilevelOutputPath")
+        .remove("bilevelPath")
         .expect("explicit monochrome must produce a one-bit plane");
-    (metadata, bits.1.to_vec())
+    (output.metadata, bits)
 }

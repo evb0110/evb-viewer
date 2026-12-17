@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 /// A page's first-pass layout verdict, kept as provenance when reconciliation
 /// analyzes the page again under the document prior.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Tier1Provenance {
     pub(crate) verdict: LayoutClassification,
@@ -45,7 +44,6 @@ const CORRIDOR_NEIGHBOR_ANCHORS: usize = 4;
 /// What document reconciliation reads from one analyzed page. The browser
 /// engine returns it beside the page's metadata, which does not carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReconciliationCandidate {
     pub(crate) cutter_x: Option<f64>,
@@ -121,7 +119,6 @@ pub(crate) struct ReconciliationAction {
 
 /// How document reconciliation revises one analyzed page.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum PageReconciliation {
     /// Analyze the page again under the document prior; its first verdict

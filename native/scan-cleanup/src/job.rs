@@ -64,6 +64,11 @@ pub fn analyze(
     mut progress: impl FnMut(usize) -> ResultJob<()>,
 ) -> ResultJob<Vec<Value>> {
     validate_document_canvas(canvas)?;
+    for page in pages {
+        if let Some(view) = &page.alternate {
+            view.validate().map_err(invalid)?;
+        }
+    }
     let doc = AnalysisDocument {
         pages: pages
             .iter()
@@ -450,6 +455,183 @@ pub(crate) fn page_cache(source_page_index: usize) -> PageCache {
     )
 }
 
+pub use crate::engine::page_workflow::{BackgroundFile, OutputPlanes};
+
+pub struct RenderPlan<'a> {
+    pub source_page_index: usize,
+    pub options: &'a CleanupOptions,
+    pub rasters: Rasters<'a>,
+    pub trusted_foreground_jbig2: bool,
+    pub analysis_dpi: Option<f64>,
+    pub document_prior: Option<crate::split::DocumentPrior>,
+    pub canvas_scope: CanvasScope,
+    pub document_canvas: Option<DocumentCanvas>,
+    pub pdf_page: Option<PdfPageGeometry>,
+    pub ink: Option<PageInkConsistencyContext>,
+    pub final_render: bool,
+    pub outputs: Vec<OutputPlanes>,
+}
+
+pub fn render_planes(plan: RenderPlan<'_>) -> ResultJob<(Value, Vec<Output>)> {
+    let preview = !plan.final_render;
+    validate_document_canvas(plan.document_canvas)?;
+    validate_page_options(plan.options, plan.source_page_index, preview)?;
+    if plan.document_canvas.is_none() && plan.options.match_page_size && !plan.options.ocr_mode {
+        return Err(invalid("A matched page-size render requires a documentCanvas plan").into());
+    }
+    let mut source = plan.rasters.source(plan.source_page_index);
+    source.trusted_foreground_jbig2 = plan.trusted_foreground_jbig2;
+    let rendered = render_page(
+        &source,
+        PageRenderRequest {
+            options: plan.options,
+            source_page_index: plan.source_page_index,
+            analysis_dpi: plan.analysis_dpi,
+            document_prior: plan.document_prior,
+            detail_render_plan: None,
+            canvas_scope: plan.canvas_scope,
+            final_render: plan.final_render,
+            layer_destinations: OutputPlanes::take_layers(&plan.outputs),
+            page_ink_consistency: plan.ink,
+        },
+        &page_cache(plan.source_page_index),
+        &RUNNING,
+    )?;
+    let output_count = rendered.outputs.len();
+    let planes = if plan.outputs.is_empty() {
+        vec![OutputPlanes::default(); output_count]
+    } else if plan.outputs.len() < output_count {
+        return Err(invalid(format!(
+            "Cleanup produced {output_count} pages but only {} output destinations were supplied",
+            plan.outputs.len()
+        ))
+        .into());
+    } else {
+        plan.outputs[..output_count].to_vec()
+    };
+    let FinishedPage {
+        mut metadata,
+        outputs,
+    } = finish_page(rendered, plan.final_render, plan.document_canvas, planes)?;
+    if let Some(pdf_page) = &plan.pdf_page {
+        plan_lossless_page(
+            &mut metadata.outputs,
+            pdf_page,
+            metadata.rotation_degrees,
+            plan.options,
+            plan.document_canvas,
+            preview,
+        );
+    }
+    let mut result = Vec::with_capacity(outputs.len());
+    for mut output in outputs {
+        let mut sink = Output::default();
+        output.publish(&mut sink)?;
+        let bytes = serde_json::to_vec(&output.result.metadata)?;
+        sink.metadata = if let Some(pdf_page) = &plan.pdf_page {
+            serde_json::from_slice(
+                &record_source_preservation_json(&bytes, pdf_page, plan.options)?.unwrap_or(bytes),
+            )?
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        result.push(sink);
+    }
+    Ok((serde_json::to_value(metadata)?, result))
+}
+
+pub struct AnalysisInput {
+    pub source_page_index: usize,
+    pub options: CleanupOptions,
+    pub document_prior: Option<crate::split::DocumentPrior>,
+    pub alternate: Option<AlternateView>,
+    pub pdf_page: Option<PdfPageGeometry>,
+}
+
+pub fn analyze_pages(
+    pages: &[AnalysisInput],
+    canvas_scope: CanvasScope,
+    document_canvas: Option<DocumentCanvas>,
+    preview: bool,
+    page_plan: bool,
+    mut raster: impl FnMut(usize, bool) -> ResultJob<Option<Vec<u8>>>,
+) -> ResultJob<Vec<Value>> {
+    validate_document_canvas(document_canvas)?;
+    for page in pages {
+        if let Some(view) = &page.alternate {
+            view.validate().map_err(invalid)?;
+        }
+    }
+    let doc = AnalysisDocument {
+        pages: pages
+            .iter()
+            .map(|p| AnalysisPage {
+                document_prior: p.document_prior,
+                alternate_view: p.alternate.as_ref(),
+                placement: p.pdf_page.as_ref().map(|pdf| (pdf, &p.options)),
+            })
+            .collect(),
+        document_canvas,
+        preview,
+    };
+    let mut analyses = Vec::new();
+    loop {
+        match next_analysis_step(&doc, &analyses)? {
+            AnalysisStep::Finished(results) => {
+                return results
+                    .iter()
+                    .map(|m| Ok(serde_json::to_value(m)?))
+                    .collect();
+            }
+            AnalysisStep::Analyze(jobs) => {
+                for job in jobs {
+                    let page = &pages[job.index];
+                    let alternate = job.view == AnalysisView::Alternate;
+                    let options = if alternate {
+                        &page
+                            .alternate
+                            .as_ref()
+                            .ok_or("Missing alternate view")?
+                            .options
+                    } else {
+                        &page.options
+                    };
+                    validate_page_options(options, page.source_page_index, false)?;
+                    let metadata = if let Some(input) = raster(job.index, alternate)? {
+                        let rasters = Rasters {
+                            input: &input,
+                            analysis: None,
+                            mask: None,
+                            background: None,
+                        };
+                        let (m, _) = classify_page(
+                            &rasters.source(page.source_page_index),
+                            options,
+                            page.source_page_index,
+                            canvas_scope,
+                            job.document_prior,
+                            true,
+                            page_plan,
+                            &page_cache(page.source_page_index),
+                            &RUNNING,
+                        )?;
+                        Some(m)
+                    } else if alternate {
+                        None
+                    } else {
+                        return Err(invalid("Missing primary analysis input raster").into());
+                    };
+                    analyses.push(PageAnalysis { job, metadata });
+                }
+            }
+        }
+    }
+}
+
 #[path = "job_detail.rs"]
 mod job_detail;
 pub use job_detail::detail;
+
+#[cfg(test)]
+#[path = "job_tests.rs"]
+mod tests;

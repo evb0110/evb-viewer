@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 evb-native-support = { path = "../evb-native-support" }
-evb-scan-cleanup = { path = "../scan-cleanup", default-features = false }
+evb-scan-cleanup = { path = "../scan-cleanup" }
 evb-pdf-page-ops = { path = "../pdf-page-ops" }
 evb-pdf-image-combine = { path = "../pdf-image-combine", default-features = false }
 evb-pdf-tile = { git = "https://github.com/evb0110/evb-pdf-rs", rev = "61e4c72312df3b658bb684c1bd3842b1edc64998" }
