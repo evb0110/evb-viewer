@@ -515,19 +515,26 @@ const architectureRules = {
             },
         };
     }),
-    'pdfjs-read-only-surface': makeArchitectureRule('Keep PDF.js on the read-only renderer surface', (context) => {
-        if (!isProductionSource(toRepoPath(context.physicalFilename ?? context.filename))) {
-            return {};
-        }
-        return {
-            CallExpression(node) {
-                // The product reserves this member name for the PDF.js writer API. The document-store save is a free function.
-                if (getMemberName(node.callee) === 'saveDocument') {
-                    context.report({ node, message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.' });
-                }
-            },
-        };
-    }),
+    'pdfjs-read-only-surface': makeArchitectureRule(
+        'Forbid member-style saveDocument calls in production source files regardless of receiver (free-function saveDocument is allowed)',
+        (context) => {
+            if (!isProductionSource(toRepoPath(context.physicalFilename ?? context.filename))) {
+                return {};
+            }
+            return {
+                CallExpression(node) {
+                    // Rejects member-style `saveDocument` calls on any receiver in production source; the document-store save is a free function.
+                    if (getMemberName(node.callee) === 'saveDocument') {
+                        context.report({
+                            node,
+                            message:
+                                'Member-style saveDocument() calls are forbidden in production source regardless of receiver. Write PDFs through pdf-page-ops and the free-function document-store save.',
+                        });
+                    }
+                },
+            };
+        },
+    ),
     'save-to-original-boundary': makeArchitectureRule('Keep original publication inside the document persistence owner', (context) => {
         const fileName = toRepoPath(context.physicalFilename ?? context.filename);
         if (!hasRepoPathPrefix(fileName, 'app') || isTestSource(fileName) || ORIGINAL_WRITE_OWNERS.has(fileName)) {
@@ -581,38 +588,41 @@ const architectureRules = {
             },
         };
     }),
-    'annotation-storage-public-access': makeArchitectureRule('Keep PDF.js annotationStorage internals unused', (context) => {
-        const fileName = toRepoPath(context.filename);
-        if (!['app', 'electron', 'landing', 'packages', 'scripts', 'server'].some((root) => hasRepoPathPrefix(fileName, root))) {
-            return {};
-        }
-        const source = context.sourceCode.text;
-        const aliases = new Set(['annotationStorage']);
-        for (const match of source.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]*?\??\.\s*annotationStorage\b/gu)) {
-            if (match[1]) {
-                aliases.add(match[1]);
+    'annotation-storage-public-access': makeArchitectureRule(
+        'Scan source text (including scripts) for legacy annotationStorage internal members (serializable, modifiedIds, resetModified, resetModifiedIds) on annotationStorage or recognized assignment aliases',
+        (context) => {
+            const fileName = toRepoPath(context.filename);
+            if (!['app', 'electron', 'landing', 'packages', 'scripts', 'server'].some((root) => hasRepoPathPrefix(fileName, root))) {
+                return {};
             }
-        }
-        const members = '(?:serializable|modifiedIds|resetModified|resetModifiedIds)';
-        return {
-            Program() {
-                if (
-                    [...aliases].some((alias) =>
-                        new RegExp(
-                            `\\b${alias}\\s*(?:\\?\\.)?\\s*(?:\\.\\s*${members}|\\?\\.\\s*${members}|\\[\\s*["']${members}["']\\s*\\])`,
-                            'u',
-                        ).test(source),
-                    )
-                ) {
-                    context.report({
-                        node: context.sourceCode.ast,
-                        message:
-                            'PDF.js annotationStorage stays unused: the EVB annotation store owns annotation state. Remove this annotationStorage access.',
-                    });
+            const source = context.sourceCode.text;
+            const aliases = new Set(['annotationStorage']);
+            for (const match of source.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]*?\??\.\s*annotationStorage\b/gu)) {
+                if (match[1]) {
+                    aliases.add(match[1]);
                 }
-            },
-        };
-    }),
+            }
+            const members = '(?:serializable|modifiedIds|resetModified|resetModifiedIds)';
+            return {
+                Program() {
+                    if (
+                        [...aliases].some((alias) =>
+                            new RegExp(
+                                `\\b${alias}\\s*(?:\\?\\.)?\\s*(?:\\.\\s*${members}|\\?\\.\\s*${members}|\\[\\s*["']${members}["']\\s*\\])`,
+                                'u',
+                            ).test(source),
+                        )
+                    ) {
+                        context.report({
+                            node: context.sourceCode.ast,
+                            message:
+                                'Forbidden legacy annotationStorage member access (serializable, modifiedIds, resetModified, or resetModifiedIds) matched in source text (including scripts and comments) on annotationStorage or a recognized assignment alias. The EVB annotation store owns annotation state.',
+                        });
+                    }
+                },
+            };
+        },
+    ),
     'platform-api-narrow-getter': makeArchitectureRule('Require narrow platform capability getters', (context) => {
         const fileName = toRepoPath(context.filename);
         if (!hasRepoPathPrefix(fileName, 'app') || isTestSource(fileName)) {

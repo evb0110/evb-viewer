@@ -13,7 +13,6 @@
             #close
         >
             <AppButton
-                data-slot="close"
                 class="app-task-back"
                 icon="i-ph-arrow-left"
                 :aria-label="t('common.back')"

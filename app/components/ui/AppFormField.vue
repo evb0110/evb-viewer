@@ -2,22 +2,16 @@
     <div
         class="app-form-field"
         :class="`app-form-field--${orientation}`"
-        data-slot="root"
     >
-        <div
-            class="app-form-field__wrapper"
-            data-slot="wrapper"
-        >
+        <div class="app-form-field__wrapper">
             <div
                 v-if="label || slots.label || hint"
                 class="app-form-field__label-wrapper"
-                data-slot="labelWrapper"
             >
                 <label
                     :id="`${fieldId}-label`"
                     :for="controlId"
                     class="app-form-field__label"
-                    data-slot="label"
                 >
                     <slot name="label">{{ label }}</slot>
                 </label>
@@ -25,15 +19,11 @@
                     v-if="hint"
                     :id="`${fieldId}-hint`"
                     class="app-form-field__hint"
-                    data-slot="hint"
                     >{{ hint }}</span
                 >
             </div>
         </div>
-        <div
-            class="app-form-field__container"
-            data-slot="container"
-        >
+        <div class="app-form-field__container">
             <slot :error="error" />
             <div
                 v-if="error || slots.error"
@@ -109,6 +99,11 @@ provideAppFormField({
         gap: var(--app-space-3xl);
     }
 
+    .app-form-field__wrapper {
+        width: var(--app-form-field-wrapper-width, auto);
+        min-inline-size: 0;
+    }
+
     .app-form-field__label-wrapper {
         display: flex;
         place-content: center space-between;
@@ -118,8 +113,13 @@ provideAppFormField({
 
     .app-form-field__label {
         display: block;
-        color: var(--app-text);
-        font-weight: var(--app-font-weight-medium);
+        color: var(--app-form-field-label-color, var(--app-text));
+        font-size: var(--app-form-field-label-size, inherit);
+        font-weight: var(--app-form-field-label-weight, var(--app-font-weight-medium));
+        line-height: var(--app-form-field-label-line-height, inherit);
+        text-transform: var(--app-form-field-label-transform, none);
+        letter-spacing: var(--app-form-field-label-letter-spacing, normal);
+        overflow-wrap: var(--app-form-field-label-overflow-wrap, normal);
     }
 
     .app-form-field__hint {
@@ -128,6 +128,8 @@ provideAppFormField({
 
     .app-form-field__container {
         position: relative;
+        width: var(--app-form-field-container-width, auto);
+        min-inline-size: 0;
     }
 
     .app-form-field--vertical .app-form-field__container {

@@ -390,18 +390,15 @@ html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-ac
     display: none;
 }
 
+html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-actions {
+    --app-button-label-line-height: var(--app-line-height-text);
+}
+
 html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-actions :deep(button) {
     min-inline-size: var(--app-compact-touch-target);
     min-block-size: var(--app-compact-touch-target);
     flex: 1 1 min-content;
     justify-content: center;
-}
-
-html[data-shell-layout='compact'] .document-activity-chip.is-reader .document-activity-actions :deep(button [data-slot='label']) {
-    overflow: visible;
-    white-space: normal;
-    overflow-wrap: break-word;
-    line-height: var(--app-line-height-text);
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */

@@ -47,7 +47,7 @@ describe('Native UI controls (Progress, Switch, Checkbox, Collapsible)', () => {
             cleanup = mounted.unmount;
 
             const bar = mounted.host.querySelector<HTMLElement>('[role="progressbar"]');
-            const indicator = mounted.host.querySelector<HTMLElement>('[data-slot="indicator"]');
+            const indicator = mounted.host.querySelector<HTMLElement>('.app-progress-bar__indicator');
             expect(bar).not.toBeNull();
             expect(bar?.getAttribute('aria-valuemin')).toBe('0');
             expect(bar?.getAttribute('aria-valuemax')).toBe('100');
@@ -124,7 +124,7 @@ describe('Native UI controls (Progress, Switch, Checkbox, Collapsible)', () => {
             expect(checked.value).toBe(true);
             expect(button?.getAttribute('aria-checked')).toBe('true');
             expect(button?.getAttribute('data-state')).toBe('checked');
-            expect(button?.querySelector('[data-slot="thumb"]')?.getAttribute('data-state')).toBe('checked');
+            expect(button?.querySelector('.app-switch__thumb')?.getAttribute('data-state')).toBe('checked');
 
             // Clicking associated label toggles.
             label?.click();
@@ -193,7 +193,7 @@ describe('Native UI controls (Progress, Switch, Checkbox, Collapsible)', () => {
             await nextTick();
             expect(value.value).toBe(false);
             expect(button?.getAttribute('aria-checked')).toBe('false');
-            expect(button?.querySelector('[data-slot="indicator"]')).toBeNull();
+            expect(button?.querySelector('.app-checkbox__indicator')).toBeNull();
 
             // Card variant wraps with <label> and sets aria-labelledby on the checkbox button.
             variant.value = 'card';
@@ -245,7 +245,7 @@ describe('Native UI controls (Progress, Switch, Checkbox, Collapsible)', () => {
             cleanup = mounted.unmount;
 
             const trigger = mounted.host.querySelector<HTMLButtonElement>('button.trigger');
-            const content = mounted.host.querySelector<HTMLElement>('[data-slot="content"]');
+            const content = mounted.host.querySelector<HTMLElement>('.app-collapsible__content');
             expect(trigger).not.toBeNull();
             expect(content).not.toBeNull();
             expect(trigger?.getAttribute('aria-expanded')).toBe('false');
@@ -298,7 +298,7 @@ describe('Native UI controls (Progress, Switch, Checkbox, Collapsible)', () => {
             cleanup = mounted.unmount;
 
             const trigger = mounted.host.querySelector<HTMLButtonElement>('button.trigger');
-            const content = mounted.host.querySelector<HTMLElement>('[data-slot="content"]');
+            const content = mounted.host.querySelector<HTMLElement>('.app-collapsible__content');
             expect(content?.getAttribute('hidden')).toBe('until-found');
             expect(mounted.host.querySelector('.kept-alive')).not.toBeNull();
 

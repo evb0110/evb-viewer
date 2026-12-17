@@ -166,10 +166,4 @@ html[data-shell-layout='compact'] .zone-editor-controls :deep(button) {
     white-space: normal;
     line-height: var(--app-line-height-text);
 }
-
-html[data-shell-layout='compact'] .zone-editor-controls :deep([data-slot='label']) {
-    overflow: visible;
-    white-space: normal;
-    text-overflow: clip;
-}
 </style>

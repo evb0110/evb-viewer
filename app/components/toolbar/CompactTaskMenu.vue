@@ -12,7 +12,6 @@
     >
         <template #close>
             <AppButton
-                data-slot="close"
                 color="neutral"
                 variant="ghost"
                 :icon="canGoBack ? 'i-ph-arrow-left' : 'i-ph-x'"

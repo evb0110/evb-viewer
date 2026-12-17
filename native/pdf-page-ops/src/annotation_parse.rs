@@ -671,7 +671,7 @@ where
             continue;
         }
 
-        // PDF.js owns links; their source names still reserve the namespace.
+        // Links are omitted from editable imports; reserve their existing source names first.
         if subtype.eq_ignore_ascii_case("Link") {
             existing_names.extend(read_annotation_name(dict));
             continue;
