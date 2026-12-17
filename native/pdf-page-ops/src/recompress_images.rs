@@ -960,6 +960,7 @@ pub(crate) fn recompress_admits_image(document: &Document, dict: &Dictionary) ->
 
 /// The browser's `recompressImages`: the revision `write_recompress_images_path`
 /// appends, empty when no image got smaller, and the report it prints.
+#[cfg(test)]
 pub(crate) fn recompress_images_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
     let instructions = validate_recompress_images(parse_json_sidecar_bytes(
         instructions,

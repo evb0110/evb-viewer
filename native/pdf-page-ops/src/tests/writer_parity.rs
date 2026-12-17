@@ -1,11 +1,7 @@
-//! Each browser writer against its desktop command on the same input: the CLI
-//! entry the native binary runs writes files, and the WASM request entry answers
-//! with bytes. Whole-document writers must return the desktop output file;
-//! appending writers must return what the desktop appends to its copy of the
-//! input.
+//! Parity and edge-case tests comparing in-memory byte writers against the
+//! typed `FileRequestRunner` file-backed writers on the same inputs.
 
-use super::*;
-use crate::mask_trailer_ids;
+use crate::{mask_trailer_ids, FileOperation, ReportedBytes, Result};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use std::{
     fs,
@@ -22,7 +18,7 @@ impl Scratch {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "evb-wasm-writer-{label}-{}-{nonce}",
+            "evb-writer-parity-{label}-{}-{nonce}",
             std::process::id()
         ));
         fs::create_dir_all(&path).unwrap();
@@ -44,7 +40,7 @@ impl Drop for Scratch {
 
 fn run_file(
     scratch: &Scratch,
-    operation: crate::FileOperation,
+    operation: FileOperation,
     input: &[u8],
     instructions: &str,
     source: Option<&[u8]>,
@@ -56,7 +52,7 @@ fn run_file(
     let sources = std::iter::once(input.as_path())
         .chain(other.as_deref())
         .collect::<Vec<_>>();
-    if operation == crate::FileOperation::ReplacePageImagesFile {
+    if operation == FileOperation::ReplacePageImagesFile {
         let instructions = scratch.write("replace.json", instructions.as_bytes());
         let result = crate::test_requests::attached_instructions(
             operation,
@@ -82,31 +78,62 @@ fn run_file(
 }
 
 struct Reported {
-    kind: u32,
     page_count: u32,
     data: Vec<u8>,
     report: serde_json::Value,
 }
 
-fn run_wasm(operation: u32, data: &[u8], instructions: &str, attachments: &[&[u8]]) -> Reported {
-    let output = run_request(&instructed_request(
-        operation,
-        data,
-        instructions,
-        attachments,
-    ))
-    .unwrap();
-    let field = |offset| read_u32_at(&output, offset).unwrap();
-    let data_len = field(REPORTED_HEADER.data_length) as usize;
-    let report_len = field(REPORTED_HEADER.report_length) as usize;
-    assert_eq!(output.len(), REPORTED_HEADER.bytes + data_len + report_len);
-    let report_start = REPORTED_HEADER.bytes + data_len;
-    Reported {
-        kind: field(REPORTED_HEADER.kind),
-        page_count: field(REPORTED_HEADER.page_count),
-        data: output[REPORTED_HEADER.bytes..report_start].to_vec(),
-        report: serde_json::from_slice(&output[report_start..]).unwrap(),
+impl From<ReportedBytes> for Reported {
+    fn from(value: ReportedBytes) -> Self {
+        Self {
+            page_count: value.page_count,
+            data: value.data,
+            report: serde_json::from_slice(&value.report).unwrap(),
+        }
     }
+}
+
+fn run_bytes(
+    operation: FileOperation,
+    data: &[u8],
+    instructions: &str,
+    attachments: &[&[u8]],
+) -> Result<ReportedBytes> {
+    match operation {
+        FileOperation::SplitPagesFile => crate::split_pages_bytes(data, instructions.as_bytes()),
+        FileOperation::OverlayTextFile => {
+            crate::overlay_text_bytes(data, attachments[0], instructions.as_bytes())
+        }
+        FileOperation::RecompressImagesFile => {
+            crate::recompress_images_bytes(data, instructions.as_bytes())
+        }
+        FileOperation::ReplacePageImagesFile => {
+            crate::replace_page_images_bytes(data, instructions.as_bytes(), attachments)
+        }
+        _ => Err(format!("Unsupported writer parity operation {operation:?}").into()),
+    }
+}
+
+fn ocr_text_layer_bytes(base: &[u8], instructions: &str, page_layers: &[&[u8]]) -> Result<Vec<u8>> {
+    let mut saved = base.to_vec();
+    crate::ocr_text_layer_to_source(
+        base,
+        base.len() as u64,
+        instructions.as_bytes(),
+        |index| {
+            page_layers
+                .get(index)
+                .map(|page| page.to_vec())
+                .ok_or_else(|| {
+                    "ocr-text-layer names an OCR page layer the request does not carry".into()
+                })
+        },
+        |revision| {
+            saved.extend_from_slice(revision);
+            Ok(revision.to_vec())
+        },
+    )?;
+    Ok(saved)
 }
 
 fn save(document: &mut Document) -> Vec<u8> {
@@ -172,7 +199,7 @@ fn split_instructions(order: [usize; 3], crop_width: u32, assembly: bool, stamp:
 }
 
 #[test]
-fn split_pages_returns_the_file_the_desktop_command_writes() {
+fn split_pages_returns_the_file_the_file_writer_writes() {
     let scratch = Scratch::new("split");
     let source = catalog_source();
     for (crop_width, assembly, stamp, tags_removed) in [
@@ -185,26 +212,27 @@ fn split_pages_returns_the_file_the_desktop_command_writes() {
         let instructions = split_instructions([2, 0, 1], crop_width, assembly, stamp);
         let desktop = run_file(
             &scratch,
-            crate::FileOperation::SplitPagesFile,
+            FileOperation::SplitPagesFile,
             &source,
             &instructions,
             None,
         )
         .unwrap();
-        let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
-        assert_eq!(browser.kind, RESPONSE_REPORTED_PDF);
+        let in_memory: Reported = run_bytes(FileOperation::SplitPagesFile, &source, &instructions, &[])
+            .unwrap()
+            .into();
         assert!(
-            mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop),
+            mask_trailer_ids(&in_memory.data) == mask_trailer_ids(&desktop),
             "split-pages bytes differ: {instructions}"
         );
-        assert_eq!(browser.page_count, 3);
+        assert_eq!(in_memory.page_count, 3);
         let expected = if tags_removed {
             serde_json::json!({"accessibilityTagsRemoved": true})
         } else {
             serde_json::json!({})
         };
-        assert_eq!(browser.report, expected, "{instructions}");
-        let tagged = Document::load_mem(&browser.data)
+        assert_eq!(in_memory.report, expected, "{instructions}");
+        let tagged = Document::load_mem(&in_memory.data)
             .unwrap()
             .catalog()
             .unwrap()
@@ -213,10 +241,10 @@ fn split_pages_returns_the_file_the_desktop_command_writes() {
     }
 }
 
-/// A source clip reaches the browser writer as it reaches the desktop one:
-/// after the placement when there is one, and around the page's own content.
+/// A source clip reaches both writers identically: after the placement when
+/// there is one, and around the page's own content.
 #[test]
-fn split_pages_with_a_source_clip_returns_the_file_the_desktop_command_writes() {
+fn split_pages_with_a_source_clip_returns_the_file_the_file_writer_writes() {
     let scratch = Scratch::new("split-clip");
     let source = catalog_source();
     for (transform, prefix) in [
@@ -239,18 +267,20 @@ fn split_pages_with_a_source_clip_returns_the_file_the_desktop_command_writes() 
         .to_string();
         let desktop = run_file(
             &scratch,
-            crate::FileOperation::SplitPagesFile,
+            FileOperation::SplitPagesFile,
             &source,
             &instructions,
             None,
         )
         .unwrap();
-        let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
+        let in_memory: Reported = run_bytes(FileOperation::SplitPagesFile, &source, &instructions, &[])
+            .unwrap()
+            .into();
         assert!(
-            mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop),
+            mask_trailer_ids(&in_memory.data) == mask_trailer_ids(&desktop),
             "split-pages bytes differ: {instructions}"
         );
-        let content = String::from_utf8(first_page_content(&browser.data)).unwrap();
+        let content = String::from_utf8(first_page_content(&in_memory.data)).unwrap();
         assert!(
             content.starts_with(prefix) && content.trim_end().ends_with("\nQ"),
             "{instructions}: {content}"
@@ -265,16 +295,18 @@ fn split_pages_keeps_tags_for_an_unchanged_page_order_and_says_nothing() {
     let instructions = split_instructions([0, 1, 2], 200, false, false);
     let desktop = run_file(
         &scratch,
-        crate::FileOperation::SplitPagesFile,
+        FileOperation::SplitPagesFile,
         &source,
         &instructions,
         None,
     )
     .unwrap();
-    let browser = run_wasm(OP_SPLIT_PAGES, &source, &instructions, &[]);
-    assert!(mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop));
-    assert_eq!(browser.report, serde_json::json!({}));
-    assert!(Document::load_mem(&browser.data)
+    let in_memory: Reported = run_bytes(FileOperation::SplitPagesFile, &source, &instructions, &[])
+        .unwrap()
+        .into();
+    assert!(mask_trailer_ids(&in_memory.data) == mask_trailer_ids(&desktop));
+    assert_eq!(in_memory.report, serde_json::json!({}));
+    assert!(Document::load_mem(&in_memory.data)
         .unwrap()
         .catalog()
         .unwrap()
@@ -282,15 +314,16 @@ fn split_pages_keeps_tags_for_an_unchanged_page_order_and_says_nothing() {
 }
 
 #[test]
-fn overlay_text_returns_the_file_the_desktop_command_writes() {
+fn overlay_text_returns_the_file_the_file_writer_writes() {
     let scratch = Scratch::new("overlay");
     // Stage a catalog without the source text so only the overlay can add it.
-    let staged = run_wasm(
-        OP_SPLIT_PAGES,
+    let staged = run_bytes(
+        FileOperation::SplitPagesFile,
         &catalog_source(),
         &split_instructions([0, 1, 2], 200, true, false),
         &[],
     )
+    .unwrap()
     .data;
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     // Widthless Helvetica uses standard metrics. An unknown font still
@@ -313,27 +346,33 @@ fn overlay_text_returns_the_file_the_desktop_command_writes() {
         let instructions = instructions.to_string();
         let desktop = run_file(
             &scratch,
-            crate::FileOperation::OverlayTextFile,
+            FileOperation::OverlayTextFile,
             &staged,
             &instructions,
             Some(&source),
         )
         .unwrap();
-        let browser = run_wasm(OP_OVERLAY_TEXT, &staged, &instructions, &[&source]);
-        assert_eq!(browser.kind, RESPONSE_REPORTED_PDF);
+        let in_memory: Reported = run_bytes(
+            FileOperation::OverlayTextFile,
+            &staged,
+            &instructions,
+            &[&source],
+        )
+        .unwrap()
+        .into();
         assert!(
-            mask_trailer_ids(&browser.data) == mask_trailer_ids(&desktop),
+            mask_trailer_ids(&in_memory.data) == mask_trailer_ids(&desktop),
             "overlay-text bytes differ: {instructions}"
         );
-        assert_eq!(browser.page_count, 3);
+        assert_eq!(in_memory.page_count, 3);
         let mut expected_report = serde_json::json!({"accessibilityTagsRemoved": true});
         if !text_kept {
             expected_report["textOmittedSourcePages"] = serde_json::json!([1]);
         }
-        assert_eq!(browser.report, expected_report, "{base_font}");
-        let raw = String::from_utf8_lossy(&browser.data);
+        assert_eq!(in_memory.report, expected_report, "{base_font}");
+        let raw = String::from_utf8_lossy(&in_memory.data);
         assert!(raw.contains("EVBScanCleanup") == stamp.is_some());
-        let overlaid = Document::load_mem(&browser.data).unwrap();
+        let overlaid = Document::load_mem(&in_memory.data).unwrap();
         let first_page = *overlaid.get_pages().get(&1).unwrap();
         let content = overlaid.get_page_content(first_page);
         assert_eq!(
@@ -414,14 +453,14 @@ fn image_pdf(pages: &[(u16, u16, u8, &str)]) -> Vec<u8> {
 
 const SCAN: &str = "q 200 0 0 120 0 0 cm /Im Do Q\n";
 
-/// What the desktop file holds after an appending pass: its input followed by
-/// the revision, or no file when the pass changed nothing.
+/// What the file holds after an appending pass: its input followed by the
+/// revision, or no file when the pass changed nothing.
 fn appended(input: &[u8], revision: &[u8]) -> Option<Vec<u8>> {
     (!revision.is_empty()).then(|| [input, revision].concat())
 }
 
 #[test]
-fn recompress_images_appends_the_revision_the_desktop_command_appends() {
+fn recompress_images_appends_the_revision_the_file_writer_appends() {
     let scratch = Scratch::new("recompress");
     let input = image_pdf(&[
         (800, 480, 95, SCAN),
@@ -478,25 +517,27 @@ fn recompress_images_appends_the_revision_the_desktop_command_appends() {
         .to_string();
         let desktop = run_file(
             &scratch,
-            crate::FileOperation::RecompressImagesFile,
+            FileOperation::RecompressImagesFile,
             &input,
             &instructions,
             None,
         );
-        let browser = run_wasm(OP_RECOMPRESS_IMAGES, &input, &instructions, &[]);
-        assert_eq!(browser.kind, RESPONSE_REPORTED_INCREMENT);
-        assert_eq!(browser.page_count, 2);
-        assert_eq!(!browser.data.is_empty(), changed);
+        let in_memory: Reported =
+            run_bytes(FileOperation::RecompressImagesFile, &input, &instructions, &[])
+                .unwrap()
+                .into();
+        assert_eq!(in_memory.page_count, 2);
+        assert_eq!(!in_memory.data.is_empty(), changed);
         assert_eq!(
-            appended(&input, &browser.data)
+            appended(&input, &in_memory.data)
                 .as_deref()
                 .map(mask_trailer_ids),
             desktop.as_deref().map(mask_trailer_ids),
             "{instructions}"
         );
-        assert_eq!(browser.report["format"], "evb-pdf-recompress-images");
+        assert_eq!(in_memory.report["format"], "evb-pdf-recompress-images");
         assert_eq!(
-            browser.report["images"][0]["outcome"],
+            in_memory.report["images"][0]["outcome"],
             if changed {
                 "recompressed"
             } else {
@@ -504,7 +545,7 @@ fn recompress_images_appends_the_revision_the_desktop_command_appends() {
             }
         );
         assert_eq!(
-            browser.report["pages"],
+            in_memory.report["pages"],
             if changed {
                 serde_json::json!([1])
             } else {
@@ -553,10 +594,13 @@ fn recompress_images_leaves_jpegs_without_usable_dimensions_alone() {
         }
         let input = save(&mut document);
         let instructions = r#"{"targetDpi":150,"quality":75,"maxByteRatio":1,"skipPages":[]}"#;
-        let browser = run_wasm(OP_RECOMPRESS_IMAGES, &input, instructions, &[]);
-        assert!(browser.data.is_empty(), "{width:?}");
+        let in_memory: Reported =
+            run_bytes(FileOperation::RecompressImagesFile, &input, instructions, &[])
+                .unwrap()
+                .into();
+        assert!(in_memory.data.is_empty(), "{width:?}");
         // An image without /Width is not a candidate at all; one that no u32 holds is unsupported.
-        let outcome = &browser.report["images"][0]["outcome"];
+        let outcome = &in_memory.report["images"][0]["outcome"];
         assert!(
             if width.is_some() {
                 outcome == "unsupported"
@@ -585,7 +629,7 @@ fn pdf_numbers_saturate_what_f32_cannot_carry() {
 }
 
 #[test]
-fn replace_page_images_appends_the_revision_the_desktop_command_appends() {
+fn replace_page_images_appends_the_revision_the_file_writer_appends() {
     let scratch = Scratch::new("replace");
     let input = image_pdf(&[
         (
@@ -619,27 +663,28 @@ fn replace_page_images_appends_the_revision_the_desktop_command_appends() {
     };
     let desktop = run_file(
         &scratch,
-        crate::FileOperation::ReplacePageImagesFile,
+        FileOperation::ReplacePageImagesFile,
         &input,
         &instructions([paths[1].clone().into(), paths[0].clone().into()]),
         None,
     );
-    let browser = run_wasm(
-        OP_REPLACE_PAGE_IMAGES,
+    let in_memory: Reported = run_bytes(
+        FileOperation::ReplacePageImagesFile,
         &input,
         &instructions([1.into(), 0.into()]),
         &[&replacements[0], &replacements[1]],
-    );
-    assert_eq!(browser.kind, RESPONSE_REPORTED_INCREMENT);
-    assert_eq!(browser.page_count, 2);
-    assert!(!browser.data.is_empty());
+    )
+    .unwrap()
+    .into();
+    assert_eq!(in_memory.page_count, 2);
+    assert!(!in_memory.data.is_empty());
     assert_eq!(
-        appended(&input, &browser.data)
+        appended(&input, &in_memory.data)
             .as_deref()
             .map(mask_trailer_ids),
         desktop.as_deref().map(mask_trailer_ids)
     );
-    let outcomes = browser.report["pages"]
+    let outcomes = in_memory.report["pages"]
         .as_array()
         .unwrap()
         .iter()
@@ -650,98 +695,109 @@ fn replace_page_images_appends_the_revision_the_desktop_command_appends() {
 }
 
 #[test]
-fn instructed_writers_reject_attachments_they_do_not_take() {
-    let source = catalog_source();
+fn file_writers_reject_missing_or_extra_sources() {
+    let scratch = Scratch::new("sources");
+    let source = scratch.write("source.pdf", &catalog_source());
     let split = split_instructions([0, 1, 2], 200, false, false);
-    let error = run_request(&instructed_request(
-        OP_SPLIT_PAGES,
-        &source,
-        &split,
-        &[&source],
-    ))
+    let error = crate::test_requests::execute(
+        FileOperation::SplitPagesFile,
+        &[&source, &source],
+        None,
+        0,
+        &[],
+        split.as_bytes(),
+    )
     .unwrap_err()
     .to_string();
-    assert!(error.contains("attachment count"), "{error}");
+    assert!(error.contains("one source"), "{error}");
+
     let overlay = r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#;
-    let error = run_request(&instructed_request(OP_OVERLAY_TEXT, &source, overlay, &[]))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("attachment count"), "{error}");
-    let replace = r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":1,"replacementPageNumber":1}]}"#;
-    let error = run_request(&instructed_request(
-        OP_REPLACE_PAGE_IMAGES,
-        &source,
-        replace,
+    let error = crate::test_requests::execute(
+        FileOperation::OverlayTextFile,
         &[&source],
-    ))
-    .unwrap_err();
-    assert!(error.to_string().contains("does not carry"), "{error}");
-    let error = run_request(&instructed_request(OP_DELETE_PAGES, &source, "{}", &[])).unwrap_err();
-    assert!(
-        error.to_string().contains("no instructed framing"),
-        "{error}"
-    );
+        None,
+        0,
+        &[],
+        overlay.as_bytes(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("target and original sources"), "{error}");
+
+    let replace = r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":1,"replacementPageNumber":1}]}"#;
+    let error = crate::test_requests::execute(
+        FileOperation::ReplacePageImagesFile,
+        &[&source, &source],
+        None,
+        0,
+        &[],
+        replace.as_bytes(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("does not carry"), "{error}");
 }
 
 #[test]
-fn instructed_writers_validate_instructions_as_the_desktop_commands_do() {
+fn writers_validate_instructions_before_writing() {
     let source = catalog_source();
     for (operation, instructions, attachments, expected) in [
-        (OP_SPLIT_PAGES, r#"{"pages":[]}"#, 0, "at least one"),
         (
-            OP_RECOMPRESS_IMAGES,
+            FileOperation::SplitPagesFile,
+            r#"{"pages":[]}"#,
+            0,
+            "at least one",
+        ),
+        (
+            FileOperation::RecompressImagesFile,
             r#"{"targetDpi":10,"quality":70,"maxByteRatio":0.9}"#,
             0,
             "targetDpi",
         ),
         (
-            OP_REPLACE_PAGE_IMAGES,
+            FileOperation::ReplacePageImagesFile,
             r#"{"maxByteRatio":2,"pages":[]}"#,
             0,
             "maxByteRatio",
         ),
         (
-            OP_OVERLAY_TEXT,
+            FileOperation::OverlayTextFile,
             r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[0,0,0,0,0,0]}]}"#,
             1,
             "invertible",
         ),
         // Finite numbers no PDF real can carry fail validation, not the writer.
         (
-            OP_OVERLAY_TEXT,
+            FileOperation::OverlayTextFile,
             r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,1e40,0]}]}"#,
             1,
             "instruction range",
         ),
         (
-            OP_SPLIT_PAGES,
+            FileOperation::SplitPagesFile,
             r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":1e40,"height":120}}]}]}"#,
             0,
             "cropRect",
         ),
         (
-            OP_SPLIT_PAGES,
+            FileOperation::SplitPagesFile,
             r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":100,"height":120},"contentTransform":{"scale":1,"translateX":1e40,"translateY":0}}]}]}"#,
             0,
             "contentTransform",
         ),
         (
-            OP_SPLIT_PAGES,
+            FileOperation::SplitPagesFile,
             r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":100,"height":120},"sourceClipRect":{"x":0,"y":0,"width":1e40,"height":120}}]}]}"#,
             0,
             "positive dimensions",
         ),
     ] {
         let attached: Vec<&[u8]> = vec![&source; attachments];
-        let error = run_request(&instructed_request(
-            operation,
-            &source,
-            instructions,
-            &attached,
-        ))
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains(expected), "{operation}: {error}");
+        let error = run_bytes(operation, &source, instructions, &attached)
+            .err()
+            .expect("invalid instructions must fail")
+            .to_string();
+        assert!(error.contains(expected), "{operation:?}: {error}");
     }
 }
 
@@ -760,19 +816,19 @@ fn with_media_box(bytes: &[u8], media_box: [f64; 4]) -> Vec<u8> {
 }
 
 /// The error a writer request ends with, which it must end with.
-fn refused(operation: u32, data: &[u8], instructions: &str, attachments: &[&[u8]]) -> String {
-    let result = if operation == OP_OCR_TEXT_LAYER {
-        ocr_text_layer_bytes(data, instructions, attachments)
+fn refused(
+    operation: FileOperation,
+    data: &[u8],
+    instructions: &str,
+    attachments: &[&[u8]],
+) -> String {
+    let result: Result<()> = if operation == FileOperation::OcrTextLayer {
+        ocr_text_layer_bytes(data, instructions, attachments).map(|_| ())
     } else {
-        run_request(&instructed_request(
-            operation,
-            data,
-            instructions,
-            attachments,
-        ))
+        run_bytes(operation, data, instructions, attachments).map(|_| ())
     };
     match result {
-        Ok(_) => panic!("operation {operation} succeeded: {instructions}"),
+        Ok(()) => panic!("operation {operation:?} succeeded: {instructions}"),
         Err(error) => error.to_string(),
     }
 }
@@ -879,30 +935,35 @@ fn writers_refuse_inline_images_whose_size_no_parser_can_hold() {
         let words_layer = page_layer(Some("Words"));
         for (operation, data, instructions, attachment) in [
             (
-                OP_RECOMPRESS_IMAGES,
+                FileOperation::RecompressImagesFile,
                 &input,
                 r#"{"targetDpi":72,"quality":70,"maxByteRatio":0.9,"skipPages":[]}"#,
                 None,
             ),
             (
-                OP_OVERLAY_TEXT,
+                FileOperation::OverlayTextFile,
                 &plain,
                 r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#,
                 Some(&source_with_image),
             ),
             (
-                OP_REPLACE_PAGE_IMAGES,
+                FileOperation::ReplacePageImagesFile,
                 &input,
                 r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}]}"#,
                 Some(&replacement),
             ),
-            (OP_OCR_TEXT_LAYER, &input, OCR_PAGE_ONE, Some(&words_layer)),
+            (
+                FileOperation::OcrTextLayer,
+                &input,
+                OCR_PAGE_ONE,
+                Some(&words_layer),
+            ),
         ] {
             let attachments: Vec<&[u8]> = attachment.into_iter().map(Vec::as_slice).collect();
             let error = refused(operation, data, instructions, &attachments);
             assert!(
                 error.contains("inline image"),
-                "{operation} /W {width}: {error}"
+                "{operation:?} /W {width}: {error}"
             );
         }
     }
@@ -920,28 +981,28 @@ fn writers_refuse_placements_their_written_numbers_make_singular() {
     let singular = serde_json::to_vec(&singular).unwrap();
     for (operation, data, instructions, attachments) in [
         (
-            OP_OCR_TEXT_LAYER,
+            FileOperation::OcrTextLayer,
             &target,
             OCR_PAGE_ONE,
             vec![singular.as_slice()],
         ),
         // Rounded to integers: 1 1 1 1.
         (
-            OP_OVERLAY_TEXT,
+            FileOperation::OverlayTextFile,
             &target,
             r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,1,1,1.00000001,0,0]}]}"#,
             vec![words.as_slice()],
         ),
         // A scale no f32 holds above zero.
         (
-            OP_SPLIT_PAGES,
+            FileOperation::SplitPagesFile,
             &catalog,
             r#"{"pages":[{"sourcePageIndex":0,"rotationQuarterTurns":0,"outputs":[{"cropRect":{"x":0,"y":0,"width":100,"height":120},"contentTransform":{"scale":1e-300,"translateX":0,"translateY":0}}]}]}"#,
             vec![],
         ),
     ] {
         let error = refused(operation, data, instructions, &attachments);
-        assert!(error.contains("placement"), "{operation}: {error}");
+        assert!(error.contains("placement"), "{operation:?}: {error}");
     }
 }
 
@@ -950,7 +1011,7 @@ fn replace_page_images_refuses_a_replacement_box_no_pdf_real_can_scale_to() {
     let input = image_pdf(&[(800, 480, 95, SCAN)]);
     let replacement = with_media_box(&image_pdf(&[(1, 1, 50, SCAN)]), [0.0, 0.0, 1e-38, 1e-38]);
     let error = refused(
-        OP_REPLACE_PAGE_IMAGES,
+        FileOperation::ReplacePageImagesFile,
         &input,
         r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}]}"#,
         &[&replacement],
@@ -959,7 +1020,7 @@ fn replace_page_images_refuses_a_replacement_box_no_pdf_real_can_scale_to() {
 }
 
 #[test]
-fn semantic_replacement_skips_return_an_empty_revision_on_both_platforms() {
+fn semantic_replacement_skips_return_an_empty_revision_on_both_paths() {
     for (prefix, outcome) in [
         (
             "/Figure <</MCID 0 /ActualText (Figure)>> BDC",
@@ -971,17 +1032,24 @@ fn semantic_replacement_skips_return_an_empty_revision_on_both_platforms() {
         let input = image_pdf(&[(800, 480, 95, &format!("{prefix}\n{SCAN}\nEMC\n"))]);
         let replacement = image_pdf(&[(1, 1, 50, SCAN)]);
         let path = scratch.write("replacement.pdf", &replacement);
-        let desktop = run_file(&scratch, crate::FileOperation::ReplacePageImagesFile, &input,
-            &serde_json::json!({"maxByteRatio": 0.9, "pages": [{"pageNumber": 1, "replacement": path, "replacementPageNumber": 1}]}).to_string(), None);
-        let browser = run_wasm(
-            OP_REPLACE_PAGE_IMAGES,
+        let desktop = run_file(
+            &scratch,
+            FileOperation::ReplacePageImagesFile,
+            &input,
+            &serde_json::json!({"maxByteRatio": 0.9, "pages": [{"pageNumber": 1, "replacement": path, "replacementPageNumber": 1}]}).to_string(),
+            None,
+        );
+        let in_memory: Reported = run_bytes(
+            FileOperation::ReplacePageImagesFile,
             &input,
             r#"{"maxByteRatio":0.9,"pages":[{"pageNumber":1,"replacement":0,"replacementPageNumber":1}]}"#,
             &[&replacement],
-        );
+        )
+        .unwrap()
+        .into();
         assert!(desktop.is_none());
-        assert!(browser.data.is_empty());
-        assert_eq!(browser.report["pages"][0]["outcome"], outcome);
+        assert!(in_memory.data.is_empty());
+        assert_eq!(in_memory.report["pages"][0]["outcome"], outcome);
     }
 }
 

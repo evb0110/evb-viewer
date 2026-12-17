@@ -233,6 +233,7 @@ fn covers_page(matrix: Matrix, page_view: PdfRect) -> bool {
 }
 
 /// A stream whose document holds its bytes.
+#[cfg(test)]
 fn borrowed_stream(
     _: ObjectId,
     stream: &Stream,
@@ -577,6 +578,7 @@ pub(crate) fn dominant_full_page_image_with_limit<'d>(
     }
     Ok(dominant)
 }
+#[cfg(test)]
 pub(crate) fn dominant_full_page_image(
     document: &Document,
     page_id: ObjectId,

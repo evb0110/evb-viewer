@@ -22,7 +22,7 @@ use super::{
     ensure_unsigned_tiff_samples, orient_tiff_pixels, read_tiff_dpi_axes, read_tiff_orientation,
     unsupported_tiff_sample_type,
 };
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 use super::{estimate_tiff_frame_decode_bytes, FLATE_ENCODER_FIXED_OVERHEAD_BYTES};
 use crate::{
     image::assert_pixel_limit,
@@ -54,14 +54,14 @@ enum TiffExportSamples {
 }
 
 impl TiffExportSamples {
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     fn byte_len(&self) -> u64 {
         match self {
             Self::Gray(pixels) | Self::Rgb(pixels) | Self::Rgba(pixels) => pixels.len() as u64,
         }
     }
 
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     fn samples_per_pixel(&self) -> u64 {
         match self {
             Self::Gray(_) => 1,
@@ -72,7 +72,7 @@ impl TiffExportSamples {
 
     /// Actual heap allocation retained by the sample buffer (which may exceed
     /// `byte_len()` when a neutral RGB buffer is truncated in place to gray).
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     fn retained_bytes(&self) -> u64 {
         match self {
             Self::Gray(pixels) | Self::Rgb(pixels) | Self::Rgba(pixels) => {
@@ -222,9 +222,9 @@ fn combine_validated_tiff_pages(
                 let dpi = dpi.map_or((page.dpi_x, page.dpi_y), |dpi| (dpi, dpi));
                 write_export_page(&mut encoder, &page, dpi)?;
                 drop(page);
-                #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+                #[cfg(not(target_family = "wasm"))]
                 drop(reservation);
-                #[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]
+                #[cfg(target_family = "wasm")]
                 let _ = reservation;
             }
         }
@@ -286,150 +286,6 @@ fn write_export_image<W: Write + Seek, C: ColorType<Inner = u8>>(
     Ok(())
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HostTiffPageMetadata {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) channels: u8,
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn combine_tiff_host_specs<W, H>(
-    writer: W,
-    opener: &mut H,
-    items: Vec<crate::HostInputRef>,
-    max_pixels: u64,
-    max_pages: usize,
-    dpi: Option<u32>,
-    max_open_fds: usize,
-    max_in_flight_bytes: u64,
-    max_exclusive_page_bytes: Option<u64>,
-) -> Result<(W, crate::HostCombineSummary)>
-where
-    W: Write + Seek,
-    H: crate::HostInputOpener,
-{
-    let (writer, summary, _first_page) = combine_tiff_host_specs_with_first_page_meta(
-        writer,
-        opener,
-        items,
-        max_pixels,
-        max_pages,
-        dpi,
-        max_open_fds,
-        max_in_flight_bytes,
-        max_exclusive_page_bytes,
-    )?;
-    Ok((writer, summary))
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn combine_tiff_host_specs_with_first_page_meta<W, H>(
-    mut writer: W,
-    opener: &mut H,
-    items: Vec<crate::HostInputRef>,
-    max_pixels: u64,
-    max_pages: usize,
-    dpi: Option<u32>,
-    max_open_fds: usize,
-    max_in_flight_bytes: u64,
-    max_exclusive_page_bytes: Option<u64>,
-) -> Result<(W, crate::HostCombineSummary, Option<HostTiffPageMetadata>)>
-where
-    W: Write + Seek,
-    H: crate::HostInputOpener,
-{
-    if items.is_empty() {
-        return Err("No pages available for TIFF export".into());
-    }
-    if items.len() > max_pages {
-        return Err(format!("TIFF export is capped at {max_pages} pages").into());
-    }
-    let total = items.len();
-    let budget = crate::PipelineBudget::new_with_exclusive_ceiling(
-        max_open_fds,
-        max_in_flight_bytes,
-        max_exclusive_page_bytes,
-    );
-    let mut processed = 0usize;
-    let mut first_page_meta: Option<HostTiffPageMetadata> = None;
-    {
-        let mut encoder = TiffEncoder::new(&mut writer)?
-            .with_compression(Compression::Deflate(DeflateLevel::Fast))
-            .with_predictor(Predictor::Horizontal);
-        for (seq, item) in items.iter().enumerate() {
-            opener.check_cancelled()?;
-            let mut fd_permit = budget.acquire_standalone_fd(seq)?;
-            let (reader, file_len) = opener.open(item)?;
-            fd_permit.release_transient_output_slot();
-            let (page, mut reservation) = read_first_tiff_export_page_from_reader(
-                reader,
-                file_len,
-                max_pixels,
-                Some((&budget, seq)),
-            )?;
-            drop(fd_permit);
-            let samples_per_pixel = page.samples.samples_per_pixel();
-            if let Some(reservation) = reservation.as_mut() {
-                reservation.reserve_additional(estimate_tiff_export_encode_working_set_bytes(
-                    page.width,
-                    page.height,
-                    samples_per_pixel,
-                ))?;
-            }
-            if first_page_meta.is_none() {
-                first_page_meta = Some(HostTiffPageMetadata {
-                    width: page.width,
-                    height: page.height,
-                    channels: samples_per_pixel as u8,
-                });
-            }
-            let dpi = dpi.map_or((page.dpi_x, page.dpi_y), |dpi| (dpi, dpi));
-            write_export_page(&mut encoder, &page, dpi)?;
-            drop(page);
-            drop(reservation);
-            processed += 1;
-            opener.report_progress(processed, total)?;
-        }
-    }
-    writer.flush()?;
-    let bytes_written = writer.seek(SeekFrom::End(0))?;
-    Ok((
-        writer,
-        crate::HostCombineSummary {
-            page_count: processed,
-            processed_specs: processed,
-            bytes_written,
-            metrics: budget.metrics(),
-        },
-        first_page_meta,
-    ))
-}
-
 #[cfg(test)]
 fn read_first_tiff_export_page<'a>(
     file: File,
@@ -450,26 +306,26 @@ fn read_first_tiff_export_page_from_reader<'a, R: Read + Seek>(
     let bytes_read = reader.read(&mut magic)?;
     reader.seek(SeekFrom::Start(0))?;
     if bytes_read == magic.len() && (magic == *b"P5" || magic == *b"P6") {
-        #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+        #[cfg(not(target_family = "wasm"))]
         let mut reservation = if let Some((pipeline_budget, seq)) = budget {
             Some(pipeline_budget.reserve_standalone_bytes(seq, file_len)?)
         } else {
             None
         };
-        #[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]
+        #[cfg(target_family = "wasm")]
         let mut reservation: Option<crate::PageBytesReservation<'a>> = None;
         let page =
             read_first_netpbm_export_page_from_reader(reader, file_len, max_pixels, |raster| {
                 // The file may have grown since its length was reserved.
-                #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+                #[cfg(not(target_family = "wasm"))]
                 if let Some(guard) = reservation.as_mut() {
                     guard.grow_to(raster)?;
                 }
-                #[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]
+                #[cfg(target_family = "wasm")]
                 let _ = (raster, &mut reservation);
                 Ok(())
             })?;
-        #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(guard) = reservation.as_mut() {
             guard.shrink_to(page.samples.retained_bytes());
         }
@@ -541,14 +397,14 @@ fn decode_tiff_export_samples_budgeted<'a, F>(
 where
     F: FnOnce() -> Result<DecodingResult>,
 {
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     let mut reservation = if let Some((pipeline_budget, seq)) = budget {
         let estimated = estimate_tiff_export_decode_bytes(width, height, color_type, orientation);
         Some(pipeline_budget.reserve_standalone_bytes(seq, estimated)?)
     } else {
         None
     };
-    #[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]
+    #[cfg(target_family = "wasm")]
     let reservation = None;
     let decoded = read_image()?;
     let samples = build_tiff_export_samples(width, height, color_type, decoded)?;
@@ -557,7 +413,7 @@ where
     // temporary reservation immediately while keeping any retained capacity
     // (such as a neutral RGB buffer truncated in place to 1 Bpp gray) plus the
     // orientation destination buffer accounted until orientation drops it.
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     if let Some(guard) = reservation.as_mut() {
         let post_convert_target = if orientation != 1 {
             samples.retained_bytes().saturating_add(samples.byte_len())
@@ -567,7 +423,7 @@ where
         guard.shrink_to(post_convert_target);
     }
     let (width, height, samples) = samples.oriented(width, height, orientation)?;
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     if let Some(guard) = reservation.as_mut() {
         guard.shrink_to(samples.retained_bytes());
     }
@@ -576,14 +432,14 @@ where
 
 /// Rows per strip `tiff 0.11`'s `ImageEncoder` uses for non-PackBits
 /// compression: `ceil(1,000,000 / row_bytes)`.
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 const TIFF_ENCODER_TARGET_STRIP_BYTES: u64 = 1_000_000;
 
 /// Heap `ImageEncoder::write_data` holds beyond the retained samples while
 /// writing Deflate strips with the horizontal predictor: one strip-sized
 /// predictor buffer and a live `flate2` + `zlib-rs` encoder that streams its
 /// output straight to the file writer.
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_tiff_export_encode_working_set_bytes(
     width: u32,
     height: u32,
@@ -597,7 +453,7 @@ fn estimate_tiff_export_encode_working_set_bytes(
     strip_bytes.saturating_add(FLATE_ENCODER_FIXED_OVERHEAD_BYTES)
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_tiff_export_decode_bytes(
     width: u32,
     height: u32,

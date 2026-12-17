@@ -1,8 +1,11 @@
 //! A viewer session answers every read exactly as a stateless read does,
-//! whatever it read before, and keeps no more sessions than its bound.
+//! whatever it read before, and reuses what earlier requests read.
 use super::*;
 use lopdf::{dictionary, Document, Object, Stream};
-use std::cell::Cell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// Sources in memory, counting host reads.
 #[derive(Clone)]
@@ -38,10 +41,6 @@ impl FileRequestIo for MemoryHost {
             .get(index as usize)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing source"))?;
         file.as_slice().read_at(offset, buffer)
-    }
-
-    fn source_copy(&self, _source: u32, _offset: u64, _len: u64, _at: u64) -> io::Result<bool> {
-        Ok(false)
     }
 
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()> {
@@ -139,13 +138,42 @@ fn page_reads(page: u32) -> Vec<(FileOperation, Vec<u32>, Vec<u8>)> {
     ]
 }
 
-/// Reads `pages` of `pdf` statelessly and through one session, in that
-/// order and then reversed, and checks each pair of replies is identical.
+fn run_persistent(
+    session: &mut ViewerSourceSession<HostSource<MemoryHost>>,
+    operation: FileOperation,
+    pages: &[u32],
+    payload: &[u8],
+) -> Outcome {
+    let outcome = match operation {
+        ReadViewerData => pdf_source::viewer::evb_read_viewer_data(session, payload)
+            .map(|data| (data, Vec::new())),
+        ReadPageDisplayList => pdf_source::viewer::evb_read_page_display_list(session, pages[0])
+            .map(|data| (data, Vec::new())),
+        ReadViewerSlice => {
+            pdf_source::viewer::evb_read_viewer_slice_with_prefix(session, pages[0], payload, 0)
+                .map(|bytes| (Vec::new(), bytes))
+        }
+        DecodePageImageFile => {
+            let mut sink = Vec::new();
+            pdf_source::viewer::evb_decode_page_image(session, payload, &mut sink).and_then(
+                |report| Ok((serde_json::to_vec(&report)?, sink)),
+            )
+        }
+        _ => Err("unsupported persistent viewer read".into()),
+    }
+    .map_err(|error| error.to_string());
+    session.finish_request();
+    outcome
+}
+
+/// Reads `pages` of `pdf` statelessly and through one persistent session, in
+/// that order and then reversed, and checks each pair of replies is identical.
 /// Returns the reads compared and the host reads of each mode.
 fn compare_session_with_stateless(pdf: Vec<u8>, pages: &[u32]) -> (usize, usize, usize) {
-    const SESSION: u32 = 7;
+    let len = pdf.len() as u64;
     let host = MemoryHost::new(pdf);
     let runner = FileRequestRunner::new(host.clone());
+    let mut persistent = ViewerSourceSession::persistent(runner.source(0), len).unwrap();
     let (mut compared, mut stateless_reads, mut session_reads) = (0, 0, 0);
     let order = pages.iter().chain(pages.iter().rev());
     for &page in order {
@@ -157,7 +185,7 @@ fn compare_session_with_stateless(pdf: Vec<u8>, pages: &[u32]) -> (usize, usize,
             host.reads.set(0);
             let stateless = run(&runner, &host, operation, 0, &page_list, &payload);
             stateless_reads += host.reads.replace(0);
-            let session = run(&runner, &host, operation, SESSION, &page_list, &payload);
+            let session = run_persistent(&mut persistent, operation, &page_list, &payload);
             session_reads += host.reads.replace(0);
             assert_eq!(
                 session,
@@ -418,11 +446,12 @@ fn sessions_resolve_inherited_page_attributes_on_deep_unbalanced_trees() {
 }
 
 fn check_inherited_page_attributes(depth: usize, width: usize) {
-    const SESSION: u32 = 9;
     let (pdf, expected) = inheritance_tree(depth, width);
     assert!(expected.len() >= 14, "tree has {} pages", expected.len());
+    let len = pdf.len() as u64;
     let host = MemoryHost::new(pdf.clone());
     let runner = FileRequestRunner::new(host.clone());
+    let mut persistent = ViewerSourceSession::persistent(runner.source(0), len).unwrap();
     // Last page first, then interleaved, so cached state from far branches
     // precedes each read.
     let count = expected.len() as u32;
@@ -431,11 +460,9 @@ fn check_inherited_page_attributes(depth: usize, width: usize) {
     order.extend((2..=count).step_by(2));
     for page in order {
         let (view, rotate, text) = &expected[page as usize - 1];
-        let page_json = json_reply(&run(
-            &runner,
-            &host,
+        let page_json = json_reply(&run_persistent(
+            &mut persistent,
             ReadViewerData,
-            SESSION,
             &[],
             format!(r#"{{"kind":"page","pageNumber":{page}}}"#).as_bytes(),
         ))
@@ -457,11 +484,9 @@ fn check_inherited_page_attributes(depth: usize, width: usize) {
             Some(*rotate),
             "page {page} rotation"
         );
-        let text_json = json_reply(&run(
-            &runner,
-            &host,
+        let text_json = json_reply(&run_persistent(
+            &mut persistent,
             ReadViewerData,
-            SESSION,
             &[],
             format!(r#"{{"kind":"text","pageNumber":{page},"options":{{}}}}"#).as_bytes(),
         ))
@@ -477,53 +502,6 @@ fn check_inherited_page_attributes(depth: usize, width: usize) {
     // And every read of the tree agrees with stateless reads.
     let pages = (1..=count).collect::<Vec<_>>();
     compare_session_with_stateless(pdf, &pages);
-}
-
-/// The guest keeps at most `MAX_CACHED_VISIBILITY_SESSIONS` viewer sessions,
-/// evicting the least recently used, and `close` ends one.
-#[test]
-fn viewer_sessions_are_bounded_and_close() {
-    let (pdf, _) = inheritance_tree(4, 3);
-    let host = MemoryHost::new(pdf);
-    let runner = FileRequestRunner::new(host.clone());
-    let query = br#"{"kind":"sourceDpi","pageNumber":1}"#;
-    for id in 1..=MAX_CACHED_VISIBILITY_SESSIONS as u32 + 2 {
-        run(&runner, &host, ReadViewerData, id, &[], query).unwrap();
-    }
-    let open = |runner: &FileRequestRunner<MemoryHost>| {
-        runner
-            .viewer_sessions
-            .borrow()
-            .iter()
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(open(&runner), [3, 4, 5, 6]);
-    // A read moves its session to most recent.
-    run(&runner, &host, ReadViewerData, 3, &[], query).unwrap();
-    assert_eq!(open(&runner), [4, 5, 6, 3]);
-    let closed = runner
-        .execute(FileRequest {
-            operation: ReadViewerData,
-            source_count: 0,
-            after_page: 5,
-            pages: &[],
-            payload: b"close",
-        })
-        .unwrap();
-    assert_eq!(closed.data, b"{}");
-    assert_eq!(open(&runner), [4, 6, 3]);
-    // A failed read drops its session.
-    assert!(run(
-        &runner,
-        &host,
-        ReadViewerData,
-        4,
-        &[],
-        br#"{"kind":"page","pageNumber":999}"#
-    )
-    .is_err());
-    assert_eq!(open(&runner), [6, 3]);
 }
 
 /// A session reads each source byte range once across its requests: after

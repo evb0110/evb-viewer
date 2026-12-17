@@ -4,7 +4,7 @@ use crate::{
     protocol::{PdfOptions, PdfReport},
     Files, Result,
 };
-use evb_pdf_page_ops::{FileOperation, FileRequest, FileRequestIo, FileRequestRunner};
+use evb_pdf_page_ops::{FileRequest, FileRequestIo, FileRequestRunner};
 use std::{
     cell::{Cell, RefCell},
     io::{self, Write},
@@ -33,11 +33,6 @@ impl FileRequestIo for &Stage<'_> {
 
     fn source_read(&self, index: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
         self.files.read_at(index as usize, offset, buffer)
-    }
-
-    fn source_copy(&self, _: u32, _: u64, _: u64, _: u64) -> io::Result<bool> {
-        // Let the PDF writer stream the selected byte ranges in order.
-        Ok(false)
     }
 
     fn sink_write(&self, offset: u64, bytes: &[u8]) -> io::Result<()> {
@@ -94,19 +89,6 @@ pub(super) fn execute(files: &Files<'_>, count: usize, options: &PdfOptions) -> 
         payload,
     })?;
     stage.flush()?;
-    use FileOperation::*;
-    if matches!(
-        options.operation,
-        DeletePages | ExtractPages | ReorderPages | InsertPages | MergePages
-    ) {
-        runner.execute(FileRequest {
-            operation: VerifyWritten,
-            source_count: 0,
-            after_page: 0,
-            pages: &[],
-            payload: &[],
-        })?;
-    }
     Ok(PdfReport {
         page_count: report.page_count,
         bytes: stage.position.get(),

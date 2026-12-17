@@ -1,6 +1,6 @@
 #[test]
 fn save_mutations_decodes_geometry_updates() {
-    let (mutations, _) = crate::wasm::parse_wasm_mutation_payload(
+    let (mutations, _) = parse_mutation_payload(
         br#"{"modifiedAt":"D:20260831120000Z","geometryUpdates":[{"objectNumber":42,"generationNumber":0,"pageIndex":1,"markerRect":{"left":0.1,"top":0.2,"width":0.01,"height":0.01}}]}"#,
     ).unwrap();
     assert_eq!(mutations.geometry_updates.len(), 1);

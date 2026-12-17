@@ -58,7 +58,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_bytes(
     )
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) enum TiffBudget<'a, 'b> {
     Standalone(&'a crate::PipelineBudget, usize),
     /// Page-scoped reservation used by `FramePolicy::ExactlyOne`, which retains
@@ -71,7 +71,7 @@ pub(crate) enum TiffBudget<'a, 'b> {
     StreamedPage(&'b mut crate::PageBytesReservation<'a>),
 }
 
-#[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]
+#[cfg(target_family = "wasm")]
 pub(crate) enum TiffBudget<'a, 'b> {
     #[allow(dead_code)]
     _Wasm(std::marker::PhantomData<(&'a (), &'b ())>),
@@ -154,46 +154,18 @@ pub(crate) fn visit_tiff_pdf_pages_from_file_budgeted(
     )
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-pub(crate) fn visit_tiff_pdf_pages_from_reader_budgeted<R: Read + Seek>(
-    reader: R,
-    source_label: &str,
-    max_pixels: u64,
-    default_dpi: Option<u32>,
-    max_tiff_frames: usize,
-    budget: Option<TiffBudget<'_, '_>>,
-    on_page: impl FnMut(ImagePage) -> Result<()>,
-) -> Result<usize> {
-    visit_tiff_pdf_pages_from_reader(
-        reader,
-        source_label,
-        max_pixels,
-        default_dpi,
-        max_tiff_frames,
-        budget,
-        on_page,
-    )
-}
-
 /// `flate2::zio::Writer::new` (`flate2 1.1.10`) allocates a dedicated 32 KiB
 /// staging buffer alongside the output `Vec<u8>`.
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 const FLATE_WRITER_STAGING_BYTES: u64 = 32 * 1024;
 /// Pinned `zlib-rs` deflate backend state allocated at `ZlibEncoder`
 /// construction (~379,968 bytes across compression levels, rounded up with
 /// headroom).
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 const FLATE_BACKEND_STATE_BYTES: u64 = 384 * 1024;
 /// Combined fixed heap allocation of a live `flate2::write::ZlibEncoder`
 /// (`32 KiB` staging buffer + `384 KiB` `zlib-rs` backend state = `416 KiB`).
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 const FLATE_ENCODER_FIXED_OVERHEAD_BYTES: u64 =
     FLATE_WRITER_STAGING_BYTES + FLATE_BACKEND_STATE_BYTES;
 
@@ -203,7 +175,7 @@ const FLATE_ENCODER_FIXED_OVERHEAD_BYTES: u64 =
 /// (`FLATE_ENCODER_FIXED_OVERHEAD_BYTES`), and the output `Vec<u8>`, which
 /// grows by doubling up to twice the worst-case stream before `finish()` and
 /// `shrink_to_fit()`.
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn estimate_up_filtered_flate_working_set_bytes(bytes_per_row: u64, rows: u64) -> u64 {
     // Each row carries one predictor byte.
     let flate_input_bytes = bytes_per_row.saturating_mul(rows).saturating_add(rows);
@@ -215,7 +187,7 @@ pub(crate) fn estimate_up_filtered_flate_working_set_bytes(bytes_per_row: u64, r
         .saturating_add(encoded_upper.saturating_mul(2))
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn flate_worst_case_overhead(raw_bytes: u64) -> u64 {
     // RFC 1950 zlib header/trailer (6 bytes) + RFC 1951 stored-block framing
     // (5 bytes per 65,535-byte block; conservatively per 16 KiB) + margin.
@@ -225,7 +197,7 @@ fn flate_worst_case_overhead(raw_bytes: u64) -> u64 {
         .saturating_add(64)
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_tiff_frame_decode_bytes(
     width: u32,
     height: u32,
@@ -276,7 +248,7 @@ fn estimate_tiff_frame_decode_bytes(
 /// Independent upper bound on the retained PDF stream bytes emitted for one
 /// TIFF frame (including 1 predictor byte per row plus worst-case Flate framing
 /// for 8-bit rasters, and worst-case Flate framing for bilevel streams).
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn estimate_tiff_pdf_encoded_stream_upper_bound(
     width: u32,
     height: u32,
@@ -320,7 +292,7 @@ pub(crate) fn estimate_tiff_pdf_encoded_stream_upper_bound(
 /// TIFF frame into its PDF image stream (where the decoded raster, filter-row
 /// scratch buffer, and worst-case encoded Flate/CCITT/JBIG2 stream coexist
 /// before the raster drops).
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn estimate_tiff_pdf_frame_peak_bytes(
     width: u32,
     height: u32,
@@ -330,7 +302,7 @@ pub(crate) fn estimate_tiff_pdf_frame_peak_bytes(
     estimate_tiff_pdf_frame_peak_bytes_for_layout(width, height, color_type, orientation, false)
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_tiff_pdf_frame_peak_bytes_for_layout(
     width: u32,
     height: u32,
@@ -449,7 +421,7 @@ fn estimate_tiff_pdf_frame_peak_bytes_for_layout(
 
 /// Estimates peak working memory while encoding a bilevel bitmap (`PbmP4Image`)
 /// through `BilevelStream::encode` (JBIG2, Flate, and CCITT Group 4 candidates).
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn estimate_bilevel_encode_peak_bytes(width: u32, height: u32) -> u64 {
     estimate_tiff_pdf_frame_peak_bytes(width, height, TiffColorType::Gray(1), 1)
 }
@@ -457,7 +429,7 @@ pub(crate) fn estimate_bilevel_encode_peak_bytes(width: u32, height: u32) -> u64
 /// Fast metadata-only IFD probe for byte-backed TIFFs so ordered admission can
 /// reserve peak decode+encode memory and release the admission turn before
 /// running raster decoding and Flate encoding in parallel.
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
     bytes: &[u8],
     max_pixels: u64,
@@ -519,7 +491,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     default_dpi: Option<u32>,
     max_tiff_frames: usize,
     #[cfg_attr(
-        all(target_family = "wasm", not(feature = "wasm-host-io")),
+        target_family = "wasm",
         allow(unused_variables, unused_mut)
     )]
     mut budget: Option<TiffBudget<'_, '_>>,
@@ -547,7 +519,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
         let associated_alpha =
             matches!(color_type, TiffColorType::GrayA(8) | TiffColorType::RGBA(8))
                 && read_tiff_associated_alpha(&mut decoder)?;
-        #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+        #[cfg(not(target_family = "wasm"))]
         let (mut standalone_reservation, page_base_bytes) = {
             let estimated = estimate_tiff_pdf_frame_peak_bytes_for_layout(
                 width,
@@ -611,9 +583,9 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
                 layout.complete_len,
             )?
         };
-        #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+        #[cfg(not(target_family = "wasm"))]
         let page_payload_bytes = page.payload_bytes();
-        #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+        #[cfg(not(target_family = "wasm"))]
         if let Some(reservation) = standalone_reservation.as_mut() {
             reservation.shrink_to(page_payload_bytes);
         } else if let (
@@ -624,9 +596,9 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
             reservation.shrink_to(base.saturating_add(page_payload_bytes));
         }
         on_page(page)?;
-        #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+        #[cfg(not(target_family = "wasm"))]
         drop(standalone_reservation);
-        #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+        #[cfg(not(target_family = "wasm"))]
         match (page_base_bytes, budget.as_mut()) {
             (Some(base), Some(TiffBudget::Page(reservation))) => {
                 // Keep only the first frame's payload accounted if caller retained
@@ -1300,24 +1272,8 @@ fn tiff_resolution_value_to_f64(value: TiffIfdValue) -> Option<f64> {
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 mod export;
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-pub(crate) use export::{combine_tiff_host_specs, combine_tiff_host_specs_with_first_page_meta};
 #[cfg(test)]
 pub(crate) use export::{combine_tiff_pages, combine_tiff_pages_with_limits};
 

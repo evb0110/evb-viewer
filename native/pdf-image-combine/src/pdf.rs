@@ -75,7 +75,7 @@ pub(crate) struct ImagePage {
     pub(crate) payload: ImagePayload,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl ImagePage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         let stream_bytes = match &self.payload {
@@ -126,7 +126,7 @@ pub struct LayeredPdfImage {
     pub payload: LayeredImagePayload,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl LayeredPdfImage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         match &self.payload {
@@ -145,7 +145,7 @@ pub struct LayeredPdfPage {
     pub foreground_color: Option<[u8; 3]>,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl LayeredPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.background
@@ -162,7 +162,7 @@ pub struct SoftMaskStream {
 }
 
 impl SoftMaskStream {
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.data.capacity().max(self.data.len()) as u64
     }
@@ -191,7 +191,7 @@ pub struct SoftLayeredPdfPage {
     pub foreground_color: Option<[u8; 3]>,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl SoftLayeredPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.background
@@ -211,7 +211,7 @@ pub struct AffineMaskedLayeredPdfPage {
     pub foreground_matrix: [f64; 6],
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl AffineMaskedLayeredPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.background
@@ -226,7 +226,7 @@ pub struct MaskPdfPage {
     pub foreground_mask: BilevelStream,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl MaskPdfPage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.foreground_mask.payload_bytes()
@@ -244,7 +244,7 @@ pub struct BilevelStream {
 }
 
 impl BilevelStream {
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn payload_bytes(&self) -> u64 {
         self.payload.capacity_bytes()
     }
@@ -326,26 +326,12 @@ pub(crate) fn build_mask_pdf_page(page: &MaskPdfPage) -> Result<Vec<u8>> {
     writer.finish()
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 pub(crate) trait SparseZeroFillWrite: IoWrite {
     fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()>;
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 impl<W: SparseZeroFillWrite> SparseZeroFillWrite for std::io::BufWriter<W> {
     fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()> {
         self.flush()?;
@@ -365,14 +351,7 @@ pub(crate) fn write_pdf_to_writer<W: IoWrite>(
     writer.finish()
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 pub(crate) fn write_pdf_to_writer_counted<W: IoWrite>(
     writer: W,
     provenance_stamp_hex: Option<&str>,
@@ -1283,14 +1262,7 @@ impl<W: IoWrite> PdfWriter<W> {
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 impl<W: SparseZeroFillWrite> PdfWriter<W> {
     /// Emits a valid indirect stream object whose `filler_len` payload bytes are
     /// zero-filled via the sink's sparse gap primitive. Keeps `bytes_written`
@@ -1556,7 +1528,7 @@ impl BilevelPayload {
         }
     }
 
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     fn capacity_bytes(&self) -> u64 {
         match self {
             Self::PdfJbig2 { data, .. }

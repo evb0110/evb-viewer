@@ -807,9 +807,6 @@ fn file_request_runner_executes_op52_and_op53_with_page_binding() {
             buffer.copy_from_slice(&self.source[start..end]);
             Ok(())
         }
-        fn source_copy(&self, _: u32, _: u64, _: u64, _: u64) -> std::io::Result<bool> {
-            Ok(false)
-        }
         fn sink_write(&self, offset: u64, buffer: &[u8]) -> std::io::Result<()> {
             let mut sink = self.sink.borrow_mut();
             let start = offset as usize;

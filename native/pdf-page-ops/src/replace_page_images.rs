@@ -296,6 +296,7 @@ fn classify_page_images_in(
 /// `write_replace_page_images_path` appends, empty when no page was replaced,
 /// and the report it prints. Instructions name replacement PDFs by their index
 /// in `replacements`.
+#[cfg(test)]
 pub(crate) fn replace_page_images_bytes(
     data: &[u8],
     instructions: &[u8],
@@ -314,10 +315,10 @@ pub(crate) fn replace_page_images_bytes(
             "replace-page-images names a replacement PDF the request does not carry",
         ));
     }
-    if data.len() > PAGE_OP_WASM_MAX_BUFFER_BYTES {
+    if data.len() > PAGE_OP_MAX_BUFFER_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
-            "Page-op WASM input exceeds the input admission ceiling",
+            "Page-op input exceeds the input admission ceiling",
         ));
     }
     let page_numbers: Vec<u32> = instructions

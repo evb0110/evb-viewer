@@ -1,7 +1,5 @@
 //! Image-to-PDF assembly from typed page requests.
 
-#[cfg(any(test, all(target_family = "wasm", feature = "wasm-exports")))]
-mod compact_manifest_line;
 mod flate;
 mod image;
 pub mod job;
@@ -10,40 +8,9 @@ mod netpbm;
 mod pdf;
 mod tiff_io;
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-exports"
-    )
-))]
-mod wasm;
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-mod wasm_host;
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-use jpeg_encoder::{
-    ColorType as JpegColorType, Encoder as JpegEncoder, PixelDensity, SamplingFactor,
-};
 #[cfg(not(target_family = "wasm"))]
 use std::collections::{BTreeMap, VecDeque};
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 use std::sync::{Condvar, Mutex};
 use std::{
     borrow::Cow,
@@ -53,28 +20,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-use crate::netpbm::is_rgb_data_grayscale;
 #[cfg(all(test, not(unix)))]
 use evb_native_support::output::ValidatedInputFiles;
 use evb_native_support::{NativeError, NativeErrorCode};
 use evb_raster_io::{decode_png_gray, DecodeLimits};
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-use evb_raster_io::{write_png, write_png_with_dpi, PixelBuffer};
 
 use crate::{
     image::{
@@ -94,7 +43,7 @@ use crate::{
     },
     tiff_io::{visit_tiff_pdf_pages_from_file_budgeted, TiffBudget},
 };
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 use crate::{
     image::{
         estimate_image_bytes_decode_bytes, estimate_netpbm_page_encode_bytes,
@@ -104,20 +53,6 @@ use crate::{
         estimate_bilevel_encode_peak_bytes, estimate_up_filtered_flate_working_set_bytes,
         probe_tiff_pdf_peak_bytes_from_bytes,
     },
-};
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-use crate::{
-    image::{read_reader_bounded, visit_image_pages_from_reader},
-    netpbm::{read_netpbm_reader_admitted, read_pbm_p4_reader_admitted},
-    pdf::{write_pdf_to_writer_counted, SparseZeroFillWrite},
-    tiff_io::visit_tiff_pdf_pages_from_reader_budgeted,
 };
 
 pub use crate::{
@@ -770,487 +705,6 @@ where
     Ok((output.into_inner(), metrics))
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-#[derive(Clone, Debug)]
-pub(crate) struct HostInputRef {
-    pub(crate) source_index: u32,
-    pub(crate) file_name: String,
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-impl HostInputRef {
-    fn path_label(&self) -> PathBuf {
-        PathBuf::from(&self.file_name)
-    }
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct HostSparseFillerPlan {
-    pub(crate) after_page_specs: usize,
-    pub(crate) byte_length: u64,
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-pub(crate) trait HostInputOpener {
-    type Reader: std::io::Read + std::io::Seek;
-
-    fn open(&mut self, source: &HostInputRef) -> Result<(Self::Reader, u64)>;
-    fn check_cancelled(&mut self) -> Result<()>;
-    fn report_progress(&mut self, processed: usize, total: usize) -> Result<()>;
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct HostCombineSummary {
-    pub(crate) page_count: usize,
-    pub(crate) processed_specs: usize,
-    pub(crate) bytes_written: u64,
-    pub(crate) metrics: PipelineMetrics,
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-fn load_open_reader_source<R: std::io::Read + std::io::Seek>(
-    label: PathBuf,
-    reader: R,
-    file_len: u64,
-    max_input_bytes: u64,
-    kind: LoadKind,
-    options: &PdfBuildOptions,
-    tiff_budget: Option<TiffBudget<'_, '_>>,
-    admit_raster: RasterAdmission<'_>,
-) -> Result<LoadedSource<'static>> {
-    match kind {
-        LoadKind::Image {
-            black_and_white,
-            auto_unprocessed,
-        } => {
-            if black_and_white {
-                let image = read_netpbm_reader_admitted(
-                    reader,
-                    file_len,
-                    options.max_pixels,
-                    admit_raster,
-                )?;
-                return Ok(LoadedSource::Netpbm { label, image });
-            }
-            if auto_unprocessed && path_has_extension(&label, &["tif", "tiff"]) {
-                let source_label = label.display().to_string();
-                let mut first = None;
-                let page_count = visit_tiff_pdf_pages_from_reader_budgeted(
-                    reader,
-                    &source_label,
-                    options.max_pixels,
-                    options.default_dpi,
-                    options.max_tiff_frames,
-                    tiff_budget,
-                    |page| {
-                        if first.is_none() {
-                            first = Some(page);
-                        }
-                        Ok(())
-                    },
-                )?;
-                return Ok(LoadedSource::DecodedExactImage {
-                    label,
-                    page: first,
-                    page_count,
-                });
-            }
-            if path_has_extension(&label, &["pbm"]) {
-                let image = read_pbm_p4_reader_admitted(
-                    reader,
-                    file_len,
-                    options.max_bilevel_pixels,
-                    admit_raster,
-                )?;
-                return Ok(LoadedSource::Pbm { label, image });
-            }
-            if path_has_extension(&label, &["pgm", "ppm"]) {
-                let image = read_netpbm_reader_admitted(
-                    reader,
-                    file_len,
-                    options.max_pixels,
-                    admit_raster,
-                )?;
-                return Ok(LoadedSource::Netpbm { label, image });
-            }
-            let data = read_reader_bounded(reader, file_len, max_input_bytes)?;
-            Ok(LoadedSource::FileBytes { label, data })
-        }
-        LoadKind::Mask { allow_jbig2 } => {
-            if path_has_extension(&label, &["png"])
-                || (allow_jbig2 && name_has_extension(&label.to_string_lossy(), &["jb2e"]))
-            {
-                let data = read_reader_bounded(reader, file_len, max_input_bytes)?;
-                return Ok(LoadedSource::FileBytes { label, data });
-            }
-            let image = read_pbm_p4_reader_admitted(
-                reader,
-                file_len,
-                options.max_bilevel_pixels,
-                admit_raster,
-            )?;
-            Ok(LoadedSource::Pbm { label, image })
-        }
-        LoadKind::SoftAlpha => {
-            let image =
-                read_netpbm_reader_admitted(reader, file_len, options.max_pixels, admit_raster)?;
-            Ok(LoadedSource::Netpbm { label, image })
-        }
-    }
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-fn load_single_host_source<H: HostInputOpener>(
-    source: HostInputRef,
-    opener: &mut H,
-    kind: LoadKind,
-    options: &PdfBuildOptions,
-    max_input_bytes: u64,
-    budget: &PipelineBudget,
-    seq: usize,
-    reservation: &mut PageBytesReservation<'_>,
-) -> Result<LoadedSource<'static>> {
-    opener.check_cancelled()?;
-    let label = source.path_label();
-    let mut fd_permit = budget.acquire_standalone_fd(seq)?;
-    let (reader, file_len) = opener.open(&source)?;
-    fd_permit.release_transient_output_slot();
-
-    let loaded = if kind.is_seekable_exact_tiff(&label) {
-        load_open_reader_source(
-            label,
-            reader,
-            file_len,
-            max_input_bytes,
-            kind,
-            options,
-            Some(TiffBudget::Page(reservation)),
-            &mut |_| Ok(()),
-        )?
-    } else {
-        let base_held = reservation.held_bytes();
-        reservation.reserve_additional(file_len)?;
-        let loaded = load_open_reader_source(
-            label,
-            reader,
-            file_len,
-            max_input_bytes,
-            kind,
-            options,
-            None,
-            &mut |raster| reservation.grow_to(base_held.saturating_add(raster)),
-        )?;
-        let target = base_held.saturating_add(loaded.byte_len());
-        reservation.reconcile_to(target)?;
-        loaded
-    };
-    drop(fd_permit);
-    Ok(loaded)
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn write_pdf_host_specs<W, H>(
-    output: W,
-    opener: &mut H,
-    page_specs: Vec<PageSpec<HostInputRef>>,
-    options: &PdfBuildOptions,
-    max_input_bytes: u64,
-    max_exclusive_page_bytes: Option<u64>,
-    sparse_filler: Option<HostSparseFillerPlan>,
-) -> Result<(W, HostCombineSummary)>
-where
-    W: SparseZeroFillWrite,
-    H: HostInputOpener,
-{
-    if page_specs.is_empty() {
-        return Err("At least one image input is required".into());
-    }
-    let total = page_specs.len();
-    let max_output_bytes = effective_max_output_bytes(options);
-    let output = OutputLimitWriter::new(output, max_output_bytes);
-    let budget = PipelineBudget::new_with_exclusive_ceiling(
-        options.max_open_input_fds,
-        options.max_in_flight_bytes,
-        max_exclusive_page_bytes,
-    );
-    let mut page_count = 0usize;
-    let mut processed = 0usize;
-
-    let (output, bytes_written) = write_pdf_to_writer_counted(
-        output,
-        options.provenance_stamp_hex.as_deref(),
-        options.image_page_width_points,
-        |pdf| {
-            for (seq, spec) in page_specs.into_iter().enumerate() {
-                opener.check_cancelled()?;
-                if let Some(filler) = sparse_filler {
-                    if filler.after_page_specs == seq {
-                        pdf.add_sparse_filler_stream(filler.byte_length)?;
-                    }
-                }
-                let streams_frames = matches!(
-                    &spec,
-                    PageSpec::Image {
-                        image,
-                        frames: FramePolicy::All,
-                        ..
-                    } if image.visits_every_frame()
-                        && name_has_extension(&image.source.file_name, &["tif", "tiff"])
-                );
-                if streams_frames {
-                    if let PageSpec::Image {
-                        page_size,
-                        placement,
-                        rotation_degrees,
-                        image,
-                        ..
-                    } = spec
-                    {
-                        let mut fd_permit = budget.acquire_standalone_fd(seq)?;
-                        let (reader, file_len) = opener.open(&image.source)?;
-                        fd_permit.release_transient_output_slot();
-                        visit_image_pages_from_reader(
-                            &image.source.path_label(),
-                            reader,
-                            file_len,
-                            max_input_bytes,
-                            options.max_pixels,
-                            options.default_dpi,
-                            options.max_tiff_frames,
-                            Some(TiffBudget::Standalone(&budget, seq)),
-                            |page| {
-                                write_counted_page(
-                                    pdf,
-                                    PreparedPage::Image {
-                                        page,
-                                        page_size,
-                                        placement,
-                                        rotation_degrees,
-                                    },
-                                    &mut page_count,
-                                    options,
-                                )
-                            },
-                        )?;
-                        drop(fd_permit);
-                    }
-                } else {
-                    let mut reservation = budget.empty_reservation(seq);
-                    let loaded = map_page_spec_with_kind(spec, |source, kind| {
-                        load_single_host_source(
-                            source,
-                            opener,
-                            kind,
-                            options,
-                            max_input_bytes,
-                            &budget,
-                            seq,
-                            &mut reservation,
-                        )
-                    })?;
-                    let decode_bytes = estimate_loaded_spec_decode_bytes(&loaded, options);
-                    reservation.reserve_additional(decode_bytes)?;
-                    let mut pages = Vec::new();
-                    prepare_loaded_page_spec(loaded, options, |page| {
-                        pages.push(page);
-                        Ok(())
-                    })?;
-                    let prepared_bytes = pages.iter().map(PreparedPage::payload_bytes).sum::<u64>();
-                    reservation.shrink_to(prepared_bytes);
-                    for page in pages {
-                        write_counted_page(pdf, page, &mut page_count, options)?;
-                    }
-                    drop(reservation);
-                }
-                processed += 1;
-                opener.report_progress(processed, total)?;
-            }
-            if let Some(filler) = sparse_filler {
-                if filler.after_page_specs >= total {
-                    pdf.add_sparse_filler_stream(filler.byte_length)?;
-                }
-            }
-            Ok(())
-        },
-    )
-    .map_err(map_output_limit_error)?;
-
-    Ok((
-        output.into_inner(),
-        HostCombineSummary {
-            page_count,
-            processed_specs: processed,
-            bytes_written,
-            metrics: budget.metrics(),
-        },
-    ))
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-pub(crate) fn prepare_host_page_spec<H>(
-    opener: &mut H,
-    spec: PageSpec<HostInputRef>,
-    options: &PdfBuildOptions,
-    max_input_bytes: u64,
-    max_exclusive_page_bytes: Option<u64>,
-) -> Result<(Vec<PreparedPage>, PipelineMetrics)>
-where
-    H: HostInputOpener,
-{
-    opener.check_cancelled()?;
-    let budget = PipelineBudget::new_with_exclusive_ceiling(
-        options.max_open_input_fds,
-        options.max_in_flight_bytes,
-        max_exclusive_page_bytes,
-    );
-    let mut pages = Vec::new();
-    let streams_frames = matches!(
-        &spec,
-        PageSpec::Image {
-            image,
-            frames: FramePolicy::All,
-            ..
-        } if image.visits_every_frame()
-            && name_has_extension(&image.source.file_name, &["tif", "tiff"])
-    );
-    if streams_frames {
-        if let PageSpec::Image {
-            page_size,
-            placement,
-            rotation_degrees,
-            image,
-            ..
-        } = spec
-        {
-            let mut fd_permit = budget.acquire_standalone_fd(0)?;
-            let (reader, file_len) = opener.open(&image.source)?;
-            fd_permit.release_transient_output_slot();
-            visit_image_pages_from_reader(
-                &image.source.path_label(),
-                reader,
-                file_len,
-                max_input_bytes,
-                options.max_pixels,
-                options.default_dpi,
-                options.max_tiff_frames,
-                Some(TiffBudget::Standalone(&budget, 0)),
-                |page| {
-                    if !pages.is_empty() {
-                        return Err(Box::new(NativeError::new(
-                            NativeErrorCode::InvalidRequest,
-                            "Multi-frame TIFF inputs must use streaming build-pdf instead of prepare-page",
-                        )));
-                    }
-                    pages.push(PreparedPage::Image {
-                        page,
-                        page_size,
-                        placement,
-                        rotation_degrees,
-                    });
-                    Ok(())
-                },
-            )?;
-            drop(fd_permit);
-        }
-    } else {
-        let mut reservation = budget.empty_reservation(0);
-        let loaded = map_page_spec_with_kind(spec, |source, kind| {
-            load_single_host_source(
-                source,
-                opener,
-                kind,
-                options,
-                max_input_bytes,
-                &budget,
-                0,
-                &mut reservation,
-            )
-        })?;
-        let decode_bytes = estimate_loaded_spec_decode_bytes(&loaded, options);
-        reservation.reserve_additional(decode_bytes)?;
-        prepare_loaded_page_spec(loaded, options, |page| {
-            if !pages.is_empty() {
-                return Err(Box::new(NativeError::new(
-                    NativeErrorCode::InvalidRequest,
-                    "Multi-frame TIFF inputs must use streaming build-pdf instead of prepare-page",
-                )));
-            }
-            pages.push(page);
-            Ok(())
-        })?;
-        let prepared_bytes = pages.iter().map(PreparedPage::payload_bytes).sum::<u64>();
-        reservation.shrink_to(prepared_bytes);
-        drop(reservation);
-    }
-    Ok((pages, budget.metrics()))
-}
-
 pub(crate) fn effective_max_output_bytes(options: &PdfBuildOptions) -> u64 {
     if options.allow_large_output {
         options.max_output_bytes
@@ -1291,7 +745,7 @@ pub(crate) enum PreparedPage {
 }
 
 impl PreparedPage {
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     fn payload_bytes(&self) -> u64 {
         match self {
             Self::Image { page, .. } => page.payload_bytes(),
@@ -1361,7 +815,7 @@ impl<'a> LoadedSource<'a> {
         }
     }
 
-    #[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+    #[cfg(not(target_family = "wasm"))]
     fn byte_len(&self) -> u64 {
         match self {
             Self::FileBytes { data, .. } => data.len() as u64,
@@ -1807,7 +1261,7 @@ fn load_path_page_spec(
     })
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_loaded_spec_decode_bytes(
     spec: &PageSpec<LoadedSource<'_>>,
     options: &PdfBuildOptions,
@@ -1845,7 +1299,7 @@ fn estimate_loaded_spec_decode_bytes(
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_image_spec_decode_bytes(
     image: &ImageSpec<LoadedSource<'_>>,
     options: &PdfBuildOptions,
@@ -1928,7 +1382,7 @@ fn estimate_image_spec_decode_bytes(
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_mask_decode_bytes(source: &LoadedSource<'_>, max_pixels: u64) -> u64 {
     let (extension, data) = match source {
         LoadedSource::Pbm { image, .. } => {
@@ -1963,7 +1417,7 @@ fn estimate_mask_decode_bytes(source: &LoadedSource<'_>, max_pixels: u64) -> u64
 
 /// A PNG mask decodes to 1 Bpp gray, packs into a bitmap while the gray
 /// buffer is live, then encodes the bitmap through `BilevelStream::encode`.
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_png_mask_decode_bytes(bytes: &[u8], max_pixels: u64) -> u64 {
     evb_raster_io::read_png_metadata(
         bytes,
@@ -1987,7 +1441,7 @@ fn estimate_png_mask_decode_bytes(bytes: &[u8], max_pixels: u64) -> u64 {
 
 /// `read_loaded_soft_mask` keeps the alpha raster live while it copies a
 /// byte-backed raster, converts RGB to luma, and Flate-encodes the result.
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 fn estimate_soft_mask_decode_bytes(source: &LoadedSource<'_>, max_pixels: u64) -> u64 {
     let (width, height, channels, copied) = match source {
         LoadedSource::Netpbm { image, .. } => (image.width, image.height, image.channels, false),
@@ -2213,27 +1667,27 @@ fn prepare_loaded_image_spec(
     })
 }
 
-#[cfg(all(test, target_family = "wasm", not(feature = "wasm-host-io")))]
+#[cfg(all(test, target_family = "wasm"))]
 pub(crate) struct PipelineBudget;
 
-#[cfg(all(target_family = "wasm", not(feature = "wasm-host-io")))]
+#[cfg(target_family = "wasm")]
 pub(crate) struct PageBytesReservation<'a>(std::marker::PhantomData<&'a ()>);
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug)]
 struct PipelineCancelled;
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl std::fmt::Display for PipelineCancelled {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("PDF combine pipeline cancelled after an earlier error")
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl Error for PipelineCancelled {}
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 struct BudgetState {
     open_fds: usize,
     active_bytes: u64,
@@ -2265,7 +1719,7 @@ thread_local! {
 #[cfg(all(test, not(target_family = "wasm")))]
 const TEST_PREPARE_RENDEZVOUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl BudgetState {
     fn is_cancelled_for(&self, seq: usize) -> bool {
         self.aborted || self.min_failed_seq.is_some_and(|failed| seq > failed)
@@ -2276,7 +1730,7 @@ impl BudgetState {
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct PipelineBudget {
     max_open_fds: usize,
     max_in_flight_bytes: u64,
@@ -2285,7 +1739,7 @@ pub(crate) struct PipelineBudget {
     changed: Condvar,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl PipelineBudget {
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn new(max_open_fds: usize, max_in_flight_bytes: u64) -> Self {
@@ -2364,7 +1818,7 @@ impl PipelineBudget {
         self.release_admit_turn(seq);
     }
 
-    #[cfg(any(test, feature = "wasm-host-io"))]
+    #[cfg(test)]
     pub(crate) fn acquire_standalone_fd(&self, seq: usize) -> Result<FdPermit<'_>> {
         // Reserve up to 2 FD slots during `open_validated_input_file` (1 for
         // the input descriptor + 1 for the transient destination identity check).
@@ -2636,7 +2090,7 @@ impl Drop for AdmitTurnGuard<'_> {
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct PageBytesReservation<'a> {
     budget: &'a PipelineBudget,
     seq: usize,
@@ -2645,7 +2099,7 @@ pub(crate) struct PageBytesReservation<'a> {
     counted_active: bool,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl PageBytesReservation<'_> {
     pub(crate) fn held_bytes(&self) -> u64 {
         self.held_bytes
@@ -2685,7 +2139,7 @@ impl PageBytesReservation<'_> {
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl Drop for PageBytesReservation<'_> {
     fn drop(&mut self) {
         if self.held_bytes > 0 || self.holds_exclusive || self.counted_active {
@@ -2701,15 +2155,15 @@ impl Drop for PageBytesReservation<'_> {
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct FdPermit<'a> {
     budget: &'a PipelineBudget,
     held: usize,
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl FdPermit<'_> {
-    #[cfg(any(test, feature = "wasm-host-io"))]
+    #[cfg(test)]
     pub(crate) fn release_transient_output_slot(&mut self) {
         if self.held > 1 {
             let excess = self.held - 1;
@@ -2719,7 +2173,7 @@ impl FdPermit<'_> {
     }
 }
 
-#[cfg(any(not(target_family = "wasm"), feature = "wasm-host-io"))]
+#[cfg(not(target_family = "wasm"))]
 impl Drop for FdPermit<'_> {
     fn drop(&mut self) {
         if self.held > 0 {
@@ -3750,25 +3204,6 @@ impl<W: Write> Write for OutputLimitWriter<W> {
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-impl<W: SparseZeroFillWrite> SparseZeroFillWrite for OutputLimitWriter<W> {
-    fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()> {
-        if self.written.saturating_add(len) > self.max_bytes {
-            return Err(std::io::Error::other(OutputLimitExceeded));
-        }
-        self.inner.write_zero_gap(len)?;
-        self.written = self.written.saturating_add(len);
-        Ok(())
-    }
-}
-
 fn next_page_count_with_limit(current: usize, max_pages: usize) -> Result<usize> {
     let next = current
         .checked_add(1)
@@ -3978,129 +3413,10 @@ pub(crate) fn open_validated_input_file(input_path: &Path, output_path: &Path) -
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-pub(crate) fn encode_netpbm_reader_as_png_with_dpi<R: std::io::Read + std::io::Seek, W: Write>(
-    reader: R,
-    file_len: u64,
-    writer: &mut W,
-    max_pixels: u64,
-    dpi: Option<u32>,
-) -> Result<(u32, u32, u8)> {
-    let netpbm = read_netpbm_reader_admitted(reader, file_len, max_pixels, |_| Ok(()))?;
-    encode_owned_netpbm_as_png_with_dpi(&netpbm, writer, dpi)
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-fn encode_owned_netpbm_as_png_with_dpi<W: Write>(
-    netpbm: &OwnedNetpbm,
-    writer: &mut W,
-    dpi: Option<u32>,
-) -> Result<(u32, u32, u8)> {
-    let total_pixels = netpbm.width as usize * netpbm.height as usize;
-    let mut channels = netpbm.channels as usize;
-    let pixels = if channels == 3 && is_rgb_data_grayscale(&netpbm.pixels, total_pixels) {
-        channels = 1;
-        Cow::Owned(
-            netpbm
-                .pixels
-                .chunks_exact(3)
-                .map(|pixel| pixel[0])
-                .collect(),
-        )
-    } else {
-        Cow::Borrowed(&netpbm.pixels)
-    };
-    let buffer = match channels {
-        1 => PixelBuffer::Gray {
-            width: netpbm.width as usize,
-            height: netpbm.height as usize,
-            stride: netpbm.width as usize,
-            data: &pixels,
-        },
-        3 => PixelBuffer::Rgb {
-            width: netpbm.width as usize,
-            height: netpbm.height as usize,
-            stride: netpbm.width as usize * 3,
-            data: &pixels,
-        },
-        _ => unreachable!("the Netpbm parser only returns gray or RGB pixels"),
-    };
-    match dpi {
-        Some(dpi) => write_png_with_dpi(writer, buffer, dpi)?,
-        None => write_png(writer, buffer)?,
-    };
-    Ok((netpbm.width, netpbm.height, channels as u8))
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-pub(crate) fn encode_netpbm_reader_as_jpeg<R: std::io::Read + std::io::Seek, W: Write>(
-    reader: R,
-    file_len: u64,
-    writer: &mut W,
-    max_pixels: u64,
-    dpi: Option<u32>,
-    quality: u8,
-) -> Result<(u32, u32, u8)> {
-    let netpbm = read_netpbm_reader_admitted(reader, file_len, max_pixels, |_| Ok(()))?;
-    encode_owned_netpbm_as_jpeg(&netpbm, writer, dpi, quality)
-}
-
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
-fn encode_owned_netpbm_as_jpeg<W: Write>(
-    netpbm: &OwnedNetpbm,
-    writer: &mut W,
-    dpi: Option<u32>,
-    quality: u8,
-) -> Result<(u32, u32, u8)> {
-    let (pixels, color_type) = match netpbm.channels {
-        1 => (Cow::Borrowed(netpbm.pixels.as_slice()), JpegColorType::Luma),
-        3 => (Cow::Borrowed(netpbm.pixels.as_slice()), JpegColorType::Rgb),
-        _ => unreachable!("the Netpbm parser only returns gray or RGB pixels"),
-    };
-    let width = u16::try_from(netpbm.width).map_err(|_| "JPEG width is too large to encode")?;
-    let height = u16::try_from(netpbm.height).map_err(|_| "JPEG height is too large to encode")?;
-    let mut encoder = JpegEncoder::new(writer, quality);
-    encoder.set_density(PixelDensity::dpi(
-        dpi.unwrap_or(DEFAULT_DPI).min(u32::from(u16::MAX)) as u16,
-    ));
-    if matches!(color_type, JpegColorType::Rgb) {
-        encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
-    }
-    encoder.encode(&pixels, width, height, color_type)?;
-    Ok((netpbm.width, netpbm.height, netpbm.channels))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evb_raster_io::PixelBuffer;
     use flate2::{write::ZlibEncoder, Compression};
     use std::{
         cell::RefCell,
@@ -6615,5 +5931,192 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn placed_layers_keep_both_raster_grids_on_one_pdf_rectangle() {
+        let plate = b"P6\n3 2\n255\nabcdefghijklmnopqr";
+        let mask = b"P4\n6 4\n\x10\x18\x28\x3c";
+        let alpha = b"P5\n6 4\n255\nabcdefghijklmnopqrstuvwx";
+        let page_size = PdfPageSize {
+            width_points: 144.0,
+            height_points: 180.0,
+        };
+        let placement = Some(PdfImagePlacement {
+            x_points: 11.25,
+            y_points: 21.5,
+            width_points: 121.0,
+            height_points: 101.0,
+        });
+        let pdf = write_pdf(
+            Vec::new(),
+            [
+                PageSpec::Layered {
+                    page_size,
+                    placement,
+                    background: ImageSpec {
+                        source: InputSource::Bytes {
+                            file_name: "plate.ppm",
+                            data: plate,
+                        },
+                        compression: ImageCompression::Jpeg { quality: 85 },
+                        processing: ImageProcessing::None,
+                        size_guardrail: None,
+                    },
+                    foreground_mask: InputSource::Bytes {
+                        file_name: "ink.pbm",
+                        data: mask,
+                    },
+                    foreground_color: None,
+                },
+                PageSpec::SoftLayered {
+                    page_size,
+                    placement,
+                    background: ImageSpec {
+                        source: InputSource::Bytes {
+                            file_name: "plate.ppm",
+                            data: plate,
+                        },
+                        compression: ImageCompression::Jpeg { quality: 85 },
+                        processing: ImageProcessing::None,
+                        size_guardrail: None,
+                    },
+                    foreground_alpha: InputSource::Bytes {
+                        file_name: "alpha.pgm",
+                        data: alpha,
+                    },
+                    foreground_color: None,
+                },
+            ],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )
+        .unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/MediaBox [0 0 144.0000 180.0000]").count(), 2);
+        assert_eq!(text.matches("/Width 3 /Height 2 ").count(), 2);
+        assert_eq!(text.matches("/Width 6 /Height 4 ").count(), 3);
+        for name in ["Bg1", "FgMask1", "Bg2", "FgSoft2"] {
+            let draw = format!("q 121.0000 0 0 101.0000 11.2500 21.5000 cm /{name} Do Q");
+            assert!(text.contains(&draw), "missing {draw}");
+        }
+    }
+
+    #[test]
+    fn image_page_width_points_validates_inputs_and_scales_rotated_pages() {
+        const TARGET_WIDTH: f64 = 595.276;
+        for bad_width in [0.0, -5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err =
+                validate_image_page_width_points(Some(bad_width)).expect_err("bad width should fail");
+            let native = err
+                .downcast_ref::<NativeError>()
+                .expect("expected NativeError");
+            assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+        }
+
+        let ppm = b"P6\n1 1\n255\n\x10\x20\x30";
+        let options = PdfBuildOptions {
+            image_page_width_points: Some(TARGET_WIDTH),
+            ..PdfBuildOptions::default()
+        };
+        let pdf = write_pdf(
+            Vec::new(),
+            [PageSpec::Image {
+                page_size: Some(PdfPageSize {
+                    width_points: 72.0,
+                    height_points: 36.0,
+                }),
+                placement: None,
+                rotation_degrees: 90,
+                image: ImageSpec {
+                    source: InputSource::Bytes {
+                        file_name: "page.ppm",
+                        data: ppm,
+                    },
+                    compression: ImageCompression::Auto,
+                    processing: ImageProcessing::None,
+                    size_guardrail: None,
+                },
+                frames: FramePolicy::ExactlyOne,
+            }],
+            &options,
+            |_| {},
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8_lossy(&pdf).contains("/MediaBox [0 0 1190.5520 595.2760] /Rotate 90")
+        );
+    }
+
+    #[test]
+    fn job_write_images_streams_host_inputs_and_multiframe_tiff() {
+        struct MemoryJobHost {
+            inputs: Vec<Vec<u8>>,
+            progress: RefCell<Vec<(u32, u32)>>,
+        }
+
+        impl evb_native_support::job::Host for MemoryJobHost {
+            fn input_len(&self, index: usize) -> std::io::Result<u64> {
+                self.inputs
+                    .get(index)
+                    .map(|bytes| bytes.len() as u64)
+                    .ok_or_else(|| IoError::other("missing input"))
+            }
+
+            fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let bytes = self
+                    .inputs
+                    .get(index)
+                    .ok_or_else(|| IoError::other("missing input"))?;
+                let start = offset as usize;
+                let end = start + buffer.len();
+                buffer.copy_from_slice(&bytes[start..end]);
+                Ok(())
+            }
+
+            fn create(&self, _name: &str) -> std::io::Result<Box<dyn Write + '_>> {
+                Err(IoError::other("unused in direct write_images test"))
+            }
+
+            fn scratch(&self, _name: &str) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+
+            fn rename(&self, _from: &str, _to: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+
+            fn remove(&self, _name: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+
+            fn progress(&self, completed: u32, total: u32) -> std::io::Result<()> {
+                self.progress.borrow_mut().push((completed, total));
+                Ok(())
+            }
+
+            fn workers(&self) -> usize {
+                1
+            }
+        }
+
+        let png = evb_raster_io::encode_png(evb_raster_io::PixelBuffer::Rgb {
+            width: 2,
+            height: 2,
+            stride: 6,
+            data: &[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120],
+        })
+        .unwrap();
+        let host = MemoryJobHost {
+            inputs: vec![png, two_page_tiff()],
+            progress: RefCell::new(Vec::new()),
+        };
+        let names = vec!["first.png".to_string(), "multi.tiff".to_string()];
+        let mut pdf = Vec::new();
+        let count = job::write_images(&host, &mut pdf, &names, 0, names.len(), Some(595.0)).unwrap();
+        assert_eq!(count, 3);
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
+        assert_eq!(host.progress.into_inner(), vec![(1, 2), (2, 2)]);
     }
 }

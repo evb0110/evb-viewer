@@ -992,6 +992,7 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
     Ok((pages_out, true, report))
 }
 
+#[cfg(test)]
 pub(crate) fn print_layout_bytes(
     data: &[u8],
     pages: Option<&[u32]>,

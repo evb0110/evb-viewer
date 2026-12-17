@@ -254,6 +254,7 @@ pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> O
 /// The browser's `splitPages`: the rewrite `write_split_pages_path` writes for
 /// a document below the byte budget. The CLI announces dropped structure tags
 /// on stdout; the browser reads the same fact from the report.
+#[cfg(test)]
 pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
     let instructions = validate_split_pages(parse_json_sidecar_bytes(
         instructions,

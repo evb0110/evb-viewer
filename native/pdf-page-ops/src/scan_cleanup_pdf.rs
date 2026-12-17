@@ -10,15 +10,19 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
+#[cfg(test)]
+use crate::page_sizes::dominant_full_page_image;
 use crate::page_sizes::{
-    dominant_full_page_image, dominant_full_page_image_with_limit, object_number, page_size_entry,
-    resolved_dictionary, Matrix, PageSizeEntry,
+    dominant_full_page_image_with_limit, object_number, page_size_entry, resolved_dictionary,
+    Matrix, PageSizeEntry,
 };
 use crate::pdf_source::written_real;
+#[cfg(test)]
+use crate::PageTreeResolver;
 use crate::{
     domain_error, reclassify_domain_error, resolve_page_rotation_with_ancestors, resolve_page_view,
-    ByteSource, NativeErrorCode, PageTreeResolver, PdfObjectSource, Result,
-    ScanCleanupSourceSession, MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+    ByteSource, NativeErrorCode, PdfObjectSource, Result, ScanCleanupSourceSession,
+    MAX_DECOMPRESSED_PDF_STREAM_BYTES,
 };
 
 /// One image a page paints, as `pdfimages -list` reports it: an image or
@@ -1358,6 +1362,7 @@ where
     }
 }
 
+#[cfg(test)]
 fn borrowed_inventory_stream<'d>(
     _: ObjectId,
     stream: &'d Stream,
@@ -1492,6 +1497,7 @@ fn encode_inspected_pages(inspected: &InspectedPages) -> Result<Vec<u8>> {
 /// Scan cleanup's page facts for the browser, which has no sidecar file: the
 /// requested pages' records exactly as `write_page_sizes_sidecar_document` writes them,
 /// under the document's page count. No requested pages lists every page.
+#[cfg(test)]
 pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) -> Result<Vec<u8>> {
     let document = crate::load_browser_pdf(data)?;
     let resolver = PageTreeResolver::new(&document)?;
@@ -2129,6 +2135,7 @@ pub(crate) struct ScanRasterSlice {
 
 /// The page raster (RGB, top-down rows) or why this page is drawn by the
 /// general renderer instead.
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub(crate) enum ScanRaster {
     Raster {
@@ -2230,6 +2237,7 @@ fn scan_raster_grid(
 
 /// The raster of a scanned page, with native samples when requested and
 /// aligned, otherwise the scan kernel's Poppler-compatible filtering.
+#[cfg(test)]
 pub(crate) fn render_scan_cleanup_raster(
     document: &Document,
     request: ScanRasterRequest,
@@ -2395,39 +2403,6 @@ pub(crate) fn render_scan_cleanup_raster_source<S: ByteSource>(
 ) -> Result<RenderScanCleanupRasterFileReport> {
     let mut session = ScanCleanupSourceSession::open(source, len)?;
     render_scan_cleanup_raster_session(&mut session, request_json, output)
-}
-
-/// The raster operation over request bytes: the page's RGB rows with a
-/// report of their size and sample compatibility, or no rows and a report of
-/// why the page is drawn by the general renderer.
-pub(crate) fn render_scan_cleanup_raster_bytes(
-    data: &[u8],
-    instructions: &[u8],
-) -> Result<crate::ReportedBytes> {
-    let request: ScanRasterRequest =
-        crate::parse_json_sidecar_bytes(instructions, "scan raster request")?;
-    let document = crate::load_browser_pdf(data)?;
-    Ok(match render_scan_cleanup_raster(&document, request)? {
-        ScanRaster::Raster {
-            width,
-            height,
-            rgb,
-            compatibility,
-        } => crate::ReportedBytes {
-            data: rgb,
-            page_count: 1,
-            report: serde_json::to_vec(&serde_json::json!({
-                "width": width,
-                "height": height,
-                "compatibility": compatibility,
-            }))?,
-        },
-        ScanRaster::Unsupported(reason) => crate::ReportedBytes {
-            data: Vec::new(),
-            page_count: 0,
-            report: serde_json::to_vec(&serde_json::json!({ "unsupported": reason }))?,
-        },
-    })
 }
 
 struct ScanPaintProgram {

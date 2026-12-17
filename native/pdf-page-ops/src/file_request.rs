@@ -1,14 +1,7 @@
 //! PDF edits and reads over immutable inputs and a private, readable stage.
 use super::*;
-use crate::wasm_abi::*;
-use std::{
-    cell::{Cell, RefCell},
-    io,
-    rc::Rc,
-};
+use std::{cell::Cell, io};
 use FileOperation::*;
-
-const MAX_CACHED_VISIBILITY_SESSIONS: usize = 4;
 
 /// Operations that take positionally readable sources and an optional sink.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, ts_rs::TS)]
@@ -50,8 +43,6 @@ pub enum FileOperation {
     ClassifyPageImages,
     InspectPdfOptimize,
     Sha256SourceFile,
-    #[serde(skip)]
-    VerifyWritten,
     DeletePages,
     ExtractPages,
     ReorderPages,
@@ -59,56 +50,7 @@ pub enum FileOperation {
     MergePages,
 }
 
-impl TryFrom<u32> for FileOperation {
-    type Error = Box<dyn Error>;
-
-    fn try_from(operation: u32) -> Result<Self> {
-        Ok(match operation {
-            OP_SAVE_MUTATIONS => Self::SaveMutations,
-            OP_SAVE_MUTATIONS_REPORTED => Self::SaveMutationsReported,
-            OP_OCR_TEXT_LAYER => Self::OcrTextLayer,
-            OP_PARSE_ANNOTATIONS_TO_SINK => Self::ParseAnnotationsToSink,
-            OP_ANNOTATION_NAME_INDEX => Self::AnnotationNameIndex,
-            OP_READ_PAGE_SIZES_SIDECAR => Self::ReadPageSizesSidecar,
-            OP_DECRYPT_FILE => Self::DecryptFile,
-            OP_RECOMPRESS_IMAGES_FILE => Self::RecompressImagesFile,
-            OP_REPLACE_PAGE_IMAGES_FILE => Self::ReplacePageImagesFile,
-            OP_SPLIT_PAGES_FILE => Self::SplitPagesFile,
-            OP_OVERLAY_TEXT_FILE => Self::OverlayTextFile,
-            OP_PRINT_LAYOUT_FILE => Self::PrintLayoutFile,
-            OP_EMBEDDED_SHAPE_INDEX => Self::EmbeddedShapeIndex,
-            OP_CROP_FILE => Self::CropFile,
-            OP_REMOVE_CROP_FILE => Self::RemoveCropFile,
-            OP_REPAIR_PAGE_TREE_FILE => Self::RepairPageTreeFile,
-            OP_EXTRACT_MRC_LAYER_FILE => Self::ExtractMrcLayerFile,
-            OP_READ_PAGE_DISPLAY_LIST => Self::ReadPageDisplayList,
-            OP_DECODE_PAGE_IMAGE_FILE => Self::DecodePageImageFile,
-            OP_READ_VIEWER_DATA => Self::ReadViewerData,
-            OP_READ_VIEWER_SLICE => Self::ReadViewerSlice,
-            OP_RENDER_SCAN_CLEANUP_RASTER_FILE => Self::RenderScanCleanupRasterFile,
-            OP_EXTRACT_MRC_DECODED_FILE => Self::ExtractMrcDecodedFile,
-            OP_GET_PAGE_GEOMETRY => Self::GetPageGeometry,
-            OP_READ_CATALOG => Self::ReadCatalog,
-            OP_CONFORMANCE => Self::Conformance,
-            OP_OCR_TEXT_VISIBILITY => Self::OcrTextVisibility,
-            OP_READ_PAGE_SIZES => Self::ReadPageSizes,
-            OP_APPEND_ADMISSION => Self::AppendAdmission,
-            OP_INSPECT_SCAN_CLEANUP_PDF_FILE => Self::InspectScanCleanupPdfFile,
-            OP_CLASSIFY_PAGE_IMAGES => Self::ClassifyPageImages,
-            OP_INSPECT_PDF_OPTIMIZE => Self::InspectPdfOptimize,
-            OP_SHA256_SOURCE_FILE => Self::Sha256SourceFile,
-            OP_VERIFY_WRITTEN => Self::VerifyWritten,
-            OP_DELETE_PAGES => Self::DeletePages,
-            OP_EXTRACT_PAGES => Self::ExtractPages,
-            OP_REORDER_PAGES => Self::ReorderPages,
-            OP_INSERT_PAGES => Self::InsertPages,
-            OP_MERGE_PAGES => Self::MergePages,
-            _ => return Err(format!("Page operation {operation} takes no file framing").into()),
-        })
-    }
-}
-
-/// A file-backed operation, decoded from the ABI or supplied by a Rust caller.
+/// A file-backed operation supplied by a Rust caller.
 /// The payload is the operation's existing wire payload (for example JSON
 /// instructions or password bytes). Page numbers are one-based.
 pub struct FileRequest<'a> {
@@ -120,15 +62,10 @@ pub struct FileRequest<'a> {
 }
 
 /// Positional file I/O for the shared file request executor. Sources remain
-/// readable for the duration of a session, including page-copy verification.
+/// readable for the duration of a request, including page-copy verification.
 pub trait FileRequestIo: Clone {
     fn source_len(&self, source: u32) -> io::Result<u64>;
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
-
-    /// Copy a range if the host can do it directly. Other hosts can let the
-    /// reader stream the range through the supplied writer.
-    fn source_copy(&self, source: u32, offset: u64, len: u64, at: u64) -> io::Result<bool>;
-
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()>;
     fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
 }
@@ -136,8 +73,6 @@ pub trait FileRequestIo: Clone {
 struct HostSource<H> {
     index: u32,
     host: H,
-    sink_len: Rc<Cell<u64>>,
-    copy_to_host_sink: bool,
 }
 
 impl<H: FileRequestIo> ByteSource for HostSource<H> {
@@ -146,12 +81,6 @@ impl<H: FileRequestIo> ByteSource for HostSource<H> {
     }
 
     fn copy_range(&self, mut offset: u64, mut len: u64, output: &mut impl Write) -> io::Result<()> {
-        output.flush()?;
-        let at = self.sink_len.get();
-        if self.copy_to_host_sink && self.host.source_copy(self.index, offset, len, at)? {
-            self.sink_len.set(at + len);
-            return Ok(());
-        }
         let mut buffer = vec![0; len.min(1 << 20) as usize];
         while len > 0 {
             let count = len.min(buffer.len() as u64) as usize;
@@ -192,28 +121,17 @@ impl<H: FileRequestIo> ByteSource for HostSink<'_, H> {
     }
 }
 
-type PendingVerification<H> = (Vec<SourcePdf<HostSource<H>>>, PageSubset);
-
-/// Owns request state for one host, including bounded read sessions and an
-/// optional page edit awaiting verification after the host copies its ranges.
+/// Executes typed file-backed PDF operations against one host.
 pub struct FileRequestRunner<H> {
     host: H,
-    sink_len: Rc<Cell<u64>>,
-    written: RefCell<Option<PendingVerification<H>>>,
-    visibility_sessions: RefCell<Vec<(u32, OcrTextVisibilitySession<HostSource<H>>)>>,
-    scan_cleanup_sessions: RefCell<Vec<(u32, ScanCleanupSourceSession<HostSource<H>>)>>,
-    viewer_sessions: RefCell<Vec<(u32, ViewerSourceSession<HostSource<H>>)>>,
+    sink_len: Cell<u64>,
 }
 
 impl<H: FileRequestIo> FileRequestRunner<H> {
     pub fn new(host: H) -> Self {
         Self {
             host,
-            sink_len: Rc::new(Cell::new(0)),
-            written: RefCell::new(None),
-            visibility_sessions: RefCell::new(Vec::new()),
-            scan_cleanup_sessions: RefCell::new(Vec::new()),
-            viewer_sessions: RefCell::new(Vec::new()),
+            sink_len: Cell::new(0),
         }
     }
 
@@ -221,8 +139,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         HostSource {
             index,
             host: self.host.clone(),
-            sink_len: Rc::clone(&self.sink_len),
-            copy_to_host_sink: true,
         }
     }
 
@@ -245,10 +161,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             pages,
             payload: tail,
         } = request;
-        let written = self.written.take();
-        if operation != VerifyWritten {
-            self.sink_len.set(0);
-        }
+        self.sink_len.set(0);
         match operation {
             TextBoxAppearance => {
                 if source_count != 0 || !pages.is_empty() {
@@ -299,7 +212,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
             ExtractMrcLayerFile => return self.extract_mrc_layer_file(pages, tail, source_count),
             RenderScanCleanupRasterFile => {
-                return self.render_scan_cleanup_raster_file(after_page, pages, tail, source_count)
+                return self.render_scan_cleanup_raster_file(pages, tail, source_count)
             }
             #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             RenderPageTile => {
@@ -344,11 +257,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 self.sink().write_all(&pixels).map_err(io_domain_error)?;
                 return Ok(written_response(1));
             }
-            DecodePageImageFile => {
-                return self.decode_page_image_file(after_page, pages, tail, source_count)
-            }
+            DecodePageImageFile => return self.decode_page_image_file(pages, tail, source_count),
             ExtractMrcDecodedFile => {
-                return self.extract_mrc_decoded_file(after_page, pages, tail, source_count)
+                return self.extract_mrc_decoded_file(pages, tail, source_count)
             }
             GetPageGeometry
             | ReadCatalog
@@ -369,12 +280,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             _ => {}
         }
         let edit = match operation {
-            VerifyWritten => {
-                let (sources, subset) =
-                    written.ok_or("No page-structure output awaits verification")?;
-                subset.verify(&sources, &self.sink(), self.sink_len.get())?;
-                return Ok(written_response(subset.page_count));
-            }
             DeletePages => PageStructureEdit::Delete(pages),
             ExtractPages => PageStructureEdit::Extract(pages),
             ReorderPages => PageStructureEdit::Reorder(pages),
@@ -391,12 +296,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             .write(&sources, io::BufWriter::with_capacity(1 << 20, self.sink()))?
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
-        let response = written_response(subset.page_count);
-        self.written.replace(Some((sources, subset)));
-        Ok(response)
+        subset.verify(&sources, &self.sink(), self.sink_len.get())?;
+        Ok(written_response(subset.page_count))
     }
 
-    /// Reads source 0, the one source a read takes (or closes a cached visibility session).
+    /// Reads source 0, the one source a read takes.
     fn read_source(
         &self,
         operation: FileOperation,
@@ -405,41 +309,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         tail: &[u8],
         source_count: u32,
     ) -> Result<FileReport> {
-        if operation == OcrTextVisibility
-            && after_page != 0
-            && source_count == 0
-            && pages.is_empty()
-            && tail == b"close"
-        {
-            with_sessions(&self.visibility_sessions, |sessions| {
-                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
-            });
-            return FileReport::json(b"{}".to_vec());
-        }
-        if operation == InspectScanCleanupPdfFile
-            && after_page != 0
-            && source_count == 0
-            && pages.is_empty()
-            && tail == b"close"
-        {
-            with_sessions(&self.scan_cleanup_sessions, |sessions| {
-                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
-            });
-            return FileReport::json(b"{}".to_vec());
-        }
-        // Viewer reads name their host session in `after_page`: zero reads
-        // statelessly, and `close` with no source ends the session.
-        if operation == ReadViewerData
-            && after_page != 0
-            && source_count == 0
-            && pages.is_empty()
-            && tail == b"close"
-        {
-            with_sessions(&self.viewer_sessions, |sessions| {
-                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
-            });
-            return FileReport::json(b"{}".to_vec());
-        }
         let valid_shape = source_count == 1
             && match operation {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
@@ -457,23 +326,29 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         match operation {
             ReadViewerSlice => {
-                let bytes = self.with_viewer_session(after_page, len, |session| {
-                    pdf_source::viewer::evb_read_viewer_slice_with_prefix(
-                        session, pages[0], tail, 0,
-                    )
-                })?;
+                let mut session = ViewerSourceSession::request(self.source(0), len)?;
+                let bytes = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                    &mut session,
+                    pages[0],
+                    tail,
+                    0,
+                )?;
                 self.sink().write_all(&bytes).map_err(io_domain_error)?;
                 Ok(written_response(1))
             }
             ReadViewerData => {
-                FileReport::json(self.with_viewer_session(after_page, len, |session| {
-                    pdf_source::viewer::evb_read_viewer_data(session, tail)
-                })?)
+                let mut session = ViewerSourceSession::request(self.source(0), len)?;
+                FileReport::json(pdf_source::viewer::evb_read_viewer_data(
+                    &mut session,
+                    tail,
+                )?)
             }
             ReadPageDisplayList => {
-                FileReport::json(self.with_viewer_session(after_page, len, |session| {
-                    pdf_source::viewer::evb_read_page_display_list(session, pages[0])
-                })?)
+                let mut session = ViewerSourceSession::request(self.source(0), len)?;
+                FileReport::json(pdf_source::viewer::evb_read_page_display_list(
+                    &mut session,
+                    pages[0],
+                )?)
             }
             GetPageGeometry => FileReport::json(serde_json::to_vec(
                 &get_page_geometry_from_source(self.source(0), len, pages[0])?,
@@ -557,42 +432,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     }
                     Some(spec)
                 };
-                let run_with_session = |session: &mut ScanCleanupSourceSession<HostSource<H>>| {
-                    if let Some((first_page, last_page)) = page_range {
-                        inspect_scan_cleanup_pdf_range_session(session, first_page, last_page)
-                    } else {
-                        inspect_scan_cleanup_pdf_session(session, pages)
-                    }
-                };
-                let report = if after_page == 0 {
-                    if let Some((first_page, last_page)) = page_range {
-                        let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
-                        inspect_scan_cleanup_pdf_range_session(&mut session, first_page, last_page)?
-                    } else {
-                        inspect_scan_cleanup_pdf_source(self.source(0), len, pages)?
-                    }
+                let report = if let Some((first_page, last_page)) = page_range {
+                    let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
+                    inspect_scan_cleanup_pdf_range_session(&mut session, first_page, last_page)?
                 } else {
-                    let cached = with_sessions(&self.scan_cleanup_sessions, |sessions| {
-                        let mut sessions = sessions.borrow_mut();
-                        sessions
-                            .iter()
-                            .position(|(id, _)| *id == after_page)
-                            .map(|index| sessions.remove(index).1)
-                    });
-                    let mut session = match cached {
-                        Some(session) if session.source_len() == len => session,
-                        _ => ScanCleanupSourceSession::open(self.source(0), len)?,
-                    };
-                    let report = run_with_session(&mut session)?;
-                    with_sessions(&self.scan_cleanup_sessions, |sessions| {
-                        let mut sessions = sessions.borrow_mut();
-                        sessions.retain(|(id, _)| *id != after_page);
-                        if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
-                            sessions.remove(0);
-                        }
-                        sessions.push((after_page, session));
-                    });
-                    report
+                    inspect_scan_cleanup_pdf_source(self.source(0), len, pages)?
                 };
                 FileReport::json(report)
             }
@@ -621,20 +465,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     &serde_json::json!({ "sha256": sha256, "byteLength": len }),
                 )?)
             }
-            _ => {
-                let report = with_sessions(&self.visibility_sessions, |sessions| {
-                    crate::ocr_layer::visibility::dispatch_ocr_text_visibility_with_cache(
-                        self.source(0),
-                        len,
-                        after_page,
-                        pages,
-                        tail,
-                        sessions,
-                        MAX_CACHED_VISIBILITY_SESSIONS,
-                    )
-                })?;
-                FileReport::json(report)
-            }
+            _ => FileReport::json(
+                crate::ocr_layer::visibility::dispatch_ocr_text_visibility(
+                    self.source(0),
+                    len,
+                    pages,
+                    tail,
+                )?,
+            ),
         }
     }
 
@@ -705,9 +543,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         if source_count != 1 || !pages.is_empty() {
             return Err("Decrypt takes one source and optional password bytes".into());
         }
-        if tail.len() > MAX_WASM_PASSWORD_BYTES {
+        if tail.len() > MAX_PASSWORD_BYTES {
             return Err(format!(
-                "Page-op WASM password exceeds the {MAX_WASM_PASSWORD_BYTES}-byte ceiling"
+                "PDF password exceeds the {MAX_PASSWORD_BYTES}-byte ceiling"
             )
             .into());
         }
@@ -929,78 +767,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(written_response(page_count))
     }
 
-    /// Runs a viewer read through host session `session_id`'s parsed source
-    /// state, or through a fresh one when the ID is zero. A failed read drops
-    /// the session. The host closes a session when its file changes; at most
-    /// `MAX_CACHED_VISIBILITY_SESSIONS` stay open, oldest evicted first.
-    fn with_viewer_session<T>(
-        &self,
-        session_id: u32,
-        len: u64,
-        read: impl FnOnce(&mut ViewerSourceSession<HostSource<H>>) -> Result<T>,
-    ) -> Result<T> {
-        // Viewer replies are built in memory; no read copies into the sink.
-        let mut input = self.source(0);
-        input.copy_to_host_sink = false;
-        if session_id == 0 {
-            return read(&mut ViewerSourceSession::request(input, len)?);
-        }
-        let cached = with_sessions(&self.viewer_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            sessions
-                .iter()
-                .position(|(id, _)| *id == session_id)
-                .map(|index| sessions.remove(index).1)
-        });
-        let mut session = match cached {
-            Some(session) if session.source_len() == len => session,
-            _ => ViewerSourceSession::persistent(input, len)?,
-        };
-        let result = read(&mut session)?;
-        session.finish_request();
-        with_sessions(&self.viewer_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
-                sessions.remove(0);
-            }
-            sessions.push((session_id, session));
-        });
-        Ok(result)
-    }
-
-    fn with_scan_cleanup_session<T>(
-        &self,
-        session_id: u32,
-        len: u64,
-        work: impl FnOnce(&mut ScanCleanupSourceSession<HostSource<H>>) -> Result<T>,
-    ) -> Result<T> {
-        if session_id == 0 {
-            let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
-            return work(&mut session);
-        }
-        let cached = with_sessions(&self.scan_cleanup_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            sessions
-                .iter()
-                .position(|(id, _)| *id == session_id)
-                .map(|index| sessions.remove(index).1)
-        });
-        let mut session = match cached {
-            Some(session) if session.source_len() == len => session,
-            _ => ScanCleanupSourceSession::open(self.source(0), len)?,
-        };
-        let result = work(&mut session)?;
-        with_sessions(&self.scan_cleanup_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            sessions.retain(|(id, _)| *id != session_id);
-            if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
-                sessions.remove(0);
-            }
-            sessions.push((session_id, session));
-        });
-        Ok(result)
-    }
-
     fn extract_mrc_layer_file(
         &self,
         pages: &[u32],
@@ -1027,7 +793,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
 
     fn render_scan_cleanup_raster_file(
         &self,
-        after_page: u32,
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
@@ -1040,9 +805,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let report = self.with_scan_cleanup_session(after_page, len, |session| {
-            render_scan_cleanup_raster_session(session, tail, &mut self.sink())
-        })?;
+        let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
+        let report = render_scan_cleanup_raster_session(&mut session, tail, &mut self.sink())?;
         let written_pages = match &report {
             RenderScanCleanupRasterFileReport::Rendered { .. } => 1,
             RenderScanCleanupRasterFileReport::Unsupported { .. } => 0,
@@ -1054,7 +818,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
 
     fn extract_mrc_decoded_file(
         &self,
-        after_page: u32,
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
@@ -1067,9 +830,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let outcome = self.with_scan_cleanup_session(after_page, len, |session| {
-            extract_mrc_decoded_session(session, tail, &mut self.sink())
-        })?;
+        let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
+        let outcome = extract_mrc_decoded_session(&mut session, tail, &mut self.sink())?;
         let written_pages = match &outcome {
             ExtractMrcDecodedOutcome::Extracted(_) => 1,
             ExtractMrcDecodedOutcome::Unsupported { .. }
@@ -1082,7 +844,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
 
     fn decode_page_image_file(
         &self,
-        after_page: u32,
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
@@ -1097,9 +858,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let report = self.with_viewer_session(after_page, len, |session| {
-            pdf_source::viewer::evb_decode_page_image(session, tail, &mut self.sink())
-        })?;
+        let mut session = ViewerSourceSession::request(self.source(0), len)?;
+        let report =
+            pdf_source::viewer::evb_decode_page_image(&mut session, tail, &mut self.sink())?;
         let written_pages = match &report {
             DecodePageImageReport::Decoded { .. } => 1,
             DecodePageImageReport::Unsupported { .. } => 0,
@@ -1217,7 +978,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         source_count: u32,
         include_delete_effects: bool,
     ) -> Result<FileReport> {
-        let (mut mutations, modified_at) = crate::wasm::parse_wasm_mutation_payload(payload)?;
+        let (mut mutations, modified_at) = parse_mutation_payload(payload)?;
         let has_appearance_source = if include_delete_effects {
             after_page != 0
         } else {
@@ -1279,10 +1040,6 @@ struct CropMarginsPayload {
     bottom: f64,
     left: f64,
     right: f64,
-}
-
-fn with_sessions<T, R>(sessions: &RefCell<T>, f: impl FnOnce(&RefCell<T>) -> R) -> R {
-    f(sessions)
 }
 
 #[derive(Debug, PartialEq, Eq)]

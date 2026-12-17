@@ -32,10 +32,6 @@ impl FileRequestIo for TestIo {
         file.read_exact(buffer)
     }
 
-    fn source_copy(&self, _: u32, _: u64, _: u64, _: u64) -> io::Result<bool> {
-        Ok(false)
-    }
-
     fn sink_write(&self, offset: u64, bytes: &[u8]) -> io::Result<()> {
         let mut stage = self.0.stage.borrow_mut();
         if stage.is_none() {
@@ -92,18 +88,6 @@ pub(crate) fn execute(
         pages,
         payload,
     })?;
-    if matches!(
-        operation,
-        Op::DeletePages | Op::ExtractPages | Op::ReorderPages | Op::InsertPages | Op::MergePages
-    ) {
-        runner.execute(FileRequest {
-            operation: Op::VerifyWritten,
-            source_count: 0,
-            after_page: 0,
-            pages: &[],
-            payload: &[],
-        })?;
-    }
     if let Some(stage) = host.0.stage.take() {
         stage.publish()?;
     }

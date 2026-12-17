@@ -9,10 +9,9 @@ rust-version.workspace = true
 workspace = true
 
 [lib]
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [features]
-standalone-wasm = []
 optimization = ["dep:evb-pdf-tile", "dep:evb-pdf-image-combine"]
 
 

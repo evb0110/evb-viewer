@@ -13,11 +13,10 @@ pub(crate) use page_sizes::read_page_geometry_table;
 pub(crate) use page_sizes::write_page_sizes_sidecar_to_sink;
 use scan_cleanup_pdf::{
     extract_mrc_decoded_session, extract_mrc_layer_from_source,
-    inspect_scan_cleanup_pdf_range_session, inspect_scan_cleanup_pdf_session,
-    inspect_scan_cleanup_pdf_source, render_scan_cleanup_raster_session, ExtractMrcDecodedOutcome,
-    ExtractMrcLayerOutcome, RenderScanCleanupRasterFileReport,
+    inspect_scan_cleanup_pdf_range_session, inspect_scan_cleanup_pdf_source,
+    render_scan_cleanup_raster_session, ExtractMrcDecodedOutcome, ExtractMrcLayerOutcome,
+    RenderScanCleanupRasterFileReport,
 };
-use scan_cleanup_pdf::{inspect_scan_cleanup_pdf_bytes, render_scan_cleanup_raster_bytes};
 #[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -92,9 +91,6 @@ mod text_box_appearance;
 mod text_box_font;
 mod text_layer;
 mod types;
-
-const PAGE_OP_WASM_MUTATION_HEADER_BYTES: usize = wasm_abi::MUTATION_HEADER.bytes;
-use wasm_abi::MAX_BUFFER_BYTES as PAGE_OP_WASM_MAX_BUFFER_BYTES;
 
 #[cfg(test)]
 fn read_json_sidecar<T: DeserializeOwned>(path: &std::path::Path, label: &str) -> Result<T> {
@@ -193,21 +189,13 @@ mod tests {
     include!("tests/page_tree_ops.rs");
 }
 
-mod wasm;
-pub use wasm::run_request as execute_byte_request;
-mod wasm_abi;
-#[cfg(all(
-    target_family = "wasm",
-    target_os = "unknown",
-    feature = "standalone-wasm"
-))]
-mod wasm_append_admission;
-#[cfg(all(
-    target_family = "wasm",
-    target_os = "unknown",
-    feature = "standalone-wasm"
-))]
-mod wasm_host_files;
+#[cfg(test)]
+#[path = "tests/file_requests.rs"]
+mod file_request_tests;
+
+#[cfg(test)]
+#[path = "tests/writer_parity.rs"]
+mod writer_parity;
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[link(wasm_import_module = "evb_host")]
