@@ -17,7 +17,9 @@ function isWarningHeader(line) {
 function isBuildLogBoundary(line) {
     const trimmed = line.trimStart();
 
-    return /^(?:\[(?:debug|info|log|ready|start|success|error|fail|trace|nitro)\](?:\s|$)|\(node:\d+\)\s+\[[A-Z0-9]+\]|\(Use `node --trace-)/u.test(
+    // Consola prints build progress as `[info]` lines without a TTY and as
+    // glyph lines (`ℹ ✓ built in`, `✔ Client built in`) with one.
+    return /^(?:\[(?:debug|info|log|ready|start|success|error|fail|trace|nitro)\](?:\s|$)|[ℹ✔✓]\s|\(node:\d+\)\s+\[[A-Z0-9]+\]|\(Use `node --trace-)/u.test(
         trimmed,
     );
 }
