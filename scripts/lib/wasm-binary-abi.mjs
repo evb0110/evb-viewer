@@ -362,11 +362,11 @@ export function assertWasmBinaryAbi(wasmBytes, spec, label) {
 }
 
 /**
- * djvu-rs exports its native C API unconditionally with the std feature.
+ * djvu-rs and pdf-tile export their own entry points when linked as libraries.
  * Remove only those function exports before validating our worker ABI.
  * @param {Buffer<ArrayBuffer>} bytes
  */
-export function removeDjvuFfiExports(bytes) {
+export function removeLinkedLibraryExports(bytes) {
     /** @param {number} n */
     function leb(n) {
         const encoded = [];
@@ -391,7 +391,9 @@ export function removeDjvuFfiExports(bytes) {
                 const name = section.name();
                 const kind = section.externalKind();
                 section.u32();
-                return kind === 'func' && name.startsWith('djvu_') ? null : section.bytes.subarray(offset, section.offset);
+                return kind === 'func' && (name.startsWith('djvu_') || name.startsWith('evb_pdf_tile_'))
+                    ? null
+                    : section.bytes.subarray(offset, section.offset);
             })
             .filter((entry) => entry !== null);
         const body = Buffer.concat([leb(entries.length), ...entries]);
