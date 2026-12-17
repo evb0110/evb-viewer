@@ -5,21 +5,23 @@ import type { IPdfPageMetric } from '@app/types/pdfUi';
 import type { TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode } from '@contracts/shared';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import {
-    doesPdfFitHeightReserveHorizontalScrollbar,
-    doesSingleRowFitHeightOverflowWidth,
-    getPageRowBoundsForViewMode,
     normalizePageMetrics,
     resolveCurrentSpreadBaseWidth,
-    resolveFitAvailableHeight,
-    resolveFitAvailableWidth,
-    resolveFitHeightRowScale,
-    resolvePdfFitHeightTrackOverflowSummary,
     resolvePdfFitWidthDimensions as resolveSharedPdfFitWidthDimensions,
     resolvePdfFitWidthRowWidths,
     DOCUMENT_PAGE_GUTTER_PX,
     readScrollbarGutterThickness,
-    type IPdfFitHeightTrackOverflowSummary,
 } from '@app/modules/document-viewer/public';
+import {
+    doesPdfFitHeightReserveHorizontalScrollbar,
+    doesSingleRowFitHeightOverflowWidth,
+    getPageRowBoundsForViewMode,
+    resolveFitAvailableHeight,
+    resolveFitAvailableWidth,
+    resolveFitHeightRowScale,
+    resolvePdfFitHeightTrackOverflowSummary,
+    type IPdfFitHeightTrackOverflowSummary,
+} from '@app/modules/document-viewer/public/layout';
 import { resolveDocumentBaseMetric } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import { clampPdfFitScale, resolvePdfZoomScale } from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
 

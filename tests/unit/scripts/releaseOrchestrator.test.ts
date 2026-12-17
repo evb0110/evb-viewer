@@ -51,17 +51,19 @@ describe('one-command release orchestrator', () => {
     it('resolves primary checkout from git worktree list --porcelain and builds release worktree path', () => {
         const primary = resolvePrimaryCheckout(() =>
             [
-                'worktree /Users/evb/WebstormProjects/evb-viewer',
+                'worktree /Users/example/WebstormProjects/evb-viewer',
                 'HEAD 1234567890abcdef1234567890abcdef12345678',
                 'branch refs/heads/main',
                 '',
-                'worktree /Users/evb/.t3/worktrees/evb-viewer/t3-abc',
+                'worktree /Users/example/.t3/worktrees/evb-viewer/t3-abc',
                 'HEAD fedcba0987654321fedcba0987654321fedcba09',
                 'branch refs/heads/t3/s4-one-command-release',
             ].join('\n'),
         );
-        expect(primary).toBe('/Users/evb/WebstormProjects/evb-viewer');
-        expect(getReleaseWorktreePath(primary)).toBe(path.join('/Users/evb/WebstormProjects/evb-viewer', '.devkit', 'release-worktree'));
+        expect(primary).toBe('/Users/example/WebstormProjects/evb-viewer');
+        expect(getReleaseWorktreePath(primary)).toBe(
+            path.join('/Users/example/WebstormProjects/evb-viewer', '.devkit', 'release-worktree'),
+        );
     });
 
     it('bootstraps the persistent release worktree with .keep and secret symlinks', () => {

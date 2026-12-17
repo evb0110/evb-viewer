@@ -15,7 +15,7 @@ preserves an existing FreeText note, then adds, saves, reopens, and verifies
 another FreeText popup note. It looks for this local fixture by default:
 
 ```text
-turkish-english-lexicon-letter-bookmarks.pdf
+large-bookmarked-annotations.pdf
 ```
 
 If no local fixture is available and no override is set, the lane generates a
@@ -31,7 +31,7 @@ The resolver also supports these alternatives:
 
 - Set `EVB_E2E_LARGE_PDF_FIXTURE` to an absolute path for the PDF.
 - Place the same relative path under `.devkit/`, for example
-  `.devkit/large-pdf-fixtures/turkish-english-lexicon-letter-bookmarks.pdf`.
+  `.devkit/large-pdf-fixtures/large-bookmarked-annotations.pdf`.
 - Set `EVB_E2E_REQUIRE_LARGE_PDF_FIXTURE=1` to make a missing fixture fail the
   lane instead of skipping it.
 

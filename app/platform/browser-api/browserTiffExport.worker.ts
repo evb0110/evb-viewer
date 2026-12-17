@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import {
     encodeTiffRgbaStripDeflateWithWasm,

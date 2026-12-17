@@ -2,7 +2,7 @@ import { isAbortError } from '@contracts/isAbortError';
 import type { ComputedRef, InjectionKey, Ref } from 'vue';
 import { defaultWindow, tryOnScopeDispose, useEventListener, useTimeoutFn } from '@vueuse/core';
 import { clamp } from 'es-toolkit/math';
-import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public';
+import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public/regionGeometry';
 import {
     getRectHeight,
     getRectWidth,
@@ -10,7 +10,7 @@ import {
     toLocalRect,
     createKeyboardSelection as createKeyboardSelectionInBounds,
     updateKeyboardSelection as updateKeyboardSelectionInBounds,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/regionGeometry';
 import {
     type ISnipPointerPayload,
     createSelectionPointerDragHandlers,

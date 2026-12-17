@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import '@app/platform/legacyBrowserBuiltins';
 import {
     parseBrowserOcrEngineRequest,
     type IBrowserOcrAnalyzeLayoutResult,

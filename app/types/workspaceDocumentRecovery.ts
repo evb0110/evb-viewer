@@ -1,4 +1,4 @@
-import type { ICanonicalAnnotationRecovery } from '@app/modules/pdf-viewer/public';
+import type { ICanonicalAnnotationRecovery } from '@app/modules/pdf-viewer/public/annotations';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IWorkspaceMetadataRecovery } from '@contracts/workspaceCheckpoint';
 

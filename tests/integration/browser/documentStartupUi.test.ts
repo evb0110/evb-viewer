@@ -141,10 +141,16 @@ describe('browser document lifecycle UI', () => {
             await page.context().close();
         }
 
-        // The renderer and page-ops worker must run in Chrome 128 without newer JavaScript built-ins.
+        // The renderer and page-ops worker must run without built-ins newer
+        // than Chrome 128 or than Firefox 115 ESR, the last Firefox for
+        // Windows 7, 8 and 8.1. The app installs fallbacks for the latter.
         {
-            const chrome128MissingApisScript = `(() => {
+            const missingApisScript = `(() => {
             const targets = [
+                [Promise, 'withResolvers'],
+                [AbortSignal, 'any'],
+                [Map, 'groupBy'],
+                [Intl, 'Segmenter'],
                 [Uint8Array.prototype, 'toHex'],
                 [Uint8Array.prototype, 'toBase64'],
                 [Uint8Array, 'fromBase64'],
@@ -157,7 +163,7 @@ describe('browser document lifecycle UI', () => {
             ];
             for (const [target, key] of targets) {
                 if (key in target && !Reflect.deleteProperty(target, key)) {
-                    throw new Error('Failed to remove post-Chrome-128 API: ' + String(key));
+                    throw new Error('Failed to remove a built-in newer than the supported browsers: ' + String(key));
                 }
             }
         })();`;
@@ -169,26 +175,43 @@ describe('browser document lifecycle UI', () => {
             });
             const consoleProblems = collectConsoleProblems(page);
             const interceptedWorkers: string[] = [];
+            const originalWorkerParam = 'evb-original-worker';
+            const workerMissingApisPath = '/__evb-test-missing-builtins.mjs';
             try {
+                // Imports evaluate in order and before a module's own body, so
+                // the page-ops worker is replaced by a module that first imports
+                // the removal, then the real worker. No top-level await delays
+                // the worker's message handlers.
                 await page.context().route(
-                    (url) => /\/browserPageOps\.worker(?:-[\w-]+)?\.(?:ts|js|mjs)$/u.test(url.pathname),
+                    (url) => url.pathname === workerMissingApisPath,
+                    (route) =>
+                        route.fulfill({
+                            status: 200,
+                            contentType: 'text/javascript; charset=utf-8',
+                            body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected PDF page worker to run in a DedicatedWorkerGlobalScope'); }\n${missingApisScript}`,
+                        }),
+                );
+                await page.context().route(
+                    (url) =>
+                        /\/browserPageOps\.worker(?:-[\w-]+)?\.(?:ts|js|mjs)$/u.test(url.pathname) &&
+                        !url.searchParams.has(originalWorkerParam),
                     async (route) => {
-                        const pathname = new URL(route.request().url()).pathname;
-                        interceptedWorkers.push(pathname);
+                        const workerUrl = new URL(route.request().url());
+                        interceptedWorkers.push(workerUrl.pathname);
                         const response = await route.fetch();
-                        const workerSource = await response.text();
                         const headers = { ...response.headers() };
                         delete headers['content-length'];
                         delete headers['content-encoding'];
+                        workerUrl.searchParams.set(originalWorkerParam, '1');
                         await route.fulfill({
                             status: response.status(),
                             headers,
                             contentType: 'text/javascript; charset=utf-8',
-                            body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected PDF page worker to run in a DedicatedWorkerGlobalScope'); }\n${chrome128MissingApisScript}\n${workerSource}`,
+                            body: `import ${JSON.stringify(workerMissingApisPath)};\nimport ${JSON.stringify(workerUrl.href)};`,
                         });
                     },
                 );
-                await page.addInitScript(chrome128MissingApisScript);
+                await page.addInitScript(missingApisScript);
                 await openPdfFromChooser(page, resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'));
                 const active = page.locator('.workspace-host[data-workspace-active="true"]');
                 await settleActiveOpen(page);

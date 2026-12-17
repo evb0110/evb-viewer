@@ -180,7 +180,7 @@
 </template>
 
 <script setup lang="ts">
-import { stepDocumentZoom } from '@app/modules/document-viewer/public';
+import { stepDocumentZoom } from '@app/modules/document-viewer/public/zoom';
 import type { TFitMode, TZoomMode, TPdfViewMode } from '@contracts/shared';
 import { ZOOM } from '@app/constants/pdfLayout';
 import { clampPdfManualZoom } from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';

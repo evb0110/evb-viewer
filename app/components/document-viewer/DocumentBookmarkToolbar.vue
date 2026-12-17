@@ -97,7 +97,7 @@
 </template>
 
 <script setup lang="ts">
-import type { TDocumentBookmarkDisplayMode } from '@app/modules/document-viewer/public';
+import type { TDocumentBookmarkDisplayMode } from '@app/modules/document-viewer/public/bookmarks';
 
 const {
     displayMode,

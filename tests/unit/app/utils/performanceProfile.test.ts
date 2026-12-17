@@ -13,12 +13,12 @@ import {
     PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
     PDF_THUMBNAIL_CONCURRENCY_DEFAULT,
     PDF_THUMBNAIL_CONCURRENCY_LOW_PROFILE,
-    detectBrowserEngine,
     probeBrowserSoftwareWebGl,
     resetPerformanceProfileCacheForTests,
     resolveBrowserEstimatedMemoryGiB,
     resolvePerformanceProfile,
 } from '@app/utils/performanceProfile';
+import { detectBrowserEngine } from '@app/utils/browserEngine';
 import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 const getRawElectronPlatformApi = vi.hoisted(() => vi.fn());

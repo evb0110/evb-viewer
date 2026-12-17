@@ -4,11 +4,8 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import type { IPdfDocumentTransition, TPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {
-    createDocumentOpenSurfaceSession,
-    createDocumentViewerRuntime,
-    type IDocumentOpenSurfaceSession,
-} from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
+import { createDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import {
     createPdfSourceJob,
     settlePdfSourceJob,

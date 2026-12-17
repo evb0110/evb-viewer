@@ -8,7 +8,7 @@ import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/d
 import type { TDocumentSaveFailureReason, IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
 import type { TOcrIndexRotation } from '@contracts/ocrIndex';
 import { pageNumberToPageIndex, type TPageIndex } from '@contracts/pageNumbers';
-import type { IDocumentPageRange } from '@app/modules/document-viewer/public';
+import type { IDocumentPageRange } from '@app/modules/document-viewer/public/pageSource';
 
 export type TPdfBookmarkChangeHistoryMode = 'record' | 'reset';
 

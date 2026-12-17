@@ -5,7 +5,7 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computed, createApp, defineComponent, h, nextTick, provide, shallowRef } from 'vue';
 import { requireDocumentRef } from '@contracts/documentRef';
-import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import {
     createDocumentOpenSurfaceSession,
     documentOpenSurfaceSessionKey,

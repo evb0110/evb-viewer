@@ -2,7 +2,7 @@ import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type { IPdfNativeOpeningPageMutation } from '@contracts/electronApiDocuments';
 import { requirePageIndex } from '@contracts/pageNumbers';
-import { normalizePageLabelRanges } from '@app/modules/document-viewer/public';
+import { normalizePageLabelRanges } from '@app/modules/document-viewer/public/pageLabels';
 
 export function buildNativePageLabelsMutationForSave(opts: {
     pageLabelsDirty: boolean;

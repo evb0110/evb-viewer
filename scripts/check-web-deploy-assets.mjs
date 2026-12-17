@@ -11,6 +11,7 @@ import { assertBrowserWasmImportContract } from './check-wasm-import-contracts.m
 import { countWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
 import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
 import { WASM_ARTIFACTS } from './wasm-artifacts.mjs';
+import { assertRouteShellModulePreloads, collectModulePreloadPaths, resolveLocalAssetPath } from './lib/routeShellModulePreloads.mjs';
 import { assertBrowserWasmMap, BROWSER_WASM_IMMUTABLE_CACHE } from './stage-browser-wasm.mjs';
 
 // Browser WASM the build lowers: a deployed copy must have no bulk memory
@@ -34,7 +35,7 @@ const NODE_SERVER_BOOT_TIMINGS = Object.freeze({
     }),
 });
 const NODE_SERVER_OUTPUT_LIMIT = 64 * 1024;
-export { REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS };
+export { assertRouteShellModulePreloads, REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS };
 
 const WEB_OUTPUT_FORBIDDEN_PATTERNS = [
     /(?:^|\/)(?:pdf|pdfjs)(?:\/|$)/u,
@@ -159,24 +160,6 @@ export async function assertWasmAsset(rootPath, rootLabel, asset) {
     };
 }
 
-function readHtmlAttribute(tag, name) {
-    const match = new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'iu').exec(tag);
-    return match?.[2] ?? null;
-}
-
-function collectModulePreloadPaths(html) {
-    const paths = [];
-    for (const match of html.matchAll(/<link\b[^>]*>/giu)) {
-        const tag = match[0];
-        const rel = readHtmlAttribute(tag, 'rel');
-        const href = readHtmlAttribute(tag, 'href');
-        if (rel?.split(/\s+/u).includes('modulepreload') && href) {
-            paths.push(href);
-        }
-    }
-    return paths;
-}
-
 function collectStaticImportSpecifiers(source) {
     const specifiers = [];
     const pattern = /\b(?:import(?:[^"'();]*?\bfrom\s*)?|export[^"'();]*?\bfrom\s*)\s*["']([^"']+)["']/gu;
@@ -184,16 +167,6 @@ function collectStaticImportSpecifiers(source) {
         specifiers.push(match[1]);
     }
     return specifiers;
-}
-
-function resolveLocalAssetPath(specifier, importerPath = '/') {
-    if (!specifier.startsWith('/') && !specifier.startsWith('./') && !specifier.startsWith('../')) {
-        return null;
-    }
-
-    const baseUrl = new URL(importerPath, 'https://evb.local');
-    const resolvedUrl = new URL(specifier, baseUrl);
-    return resolvedUrl.origin === baseUrl.origin ? decodeURIComponent(resolvedUrl.pathname) : null;
 }
 
 export async function assertInitialRendererDependencyGraph(rootPath) {
@@ -255,6 +228,7 @@ async function validateAssetRoot(rootPath, rootLabel, { requireOutputContracts =
             assets.push(await assertFileAsset(rootPath, rootLabel, { relativePath }));
         }
         await assertInitialRendererDependencyGraph(rootPath);
+        await assertRouteShellModulePreloads(rootPath);
     }
     return assets;
 }

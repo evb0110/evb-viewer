@@ -1,18 +1,18 @@
 {
   "fixtures": [
     {
-      "id": "luther-p6-9",
-      "pdfPath": "/absolute/path/to/003319_luther_syr_chronik_josua_styllites (p6-9).pdf",
+      "id": "spread-sample",
+      "pdfPath": "/absolute/path/to/spread-sample.pdf",
       "pages": [1, 2, 3, 4]
     },
     {
-      "id": "rome-selected",
-      "pdfPath": "/absolute/path/to/History of Ancient Rome_2005.pdf",
+      "id": "illustrated-book",
+      "pdfPath": "/absolute/path/to/illustrated-book.pdf",
       "pages": [1, 2, 49]
     },
     {
-      "id": "linguae-optional",
-      "pdfPath": "/absolute/path/to/an/optional/Linguae/fixture.pdf",
+      "id": "optional-multiscript",
+      "pdfPath": "/absolute/path/to/optional-multiscript.pdf",
       "pages": [1, 2, 3, 4, 5, 6, 7, 8],
       "expectedModeDistribution": { "bw": 7, "grayscale": 1 },
       "expectedOutputBytes": 1042067,

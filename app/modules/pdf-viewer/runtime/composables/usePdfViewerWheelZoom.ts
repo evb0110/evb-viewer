@@ -2,12 +2,12 @@ import { watch, type Ref } from 'vue';
 import { tryOnScopeDispose } from '@vueuse/core';
 import { clamp } from 'es-toolkit/math';
 import type { IZoomStateAccess } from '@contracts/shared';
+import type { IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
 import {
     createDocumentWheelZoomHandler,
     type IDocumentWheelInteraction,
     type IDocumentWheelSourceEvent,
-    type IPdfSemanticAnchor,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/viewerRuntime';
 import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 
 // Trackpad momentum keeps sending plain packets after a pinch ends.

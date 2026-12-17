@@ -94,8 +94,8 @@
 <script setup lang="ts">
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import { findPageByPageLabelInput, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
-import { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/public';
+import { findPageByPageLabelInput, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
+import { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/public/viewerState';
 
 const {
     snapshot,

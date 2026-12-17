@@ -1,0 +1,12 @@
+export { useBookmarkState } from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
+export { useOcrTextContent } from '@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent';
+export { normalizePdfOpeningPage, useOpeningPageState } from '@app/modules/pdf-viewer/runtime/composables/pdf/useOpeningPageState';
+export { usePageContextMenu } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageContextMenu';
+export { usePageLabelState } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
+export { usePageOperations } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageOperations';
+export { usePdfHistory } from '@app/modules/pdf-viewer/runtime/composables/usePdfHistory';
+export { usePdfSearch } from '@app/modules/pdf-viewer/runtime/composables/usePdfSearch';
+export { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
+export { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/engine/resolveVisiblePageLabelsDuringMetadataRefresh';
+export { clampPdfManualZoom } from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
+export { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/engine/pdfPageDropdownModel';

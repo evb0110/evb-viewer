@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { constants as fsConstants, createReadStream } from 'node:fs';
 import { readDesktopWasmManifest } from '../desktopWasmManifest.mjs';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tsImport } from 'tsx/esm/api';
@@ -167,7 +167,9 @@ function corpusPagePlan(analysis, previewOutputs, analysisDimensions) {
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const defaultConfigPath = join(projectRoot, '.devkit/scan-cleanup-corpus.json');
-const defaultExpectedPath = join(projectRoot, 'scripts/diagnostics/scan-cleanup-corpus-expected-results.json');
+// Expected results describe private corpus documents, so they stay machine-local
+// next to the private fixture config instead of in the repository.
+const defaultExpectedPath = join(homedir(), '.config', 'evb-viewer', 'scan-cleanup-corpus-expected-results.json');
 const defaultScanCleanupBinary = join(projectRoot, 'public', 'wasm', 'evb-scan-cleanup.wasm');
 const defaultCombineBinary = join(projectRoot, 'public', 'wasm', 'evb-pdf-image-combine-host.wasm');
 const defaultPageOpsBinary = join(projectRoot, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
@@ -337,7 +339,8 @@ function parseArgs(argv) {
 
 Options:
   --config <path>       Machine-local fixture config (default: .devkit/scan-cleanup-corpus.json)
-  --expected <path>     Checked-in expected results JSON
+  --expected <path>     Machine-local expected results JSON
+                         (default: ~/.config/evb-viewer/scan-cleanup-corpus-expected-results.json)
   --work-dir <path>     Write artifacts to an explicit directory
   --allow-missing-expectations
                          Run structural/parity checks for exploratory standing matrices

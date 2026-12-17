@@ -7,11 +7,11 @@ import {
 } from '@app/platform/browser-api/rendererHeavyWork';
 import {
     detectBrowserEngine,
-    getPerformanceProfile,
     isMobileBrowserUserAgent,
     readNavigatorBrowserMemoryEnvironment,
     type IBrowserMemoryEnvironment,
-} from '@app/utils/performanceProfile';
+} from '@app/utils/browserEngine';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import { HOST_TIER_LOW_CPU_MAX } from '@contracts/hostResourceProfile';
 import type { TRendererHeavyWorkload } from '@contracts/systemPlatformFeature';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';

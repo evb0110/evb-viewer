@@ -131,6 +131,20 @@ describe('useBrowserInstallHint persistence', () => {
         expect(cookieWrites).toEqual([]);
     });
 
+    it('does not offer the desktop app on Windows 7, 8 or 8.1, which it does not support', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:115.0) Gecko/20100101 Firefox/115.0' });
+        const { hint } = await createBrowserInstallHint();
+        expect(hint.browserInstallUrl.value).toBeUndefined();
+        expect(hint.showBrowserInstallHint.value).toBe(false);
+    });
+
+    it('offers the desktop app on Windows 10 and 11', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0' });
+        const { hint } = await createBrowserInstallHint();
+        expect(hint.browserInstallUrl.value).toBe('https://evb-viewer.com');
+        expect(hint.showBrowserInstallHint.value).toBe(true);
+    });
+
     it('migrates a legacy dismissal cookie into local storage and expires the cookie', async () => {
         cookieHeader = `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; unrelated=value`;
 

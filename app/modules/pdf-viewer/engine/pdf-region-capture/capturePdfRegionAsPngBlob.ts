@@ -1,5 +1,5 @@
-import type { IClientRect } from '@app/modules/document-viewer/public';
-import { getRectHeight, getRectWidth, intersectClientRects, toClientRect } from '@app/modules/document-viewer/public';
+import type { IClientRect } from '@app/modules/document-viewer/public/regionGeometry';
+import { getRectHeight, getRectWidth, intersectClientRects, toClientRect } from '@app/modules/document-viewer/public/regionGeometry';
 import { buildCanvasCapturePlan } from '@app/modules/pdf-viewer/engine/pdf-region-capture/buildCanvasCapturePlan';
 import type { ICapturePlan, IPdfRegionPaintCapture } from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
 import { assertCaptureImageBudget, CAPTURE_MAX_BYTES, readCapturePngSize } from '@contracts/imageExportPlatformFeature';

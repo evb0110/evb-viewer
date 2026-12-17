@@ -3,7 +3,7 @@ import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 import type { ComputedRef, Ref, ShallowRef } from 'vue';
 import { usePdfViewerLoadingState } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
 import type { IContentInsets, TPdfSource } from '@app/types/pdfUi';
-import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 
 interface IUsePdfRenderViewModelOptions {
     src: ComputedRef<TPdfSource | null>;

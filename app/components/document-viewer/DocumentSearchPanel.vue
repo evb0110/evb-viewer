@@ -31,7 +31,8 @@
 
 <script setup lang="ts">
 import type { IResolvedSearchMatchOptions } from '@contracts/search';
-import type { IDocumentSearchSession, TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
+import type { IDocumentSearchSession } from '@app/modules/document-viewer/public/search';
 import DocumentSearchBar from '@app/components/document-viewer/DocumentSearchBar.vue';
 import DocumentSearchResults from '@app/components/document-viewer/DocumentSearchResults.vue';
 

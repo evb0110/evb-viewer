@@ -1,5 +1,5 @@
 import { until } from '@vueuse/core';
-import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 import type { IPdfReloadAdmission, TPdfReloadOutcome } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
 import { BrowserLogger } from '@app/utils/browserLogger';
 

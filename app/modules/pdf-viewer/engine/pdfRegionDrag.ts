@@ -1,4 +1,4 @@
-import type { IClientPoint, IClientRect, IOverlayRect } from '@app/modules/document-viewer/public';
+import type { IClientPoint, IClientRect, IOverlayRect } from '@app/modules/document-viewer/public/regionGeometry';
 import {
     clampClientPointToRect,
     clampKeyboardSelection,
@@ -7,7 +7,7 @@ import {
     normalizeClientRect,
     toClientRect,
     toLocalRect,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/regionGeometry';
 
 export function getElementOverlayRect(element: HTMLElement | null): IOverlayRect | null {
     if (!element) {

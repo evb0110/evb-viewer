@@ -8,13 +8,9 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 import type * as PdfUi from '@app/types/pdfUi';
 import { createNativeDocumentRefValue, parseDocumentRef } from '@contracts/documentRef';
-import {
-    createPdfPageSource,
-    projectPdfPageMetricForView,
-    resolveBoundedRasterDimensions,
-    type IDocumentViewerRuntime,
-    type IDocumentOpenSurfaceRenderOwner,
-} from '@app/modules/document-viewer/public';
+import { createPdfPageSource, projectPdfPageMetricForView, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
+import type { IDocumentOpenSurfaceRenderOwner } from '@app/modules/document-viewer/public/openSurface';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
 import { createPdfPageRasterSnapshotCache } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageRasterSnapshotCache';
 import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';

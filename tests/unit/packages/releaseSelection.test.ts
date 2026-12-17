@@ -64,9 +64,18 @@ describe('release selection', () => {
         ['Mozilla/5.0 (iPad; CPU OS 17_2 like Mac OS X)', 'ios'],
         ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Mobile/15E148', 'ios'],
         ['Mozilla/5.0 (X11; CrOS x86_64 15662.0.0)', 'chromeos'],
+        ['Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:115.0) Gecko/20100101 Firefox/115.0', 'legacy-windows'],
+        ['Mozilla/5.0 (Windows NT 6.3; WOW64; rv:115.0) Gecko/20100101 Firefox/115.0', 'legacy-windows'],
+        ['Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.36 Chrome/109.0.0.0 Safari/537.36', 'legacy-windows'],
     ])('selects the browser fallback for %s', (ua, expected) => {
         expect(detectBrowserOnlyPlatform(ua)).toBe(expected);
         expect(buildClientProfile(ua).platform).toBe('unknown');
+    });
+
+    it('recommends Windows installers on Windows 10 and 11, which report NT 10.0', () => {
+        const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
+        expect(detectBrowserOnlyPlatform(ua)).toBeNull();
+        expect(buildClientProfile(ua)).toEqual({ platform: 'windows', arch: 'x64' });
     });
 
     it('offers only the shipped installers from a release that still carries retired assets', () => {

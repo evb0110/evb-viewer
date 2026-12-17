@@ -1,6 +1,10 @@
 import type { IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
 import type { IAnnotationRasterImage } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import { createStaticBrowserImagePreview, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS, readBlobAsDataUrl } from '@app/platform/browser-api/public';
+import {
+    createStaticBrowserImagePreview,
+    PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
+    readBlobAsDataUrl,
+} from '@app/platform/browser-api/public/imageResources';
 
 /** Encoded bytes remain available to the editor and its undo history until save. */
 export async function preparePdfAnnotationRaster(payload: IPdfPlacedImageFinalizePayload): Promise<IAnnotationRasterImage> {

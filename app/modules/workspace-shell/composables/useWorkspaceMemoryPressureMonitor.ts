@@ -12,7 +12,7 @@ import { guardAsync } from '@app/utils/asyncGuard';
 import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { getHostCapability } from '@app/utils/getHostCapability';
 import { getSystemCapability } from '@app/utils/getSystemCapability';
-import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public';
+import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
 import { resolveWorkspaceResourcePressureLevel } from '@app/modules/workspace-shell/memory/resolveWorkspaceResourcePressureLevel';
 import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
 

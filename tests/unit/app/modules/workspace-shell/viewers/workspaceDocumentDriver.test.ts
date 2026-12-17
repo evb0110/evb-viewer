@@ -1,7 +1,7 @@
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import { requireJobId } from '@contracts/shared';
-import type * as TViMockOriginalModule from '@app/modules/document-viewer/public';
+import type * as TViMockOriginalModule from '@app/modules/document-viewer/public/projection';
 import type * as TDjvuConversionPipelineModule from '@app/platform/browser-api/browserDjvuConversionPipeline';
 import type * as TPageOpsWorkerClientModule from '@app/platform/browser-api/browserPageOpsWorkerClient';
 
@@ -83,7 +83,7 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
     };
 });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
-vi.mock('@app/modules/document-viewer/public', async (importOriginal) => ({
+vi.mock('@app/modules/document-viewer/public/projection', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     createDocumentProjectionSession: driverMocks.createDocumentProjectionSession,
     ensurePdfProjection: driverMocks.ensurePdfProjection,
@@ -102,9 +102,9 @@ describe('WorkspaceDocumentDriver', () => {
             admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
         });
         state.workingCopyPath.value = requireDocumentRef('/tmp/pdf-work-123/document.pdf');
-        state.originalPath.value = requireDocumentRef('/Users/evb/Desktop/pdf/Haspelmath_Sims (2010) - Understanding Morphology.pdf');
+        state.originalPath.value = requireDocumentRef('/Users/example/Desktop/pdf/Author_Editor (2010) - Sample Monograph.pdf');
 
-        expect(state.fileName.value).toBe('Haspelmath_Sims (2010) - Understanding Morphology.pdf');
+        expect(state.fileName.value).toBe('Author_Editor (2010) - Sample Monograph.pdf');
     });
 
     it('routes DjVu print through its projection and waits for output handoff', async () => {

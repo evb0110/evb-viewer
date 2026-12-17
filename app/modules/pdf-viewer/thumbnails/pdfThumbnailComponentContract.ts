@@ -2,7 +2,8 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { IAnnotationCommentSummary, IAnnotationSettings } from '@app/types/annotations';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
-import type { IDocumentPageSource, TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import type { TPageMoveOperation, TPageSelection } from '@contracts/pageNumbers';
 
 /** The viewer's page geometry; a page's presented rotation keys its thumbnail. */

@@ -1,6 +1,7 @@
 import type { TAnnotationTool } from '@app/types/annotations';
-import { formatPageIndicatorWithOptions } from '@app/modules/document-viewer/public';
-import { isNoteEligibleComment, normalizePdfOpeningPage } from '@app/modules/pdf-viewer/public';
+import { formatPageIndicatorWithOptions } from '@app/modules/document-viewer/public/pageLabels';
+import { normalizePdfOpeningPage } from '@app/modules/pdf-viewer/public/viewerState';
+import { isNoteEligibleComment } from '@app/modules/pdf-viewer/public/annotations';
 import { isRecord } from '@contracts/runtimeGuards';
 import { createAgentCommandAbortError } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import type {

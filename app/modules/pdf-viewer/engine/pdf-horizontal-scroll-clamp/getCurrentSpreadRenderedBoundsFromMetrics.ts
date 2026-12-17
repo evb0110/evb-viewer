@@ -3,7 +3,7 @@ import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
 
 import { snapLayoutDimension } from '@app/utils/snapLayoutDimension';
-import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public/layout';
 import type { IRenderedSpreadHorizontalBounds } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/pdfHorizontalScrollClampTypes';
 
 export function getCurrentSpreadRenderedBoundsFromMetrics(options: {

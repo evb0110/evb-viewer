@@ -583,7 +583,7 @@
     border: 1px solid var(--landing-border);
   }
 
-  .installer-ios {
+  .installer-web-app-hint {
     margin-bottom: 0.875rem;
     color: var(--landing-accent);
     text-decoration: underline;

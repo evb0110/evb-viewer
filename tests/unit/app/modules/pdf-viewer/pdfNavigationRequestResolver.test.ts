@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { cast } from '@tests/helpers/cast';
 import { resolvePdfNavigationAnchor, resolveTextAnchorRect } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
-import type { IDocumentNavigationRequest } from '@app/modules/document-viewer/public';
+import type { IDocumentNavigationRequest } from '@app/modules/document-viewer/public/navigation';
 
 function request(overrides: Partial<IDocumentNavigationRequest> = {}): IDocumentNavigationRequest {
     return {

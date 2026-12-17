@@ -8,9 +8,9 @@ import {
     getLayoutContentWidth,
     getLayoutRowHeight,
     getLayoutRowTop,
-    getPageRowBoundsForViewMode,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public/layout';
 import { getCurrentSpreadRenderedBoundsFromMetrics } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
 import { resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
 import {

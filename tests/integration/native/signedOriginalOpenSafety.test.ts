@@ -68,7 +68,7 @@ vi.mock('electron', () => ({
     app: { getPath: vi.fn(() => tempRoot) },
     webContents: { fromId: vi.fn(() => undefined) },
 }));
-vi.mock('@app/modules/pdf-viewer/public', () => ({
+vi.mock('@app/modules/pdf-viewer/public/documentSession', () => ({
     isPathPdfSource: (source: unknown) => typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'path',
 }));
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
@@ -265,7 +265,7 @@ async function buildPdfFixture(
  */
 async function installRealBrowserEngineWorkers(scratchDir: string) {
     const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-    const { readPdfConformance } = await import('@app/platform/browser-api/browserPageOpsCore');
+    const { readPdfConformance } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
     vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(

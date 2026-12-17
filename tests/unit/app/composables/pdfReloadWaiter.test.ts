@@ -1,4 +1,5 @@
-import type { IDocumentNavigationTicket, IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
+import type { IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public/openSurface';
 import { createPageNavigationRequest } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { shallowRef } from 'vue';

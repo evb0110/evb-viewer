@@ -1,8 +1,8 @@
 import type { Ref } from 'vue';
 import type { TFitMode, TPdfZoomState, TZoomMode } from '@contracts/shared';
-import type { IDocumentViewerExpose, IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
-import type { IDocumentNavigationRequest, IDocumentNavigationTicket } from '@app/modules/document-viewer/public';
-import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/public';
+import type { IDocumentViewerExpose, IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
+import type { IDocumentNavigationRequest, IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
+import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/public/viewerState';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 interface IWorkspaceViewStateDeps {

@@ -6,7 +6,7 @@ import {
     hasCommittedDocumentOpeningLayout,
     isDocumentOpenEmptySurfaceTransition,
     type IDocumentOpenSurfaceSnapshot,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/openSurface';
 
 function readPositivePixels(value: string | undefined) {
     if (!value?.endsWith('px')) {

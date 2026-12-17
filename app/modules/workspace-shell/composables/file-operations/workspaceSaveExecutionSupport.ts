@@ -16,11 +16,11 @@ import type {
 import type { TPdfDateString } from '@contracts/pdfDateString';
 import {
     NativePdfSaveRequiredError,
-    type IPdfViewerSaveExpose,
     type IPdfViewerSaveTransactionDocumentStructure,
     type IPdfViewerSaveTransactionNativeCapabilities,
     type IPdfViewerNativeMaterializationRequest,
-} from '@app/modules/pdf-viewer/public';
+} from '@app/modules/pdf-viewer/public/save';
+import type { IPdfViewerSaveExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import type { IPdfPersistResult, IPdfSaveResult } from '@app/types/pdfUi';
 import type { TRunWithDocumentOperationLease } from '@app/types/documentOperationKind';

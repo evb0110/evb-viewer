@@ -120,7 +120,7 @@ import {
     unitStep,
     unitToPoints,
 } from '@app/utils/pdfCropCoordinates';
-import { parsePageRangeInput } from '@app/modules/document-viewer/public';
+import { parsePageRangeInput } from '@app/modules/document-viewer/public/pageLabels';
 import { createRangePageSelection, materializePageSelection, pageSelectionCount } from '@app/utils/pdfPageSelection';
 import type { TPageSelection } from '@app/utils/pdfPageSelection';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';

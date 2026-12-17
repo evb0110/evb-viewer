@@ -5,7 +5,7 @@ import {
     probeBrowserImageFile,
     readBlobAsDataUrl,
     type IProbedBrowserImage,
-} from '@app/platform/browser-api/public';
+} from '@app/platform/browser-api/public/imageResources';
 
 export type TAssistantComposerImage = IAgentAssistantImageAttachment & { previewDataUrl?: string };
 

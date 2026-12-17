@@ -1,10 +1,10 @@
 import { isAbortError } from '@contracts/isAbortError';
+import type { IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
 import type {
-    IPdfSemanticAnchor,
     IDocumentNavigationRequest,
     IDocumentNavigationTicket,
     TDocumentNavigationReport,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/navigation';
 import type { IResolvedPdfNavigationTarget } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
 
 export type TPdfViewportIntentKind = 'navigate' | 'user-scroll' | 'wheel-page' | 'search' | 'document-restore' | 'relayout';

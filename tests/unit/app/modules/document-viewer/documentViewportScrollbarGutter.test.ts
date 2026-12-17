@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it } from 'vitest';
+import { readScrollbarGutterThickness } from '@app/modules/document-viewer/public';
 import {
-    readScrollbarGutterThickness,
     resolveDocumentOpenSurfaceViewportPolicy,
     type IDocumentOpenSurfaceSnapshot,
     type TDocumentOpenSurfacePhase,
-} from '@app/modules/document-viewer/public';
+} from '@app/modules/document-viewer/public/openSurface';
 import { cast } from '@tests/helpers/cast';
 
 const phases: TDocumentOpenSurfacePhase[] = [

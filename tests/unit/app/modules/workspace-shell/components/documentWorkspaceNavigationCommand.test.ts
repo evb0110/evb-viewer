@@ -15,7 +15,7 @@ import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/
 import { provideDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
 import { documentViewDetachKey, useDocumentViewContext, type TDocumentViewDetach } from '@app/modules/workspace-shell/documentViewContext';
 import { workspaceViewerChunkLoaders } from '@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public/viewerTypes';
 import { cast } from '@tests/helpers/cast';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireEpochMs } from '@contracts/timestamps';

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref, type Component } from 'vue';
-import type { IAssistantItem, IAssistantSelection } from '@contracts/assistant';
+import type { IAssistantItem, IAssistantSelection, IAssistantTurn } from '@contracts/assistant';
 import { requireIsoTimestamp } from '@contracts/timestamps';
 import { createAssistantInstance } from '@tests/helpers/createAgentAssistantStatus';
 import AssistantModelPickerContent from '@app/modules/agent-panel/components/AssistantModelPickerContent.vue';
@@ -309,5 +309,80 @@ describe('assistant timeline', () => {
         expect(copied).toHaveBeenLastCalledWith('think:code-0', 'ls -la');
         expect(reasoningButton?.dataset.icon).toBe('i-ph-check');
         expect(messageButton?.dataset.icon).toBe('i-ph-copy');
+    });
+
+    it('skips synchronous layout measurements on streamed text deltas and still anchors new user messages', async () => {
+        const history: IAssistantItem[] = Array.from({ length: 998 }, (_, index) =>
+            item(`notice-${index}`, 'system', `Step ${index}`, { turnId: `turn-${Math.floor(index / 50)}` }),
+        );
+        const timelineItems = ref<IAssistantItem[]>(history);
+        const turn = ref<IAssistantTurn | null>(null);
+        const running = ref(false);
+        const host = mount(AssistantTimeline, () => ({
+            sessionKey: 'codex:a',
+            items: timelineItems.value,
+            turn: turn.value,
+            running: running.value,
+            hasDocument: true,
+            copyIcon: () => 'i-ph-copy',
+            copyLabel: () => 'Copy',
+            copiedId: null,
+        }));
+        await settle();
+
+        const viewport = host.querySelector<HTMLElement>('.assistant-timeline')!;
+        const content = host.querySelector<HTMLElement>('.timeline-content')!;
+        const size = { scrollHeight: 1600, clientHeight: 400 };
+        stubViewport(viewport, size);
+
+        // Anchor an active turn with a streaming reply so anchorId is active before text chunks arrive (1,000 items total).
+        running.value = true;
+        turn.value = { id: 'turn-active', phase: 'streaming', startedAtMs: 0, usage: null };
+        timelineItems.value.push(item('user-active', 'user', 'Active question', { turnId: 'turn-active' }));
+        await settle();
+        timelineItems.value.push(item('reply-active', 'assistant', 'Start', { turnId: 'turn-active', status: 'streaming' }));
+        await settle();
+        expect(timelineItems.value).toHaveLength(1000);
+
+        const rectSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            if (this === viewport) {
+                return DOMRect.fromRect({ x: 0, y: 0, width: 320, height: 400 });
+            }
+            if (this === content) {
+                return DOMRect.fromRect({ x: 0, y: 0, width: 320, height: 1600 });
+            }
+            if (this instanceof HTMLElement && this.dataset.rowId === 'user-next') {
+                return DOMRect.fromRect({ x: 0, y: 1450, width: 320, height: 40 });
+            }
+            return DOMRect.fromRect({ x: 0, y: 1200, width: 320, height: 40 });
+        });
+
+        try {
+            const streamingReply = timelineItems.value.at(-1)!;
+            for (let step = 0; step < 50; step++) {
+                streamingReply.text += ` token-${step}`;
+                await nextTick();
+            }
+
+            expect(rectSpy).not.toHaveBeenCalled();
+            expect(host.querySelector('[data-row-id="reply-active"]')?.textContent).toContain('token-49');
+
+            // Scroll up to release following, then append a new user item and verify anchor/following still runs.
+            viewport.scrollTop = 600;
+            viewport.dispatchEvent(new Event('scroll'));
+            await nextTick();
+            expect(host.querySelector('.scroll-to-end')).not.toBeNull();
+
+            turn.value = { id: 'turn-next', phase: 'thinking', startedAtMs: 0, usage: null };
+            timelineItems.value.push(item('user-next', 'user', 'Next question', { turnId: 'turn-next' }));
+            await settle();
+
+            expect(rectSpy).toHaveBeenCalled();
+            expect(host.querySelector<HTMLElement>('.timeline-anchor-space')?.style.height).toBe('250px');
+            expect(host.querySelector('.scroll-to-end')).toBeNull();
+            expect(viewport.scrollTop).toBe(1200);
+        } finally {
+            rectSpy.mockRestore();
+        }
     });
 });

@@ -10,7 +10,7 @@ import {
     asAnnotationId,
     type IAnnotationRecoveryDraft,
     type AnnotationId,
-} from '@app/modules/pdf-viewer/public';
+} from '@app/modules/pdf-viewer/public/annotations';
 import { ANNOTATION_NOTE_SAVE_DEBOUNCE_MS } from '@app/constants/timeouts';
 import { runGuardedTask } from '@app/utils/asyncGuard';
 
