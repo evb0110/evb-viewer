@@ -903,7 +903,7 @@ export const usePdfTextLayerRenderer = (deps: {
         }
         const pageContainer = textLayerDiv.closest<HTMLElement>(pdfViewerDomSelectors.pageContainer);
         const annotationLayerDiv =
-            annotationLayerOverride ?? pageContainer?.querySelector<HTMLElement>(pdfViewerDomSelectors.annotationLayerAny) ?? null;
+            annotationLayerOverride ?? pageContainer?.querySelector<HTMLElement>(pdfViewerDomSelectors.annotationLayer) ?? null;
         if (pageContainer) {
             record.annotationClearedUnsubscribe?.();
             record.annotationClearedUnsubscribe = registerPdfAnnotationLayerClearedListener(pageContainer, () => {

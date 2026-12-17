@@ -1730,8 +1730,8 @@ describe('shared PDF split', () => {
                     },
                     {
                         pageContainerSelector: pdfViewerDomSelectors.pageContainer,
-                        textLayerSelector: pdfViewerDomSelectors.textLayerAny,
-                        annotationLayerSelector: pdfViewerDomSelectors.annotationLayerAny,
+                        textLayerSelector: pdfViewerDomSelectors.textLayer,
+                        annotationLayerSelector: pdfViewerDomSelectors.annotationLayer,
                     },
                 );
             }
@@ -1841,9 +1841,9 @@ describe('shared PDF split', () => {
             });
             await page.evaluate((annotationLayerSelector) => {
                 const panes = Array.from(document.querySelectorAll<HTMLElement>('.editor-pane'));
-                const link = panes[1]?.querySelector<HTMLAnchorElement>(`:is(${annotationLayerSelector}) .linkAnnotation a`);
+                const link = panes[1]?.querySelector<HTMLAnchorElement>(`${annotationLayerSelector} .linkAnnotation a`);
                 link?.focus();
-            }, pdfViewerDomSelectors.annotationLayerAny);
+            }, pdfViewerDomSelectors.annotationLayer);
             await page.keyboard.press('Enter');
 
             await expect

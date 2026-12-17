@@ -204,8 +204,8 @@ async function auditSplitPanesDom(page: Page): Promise<IPaneIdRefAudit> {
         },
         {
             pageContainerSelector: pdfViewerDomSelectors.pageContainer,
-            textLayerSelector: pdfViewerDomSelectors.textLayerAny,
-            annotationLayerSelector: pdfViewerDomSelectors.annotationLayerAny,
+            textLayerSelector: pdfViewerDomSelectors.textLayer,
+            annotationLayerSelector: pdfViewerDomSelectors.annotationLayer,
         },
     );
 }
@@ -350,12 +350,12 @@ describe('browser split-pane tagged PDF accessibility identity scope (R05)', () 
             const paneALink = page
                 .locator('.editor-pane')
                 .first()
-                .locator(`:is(${pdfViewerDomSelectors.annotationLayerAny}) .linkAnnotation a`)
+                .locator(`${pdfViewerDomSelectors.annotationLayer} .linkAnnotation a`)
                 .first();
             const paneBLink = page
                 .locator('.editor-pane')
                 .last()
-                .locator(`:is(${pdfViewerDomSelectors.annotationLayerAny}) .linkAnnotation a`)
+                .locator(`${pdfViewerDomSelectors.annotationLayer} .linkAnnotation a`)
                 .first();
             expect(await paneALink.getAttribute('aria-label')).toBe('Alpha Jump Link');
             expect(await paneBLink.getAttribute('aria-label')).toBe('Alpha Jump Link');
@@ -408,7 +408,7 @@ describe('browser split-pane tagged PDF accessibility identity scope (R05)', () 
                                 (anchor) => anchor.getAttribute('aria-label'),
                             ),
                         );
-                    }, pdfViewerDomSelectors.annotationLayerAny);
+                    }, pdfViewerDomSelectors.annotationLayer);
                     return labels[0]?.includes('Alpha Jump Link') === true && labels[1]?.includes('Beta Jump Link') === true;
                 })
                 .toBe(true);
