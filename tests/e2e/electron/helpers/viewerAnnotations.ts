@@ -187,6 +187,30 @@ export async function createTextMarkupWithPointer(
     pageNumber = 1,
 ) {
     await clickAnnotationTool(page, tool);
+    await page.waitForFunction(
+        (input: { spanIndex: number; pageNumber: number }) => {
+            const host = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
+            const targetPage = host?.querySelector<HTMLElement>(`.page_container[data-page="${input.pageNumber}"]`);
+            const textLayer = targetPage?.querySelector<HTMLElement>('.text-layer');
+            const textLayerStyle = textLayer ? window.getComputedStyle(textLayer) : null;
+            const spans = Array.from(targetPage?.querySelectorAll<HTMLElement>('.text-layer span') ?? []).filter(
+                (span) => (span.textContent?.trim().length ?? 0) > 3,
+            );
+            return Boolean(
+                targetPage?.classList.contains('page_container--rendered') &&
+                targetPage.dataset.pageLayerReadiness !== 'canvas-only' &&
+                targetPage.dataset.pageLayerReadiness !== 'hydrating' &&
+                textLayerStyle &&
+                textLayerStyle.pointerEvents !== 'none' &&
+                spans[input.spanIndex],
+            );
+        },
+        { timeout: DEFAULT_TIMEOUT_MS },
+        {
+            spanIndex,
+            pageNumber,
+        },
+    );
     const geometry = await page.evaluate(
         (input: { spanIndex: number; pageNumber: number }) => {
             const host = document.querySelector('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
