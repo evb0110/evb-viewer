@@ -753,7 +753,7 @@ describe('DocumentWorkspace navigation command', () => {
             ),
         ).rejects.toThrow('admission refused');
         // A late source admission for the open that ended reaches no open.
-        await seedOpeningSource(documentSession, requireDocumentRef('/tmp/remembered-working.pdf'), () => Promise.resolve(40));
+        await seedOpeningSource(documentSession, requireDocumentRef('/tmp/remembered-working.pdf'), () => Promise.resolve(40), false);
 
         await nextTick();
         expect(expose.getToolbarSnapshot()).toMatchObject({
