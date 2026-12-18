@@ -315,18 +315,18 @@ export function createScanSession<T>(port: IScanPort<T>) {
                             updatedAtMs: createEpochMs(),
                         }),
                 );
-                const count = report.pageCount;
-                const placementAnchorSummary = parseCalibrationSummary(report.placementAnchorSummary, request);
-                const entry: IRecords<T> = {
-                    file,
-                    count,
-                    request,
-                    calibration: {
-                        signature: placementAnchorSummary.identity.calibrationSignature,
-                        summary: placementAnchorSummary,
-                    },
-                };
                 try {
+                    const count = report.pageCount;
+                    const placementAnchorSummary = parseCalibrationSummary(report.placementAnchorSummary, request);
+                    const entry: IRecords<T> = {
+                        file,
+                        count,
+                        request,
+                        calibration: {
+                            signature: placementAnchorSummary.identity.calibrationSignature,
+                            summary: placementAnchorSummary,
+                        },
+                    };
                     const results: IScanCleanupDetectionResult[] = [];
                     let blankPageCount = 0;
                     const reviewEvidence = [];

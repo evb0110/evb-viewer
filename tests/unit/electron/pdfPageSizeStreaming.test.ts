@@ -1,21 +1,23 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
+import { shutdownDesktopEngine } from '@electron/engine';
+import { createPdfPageSizeStore, readPdfPageSizeChunks } from '@electron/pdf/pdfPageSizes';
 import {
     PDF_PAGE_SIZE_SIDECAR_FORMAT,
     PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES,
     PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
-    createPdfPageSizeStore,
     PdfPageSizeStore,
     parsePdfPageSizeSidecarHeader,
+    readPdfPageSizeSidecarChunks,
+    readPdfPageSizeSourceIdentity,
     type IPdfPageSize,
     type IPdfPageSizeChunk,
-    readPdfPageSizeChunks,
-    readPdfPageSizeSidecarChunks,
 } from '@evb/scan-cleanup/core/pdfPageSizes';
-import { pageOpsPort, type TPageOpsTestDouble } from '@tests/helpers/scanCleanupTestPorts';
 
 let tempDir: string | null = null;
 
@@ -29,6 +31,10 @@ afterEach(async () => {
     }
 });
 
+afterAll(async () => {
+    await shutdownDesktopEngine();
+});
+
 function page(pageNumber: number) {
     return {
         pageNumber,
@@ -40,6 +46,16 @@ function page(pageNumber: number) {
         heightInches: 11,
         rotation: 0,
     };
+}
+
+async function createSamplePdf(dir: string, widths: readonly number[], name = 'sample.pdf') {
+    const doc = await PDFDocument.create();
+    for (const width of widths) {
+        doc.addPage([width, 792]);
+    }
+    const pdfPath = join(dir, name);
+    await writeFile(pdfPath, await doc.save({ useObjectStreams: false }));
+    return pdfPath;
 }
 
 describe('page-size sidecar reader', () => {
@@ -68,46 +84,14 @@ describe('page-size sidecar reader', () => {
         ).toThrow('declared 2 pages and reached 1 pages');
     });
 
-    it('uses collision-proof native sidecar names for concurrent reads', async () => {
+    it('streams concurrent native sidecar reads cleanly via evb-engine and removes temp sidecars', async () => {
         const nativeTempDir = await mkdtemp(join(tmpdir(), 'evb-page-size-native-'));
         tempDir = nativeTempDir;
-        const outputPaths: string[] = [];
-        const release = Promise.withResolvers<undefined>();
-        let commandCalls = 0;
-        const runPageOps: TPageOpsTestDouble = async (_wasmPath, request) => {
-            if (request.kind !== 'pageSizes') {
-                throw new Error(`unexpected PageOps request ${request.kind}`);
-            }
-            const outputPath = request.outputPath;
-            outputPaths.push(outputPath);
-            commandCalls += 1;
-            if (commandCalls === 2) {
-                release.resolve(undefined);
-            }
-            await release.promise;
-            await writeFile(
-                outputPath,
-                `${JSON.stringify({
-                    format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
-                    schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
-                    pageCount: 1,
-                    chunkBytes: 512,
-                })}\n${JSON.stringify({
-                    chunkIndex: 0,
-                    firstPageNumber: 1,
-                    pages: [page(1)],
-                })}\n`,
-            );
-            return { written: true } as never;
-        };
+        const pdfPath = await createSamplePdf(nativeTempDir, [612, 595]);
+
         const read = async () => {
-            const chunks = [];
-            for await (const chunk of readPdfPageSizeChunks('/tmp/source.pdf', {
-                pdfPageOpsBinary: '/tmp/evb-pdf-page-ops',
-                tempDir: nativeTempDir,
-                log: () => undefined,
-                runPageOps: pageOpsPort(runPageOps),
-            })) {
+            const chunks: IPdfPageSizeChunk[] = [];
+            for await (const chunk of readPdfPageSizeChunks(pdfPath, { tempDir: nativeTempDir })) {
                 chunks.push(chunk);
             }
             return chunks;
@@ -115,10 +99,15 @@ describe('page-size sidecar reader', () => {
 
         const [first, second] = await Promise.all([read(), read()]);
 
-        expect(outputPaths).toHaveLength(2);
-        expect(new Set(outputPaths).size).toBe(2);
-        expect(first.flatMap((chunk) => chunk.pages).map((value) => value.pageNumber)).toEqual([1]);
-        expect(second.flatMap((chunk) => chunk.pages).map((value) => value.pageNumber)).toEqual([1]);
+        expect(first.flatMap((chunk) => chunk.pages).map((value) => [value.pageNumber, value.widthPoints])).toEqual([
+            [1, 612],
+            [2, 595],
+        ]);
+        expect(second.flatMap((chunk) => chunk.pages).map((value) => [value.pageNumber, value.widthPoints])).toEqual([
+            [1, 612],
+            [2, 595],
+        ]);
+        expect((await readdir(nativeTempDir)).filter((name) => name.startsWith('page-sizes-'))).toEqual([]);
     });
 
     it('reads a chunk that crosses the bounded stream window without building a document array', async () => {
@@ -232,57 +221,58 @@ async function* chunkedSource(
 }
 
 /** Writes a native-shaped sidecar whose page width encodes the source file's current bytes. */
-function sidecarRunPageOps(calls: string[], pagesPerChunk = 3): TPageOpsTestDouble {
-    return async (_wasmPath, request) => {
-        if (request.kind !== 'pageSizes') {
-            throw new Error(`unexpected PageOps request ${request.kind}`);
-        }
-        calls.push(request.outputPath);
-        const source = await readFile(request.inputPath, 'utf8');
-        const [pageCountText = '', widthText = ''] = source.split(' ');
-        const pageCount = Number(pageCountText);
-        const lines = [
+async function writeSyntheticSidecar(inputPath: string, outputPath: string, pagesPerChunk = 3) {
+    const source = await readFile(inputPath, 'utf8');
+    const [pageCountText = '', widthText = ''] = source.split(' ');
+    const pageCount = Number(pageCountText);
+    const lines = [
+        JSON.stringify({
+            format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
+            schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
+            pageCount,
+            chunkBytes: PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES,
+        }),
+    ];
+    for (let firstPageNumber = 1, chunkIndex = 0; firstPageNumber <= pageCount; firstPageNumber += pagesPerChunk, chunkIndex += 1) {
+        lines.push(
             JSON.stringify({
-                format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
-                schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
-                pageCount,
-                chunkBytes: PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES,
+                chunkIndex,
+                firstPageNumber,
+                pages: Array.from({ length: Math.min(pagesPerChunk, pageCount - firstPageNumber + 1) }, (_, index) => ({
+                    ...page(firstPageNumber + index),
+                    widthPoints: Number(widthText),
+                })),
             }),
-        ];
-        for (let firstPageNumber = 1, chunkIndex = 0; firstPageNumber <= pageCount; firstPageNumber += pagesPerChunk, chunkIndex += 1) {
-            lines.push(
-                JSON.stringify({
-                    chunkIndex,
-                    firstPageNumber,
-                    pages: Array.from({ length: Math.min(pagesPerChunk, pageCount - firstPageNumber + 1) }, (_, index) => ({
-                        ...page(firstPageNumber + index),
-                        widthPoints: Number(widthText),
-                    })),
-                }),
-            );
-        }
-        await writeFile(request.outputPath, `${lines.join('\n')}\n`);
-        return { written: true };
-    };
+        );
+    }
+    await writeFile(outputPath, `${lines.join('\n')}\n`);
 }
 
 describe('page-size store snapshot', () => {
-    async function nativeStore(sourceText: string, calls: string[]) {
+    async function sidecarBackedStore(sourceText: string, calls: string[]) {
         tempDir = await mkdtemp(join(tmpdir(), 'evb-page-size-store-'));
-        const sourcePath = join(tempDir, 'source.pdf');
+        const dir = tempDir;
+        const sourcePath = join(dir, 'source.pdf');
         await writeFile(sourcePath, sourceText);
-        const store = createPdfPageSizeStore(sourcePath, {
-            pdfPageOpsBinary: '/tmp/evb-pdf-page-ops',
-            tempDir,
-            log: () => undefined,
-            runPageOps: pageOpsPort(sidecarRunPageOps(calls)),
-        });
-        return { sourcePath, store, sidecarDir: tempDir };
+        const store = new PdfPageSizeStore(
+            async function* () {
+                const outputPath = join(dir, `page-sizes-${randomUUID()}.jsonl`);
+                calls.push(outputPath);
+                try {
+                    await writeSyntheticSidecar(sourcePath, outputPath);
+                    yield* readPdfPageSizeSidecarChunks(outputPath);
+                } finally {
+                    await rm(outputPath, { force: true }).catch(() => undefined);
+                }
+            },
+            () => readPdfPageSizeSourceIdentity(sourcePath),
+        );
+        return { sourcePath, store, sidecarDir: dir };
     }
 
-    it('reads a document in many range windows with one native run, matching one full read', async () => {
+    it('reads a document in many range windows with one parse, matching one full read', async () => {
         const calls: string[] = [];
-        const { store, sidecarDir } = await nativeStore('50 612', calls);
+        const { store, sidecarDir } = await sidecarBackedStore('50 612', calls);
         const fullRead: IPdfPageSize[] = [];
         for await (const chunk of readPdfPageSizeSidecarChunks(await writeReferenceSidecar(sidecarDir, '50 612'))) {
             fullRead.push(...chunk.pages);
@@ -307,9 +297,23 @@ describe('page-size store snapshot', () => {
         expect((await readdir(sidecarDir)).filter((name) => name.startsWith('page-sizes-'))).toEqual([]);
     });
 
+    it('reads real PDF geometry through createPdfPageSizeStore and reparses when the PDF changes', async () => {
+        tempDir = await mkdtemp(join(tmpdir(), 'evb-page-size-engine-store-'));
+        const pdfPath = await createSamplePdf(tempDir, [612, 612, 612]);
+        const store = createPdfPageSizeStore(pdfPath, { tempDir });
+
+        expect((await store.getPage(2)).widthPoints).toBe(612);
+        expect(store.pageCount).toBe(3);
+
+        await createSamplePdf(tempDir, [595, 595, 595, 595], 'sample.pdf');
+        expect((await store.getPage(4)).widthPoints).toBe(595);
+        expect(store.pageCount).toBe(4);
+        await store.close();
+    });
+
     it('parses the source again after the file changes and never serves the old geometry', async () => {
         const calls: string[] = [];
-        const { sourcePath, store } = await nativeStore('4 612', calls);
+        const { sourcePath, store } = await sidecarBackedStore('4 612', calls);
         expect((await store.getPage(2)).widthPoints).toBe(612);
         expect((await store.readRange(1, 5)).map((value) => value.widthPoints)).toEqual([612, 612, 612, 612]);
         expect(calls).toHaveLength(1);
@@ -325,7 +329,7 @@ describe('page-size store snapshot', () => {
 
     it('shares one parse with forks until the last handle closes', async () => {
         const calls: string[] = [];
-        const { store } = await nativeStore('8 612', calls);
+        const { store } = await sidecarBackedStore('8 612', calls);
         const fork = store.fork();
         await expect(fork.getPage(8)).resolves.toMatchObject({ pageNumber: 8 });
         await store.close();
@@ -402,6 +406,6 @@ async function writeReferenceSidecar(dir: string, sourceText: string) {
     const sourcePath = join(dir, 'reference-source.pdf');
     const outputPath = join(dir, 'reference.jsonl');
     await writeFile(sourcePath, sourceText);
-    await sidecarRunPageOps([])('/tmp/evb-pdf-page-ops', { kind: 'pageSizes', inputPath: sourcePath, outputPath });
+    await writeSyntheticSidecar(sourcePath, outputPath);
     return outputPath;
 }

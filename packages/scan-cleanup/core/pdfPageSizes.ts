@@ -1,40 +1,14 @@
-import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
-
 import { createReadStream } from 'fs';
-import { randomUUID } from 'crypto';
-import { rm, stat } from 'fs/promises';
-import { join } from 'path';
-import { isRecord } from '@contracts/runtimeGuards';
+import { stat } from 'fs/promises';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import type {
-    IPdfPageSize,
-    IPdfPageSizeChunk,
-    IReadPdfPageSizesOptions,
-    TPdfPageSizeDominantImageAnalysis,
-} from '@evb/scan-cleanup/core/types';
-import {
-    decodePdfPageSizeFinite as decodeFinite,
-    decodePdfPageSizeRecord as decodePageSizeRecord,
-    invalidPdfPageNumbering as invalidPageNumbering,
-    PDF_PAGE_SIZE_STORE_MAX_READ_PAGES,
-} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IPdfPageSize, IPdfPageSizeChunk, TPdfPageSizeDominantImageAnalysis } from '@evb/scan-cleanup/core/types';
 
-export { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
-export {
-    PDF_PAGE_SIZE_STORE_MAX_READ_PAGES,
-    toCropBoxPageSize,
-    toMediaBoxPageSize,
-} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+export type { IPdfPageSize, IPdfPageSizeChunk, TPdfPageSizeDominantImageAnalysis } from '@evb/scan-cleanup/core/types';
 
-export type {
-    IPdfPageSize,
-    IPdfPageSizeChunk,
-    IReadPdfPageSizesOptions,
-    IScanCleanupPageRasterSource,
-    TPdfPageSizeDominantImageAnalysis,
-} from '@evb/scan-cleanup/core/types';
-
-const PAGE_SIZES_TIMEOUT_MS = 60 * 1000;
+/** The most page records one bounded page-size read returns. */
+export const PDF_PAGE_SIZE_STORE_MAX_READ_PAGES = 1_024;
 export const PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 const PDF_PAGE_SIZE_SIDECAR_MAX_LINE_BYTES = PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES;
 export const PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES = 512 * 1024;
@@ -71,6 +45,112 @@ export interface IPdfPageSizeStore {
     readRange(firstPageNumber: number, lastPageNumberExclusive: number): Promise<IPdfPageSize[]>;
     forEachChunk(onChunk: (chunk: IPdfPageSizeChunk) => Promise<void> | void): Promise<void>;
     close(): Promise<void>;
+}
+
+function decodeFinite(value: unknown) {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function invalidPageNumbering(reason: string) {
+    return new Error(`evb-pdf-page-ops returned invalid page numbering: ${reason}`);
+}
+
+function decodeOptionalPdfBox(page: Record<string, unknown>, prefix: 'media' | 'crop') {
+    const xPoints = decodeFinite(page[`${prefix}XPoints`]);
+    const yPoints = decodeFinite(page[`${prefix}YPoints`]);
+    const widthPoints = decodeFinite(page[`${prefix}WidthPoints`]);
+    const heightPoints = decodeFinite(page[`${prefix}HeightPoints`]);
+    if (xPoints === null || yPoints === null || widthPoints === null || heightPoints === null || widthPoints <= 0 || heightPoints <= 0) {
+        return undefined;
+    }
+    return {
+        [`${prefix}XPoints`]: xPoints,
+        [`${prefix}YPoints`]: yPoints,
+        [`${prefix}WidthPoints`]: widthPoints,
+        [`${prefix}HeightPoints`]: heightPoints,
+    } as const;
+}
+
+function decodePageSizeRecord(page: unknown, pageCount: number, recordLabel: string): IPdfPageSize {
+    if (!isRecord(page)) {
+        throw new Error(`evb-pdf-page-ops returned no geometry for ${recordLabel}`);
+    }
+    const widthInches = decodeFinite(page.widthInches);
+    const heightInches = decodeFinite(page.heightInches);
+    const widthPoints = decodeFinite(page.widthPoints) ?? (widthInches === null ? null : widthInches * 72);
+    const heightPoints = decodeFinite(page.heightPoints) ?? (heightInches === null ? null : heightInches * 72);
+    const pageNumber = decodeFinite(page.pageNumber);
+    if (pageNumber === null || !Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > pageCount) {
+        throw invalidPageNumbering(`invalid page number for ${recordLabel}`);
+    }
+    if (widthPoints === null || heightPoints === null || widthPoints <= 0 || heightPoints <= 0) {
+        throw new Error(`evb-pdf-page-ops returned invalid geometry for page ${String(pageNumber)}`);
+    }
+    const rawPopplerRotation = page.popplerRotation;
+    let popplerRotation: 0 | 90 | 180 | 270 | null | undefined;
+    if (rawPopplerRotation === null) {
+        popplerRotation = null;
+    } else if (rawPopplerRotation !== undefined) {
+        const decodedPopplerRotation = decodeFinite(rawPopplerRotation);
+        if (
+            decodedPopplerRotation !== 0 &&
+            decodedPopplerRotation !== 90 &&
+            decodedPopplerRotation !== 180 &&
+            decodedPopplerRotation !== 270
+        ) {
+            throw new Error(`evb-pdf-page-ops returned invalid popplerRotation for page ${String(pageNumber)}`);
+        }
+        popplerRotation = decodedPopplerRotation;
+    }
+    const rawUserUnit = page.userUnit;
+    let userUnit: number | undefined;
+    if (rawUserUnit !== undefined) {
+        const decodedUserUnit = decodeFinite(rawUserUnit);
+        if (decodedUserUnit === null || decodedUserUnit <= 0) {
+            throw new Error(`evb-pdf-page-ops returned invalid UserUnit for page ${String(pageNumber)}`);
+        }
+        userUnit = decodedUserUnit;
+    }
+    const dominantImageWidthPx = decodeFinite(page.dominantImageWidthPx);
+    const dominantImageHeightPx = decodeFinite(page.dominantImageHeightPx);
+    const dominantImageWidthPoints = decodeFinite(page.dominantImageWidthPoints);
+    const dominantImageHeightPoints = decodeFinite(page.dominantImageHeightPoints);
+    const hasDominantImage =
+        dominantImageWidthPx !== null &&
+        dominantImageHeightPx !== null &&
+        dominantImageWidthPoints !== null &&
+        dominantImageHeightPoints !== null &&
+        Number.isSafeInteger(dominantImageWidthPx) &&
+        Number.isSafeInteger(dominantImageHeightPx) &&
+        dominantImageWidthPx > 0 &&
+        dominantImageHeightPx > 0 &&
+        dominantImageWidthPoints > 0 &&
+        dominantImageHeightPoints > 0;
+    const media = decodeOptionalPdfBox(page, 'media');
+    const crop = decodeOptionalPdfBox(page, 'crop');
+    const renderBox = page.renderBox === 'cropbox' || page.renderBox === 'mediabox' ? page.renderBox : undefined;
+    return {
+        pageNumber,
+        xPoints: decodeFinite(page.xPoints) ?? 0,
+        yPoints: decodeFinite(page.yPoints) ?? 0,
+        widthPoints,
+        heightPoints,
+        rotation: decodeFinite(page.rotation) ?? 0,
+        ...(popplerRotation === undefined ? {} : { popplerRotation }),
+        ...(userUnit === undefined ? {} : { userUnit }),
+        ...(media ?? {}),
+        ...(crop ?? {}),
+        ...(renderBox === undefined ? {} : { renderBox }),
+        ...(typeof page.allImagesPageAligned === 'boolean' ? { allImagesPageAligned: page.allImagesPageAligned } : {}),
+        ...(hasDominantImage
+            ? {
+                  dominantImageWidthPx,
+                  dominantImageHeightPx,
+                  dominantImageWidthPoints,
+                  dominantImageHeightPoints,
+              }
+            : {}),
+    } satisfies IPdfPageSize;
 }
 
 function checkedU64Add(left: bigint, right: number, label: string) {
@@ -213,8 +293,8 @@ function parsePdfPageSizeSidecarChunk(
 
 /**
  * Read the JSONL sidecar one bounded line/chunk at a time. The generator owns
- * the stream, and closing it on `return()` makes a cancelled OCR or scan job
- * stop reading the sidecar without waiting for the whole document.
+ * the stream, and closing it on `return()` makes a cancelled job stop reading
+ * the sidecar without waiting for the whole document.
  */
 export async function* readPdfPageSizeSidecarChunks(sidecarPath: string, signal?: AbortSignal): AsyncGenerator<IPdfPageSizeChunk> {
     if (signal?.aborted) {
@@ -297,39 +377,6 @@ export async function* readPdfPageSizeSidecarChunks(sidecarPath: string, signal?
     }
 }
 
-/**
- * Stream page geometry from the native page-ops sidecar. Only the current
- * bounded chunk is held in memory, so callers that need selected pages can
- * discard the rest without building a document-sized array.
- */
-export async function* readPdfPageSizeChunks(pdfPath: string, options: IReadPdfPageSizesOptions): AsyncGenerator<IPdfPageSizeChunk> {
-    const outputPath = join(options.tempDir, `page-sizes-${String(process.pid)}-${randomUUID()}.jsonl`);
-    let failure: unknown;
-    try {
-        await options.runPageOps(
-            options.pdfPageOpsBinary,
-            { kind: 'pageSizes', inputPath: pdfPath, outputPath, ...(options.nativeMetadataOnly ? { metadataOnly: true } : {}) },
-            {
-                timeoutMs: PAGE_SIZES_TIMEOUT_MS,
-                commandLabel: 'evb-pdf-page-ops(page-sizes)',
-                ...(options.signal ? { signal: options.signal } : {}),
-                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
-            },
-        );
-        if (options.signal?.aborted) {
-            throw options.signal.reason instanceof Error ? options.signal.reason : new Error('Page-size read aborted');
-        }
-        yield* readPdfPageSizeSidecarChunks(outputPath, options.signal);
-    } catch (error) {
-        failure = error;
-        throw error;
-    } finally {
-        if (getUnprovenNativeTerminationDetail(failure) === undefined) {
-            await rm(outputPath, { force: true }).catch(() => undefined);
-        }
-    }
-}
-
 export type TPdfPageSizeChunkReader = () => AsyncGenerator<IPdfPageSizeChunk>;
 
 /** Reads the identity of the file a page-size source parses, or `null` when it cannot be read. */
@@ -376,9 +423,7 @@ function mergeDominantImageAnalysis(
  * The single owner of one source's parsed page geometry, shared by a store and
  * its forks. It parses the source once per source identity, keeps the parsed
  * pages until the last handle closes, and parses again when the source file's
- * identity changes. Its budget is the parsed records: about 256 bytes per fully
- * populated page, so 2.4 MiB for a 10,000-page book and 49 MiB at the native
- * 200,000-page ceiling. Concurrent cold reads join one parse.
+ * identity changes. Concurrent cold reads join one parse.
  */
 class PdfPageSizeSnapshotOwner {
     private snapshot: IPdfPageSizeSnapshot | null = null;
@@ -590,11 +635,4 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
         this.closed = true;
         await this.owner.release();
     }
-}
-
-export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSizesOptions) {
-    return new PdfPageSizeStore(
-        () => readPdfPageSizeChunks(pdfPath, options),
-        () => readPdfPageSizeSourceIdentity(pdfPath),
-    );
 }

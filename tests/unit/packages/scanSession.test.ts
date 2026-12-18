@@ -126,7 +126,7 @@ function makePreviewReport(rawLength: number, outputLength: number) {
 }
 
 describe('createScanSession indexed detection, preview bases, and conversion publication', () => {
-    it('reads indexed u64 detection records, counts blanks, and releases ephemeral record tables', async () => {
+    it('reads indexed u64 detection records, counts blanks, and keeps calibration records until the session closes', async () => {
         const recordFile = encodeDetectionTable([makeDetectionRecord(1, false), makeDetectionRecord(2, true)]);
         const released: Uint8Array[] = [];
         const session = createScanSession<Uint8Array>({
@@ -137,7 +137,20 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
                 expect(job.kind).toBe('scan-detect');
                 onProgress(1, 2);
                 onProgress(2, 2);
-                return { output: recordFile, report: { pageCount: 2 } };
+                return {
+                    output: recordFile,
+                    report: {
+                        pageCount: 2,
+                        placementAnchorSummary: {
+                            schemaVersion: 2,
+                            sampleCount: 0,
+                            referenceHeightPoints: 0,
+                            toleranceNormalized: 0,
+                            topEdgeNormalized: 0,
+                            clusters: [],
+                        },
+                    },
+                };
             },
             async read(file, start, end) {
                 return file.subarray(start, end);
@@ -173,6 +186,9 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
             throw new Error('Expected completed detection state');
         }
         expect(completed.results.map((record) => record.pageNumber)).toEqual([1, 2]);
+        expect(completed.detectionResultStoreId).toBe(completed.jobId);
+        expect(released).toEqual([]);
+        session.close();
         expect(released).toEqual([recordFile]);
     });
 

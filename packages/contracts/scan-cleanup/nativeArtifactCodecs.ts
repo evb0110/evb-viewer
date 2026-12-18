@@ -5,8 +5,6 @@ import {
 } from '@contracts/scan-cleanup/ipcRequestCodecs';
 import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
-import type { IsEqual } from 'type-fest';
-import { SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA } from '@contracts/browserPageOpsWriters';
 import {
     SCAN_CLEANUP_BINARIZATION_METHODS,
     SCAN_CLEANUP_CANVAS_POLICIES,
@@ -35,7 +33,6 @@ import {
     type INativeScanCleanupOutputMetadataV3,
     type INativeScanCleanupPageMetadataV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
-import type { AnalysisJob, ReconciliationCandidate } from '@contracts/scan-cleanup/nativeWire.generated';
 import {
     SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA,
     SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA,
@@ -52,7 +49,7 @@ const MAX_OUTPUT_METADATA_JSON_LENGTH = 16 * 1024 * 1024;
 export class InvalidScanCleanupNativeArtifactError extends Error {
     // Stable typed-error discriminator consumed across process boundaries.
     readonly code = 'native-failure' as const;
-    readonly artifact: 'page metadata' | 'output metadata' | 'analysis details' | 'analysis plan';
+    readonly artifact: 'page metadata' | 'output metadata';
 
     constructor(artifact: InvalidScanCleanupNativeArtifactError['artifact'], detail: string) {
         super(`Invalid evb-scan-cleanup ${artifact}: ${detail}`);
@@ -70,41 +67,6 @@ const nonNegativeFinite = v.pipe(finite, v.minValue(0));
 const positiveFinite = v.pipe(finite, v.minValue(Number.MIN_VALUE));
 const isOrthogonalRotation = v.picklist(SCAN_CLEANUP_PAGE_ROTATIONS);
 const isLayout = v.picklist(SCAN_CLEANUP_LAYOUT_CLASSIFICATIONS);
-
-const analysisJobSchema = v.strictObject({
-    index: nonNegativeInteger,
-    view: v.picklist(['primary', 'alternate']),
-    rerun: v.boolean(),
-    documentPrior: v.exactOptional(v.custom<NonNullable<AnalysisJob['documentPrior']>>(isRecord)),
-});
-type TAssertAnalysisJobParity<T extends true> = T;
-export type TAnalysisJobSchemaParity = TAssertAnalysisJobParity<IsEqual<v.InferOutput<typeof analysisJobSchema>, AnalysisJob>>;
-
-const wireAnalysisJobSchema = v.pipe(
-    v.unknown(),
-    v.transform((value) => {
-        // Serde serializes None as null. The generated TS type represents it by omission.
-        if (isRecord(value) && value.documentPrior === null) {
-            const { documentPrior: _omitted, ...job } = value;
-            return job;
-        }
-        return value;
-    }),
-    analysisJobSchema,
-);
-
-const analyzeDetailsSchema = v.pipe(v.string(), v.parseJson(), v.object({ reconciliation: v.custom<ReconciliationCandidate>(isRecord) }));
-const planAnalysisDetailsSchema = v.pipe(
-    v.string(),
-    v.parseJson(),
-    v.variant('kind', [
-        v.strictObject({
-            kind: v.literal('analyze'),
-            jobs: v.pipe(v.array(wireAnalysisJobSchema), v.minLength(1)),
-        }),
-        v.strictObject({ kind: v.literal('finished'), pages: v.array(v.string()) }),
-    ]),
-);
 
 const pointSchema = v.looseObject({
     x: finite,
@@ -663,36 +625,6 @@ export function decodeNativeScanCleanupPageMetadataJson(text: string) {
     return decodeNativeScanCleanupPageMetadata(parseArtifactJson(text, 'page metadata', MAX_PAGE_METADATA_JSON_LENGTH));
 }
 
-export function decodeNativeScanCleanupPageResult(pageMetadataJson: string) {
-    return { pageMetadataJson, pageMetadata: decodeNativeScanCleanupPageMetadataJson(pageMetadataJson) };
-}
-
-export function decodeScanCleanupAnalyzeDetails(detailsJson: string) {
-    return parseArtifact(analyzeDetailsSchema, detailsJson, 'analysis details');
-}
-
-export function decodeScanCleanupPlanAnalysisDetails(detailsJson: string) {
-    const step = parseArtifact(planAnalysisDetailsSchema, detailsJson, 'analysis plan');
-    if (step.kind === 'analyze') {
-        return step;
-    }
-    return { kind: step.kind, pages: step.pages.map(decodeNativeScanCleanupPageResult) };
-}
-
-export function validateScanCleanupAnalysisJobs(
-    jobs: readonly AnalysisJob[],
-    { pageCount, hasAlternateForIndex }: { pageCount: number; hasAlternateForIndex: (index: number) => boolean },
-): void {
-    for (const { index, view } of jobs) {
-        if (index < 0 || index >= pageCount) {
-            fail('analysis plan', `referenced out-of-range page index ${String(index)} for ${String(pageCount)} inputs`);
-        }
-        if (view === 'alternate' && !hasAlternateForIndex(index)) {
-            fail('analysis plan', `page index ${String(index)} has no alternate view`);
-        }
-    }
-}
-
 export function decodeNativeScanCleanupPreviewPageMetadataJson(text: string): TNativeScanCleanupPreviewPageArtifactMetadataV3 {
     const metadata = decodeNativeScanCleanupPageMetadataJson(text);
     const preview = {
@@ -762,9 +694,4 @@ export function decodeNativeScanCleanupPreviewOutputMetadataJson(text: string): 
     const metadata = decodeNativeScanCleanupOutputMetadataJson(text);
     parseArtifact(previewOutputTypedSchema, metadata, 'output metadata');
     return metadata as TNativeScanCleanupPreviewOutputArtifactMetadataV3;
-}
-
-/** PDF page operations emit a document-wide loss result on successful output. */
-export function decodeScanCleanupPageOpsResult(text: string) {
-    return v.parse(SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA, text.trim().length === 0 ? {} : JSON.parse(text));
 }
