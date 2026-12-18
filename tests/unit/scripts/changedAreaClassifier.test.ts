@@ -13,12 +13,13 @@ import {
 } from 'node:fs';
 import { cp, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { removeTemporaryDirectory, removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as v from 'valibot';
 import { parse as parseYaml } from 'yaml';
 import { vitestProjects } from '../../../vitest.shared.config';
 
@@ -386,11 +387,37 @@ describe('changed-area classifier', () => {
             'packages/wasm-runtime/verified.ts',
             'android/app/src/main/AndroidManifest.xml',
             'native/evb-engine/src/android.rs',
+            'native/evb-ocr-inference/src/gemm_neon.rs',
+            'native/hayro-jpeg2000/src/lib.rs',
+            'native/jpeg-decoder-compat/src/lib.rs',
+            'native/scan-job/src/lib.rs',
+            'native/pdf-page-ops/src/incremental.rs',
             'nuxt.config.ts',
         ]) {
             const result = classifyChangedFiles([file], pr);
             expect(result.selected, file).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
             expect(result.fallback_reasons, file).not.toContainEqual(expect.objectContaining({ pattern: 'unmatched_path' }));
+        }
+        // Only local paths affect this classifier. The unit lane has no registry
+        // cache, and patched external crates have explicit probes above.
+        const metadata = execFileSync(
+            'cargo',
+            ['metadata', '--manifest-path', 'native/Cargo.toml', '--locked', '--offline', '--no-deps', '--format-version', '1'],
+            { encoding: 'utf8' },
+        );
+        const dependency = v.object({ path: v.optional(v.string()), kind: v.nullable(v.string()), target: v.nullable(v.string()) });
+        const member = v.object({ manifest_path: v.string(), dependencies: v.array(dependency) });
+        const { packages } = v.parse(v.object({ packages: v.array(member) }), JSON.parse(metadata));
+        const members = new Map(packages.map((pkg) => [dirname(pkg.manifest_path), pkg.dependencies]));
+        const linked = new Set([resolve('native/evb-engine')]);
+        for (const dir of linked) {
+            const probe = relative(process.cwd(), join(dir, 'src/lib.rs')).replaceAll('\\', '/');
+            expect(classifyChangedFiles([probe], pr).selected, probe).toEqual(expect.arrayContaining(['android_build', 'android_e2e']));
+            for (const dep of members.get(dir) ?? []) {
+                if (dep.path && dep.kind === null && (!dep.target?.includes('android') || dep.target === 'cfg(target_os = "android")')) {
+                    linked.add(dep.path);
+                }
+            }
         }
         expect(classifyChangedFiles(['android/app/build.gradle'], pr).lanes).toEqual([]);
         expect(selectLocalPrelandChecks(['android/app/build.gradle']).commands).toContain('pnpm run android:test');
@@ -449,8 +476,9 @@ describe('changed-area classifier', () => {
 
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
         const fullNativeJobs = NATIVE_RUNTIME_JOBS.toSpliced(BASE_JOBS.length + 1, 0, 'scan_cleanup_catastrophe');
+        const androidNativeJobs = [...NATIVE_RUNTIME_JOBS, 'android_build', 'android_e2e'];
         for (const [file, jobs] of [
-            ['native/pdf-page-ops/src/incremental.rs', NATIVE_RUNTIME_JOBS],
+            ['native/pdf-page-ops/src/incremental.rs', androidNativeJobs],
             ['native/pdf-search/src/lib.rs', NATIVE_RUNTIME_JOBS],
             ['.cargo/config.toml', fullNativeJobs],
             ['rust-toolchain.toml', fullNativeJobs],
@@ -2988,9 +3016,26 @@ exit 1
             expect(parsed.commands).toEqual(
                 expect.arrayContaining([
                     'pnpm run lint && pnpm run typecheck',
+                    'pnpm run build:fixture-codec',
                     'bash scripts/test-electron-e2e-headless.sh --no-build e2e-save',
                 ]),
             );
+        });
+
+        it('builds fixture-codec before dependent unit and browser suites in local preland plans', () => {
+            const tiffPlan = selectLocalPrelandChecks(['tests/unit/contracts/tiffEncoding.test.ts']);
+            const buildIndex = tiffPlan.commands.indexOf('pnpm run build:fixture-codec');
+            const unitIndex = tiffPlan.commands.findIndex((cmd) => cmd.includes('--project unit-core'));
+            expect(buildIndex).toBeGreaterThan(-1);
+            expect(unitIndex).toBeGreaterThan(buildIndex);
+
+            const browserPlan = selectLocalPrelandChecks(['tests/integration/browser/browserDjvuPngExportAcceptance.test.ts']);
+            const browserBuildIndex = browserPlan.commands.indexOf('pnpm run build:fixture-codec');
+            const browserRunIndex = browserPlan.commands.findIndex((cmd) =>
+                cmd.includes('tests/integration/browser/browserDjvuPngExportAcceptance.test.ts'),
+            );
+            expect(browserBuildIndex).toBeGreaterThan(-1);
+            expect(browserRunIndex).toBeGreaterThan(browserBuildIndex);
         });
 
         it('records fallback_reasons when broad patterns or unknown paths widen selection', () => {

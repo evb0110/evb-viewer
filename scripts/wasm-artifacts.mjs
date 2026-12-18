@@ -276,6 +276,7 @@ export const BROWSER_WASM_ENGINES = [
         hosted: true,
         mv3: true,
         mirror: id !== 'evb-engine-threads',
+        android: id !== 'evb-engine-threads',
     })),
     ...['pdf-reader', 'pdf-tile'].map((id) => ({
         id,
@@ -285,6 +286,7 @@ export const BROWSER_WASM_ENGINES = [
         hosted: true,
         mv3: true,
         mirror: true,
+        android: true,
     })),
 ];
 

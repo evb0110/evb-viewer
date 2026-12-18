@@ -12,7 +12,7 @@ import { createPdfPageSource, projectPdfPageMetricForView, resolveBoundedRasterD
 import type { IDocumentOpenSurfaceRenderOwner } from '@app/modules/document-viewer/public/openSurface';
 import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
 import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
-import { createPdfPageRasterSnapshotCache } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageRasterSnapshotCache';
+import { createPdfPageRasterCache } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageRasterCache';
 import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 import { renderPdfDocumentThumbnail } from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
 import type { IPdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
@@ -29,6 +29,7 @@ import {
 import {
     createPdfPageResources,
     resolvePdfCommittedRasterQuality,
+    type IPdfShownRaster,
     type IPdfRasterJob,
     type TPdfPageRasterState,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
@@ -139,8 +140,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         viewerContainer: options.viewerContainer,
         renderedPageStateVersion,
         markPageStateChanged,
-        getCommittedVisualRequestId: (pageNumber) =>
-            isCommittedVisual(pageNumber) ? (pageResources.get(pageNumber).shown?.requestId ?? null) : null,
+        getCommittedVisualRequestId: (pageNumber) => {
+            const resource = pageResources.get(pageNumber);
+            if (isCommittedVisual(pageNumber)) {
+                return resource.shown?.requestId ?? null;
+            }
+            return detailRaster.hasCurrentCoverage(pageNumber) ? (resource.job?.requestId ?? null) : null;
+        },
         queueFrame: () => queueFrame(),
         emitInitialVisualReady: options.emitInitialVisualReady,
     });
@@ -170,7 +176,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     });
     // What each page of this view wants and shows; the scheduler owns the work.
     const pageResources = createPdfPageResources();
-    const snapshotCache = createPdfPageRasterSnapshotCache();
+    const rasterCache = createPdfPageRasterCache(
+        viewportRasterSourceId,
+        performanceProfile.settledMaxCanvasPixels / 2,
+        canvasRenderer.cleanupCanvas,
+    );
     let hadSearchHighlights = false;
     let pointerInteractedPage: TPageNumber | null = null;
     const jobEqualizePageWidths = new WeakMap<IPdfRasterJob, boolean>();
@@ -233,8 +243,39 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     };
     const getRenderDocumentToken = () =>
         `${String(options.workingCopyPath.value ?? '')}\0${String(options.documentRevisionToken.value ?? '')}`;
-    const getPageSnapshotKey = (pageNumber: TPageNumber) =>
-        `${getRenderDocumentToken()}:${String(options.viewRotation?.value ?? 0)}:${pageRenderer.annotationPaintIdentity(pageNumber)}:${String(pageNumber)}`;
+    function retainedRasterKey(page: TPageNumber, scale: number, outputScale: number) {
+        return JSON.stringify([
+            getRenderDocumentToken(),
+            renderVersion,
+            options.viewRotation?.value ?? 0,
+            scale,
+            outputScale,
+            pageRenderer.annotationPaintIdentity(page),
+        ]);
+    }
+
+    function retainPage(page: TPageNumber, shown: IPdfShownRaster) {
+        const { render, quality } = shown;
+        const budget = documentSession.rasterScheduler?.surfaceBudget;
+        return Boolean(
+            budget &&
+            !disposed &&
+            documentSession.pdfDocument.value &&
+            shown.documentToken === getRenderDocumentToken() &&
+            shown.version === renderVersion &&
+            shown.targetViewRotation === (options.viewRotation?.value ?? 0) &&
+            quality.intent === 'settled' &&
+            quality.paintsAnnotations &&
+            !quality.wasClamped &&
+            render.paintCompleted &&
+            render.hasNoZoomAnnotations === false &&
+            !render.annotationInput?.nativeAnnotationAppearance &&
+            pageRenderer.isAnnotationInputCurrent(page, render.annotationInput) &&
+            !rotationPreviewCanvases.has(page) &&
+            !isCanvasContextLost(render.canvas) &&
+            rasterCache.retain(budget, page, retainedRasterKey(page, shown.targetScale, shown.targetOutputScale), render.canvas),
+        );
+    }
     const mountedRasterTargets = new Map<
         TPageNumber,
         {
@@ -274,50 +315,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         mountedRasterTargets.set(pageNumber, entry);
         return entry;
     };
-    function clearSnapshotPreviewCanvas(canvasHost: HTMLElement) {
-        const preview = canvasHost.querySelector<HTMLCanvasElement>('canvas[data-pdf-snapshot-preview="true"]');
-        if (preview) {
-            preview.width = 0;
-            preview.height = 0;
-            preview.remove();
-        }
-    }
-    function tryRestorePageSnapshotPreview(pageNumber: TPageNumber) {
-        if (isPagePainted(pageNumber)) {
-            return false;
-        }
-        const target = getMountedRasterTarget(pageNumber);
-        if (!target) {
-            return false;
-        }
-        if (target.canvasHost.querySelector('canvas[data-pdf-snapshot-preview="true"]')) {
-            return true;
-        }
-        const snapshot = snapshotCache.get(getPageSnapshotKey(pageNumber));
-        if (!snapshot) {
-            return false;
-        }
-        const previewCanvas = document.createElement('canvas');
-        previewCanvas.width = snapshot.width;
-        previewCanvas.height = snapshot.height;
-        previewCanvas.style.display = 'block';
-        previewCanvas.style.margin = '0';
-        previewCanvas.style.width = '100%';
-        previewCanvas.style.height = '100%';
-        previewCanvas.dataset.pdfSnapshotPreview = 'true';
-        previewCanvas.setAttribute('aria-hidden', 'true');
-        const ctx = previewCanvas.getContext('2d', { alpha: false });
-        if (!ctx) {
-            return false;
-        }
-        ctx.drawImage(snapshot.bitmap, 0, 0, previewCanvas.width, previewCanvas.height);
-        target.canvasHost.replaceChildren(previewCanvas);
-        const skeleton = target.container.querySelector<HTMLElement>('.document-page-skeleton');
-        if (skeleton) {
-            skeleton.style.display = 'none';
-        }
-        return true;
-    }
     function isPageInTextHydrationScope(pageNumber: TPageNumber, visibleRange: PdfUi.IPageRange) {
         if (pageNumber < visibleRange.start || pageNumber > visibleRange.end) {
             return false;
@@ -480,10 +477,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             canvas.height > Math.ceil(grid.pixelHeight * PDF_RASTER_SUPERSAMPLE_REUSE_MAX_RATIO)
         );
     }
-    function isCommittedRasterSupersampledForTarget(
-        shown: NonNullable<ReturnType<typeof pageResources.get>['shown']>,
-        pageNumber: TPageNumber,
-    ) {
+    function isCommittedRasterSupersampledForTarget(shown: IPdfShownRaster, pageNumber: TPageNumber) {
         const currentScale = viewport.getPageRenderScale(pageNumber);
         if (
             shown.targetViewRotation !== (options.viewRotation?.value ?? 0) ||
@@ -686,6 +680,17 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 ...(effectiveMaxCanvasPixels === undefined ? {} : { maxCanvasPixels: effectiveMaxCanvasPixels }),
                 ...(resolvePostAnnotationMaxCanvasPixels === undefined ? {} : { resolvePostAnnotationMaxCanvasPixels }),
                 ...reusable,
+                ...(!annotationCommit && !job.renderOptions.forceRerender && job.renderOptions.contentIntent !== 'canvas-only-refine'
+                    ? {
+                          restoreCanvas: (width: number, height: number) =>
+                              rasterCache.take(
+                                  demand.pageNumber,
+                                  retainedRasterKey(demand.pageNumber, job.targetScale, job.targetOutputScale),
+                                  width,
+                                  height,
+                              ),
+                      }
+                    : {}),
                 ...(annotationCommit
                     ? {
                           annotationInput: () => annotationCommit.prepare(page, captureSettlement, signal, reserveAppearanceBytes),
@@ -766,7 +771,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     : { availableBytesBeforeRender: prepareContext.availableBytesBeforeRender }),
             };
         },
-        reusesRaster: (prepared) => prepared.reusedRender !== undefined,
+        reusesRaster: (prepared) => prepared.render.paintCompleted === true,
         start: (prepared) => prepared.render.startRender(),
         additionalResourceBytes: (prepared) => prepared.render.additionalResourceBytes,
         grantedPixels: (prepared) => prepared.render.grantedPixels,
@@ -824,7 +829,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     return false;
                 }
             }
-            const previousRender = pageResources.get(pageNumber).shown?.render;
+            const previous = pageResources.get(pageNumber).shown;
+            const previousRender = previous?.render;
             // The one accepted publication: raster, layer state and residency together.
             const publishRaster: TPdfRasterPublication = (layers) => {
                 if (!isPreparedRasterCurrent(prepared)) {
@@ -853,7 +859,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 }
                 detailRaster.handleBaseCommit(pageNumber, prepared.render);
                 canvasRenderer.applyContainerUserUnit(prepared.container, prepared.render.userUnit);
-                clearSnapshotPreviewCanvas(prepared.canvasHost);
                 canvasRenderer.mountCanvas(prepared.canvasHost, prepared.render.canvas, previousRender?.canvas);
                 if (!commitRaster()) {
                     return false;
@@ -862,8 +867,17 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 retriedContextLostPages.delete(pageNumber);
                 clearPendingContextRestore(pageNumber);
                 watchShownPageCanvases(pageNumber, prepared.render);
-                if (previousRender && previousRender.canvas !== prepared.render.canvas) {
-                    canvasRenderer.cleanupCanvasRenderResult(previousRender);
+                // Background pages must not displace a scale the reader just saw.
+                const invalidated = annotationCommit || prepared.job.renderOptions.forceRerender;
+                if (invalidated) {
+                    rasterCache.delete(pageNumber);
+                }
+                if (
+                    previous &&
+                    previous.render.canvas !== prepared.render.canvas &&
+                    (invalidated || pageNumber !== viewport.currentPage.value || !retainPage(pageNumber, previous))
+                ) {
+                    canvasRenderer.cleanupCanvasRenderResult(previous.render);
                 }
                 if (isBudgetDowngradedReplacement) {
                     const watermark = prepared.availableBytesBeforeRender ?? readAvailableSurfaceBytes();
@@ -878,11 +892,10 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     queueFrame();
                 }
                 clearPageRotationPreview(pageNumber, false);
-                initialVisual.handlePageCanvasMounted(canvasFence(prepared.job, demand));
-                const mandatory = viewport.demand.value.mandatoryRaster;
-                if (mandatory && isMandatoryRasterSettled(mandatory.range, renderVersion)) {
-                    viewport.settleMandatoryRaster(mandatory.id, true);
+                if (!prepared.render.wasClamped) {
+                    viewport.zoomPresentation.painted(pageNumber);
                 }
+                reportMountedVisual(prepared.job);
                 return true;
             };
             await pageRenderer.renderCommittedPageLayers(
@@ -918,7 +931,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 (!isStretchAndSettleActive() && !isViewportRasterDemanded(pageNumber))
             ) {
                 clearAuthoritativePage(pageNumber, false, {
-                    captureSnapshot: reason !== 'surface-budget-eviction',
+                    retainPixels: reason !== 'surface-budget-eviction',
                 });
             }
         },
@@ -1201,6 +1214,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     job.renderOptions.contentIntent === 'canvas-only-refine',
             )
             .forEach((job) => pageResources.setJobState(job.demand.pageNumber, job, 'in-flight'));
+        if (!isStretchAndSettleActive() && !renderOptions.annotationCommit) {
+            detailRaster.reconcile(demand.requiredPages.map(toPageNumber), true);
+        }
         scheduler.setDemand({
             sourceId: viewportRasterSourceId,
             input: schedulableJobs.map((job) => job.demand),
@@ -1267,6 +1283,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     ) {
         const previousVersion = renderVersion;
         renderVersion += 1;
+        rasterCache.clear();
         pageResources.reauthorize(
             renderVersion,
             getRenderDocumentToken(),
@@ -1323,9 +1340,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             } else if (previous.document !== null) {
                 const plan = documentSession.activeLoadPlan;
                 const preserved = plan.isSelectiveReload && plan.preserveVisibleContent;
-                if (!preserved) {
-                    snapshotCache.clear();
-                }
                 bumpRenderVersion(preserved, preserved ? (plan.pagesToInvalidate ?? []) : []);
             }
         },
@@ -1420,10 +1434,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     function clearAuthoritativePage(
         pageNumber: TPageNumber,
         invalidateScheduler = true,
-        clearOptions?: { captureSnapshot?: boolean; evictPageProxy?: boolean },
+        clearOptions?: { retainPixels?: boolean; evictPageProxy?: boolean },
     ) {
-        const captureSnapshot = clearOptions?.captureSnapshot ?? true;
+        const retainPixels = clearOptions?.retainPixels ?? true;
         const evictPageProxy = clearOptions?.evictPageProxy ?? false;
+        if (!retainPixels) {
+            rasterCache.delete(pageNumber);
+        }
         unwatchShownPageCanvases(pageNumber);
         clearPendingContextRestore(pageNumber);
         clearPageRotationPreview(pageNumber, true);
@@ -1436,35 +1453,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             });
         }
         const shown = pageResources.get(pageNumber).shown;
-        const render = shown?.render;
-        if (
-            captureSnapshot &&
-            shown &&
-            render &&
-            render.canvas.width > 0 &&
-            render.canvas.height > 0 &&
-            !isCanvasContextLost(render.canvas) &&
-            documentSession.pdfDocument.value !== null &&
-            isRasterScaleCurrent(shown.targetScale, viewport.getPageRenderScale(pageNumber))
-        ) {
-            const layout = render.layoutViewport ?? render.viewport;
-            snapshotCache.captureFromCanvas(getPageSnapshotKey(pageNumber), render.canvas, layout.width, layout.height, shown.targetScale);
-        }
-        if (render) {
-            canvasRenderer.cleanupCanvasRenderResult(render);
+        if (shown && (!retainPixels || !retainPage(pageNumber, shown))) {
+            canvasRenderer.cleanupCanvasRenderResult(shown.render);
         }
         pageRenderer.releasePageLayers(pageNumber);
         pageResources.release(pageNumber);
         budgetDowngradedWatermarkByPage.delete(pageNumber);
-        const target = getMountedRasterTarget(pageNumber);
-        if (target) {
-            clearSnapshotPreviewCanvas(target.canvasHost);
-            target.canvasHost.replaceChildren();
-            const skeleton = target.container.querySelector<HTMLElement>('.document-page-skeleton');
-            if (skeleton) {
-                skeleton.style.display = '';
-            }
-        }
+        getMountedRasterTarget(pageNumber)?.canvasHost.replaceChildren();
         if (evictPageProxy) {
             documentSession.evictPage(pageNumber);
         }
@@ -1474,7 +1469,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     // another view keeps its own, and the document owns the page cache.
     async function cleanupRenderedPages() {
         const release = activeRasterScheduler?.releaseSource(viewportRasterSourceId);
-        snapshotCache.clear();
         mountedRasterTargets.clear();
         hadSearchHighlights = false;
         pointerInteractedPage = null;
@@ -1483,7 +1477,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         budgetDowngradedWatermarkByPage.clear();
         bumpRenderVersion();
         [...pageResources.resources.keys()].forEach((pageNumber) =>
-            clearAuthoritativePage(pageNumber, false, { captureSnapshot: false, evictPageProxy: true }),
+            clearAuthoritativePage(pageNumber, false, { retainPixels: false, evictPageProxy: true }),
         );
         await Promise.all([release, detailRaster.release(), pageRenderer.cleanupAllLayers()]);
     }
@@ -1492,6 +1486,16 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         void pageStateVersions.get(pageNumber);
         const job = pageResources.get(pageNumber).job;
         return job?.rasterState === 'failed' && job.demand.consumerGeneration === renderVersion;
+    }
+    function isPageVisualReady(pageNumber: TPageNumber) {
+        return isCommittedVisual(pageNumber) || detailRaster.hasCurrentCoverage(pageNumber);
+    }
+    function reportMountedVisual(job: IPdfRasterJob) {
+        initialVisual.handlePageCanvasMounted(canvasFence(job, job.demand));
+        const mandatory = viewport.demand.value.mandatoryRaster;
+        if (mandatory && isMandatoryRasterSettled(mandatory.range, renderVersion)) {
+            viewport.settleMandatoryRaster(mandatory.id, true);
+        }
     }
     // Unsettled only while a range page this pass could paint (mounted, given a job, not failed) has no
     // pixels at the current scale, as when Fit Width moved the scale under it; a retired version settles.
@@ -1505,13 +1509,14 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pages.every(
                 (page) =>
                     !getMountedRasterTarget(page) ||
-                    isCommittedVisual(page) ||
+                    isPageVisualReady(page) ||
                     isPageRenderFailed(page) ||
                     isAwaitingRotationRevision(page),
             )
         );
     }
     let frameId: number | null = null;
+    let movingClipFrames = 0;
     let pendingFrameKind: 'none' | 'detail' | 'demand' = 'none';
     let disposed = false;
     let mandatoryDemandTaskId: number | null = null;
@@ -1580,7 +1585,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 return;
             }
             markPageStateChanged(pageNumber);
-            clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
+            clearAuthoritativePage(pageNumber, true, { retainPixels: false, evictPageProxy: false });
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
                 pendingVisibilityReconcile = true;
                 return;
@@ -1616,12 +1621,15 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         for (const [pageNumber, resource] of [...pageResources.resources]) {
             if (resource.shown && isCanvasContextLost(resource.shown.render.canvas)) {
                 markPageStateChanged(pageNumber);
-                clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
+                clearAuthoritativePage(pageNumber, true, { retainPixels: false, evictPageProxy: false });
                 needsReconcile = true;
             }
         }
 
         const hasShownRaster = [...pageResources.resources.values()].some((resource) => resource.shown !== null);
+        if (shouldRevalidateShown && !hasShownRaster) {
+            rasterCache.clear();
+        }
         if (shouldRevalidateShown && hasShownRaster) {
             detailRaster.revalidateAll();
             bumpRenderVersion(false);
@@ -1694,6 +1702,26 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         isActive: options.isActive,
         getScheduler: () => documentSession.rasterScheduler,
         getDocument: () => documentSession.pdfDocument.value,
+        getAnnotationSignature: pageRenderer.annotationPaintIdentity,
+        canPaintFirst(pageNumber) {
+            const { job } = pageResources.get(pageNumber);
+            return (
+                job?.rasterState === 'in-flight' &&
+                isRasterTargetCurrent(job, pageNumber) &&
+                !job.renderOptions.forceRerender &&
+                !job.renderOptions.annotationCommit &&
+                !rotationPreviewCanvases.has(pageNumber) &&
+                !isAwaitingRotationRevision(pageNumber) &&
+                !rasterCache.has(pageNumber, retainedRasterKey(pageNumber, job.targetScale, job.targetOutputScale))
+            );
+        },
+        onPresented(pageNumber, beforeBase) {
+            viewport.zoomPresentation.painted(pageNumber);
+            const { job } = pageResources.get(pageNumber);
+            if (beforeBase && job && isRasterTargetCurrent(job, pageNumber)) {
+                reportMountedVisual(job);
+            }
+        },
         getMountedTarget: getMountedRasterTarget,
         getScale: (pageNumber) => viewport.getPageRenderScale(pageNumber),
         getOutputScale: () => options.outputScale.value,
@@ -1702,7 +1730,25 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getSourceMaxPixels: (pageNumber) => resolvePdfRasterSourceMaxPixels(options.rasterDisplayProfile.value, pageNumber),
         // A rotation preview turns the old raster; a detail of it would not.
         isCommittedVisual: (pageNumber) => !rotationPreviewCanvases.has(pageNumber) && isCommittedVisual(pageNumber),
-        canStartWork: qualityRefineGate.canRefineVisibleRaster,
+        canExtendCoverage: () =>
+            performanceProfile.tier === 'high' &&
+            options.performancePolicy.clampedVisibleRefineMode === 'immediate' &&
+            !viewport.zoomPresentation.pending &&
+            !viewport.viewportWork.activeWorkKind.value &&
+            qualityRefineGate.canRefineVisibleRaster(),
+        canStartWork(strip) {
+            if (options.performancePolicy.clampedVisibleRefineMode !== 'immediate') {
+                return qualityRefineGate.canRefineVisibleRaster();
+            }
+            // A strip stays useful through a pan. Start a full replacement
+            // after two stationary frames, even when wheel momentum continues
+            // against a scroll limit. No separate timer or motion tracker.
+            if (!strip && movingClipFrames > 0 && !viewport.zoomPresentation.pending) {
+                queueDetailReconcileFrame();
+                return false;
+            }
+            return true;
+        },
         requestReconcileFrame: queueDetailReconcileFrame,
         onCanvasContextLost: () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -1712,6 +1758,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             queueDetailReconcileFrame();
         },
     });
+    function cancelReconcileFrame() {
+        if (frameId !== null) {
+            window.cancelAnimationFrame(frameId);
+            frameId = null;
+            pendingFrameKind = 'none';
+        }
+    }
     function scheduleReconcileFrame(kind: 'detail' | 'demand') {
         if (disposed) {
             return;
@@ -1723,6 +1776,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         frameId = window.requestAnimationFrame(() => {
+            if (movingClipFrames > 0) {
+                movingClipFrames -= 1;
+            }
             const scheduledKind = pendingFrameKind;
             pendingFrameKind = 'none';
             frameId = null;
@@ -1852,9 +1908,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         if (initialMissing.length === 0) {
             return;
         }
-        for (const page of initialMissing) {
-            tryRestorePageSnapshotPreview(page);
-        }
         await pendingRasterCancellation;
         const document = documentSession.pdfDocument.value;
         const version = renderVersion;
@@ -1953,16 +2006,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         if (!stretchAndSettleActive) {
             pruneOutOfScopeTextLayers(demand.visibleRange);
         }
-        for (const page of requiredPages) {
-            if (!isPagePainted(page)) {
-                tryRestorePageSnapshotPreview(page);
-            }
-        }
         const requiredStates = requiredPages.map(getPageRasterState);
-        detailRaster.reconcile(
-            requiredPages,
-            !stretchAndSettleActive && requiredStates.every((state) => state === 'current' || state === 'failed'),
-        );
+        detailRaster.reconcile(requiredPages, !stretchAndSettleActive);
         if (kind === 'detail') {
             return;
         }
@@ -2124,15 +2169,23 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         },
         { flush: 'sync' },
     );
+    // A discrete zoom already has a post-layout flush. Start its paint
+    // there so a cache hit can be displayed in the same animation frame.
+    const stopScaleWatch = watch(
+        viewport.scale.layoutScaleKey,
+        () => {
+            if (viewport.zoomPresentation.pending && viewport.demand.value.operational && !viewport.demand.value.mandatoryRaster) {
+                cancelReconcileFrame();
+                reconcileDemand();
+            }
+        },
+        { flush: 'post' },
+    );
     const stopDemandWatch = watch(
         viewport.demand,
         (demand) => {
             if (demand.mandatoryRaster) {
-                if (frameId !== null) {
-                    window.cancelAnimationFrame(frameId);
-                    frameId = null;
-                    pendingFrameKind = 'none';
-                }
+                cancelReconcileFrame();
                 queueMandatoryDemandTask();
                 return;
             }
@@ -2146,6 +2199,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const stopScrollClipWatch = watch(
         () => viewport.scrollClipRevision?.value,
         () => {
+            movingClipFrames = 3;
+            detailRaster.synchronizeVisibility();
             queueDetailReconcileFrame();
         },
         { flush: 'sync' },
@@ -2165,7 +2220,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         for (const [pageNumber, resource] of [...pageResources.resources]) {
             if (resource.shown && isCanvasContextLost(resource.shown.render.canvas)) {
                 markPageStateChanged(pageNumber);
-                clearAuthoritativePage(pageNumber, true, { captureSnapshot: false, evictPageProxy: false });
+                clearAuthoritativePage(pageNumber, true, { retainPixels: false, evictPageProxy: false });
                 cleared = true;
             }
         }
@@ -2336,9 +2391,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             if (transition.plan.isSelectiveReload && transition.plan.pagesToInvalidate) {
                 for (const pageNumber of transition.plan.pagesToInvalidate) {
                     const brandedPage = requirePageNumber(pageNumber);
-                    snapshotCache.delete(getPageSnapshotKey(brandedPage));
+                    rasterCache.delete(brandedPage);
                     if (!transition.plan.preserveVisibleContent) {
-                        clearAuthoritativePage(brandedPage, true, { captureSnapshot: false, evictPageProxy: true });
+                        clearAuthoritativePage(brandedPage, true, { retainPixels: false, evictPageProxy: true });
                     }
                 }
             } else if (!transition.plan.preserveVisibleContent) {
@@ -2381,6 +2436,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         unsubscribeDocumentTransitions();
         syncHeadroomSubscription(null);
         stopStretchSuspensionWatch();
+        stopScaleWatch();
         stopDemandWatch();
         stopPointerTextPromotionWatch();
         stopScrollClipWatch();
@@ -2390,9 +2446,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         stopAnnotationPaintWatch();
         stopPageSourceWatch();
         [...pendingLoadedDocumentWaits].forEach((giveUp) => giveUp());
-        if (frameId !== null) {
-            window.cancelAnimationFrame(frameId);
-        }
+        cancelReconcileFrame();
         if (mandatoryDemandTaskId !== null) {
             window.clearTimeout(mandatoryDemandTaskId);
         }
@@ -2402,7 +2456,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         await cancelRasterDemand();
         [...textLayerWaits].forEach((giveUp) => giveUp());
         await cleanupRenderedPages();
-        snapshotCache.clear();
         mountedRasterTargets.clear();
         pageRenderer.dispose();
     });
@@ -2442,7 +2495,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         releaseUnmountedPage: (pageNumber: TPageNumber) => clearAuthoritativePage(pageNumber),
         waitForPageTextLayerReady,
         renderedPageStateVersion,
-        isPageVisualReady: isCommittedVisual,
+        isPageVisualReady,
         getCommittedPageScale: (pageNumber: TPageNumber) =>
             isPagePainted(pageNumber) ? (pageResources.get(pageNumber).shown?.targetScale ?? null) : null,
         isPagePainted,

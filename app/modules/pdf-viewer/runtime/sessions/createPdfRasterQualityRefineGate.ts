@@ -1,9 +1,6 @@
 import type { TPdfClampedVisibleRefineMode } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 const QUALITY_REFINE_INPUT_IDLE_MS = 160;
-// Interrupting an expensive drawing can discard its prepared geometry. Let
-// short pauses between wheel bursts pass before starting the detail paint.
-const SLOW_PAGE_INPUT_IDLE_MS = 320;
 const SCROLL_MOTION_FALLBACK_RETRY_MS = 120;
 
 export interface ICreatePdfRasterQualityRefineGateOptions {
@@ -26,7 +23,7 @@ export interface IPdfRasterQualityRefineGate {
      * now. Under the constrained policy the refine waits for the viewport to
      * stay quiet, so a scroll or zoom is never competing with a repaint.
      */
-    canRefineVisibleRaster: (waitForInputIdle?: boolean) => boolean;
+    canRefineVisibleRaster: () => boolean;
     clearIdleTimer: () => void;
     /**
      * Restarts the idle window whenever the viewport interaction epoch moves.
@@ -73,7 +70,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
     }
 
     return {
-        canRefineVisibleRaster(waitForInputIdle = false) {
+        canRefineVisibleRaster() {
             if (options.isScrollMotionActive?.() === true) {
                 if (options.waitForScrollSettle) {
                     if (scrollSettleController === null) {
@@ -103,12 +100,11 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
                 return false;
             }
             clearScrollSettleWait();
-            if (!waitForInputIdle && (options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
+            if ((options.getClampedVisibleRefineMode() ?? 'immediate') === 'immediate') {
                 return true;
             }
             synchronizeViewportInteractionEpoch();
-            const idleMs = waitForInputIdle ? SLOW_PAGE_INPUT_IDLE_MS : QUALITY_REFINE_INPUT_IDLE_MS;
-            const remainingIdleMs = idleMs - (Date.now() - lastInteractionAtMs);
+            const remainingIdleMs = QUALITY_REFINE_INPUT_IDLE_MS - (Date.now() - lastInteractionAtMs);
             const scheduling =
                 typeof navigator === 'undefined'
                     ? undefined
@@ -127,7 +123,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
                     idleTimer = null;
                     options.requestReconcileFrame();
                 },
-                remainingIdleMs > 0 ? remainingIdleMs : idleMs,
+                remainingIdleMs > 0 ? remainingIdleMs : QUALITY_REFINE_INPUT_IDLE_MS,
             );
             return false;
         },

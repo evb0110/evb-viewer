@@ -27,6 +27,7 @@ function start(mode: 'run' | 'serve') {
     }
     const child = spawnNativeChildProcess(executable, [mode], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const closed = Promise.withResolvers<void>();
+    let idle: NodeJS.Timeout | undefined;
     let pending: PromiseWithResolvers<JobResult> | undefined;
     let progress: IEngineOptions['onProgress'];
     let stderr = '';
@@ -38,6 +39,10 @@ function start(mode: 'run' | 'serve') {
     function stop(reason: unknown = new Error('Document engine stopped')) {
         if (!stopped) {
             stopped = true;
+            clearTimeout(idle);
+            if (warm === engine) {
+                warm = undefined;
+            }
             pending?.reject(reason);
             void terminateDetachedChildProcess(child, 0).catch(() => child.kill());
         }
@@ -68,6 +73,7 @@ function start(mode: 'run' | 'serve') {
             return !pending && !stopped;
         },
         async execute(request: Request, options: IEngineOptions) {
+            clearTimeout(idle);
             const abort = () => void stop(options.signal?.reason);
             progress = options.onProgress;
             pending = Promise.withResolvers<JobResult>();
@@ -86,12 +92,17 @@ function start(mode: 'run' | 'serve') {
                 options.signal?.removeEventListener('abort', abort);
                 if (mode === 'run' || stopped) {
                     await closed.promise;
+                } else if (warm === engine) {
+                    // Release the parsed page, image caches and rasterizer high-water
+                    // allocations once the desktop has stopped submitting work.
+                    idle = setTimeout(() => void stop(), 30_000).unref();
                 }
             }
         },
     };
     child.once('close', (code, signal) => {
         stopped = true;
+        clearTimeout(idle);
         pending?.reject(new Error(stderr.trim() || `Document engine exited (${signal ?? code})`));
         processes.delete(engine);
         if (warm === engine) {
@@ -138,34 +149,50 @@ async function moveStage(source: string, target: string, signal?: AbortSignal) {
     return target;
 }
 
-export function runDesktopEngine<K extends Job['kind']>(
-    job: { kind: K } & Extract<Job, { kind: K }>,
-    inputs: readonly string[],
-    options?: IDesktopOptions,
-): Promise<IEngineResult<K, string>>;
-export async function runDesktopEngine(job: Job, inputs: readonly string[], options: IDesktopOptions = {}) {
-    const execute = async (scratch: string) => {
-        options.signal?.throwIfAborted();
-        const result = await processFor(job).execute(
-            {
-                job,
-                inputs: [...inputs],
-                scratch,
-                cores: availableParallelism(),
-                memoryMb: Math.floor(freemem() / (1024 * 1024)),
-            },
-            options,
-        );
-        options.signal?.throwIfAborted();
-        const output =
-            result.output === null
-                ? null
-                : await moveStage(
-                      join(scratch, result.output),
-                      options.outputPath ?? join(getAppTempDir(), `engine-${randomUUID()}.pdf`),
-                      options.signal,
-                  );
-        return { output, report: result.report };
-    };
-    return options.scratch ? execute(options.scratch) : usingManagedScratchScope('engine-', getAppTempDir(), execute);
+function createRunner(getProcess: typeof processFor) {
+    function run<K extends Job['kind']>(
+        job: { kind: K } & Extract<Job, { kind: K }>,
+        inputs: readonly string[],
+        options?: IDesktopOptions,
+    ): Promise<IEngineResult<K, string>>;
+    async function run(job: Job, inputs: readonly string[], options: IDesktopOptions = {}) {
+        const execute = async (scratch: string) => {
+            options.signal?.throwIfAborted();
+            const result = await getProcess(job).execute(
+                {
+                    job,
+                    inputs: [...inputs],
+                    scratch,
+                    cores: availableParallelism(),
+                    memoryMb: Math.floor(freemem() / (1024 * 1024)),
+                },
+                options,
+            );
+            options.signal?.throwIfAborted();
+            const output =
+                result.output === null
+                    ? null
+                    : await moveStage(
+                          join(scratch, result.output),
+                          options.outputPath ?? join(getAppTempDir(), `engine-${randomUUID()}.pdf`),
+                          options.signal,
+                      );
+            return { output, report: result.report };
+        };
+        return options.scratch ? execute(options.scratch) : usingManagedScratchScope('engine-', getAppTempDir(), execute);
+    }
+
+    return run;
+}
+
+export const runDesktopEngine = createRunner(processFor);
+
+/** One exclusive child for a job that needs a model-free selection before recognition. */
+export async function withDesktopEngine<T>(use: (run: typeof runDesktopEngine) => Promise<T>) {
+    const child = start('serve');
+    try {
+        return await use(createRunner(() => child));
+    } finally {
+        await child.stop();
+    }
 }

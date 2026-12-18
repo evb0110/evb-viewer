@@ -133,3 +133,54 @@ fn save_and_reopen_an_annotation_without_writing_the_input() {
     assert_eq!(read["report"]["data"]["pageCount"], 1);
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[test]
+fn warm_tile_paints_follow_the_page_transform_appearances_and_source_revision() {
+    let scratch = std::env::temp_dir().join(format!("evb-tiles-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let input = scratch.join("doc.pdf");
+    let forms = root.join("electron/pdf-preservation/forms.pdf");
+    let plain = root.join("release/packaged-core-smoke.pdf");
+    fs::copy(&forms, &input).unwrap();
+    let paint = |file: &Path, page: u32, intent: &str, offset: i32, revision: Option<&str>| {
+        let request = json!({
+            "inputs": [file], "scratch": scratch,
+            "job": {"kind": "pdf-operation", "options": {
+                "operation": "renderPageTile", "pages": [page],
+                "payload": {
+                    "revision": revision, "slice": {"intent": intent},
+                    "width": 306, "height": 396, "opaque": true,
+                    "matrix": [0.5, 0, 0, -0.5, offset, 396]
+                }
+            }}
+        });
+        let response = run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        );
+        let event = serde_json::to_value(response).unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        let pixels = fs::read(scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
+        assert_eq!(pixels.len(), 306 * 396 * 4);
+        Sha256::digest(pixels)
+    };
+    let first = Some("first");
+    let visible = paint(&input, 1, "display", 0, first);
+    let moved = paint(&input, 1, "display", -24, first);
+    assert_ne!(visible, moved);
+    assert_eq!(moved, paint(&input, 1, "display", -24, None));
+    assert_eq!(visible, paint(&input, 1, "display", 0, first));
+    assert_ne!(visible, paint(&input, 1, "none", 0, first));
+    assert_eq!(visible, paint(&input, 1, "display", 0, first));
+    assert_ne!(visible, paint(&input, 2, "display", 0, first));
+    assert_eq!(visible, paint(&input, 1, "display", 0, first));
+    fs::copy(&plain, &input).unwrap();
+    let replaced = paint(&input, 1, "display", 0, Some("second"));
+    assert_ne!(visible, replaced);
+    assert_eq!(visible, paint(&forms, 1, "display", 0, Some("second")));
+    assert_eq!(replaced, paint(&plain, 1, "display", 0, None));
+    fs::remove_dir_all(scratch).unwrap();
+}

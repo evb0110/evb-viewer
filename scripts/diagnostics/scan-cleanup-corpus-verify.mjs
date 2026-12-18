@@ -742,7 +742,11 @@ function enginePlanParityFailures(analysis, previewOutputs, finalRow, summaryWar
         finalRow.semanticMode === 'grayscale' &&
         Array.isArray(summaryWarnings) &&
         summaryWarnings.some((warning) => typeof warning === 'string' && PALE_COLLAPSE_WARNING_PATTERN.test(warning));
-    if (finalRow.semanticMode !== analysis.recommendedOutputMode && !paleCollapseGrayscaleFallback) {
+    if (
+        finalRow.representation !== 'source-preserved' &&
+        finalRow.semanticMode !== analysis.recommendedOutputMode &&
+        !paleCollapseGrayscaleFallback
+    ) {
         failures.push(`mode ${String(finalRow.semanticMode)} != ${String(analysis.recommendedOutputMode)}`);
     }
     const expectedTone = previewOutput.textToneDiagnostics;
@@ -925,6 +929,23 @@ async function locateConversionJobScratchDir(conversionScratch) {
     return entries.length === 1 ? join(conversionScratch, entries[0].name) : null;
 }
 
+export function requireFinalPerPageRows(convertReport) {
+    const rows = Array.isArray(convertReport?.perPageStreamSizes) ? convertReport.perPageStreamSizes : [];
+    const expectedOutputs = Array.isArray(convertReport?.outputMappings)
+        ? convertReport.outputMappings.filter((mapping) => mapping.outputOrdinal !== null).length
+        : 0;
+    if (rows.length !== expectedOutputs) {
+        throw new Error(
+            `Scan conversion diagnostics emitted ${String(rows.length)} perPageStreamSizes row(s) for ${String(expectedOutputs)} output page(s)`,
+        );
+    }
+    return rows;
+}
+
+export function collectAutomaticCompactPreservedPages(combinedPages) {
+    return combinedPages.filter((page) => page.representation === 'preserved-compact-source' && page.preserveOriginalQuality !== true);
+}
+
 async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission) {
     const fixtureOptions = resolveFixtureOptions(fixture);
     const engineSettings = {
@@ -999,26 +1020,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     }
 
     const finalRowsBySourcePage = new Map();
-    const rawRows =
-        convertReport.perPageStreamSizes.length > 0
-            ? convertReport.perPageStreamSizes
-            : convertReport.outputMappings
-                  .filter((mapping) => mapping.outputOrdinal !== null)
-                  .map((mapping) => ({
-                      sourcePageNumber: mapping.sourcePage,
-                      outputPageNumber: mapping.outputOrdinal,
-                      outputOrdinal: mapping.outputOrdinal,
-                      semanticMode: analyzedRuns.find((entry) => entry.pageNumber === mapping.sourcePage)?.analysis.recommendedOutputMode,
-                      representation: 'preserved-compact-source',
-                      preservationReason: 'lossless-preserve-original-quality',
-                      sourceDpi: analyzedRuns.find((entry) => entry.pageNumber === mapping.sourcePage)?.sourceDpi ?? 300,
-                      renderDpi: analyzedRuns.find((entry) => entry.pageNumber === mapping.sourcePage)?.sourceDpi ?? 300,
-                      half: mapping.half,
-                      rotationDegrees: mapping.rotationDegrees,
-                      textToneApplied: false,
-                      renderGeometry: {},
-                      streamBytes: {},
-                  }));
+    const rawRows = requireFinalPerPageRows(convertReport);
     for (const row of rawRows) {
         const list = finalRowsBySourcePage.get(row.sourcePageNumber) ?? [];
         list.push(row);
@@ -1190,7 +1192,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             : unauthorizedSourceMrcPages.map((page) => String(page.sourcePageNumber)).join(', '),
     );
 
-    const preservedPages = combinedPages.filter((page) => page.representation === 'preserved-compact-source');
+    const preservedPages = collectAutomaticCompactPreservedPages(combinedPages);
     if (preservedPages.length > 0) {
         report.add(
             'compact source-layer retention',

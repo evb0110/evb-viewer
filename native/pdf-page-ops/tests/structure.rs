@@ -244,6 +244,10 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
             },
             &[
                 "--empty",
+                // qpdf's default compression can put /FlateDecode on a
+                // zero-byte appearance. Poppler versions disagree on how
+                // to display that invalid stream. Keep the authored form.
+                "--stream-data=preserve",
                 "--coalesce-contents",
                 "--pages",
                 "in.pdf",
@@ -270,6 +274,13 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
                 )
             {
                 oracle.compare(op.clone(), &[&input], args);
+                if path.ends_with("synthetic-annotation-interoperability.pdf")
+                    && matches!(op, AssemblePages { primary: None, .. })
+                {
+                    // A legacy note with an intentionally blank appearance
+                    // must remain invisible after importing its page.
+                    assert!(oracle.render("rust.pdf", 1) == oracle.render("in.pdf", 1));
+                }
                 outputs += 1;
             }
         }
@@ -524,4 +535,174 @@ fn controls(oracle: &Oracle) {
         Document::load_mem(&modern).unwrap().get_object((2, 0)),
         Ok(Object::Dictionary(_))
     ));
+}
+
+#[test]
+fn optimize_strips_ascii85_flate_wrapper_when_smaller_and_preserves_pixels_and_text() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use lopdf::{dictionary, Document, Object, Stream};
+    use std::io::Write;
+
+    fn encode_ascii85(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len() * 5 / 4 + 8);
+        for chunk in bytes.chunks(4) {
+            let mut val: u32 = 0;
+            for i in 0..4 {
+                val = (val << 8) | u32::from(*chunk.get(i).unwrap_or(&0));
+            }
+            if chunk.len() == 4 && val == 0 {
+                out.push(b'z');
+            } else {
+                let mut digits = [0u8; 5];
+                for d in digits.iter_mut().rev() {
+                    *d = (val % 85) as u8 + 33;
+                    val /= 85;
+                }
+                out.extend_from_slice(&digits[..chunk.len() + 1]);
+            }
+        }
+        out.extend_from_slice(b"~>");
+        out
+    }
+
+    let width = 128usize;
+    let height = 128usize;
+    let mut raw_rgb = vec![0u8; width * height * 3];
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) * 3;
+            raw_rgb[i] = ((x * 7 + y * 3) & 255) as u8;
+            raw_rgb[i + 1] = (((x * 13) ^ (y * 11)) & 255) as u8;
+            raw_rgb[i + 2] = ((x * 5 + y * 17) & 255) as u8;
+        }
+    }
+    let mut flate_enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    flate_enc.write_all(&raw_rgb).unwrap();
+    let flate_bytes = flate_enc.finish().unwrap();
+    let a85_flate = encode_ascii85(&flate_bytes);
+
+    // Also include a predictor-encoded [/ASCII85Decode /FlateDecode] image with aligned DecodeParms.
+    let mut predicted = Vec::with_capacity(height * (1 + width * 3));
+    for y in 0..height {
+        predicted.push(0); // PNG None filter
+        predicted.extend_from_slice(&raw_rgb[y * width * 3..(y + 1) * width * 3]);
+    }
+    let mut pred_enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    pred_enc.write_all(&predicted).unwrap();
+    let a85_pred_flate = encode_ascii85(&pred_enc.finish().unwrap());
+
+    let mut doc = Document::with_version("1.4");
+    doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let img_id = doc.add_object(Object::Stream(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width as i64,
+            "Height" => height as i64,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+            "Filter" => vec![Object::Name(b"ASCII85Decode".to_vec()), Object::Name(b"FlateDecode".to_vec())],
+        },
+        a85_flate,
+    )));
+    let pred_img_id = doc.add_object(Object::Stream(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width as i64,
+            "Height" => height as i64,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+            "Filter" => vec![Object::Name(b"ASCII85Decode".to_vec()), Object::Name(b"FlateDecode".to_vec())],
+            "DecodeParms" => vec![
+                Object::Null,
+                Object::Dictionary(dictionary! {
+                    "Predictor" => 15,
+                    "Colors" => 3,
+                    "BitsPerComponent" => 8,
+                    "Columns" => width as i64,
+                }),
+            ],
+        },
+        a85_pred_flate,
+    )));
+    let content_raw = b"BT /F1 14 Tf 16 144 Td (ReportLab ledger line 42) Tj ET\nq 128 0 0 128 0 0 cm /Im0 Do Q\nq 128 0 0 128 140 0 cm /Im1 Do Q\n";
+    let mut content_enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    content_enc.write_all(content_raw).unwrap();
+    let content_id = doc.add_object(Object::Stream(Stream::new(
+        dictionary! {
+            "Filter" => vec![Object::Name(b"ASCII85Decode".to_vec()), Object::Name(b"FlateDecode".to_vec())],
+        },
+        encode_ascii85(&content_enc.finish().unwrap()),
+    )));
+    let pages_id = doc.new_object_id();
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 280.into(), 170.into()],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => dictionary! { "Im0" => img_id, "Im1" => pred_img_id },
+        },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    let mut source = Vec::new();
+    doc.save_to(&mut source).unwrap();
+
+    let mut optimized = Vec::new();
+    let report = execute(
+        &Operation::OptimizeRewrite { recompress: true },
+        &[&source],
+        &mut optimized,
+    )
+    .unwrap();
+    assert_eq!(report.page_count, 1);
+    assert!(
+        optimized.len() < source.len(),
+        "expected ASCII85 stripping to shrink PDF: source={} optimized={}",
+        source.len(),
+        optimized.len()
+    );
+    assert!(
+        !optimized.windows(13).any(|w| w == b"ASCII85Decode"),
+        "expected ASCII85Decode wrapper to be stripped from optimized PDF"
+    );
+
+    let oracle = Oracle::new();
+    fs::write(oracle.dir.join("in.pdf"), &source).unwrap();
+    fs::write(oracle.dir.join("rust.pdf"), &optimized).unwrap();
+    oracle.run(&["--check", "rust.pdf"], &[0]);
+    assert_eq!(oracle.render("rust.pdf", 1), oracle.render("in.pdf", 1));
+    let pdftotext = external_tool::tool_path("PDFTOTEXT_PATH", "poppler", "pdftotext");
+    let src_text = Command::new(&pdftotext)
+        .current_dir(&oracle.dir)
+        .args(["in.pdf", "-"])
+        .output()
+        .unwrap();
+    let opt_text = Command::new(&pdftotext)
+        .current_dir(&oracle.dir)
+        .args(["rust.pdf", "-"])
+        .output()
+        .unwrap();
+    assert!(src_text.status.success() && opt_text.status.success());
+    assert_eq!(opt_text.stdout, src_text.stdout);
+    assert!(String::from_utf8_lossy(&opt_text.stdout).contains("ReportLab ledger line 42"));
 }

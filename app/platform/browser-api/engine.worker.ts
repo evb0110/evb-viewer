@@ -2,6 +2,7 @@
 import '@app/platform/legacyBrowserBuiltins';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { createNativeWasmToolLoader } from '@app/platform/browser/nativeWasmTool';
+import { NativeWasmThreadStartError } from '@app/platform/browser/nativeWasmThreadedTool';
 import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
 import { fillCheckedWasmCryptoRandom } from '@contracts/getCheckedWasmMemoryView';
@@ -20,6 +21,7 @@ export interface IEngineWorkerRequest {
     job: Job;
     inputs: readonly Blob[];
     scratch: string;
+    allowThreads?: boolean | undefined;
     output?: IEngineWorkerOutputStage | undefined;
 }
 
@@ -205,35 +207,54 @@ function createFiles(inputs: readonly Blob[]) {
     };
 }
 
-async function run({ inputs, scratch, job, output }: IEngineWorkerRequest) {
+async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorkerRequest) {
     const files = createFiles(inputs);
     const cores = navigator.hardwareConcurrency || 1;
-    const threaded = self.crossOriginIsolated && typeof SharedArrayBuffer === 'function' && cores > 1 && job.kind.startsWith('scan-');
-    const loader = createNativeWasmToolLoader({
-        prefix: 'evb_engine',
-        runExport: 'run',
-        label: 'document engine',
-        path: browserWasmPath('evb-engine.wasm'),
-        maxRequestBytes: 64 * 1024 * 1024,
-        maxOutputBytes: 128 * 1024 * 1024,
-        imports: files.imports,
-        ...(threaded
-            ? {
-                  threads: {
-                      path: browserWasmPath('evb-engine-threads.wasm'),
-                      count: Math.min(cores, 4),
-                      faultPort() {
-                          const { port1, port2 } = new MessageChannel();
-                          send({ type: 'thread', port: port1 });
-                          return port2;
+    const threaded =
+        allowThreads !== false &&
+        self.crossOriginIsolated &&
+        typeof SharedArrayBuffer === 'function' &&
+        cores > 1 &&
+        job.kind.startsWith('scan-');
+    const createLoader = (useThreads: boolean) =>
+        createNativeWasmToolLoader({
+            prefix: 'evb_engine',
+            runExport: 'run',
+            label: 'document engine',
+            path: browserWasmPath('evb-engine.wasm'),
+            maxRequestBytes: 64 * 1024 * 1024,
+            maxOutputBytes: 128 * 1024 * 1024,
+            imports: files.imports,
+            ...(useThreads
+                ? {
+                      threads: {
+                          path: browserWasmPath('evb-engine-threads.wasm'),
+                          count: Math.min(cores, 4),
+                          faultPort() {
+                              const { port1, port2 } = new MessageChannel();
+                              send({ type: 'thread', port: port1 });
+                              return port2;
+                          },
                       },
-                  },
-              }
-            : {}),
-    });
-    const request: Request = { inputs: inputs.map((_, i) => String(i)), scratch, job, cores: threaded ? cores : 1 };
+                  }
+                : {}),
+        });
+    let loader = createLoader(threaded);
+    let effectiveCores = threaded ? cores : 1;
     try {
-        const tool = await loader.load();
+        let tool: Awaited<ReturnType<typeof loader.load>>;
+        try {
+            tool = await loader.load();
+        } catch (error) {
+            if (!threaded || !(error instanceof NativeWasmThreadStartError)) {
+                throw error;
+            }
+            loader.discard();
+            loader = createLoader(false);
+            effectiveCores = 1;
+            tool = await loader.load();
+        }
+        const request: Request = { inputs: inputs.map((_, i) => String(i)), scratch, job, cores: effectiveCores };
         if (output) {
             await files.prepare(output);
         }
@@ -265,7 +286,12 @@ self.addEventListener('message', (event: MessageEvent<IEngineWorkerRequest>) => 
         return;
     }
     void run(event.data).catch((error: unknown) => {
-        const code = error instanceof DOMException && error.name === 'QuotaExceededError' ? 'storage-full' : 'io';
+        const code =
+            error instanceof DOMException && error.name === 'QuotaExceededError'
+                ? 'storage-full'
+                : (error instanceof DOMException || error instanceof Error) && error.name === 'NotReadableError'
+                  ? 'NotReadableError'
+                  : 'io';
         send({ type: 'error', code, message: error instanceof Error ? error.message : String(error) });
     });
 });

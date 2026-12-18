@@ -122,6 +122,130 @@ fn scan_and_resume() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn detect_reuses_preserved_checkpoints_without_reanalyzing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+
+    struct TrackingHost {
+        dir: PathBuf,
+        src: PathBuf,
+        cancel_after_progress: Option<u32>,
+        writes: RefCell<Vec<String>>,
+        progress_events: RefCell<Vec<(u32, u32)>>,
+    }
+
+    impl Host for TrackingHost {
+        fn input_len(&self, _i: usize) -> io::Result<u64> {
+            Ok(fs::metadata(&self.src)?.len())
+        }
+        fn read_at(&self, _i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            let mut f = File::open(&self.src)?;
+            f.seek(SeekFrom::Start(o))?;
+            f.read_exact(b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            self.writes.borrow_mut().push(n.to_owned());
+            Ok(Box::new(File::create(self.dir.join(n))?))
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.dir
+                .join(n)
+                .exists()
+                .then(|| fs::read(self.dir.join(n)))
+                .transpose()
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            fs::rename(self.dir.join(a), self.dir.join(b))
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            fs::remove_file(self.dir.join(n))
+        }
+        fn progress(&self, c: u32, t: u32) -> io::Result<()> {
+            self.progress_events.borrow_mut().push((c, t));
+            if self.cancel_after_progress == Some(c) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("scan-detect-resume-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/electron/document-ops-cleanup-two.pdf");
+    let settings = serde_json::json!({"layoutMode":"auto","outputMode":"auto","crop":true,"matchPageSize":true,"pageAlignment":"ink","marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+    let opts = DetectOptions { settings };
+
+    // 1. Interrupt after page 1 finishes analysis.
+    let first = TrackingHost {
+        dir: dir.clone(),
+        src: src.clone(),
+        cancel_after_progress: Some(1),
+        writes: RefCell::new(Vec::new()),
+        progress_events: RefCell::new(Vec::new()),
+    };
+    assert!(detect(&first, &opts).is_err());
+    assert!(first
+        .writes
+        .borrow()
+        .iter()
+        .any(|w| w.starts_with("analysis-false-0-")));
+
+    // 2. Resume to completion: page 0 analysis is reused without recomputing it.
+    let resumed = TrackingHost {
+        dir: dir.clone(),
+        src: src.clone(),
+        cancel_after_progress: None,
+        writes: RefCell::new(Vec::new()),
+        progress_events: RefCell::new(Vec::new()),
+    };
+    let report_resumed = detect(&resumed, &opts)?;
+    assert_eq!(report_resumed.page_count, 2);
+    assert!(
+        !resumed
+            .writes
+            .borrow()
+            .iter()
+            .any(|w| w.starts_with("analysis-false-0-")),
+        "resumed run must not re-analyze page 0: {:?}",
+        resumed.writes.borrow()
+    );
+    let record0_before = fs::read(dir.join("record-0"))?;
+    let record1_before = fs::read(dir.join("record-1"))?;
+    let output_before = fs::read(dir.join("output"))?;
+
+    // 3. Replay with all record-* preserved: zero analysis or record-* overwrites.
+    let replay = TrackingHost {
+        dir: dir.clone(),
+        src: src.clone(),
+        cancel_after_progress: None,
+        writes: RefCell::new(Vec::new()),
+        progress_events: RefCell::new(Vec::new()),
+    };
+    let report_replay = detect(&replay, &opts)?;
+    assert_eq!(report_replay.page_count, 2);
+    assert_eq!(
+        report_replay.placement_anchor_summary,
+        report_resumed.placement_anchor_summary
+    );
+    assert_eq!(
+        replay.writes.borrow().as_slice(),
+        ["output"],
+        "preserved window records must not be re-analyzed or overwritten"
+    );
+    assert_eq!(fs::read(dir.join("record-0"))?, record0_before);
+    assert_eq!(fs::read(dir.join("record-1"))?, record1_before);
+    assert_eq!(fs::read(dir.join("output"))?, output_before);
+
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[test]
 fn zoom_replays_one_viewport_on_the_source_grid() -> Result<(), Box<dyn std::error::Error>> {
     let host = Files {
         dir: std::env::temp_dir().join(format!("scan-tile-{}", std::process::id())),
@@ -1244,6 +1368,129 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
     assert_eq!(fitted_entries[1]["pageNumber"], 20);
     assert_eq!(fitted_entries[1]["axes"], "width");
     assert_eq!(fitted_entries[1]["role"], "fitted-to-canvas");
+
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn lossless_scan_convert_emits_source_preserved_per_page_diagnostics(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-lossless-diag-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        dir: dir.clone(),
+        src: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/electron/generated-text.pdf"),
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "color",
+        "crop": false,
+        "matchPageSize": false,
+        "preserveOriginalQuality": true,
+        "normalizeIllumination": false,
+        "readingOrder": "ltr",
+        "binarization": "auto",
+        "thickness": 0,
+        "despeckleLevel": "off",
+        "autoDewarp": false,
+        "skipBlankPages": false,
+        "pageOverrides": {}
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            diagnostics: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.expect("expected summary");
+    assert_eq!(summary.output_pages, 1);
+    assert_eq!(report.per_page_stream_sizes.len(), 1);
+    let row = &report.per_page_stream_sizes[0];
+    assert_eq!(row["sourcePageNumber"], 1);
+    assert_eq!(row["outputPageNumber"], 1);
+    assert_eq!(row["outputOrdinal"], 1);
+    assert_eq!(row["representation"], "source-preserved");
+    assert_eq!(row["preservationReason"], "source-preserved");
+    assert_eq!(row["half"], "full");
+    assert_eq!(row["excluded"], false);
+    assert_eq!(row["blank"], false);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-preview-stages-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        dir: dir.clone(),
+        src: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/electron/test-scanned.pdf"),
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "bw",
+        "matchPageSize": false,
+        "crop": false,
+        "pageOverrides": {}
+    });
+    let raw_report = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            preview: Some(1),
+            preview_stage: Some(PreviewStage::Raw),
+            preview_dpi: Some(36),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .expect("expected raw preview report");
+    let raw_len = raw_report["rawLength"].as_u64().unwrap() as usize;
+    assert!(raw_len > 8);
+    assert_eq!(raw_report["outputs"].as_array().unwrap().len(), 0);
+    let raw_bytes = host.scratch("output")?.unwrap();
+    assert_eq!(raw_bytes.len(), raw_len);
+    assert_eq!(&raw_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+    let cleaned_report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            preview: Some(1),
+            preview_stage: Some(PreviewStage::Cleaned),
+            preview_dpi: Some(36),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .expect("expected cleaned preview report");
+    assert_eq!(cleaned_report["rawLength"], 0);
+    assert_eq!(cleaned_report["rawWidthPx"], raw_report["rawWidthPx"]);
+    assert_eq!(cleaned_report["rawHeightPx"], raw_report["rawHeightPx"]);
+    let outputs = cleaned_report["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 1);
+    let cleaned_bytes = host.scratch("output")?.unwrap();
+    assert_eq!(
+        cleaned_bytes.len(),
+        outputs[0]["length"].as_u64().unwrap() as usize
+    );
+    assert_eq!(&cleaned_bytes[..8], b"\x89PNG\r\n\x1a\n");
 
     fs::remove_dir_all(dir)?;
     Ok(())

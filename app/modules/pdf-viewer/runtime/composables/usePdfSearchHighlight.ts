@@ -3,10 +3,9 @@ import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
 import {
     assembleTextLayerSearchText,
     buildRunMatchOverlaps,
-    clearDomHighlights,
     getCachedTextLayerIndex,
     highlightTextRun,
-    resetTextLayerMappedText,
+    type TTextLayerRun,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import type { IHighlightMatchRange } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {
@@ -49,6 +48,7 @@ interface IPaintedLayer {
     assembled: ReturnType<typeof assembleTextLayerSearchText>;
     matches: IHighlightMatchRange[];
     segments: IPaintedSegment[];
+    splitRuns: Extract<TTextLayerRun, { kind: 'span' }>[];
     result: IHighlightResult;
     visualMatches: IVisualSearchMatch[] | null;
     pending?: AbortController;
@@ -70,16 +70,23 @@ export const usePdfSearchHighlight = (options: IUsePdfSearchHighlightOptions = {
     const cssState = createCssHighlightState();
     const paintedLayers = new WeakMap<HTMLElement, IPaintedLayer>();
 
-    function clearPaint(container: HTMLElement) {
+    function clearPaint(container: HTMLElement, painted: IPaintedLayer) {
         clearHighlightAPIForLayer(cssState, container, HIGHLIGHT_API_NAME, HIGHLIGHT_API_CURRENT_NAME);
-        clearDomHighlights(container, HIGHLIGHT_CLASS);
-        resetTextLayerMappedText(container);
+        // A match can split several words. Restore just those spans from the
+        // mapped page text, leaving other words and their selections alone.
+        for (const { span, text } of painted.splitRuns) {
+            span.textContent = text;
+        }
+        painted.splitRuns.length = 0;
     }
 
     function clearHighlights(container: HTMLElement) {
-        paintedLayers.get(container)?.pending?.abort();
-        paintedLayers.delete(container);
-        clearPaint(container);
+        const painted = paintedLayers.get(container);
+        if (painted) {
+            painted.pending?.abort();
+            paintedLayers.delete(container);
+            clearPaint(container, painted);
+        }
     }
 
     function updateCurrent(textLayerDiv: HTMLElement, painted: IPaintedLayer, matches: IHighlightMatchRange[]) {
@@ -138,7 +145,7 @@ export const usePdfSearchHighlight = (options: IUsePdfSearchHighlightOptions = {
             painted.matches.length !== matches.length ||
             painted.matches.some((match, index) => match.start !== matches[index]?.start || match.end !== matches[index]?.end)
         ) {
-            clearPaint(textLayerDiv);
+            clearPaint(textLayerDiv, painted);
             painted.segments = [];
             painted.result.elements.splice(0);
             const { runs } = getCachedTextLayerIndex(textLayerDiv);
@@ -147,9 +154,10 @@ export const usePdfSearchHighlight = (options: IUsePdfSearchHighlightOptions = {
                 if (run.kind !== 'span' || !runOverlaps[runIndex]?.length) {
                     continue;
                 }
-                if (painted.mode === 'css' && run.textNode) {
+                const textNode = run.span.firstChild;
+                if (painted.mode === 'css' && textNode instanceof Text) {
                     for (const match of runOverlaps[runIndex]) {
-                        const [entry] = createHighlightRangesInSpan(run.textNode, run.startOffset, [match], [match]);
+                        const [entry] = createHighlightRangesInSpan(textNode, run.startOffset, [match], [match]);
                         if (!entry) {
                             continue;
                         }
@@ -163,6 +171,7 @@ export const usePdfSearchHighlight = (options: IUsePdfSearchHighlightOptions = {
                         });
                     }
                 } else {
+                    painted.splitRuns.push(run);
                     const elements = highlightTextRun(run, matches, HIGHLIGHT_CLASS, HIGHLIGHT_CURRENT_CLASS, runOverlaps[runIndex]);
                     painted.result.elements.push(...elements);
                     let offset = run.startOffset;
@@ -234,6 +243,7 @@ export const usePdfSearchHighlight = (options: IUsePdfSearchHighlightOptions = {
                 }),
                 matches: [],
                 segments: [],
+                splitRuns: [],
                 result: createHighlightResult(),
                 visualMatches: null,
             };

@@ -1,4 +1,5 @@
 export { createDocumentOpeningPageFrame } from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
+export { readScrollbarGutterThickness } from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
 export {
     createDocumentViewerRuntime,
     documentViewerRuntimeKey,

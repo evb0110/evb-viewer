@@ -1,4 +1,4 @@
-import { copyFile, link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -416,5 +416,24 @@ describe('web deploy assets check', () => {
                 recursive: true,
             });
         }
+    });
+
+    it('attributes the linked wasi-libc and musl runtime in third-party notices for evb-engine-threads.wasm', async () => {
+        const wasmArtifactsSource = await readFile(path.resolve('scripts/wasm-artifacts.mjs'), 'utf8');
+        expect(wasmArtifactsSource).toContain('crt1-reactor.o');
+        const desktopNotice = await readFile(path.resolve('resources/third-party-notices/THIRD-PARTY-NOTICES.md'), 'utf8');
+        const repoNotice = await readFile(path.resolve('THIRD_PARTY_NOTICES.md'), 'utf8');
+        const consolidatedNotice = await readFile(path.resolve('public/licenses/THIRD-PARTY-NOTICES.txt'), 'utf8');
+        const wasiLicense = await readFile(path.resolve('resources/third-party-notices/licenses/wasi-libc.txt'), 'utf8');
+        const muslLicense = await readFile(path.resolve('resources/third-party-notices/licenses/musl.txt'), 'utf8');
+
+        for (const text of [desktopNotice, repoNotice, consolidatedNotice]) {
+            expect(text).toContain('wasi-libc');
+            expect(text).toContain('musl');
+        }
+        expect(wasiLicense).toContain('wasi-libc');
+        expect(muslLicense).toContain('Rich Felker');
+        expect(consolidatedNotice).toContain('Rich Felker');
+        expect(consolidatedNotice).toContain('LICENSE: wasi-libc & musl');
     });
 });

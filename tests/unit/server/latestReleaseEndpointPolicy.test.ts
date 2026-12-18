@@ -218,6 +218,7 @@ describe('latest release endpoint policy', () => {
     });
 
     it('reads the Nightly pointer and checksums through the mirror’s signed object redirects', async () => {
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
         const base = DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL;
         const storage = 'https://mss-backend.storage.yandexcloud.net/evb-viewer/nightly/';
         const pointer = storage + 'channels/nightly.json?signature=pointer';
@@ -234,12 +235,19 @@ describe('latest release endpoint policy', () => {
         vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
         vi.stubGlobal('fetch', probe);
         vi.stubGlobal('$fetch', async () => nightlyRelease(activeTag));
-        const handler = await channelHandler({ releaseNightlyMirrorBaseUrl: base });
-        const response = await handler(eventStub);
-        expect(response.release.tag).toBe(activeTag);
-        expect(response.assets[0]?.mirrorDownloadUrl).toContain(base + '/' + activeTag + '/');
-        for (const target of [pointer, checksum]) {
-            expect(probe).toHaveBeenCalledWith(target, expect.objectContaining({ cache: 'no-store', redirect: 'error' }));
+        try {
+            const handler = await channelHandler({ releaseNightlyMirrorBaseUrl: base });
+            const response = await handler(eventStub);
+            expect(response.release.tag).toBe(activeTag);
+            expect(response.assets[0]?.mirrorDownloadUrl).toContain(base + '/' + activeTag + '/');
+            for (const target of [pointer, checksum]) {
+                expect(probe).toHaveBeenCalledWith(target, expect.objectContaining({ cache: 'no-store', redirect: 'error' }));
+            }
+            // Nightly pointer + GitHub tag + SHA256SUMS witness each use the 3.2 s budget; HEAD mirror probes keep 1.2 s.
+            expect(timeoutSpy.mock.calls.filter(([ms]) => ms === 3_200)).toHaveLength(3);
+            expect(timeoutSpy).toHaveBeenCalledWith(1_200);
+        } finally {
+            timeoutSpy.mockRestore();
         }
     });
 

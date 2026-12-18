@@ -52,6 +52,14 @@ impl<'a> Files<'a> {
         read(file)
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub fn tile_source(&self) -> Option<(&str, std::time::SystemTime)> {
+        let modified = self
+            .with_source(0, |file| file.metadata()?.modified())
+            .ok()?;
+        Some((self.inputs.first()?, modified))
+    }
+
     pub fn input_len(&self, index: usize) -> io::Result<u64> {
         self.with_source(index, |file| Ok(file.metadata()?.len()))
     }
@@ -91,6 +99,20 @@ impl<'a> Files<'a> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    pub fn scratch_len(&self, name: &str) -> io::Result<Option<u64>> {
+        match fs::metadata(self.root.join(name)) {
+            Ok(meta) => Ok(Some(meta.len())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn read_scratch_at(&self, name: &str, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let mut file = File::open(self.root.join(name))?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
     }
 
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {

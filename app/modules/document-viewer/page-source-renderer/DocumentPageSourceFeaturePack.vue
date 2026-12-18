@@ -68,7 +68,6 @@ const {
     getPageStyle,
     loadGeneration,
     mountedPages,
-    pageLayouts,
     presentation,
     setPageElement,
     surfaceStyle,
@@ -113,18 +112,10 @@ const searchResultsByPageIndex = computed<ReadonlyMap<number, readonly IDocument
 const currentSearchResultPageIndex = computed(() =>
     currentSearchResultIndex >= 0 ? (searchResults[currentSearchResultIndex]?.pageIndex ?? -1) : -1,
 );
-function shouldDeferSkeleton(pageNumber: number) {
-    const visual = viewerRuntime?.openSurface.viewportSession.value.visual;
-    return (
-        visual?.kind === 'page' && visual.pageNumber === pageNumber && visual.presentation === 'skeleton' && visual.deferSkeleton === true
-    );
-}
 function getPageVisualProps(pageNumber: number, hostOwnsSkeleton = false) {
     const pageIndex = pageNumber - 1;
     return {
-        contentHeight: pageLayouts.value[pageIndex]?.height ?? 760,
         currentSearchResultIndex: currentSearchResultPageIndex.value === pageIndex ? currentSearchResultIndex : -1,
-        deferSkeleton: shouldDeferSkeleton(pageNumber),
         documentLoadGeneration: loadGeneration.value,
         errorMessage: presentation.getVisualError(pageNumber),
         errorPresentation: presentation.getVisualFailurePresentation(pageNumber),

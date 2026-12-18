@@ -60,6 +60,142 @@ describe('browser document lifecycle UI', () => {
         }
     });
 
+    it('opens a tall sheet at reading density across the visible area with no placeholder animation', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1320, height: 900 }, deviceScaleFactor: 2 });
+        try {
+            const pdf = await PDFDocument.create();
+            const sheet = pdf.addPage([420, 7000]);
+            sheet.drawRectangle({ x: 0, y: 0, width: 420, height: 7000 });
+            await page.addInitScript(() => {
+                function sample() {
+                    const viewer = document.querySelector<HTMLElement>('#pdf-viewer');
+                    const first = viewer?.querySelector<HTMLElement>('.page_container[data-page="1"]');
+                    const paper = first?.getBoundingClientRect();
+                    const root = document.documentElement;
+                    if (document.querySelector('.document-page-skeleton')?.getAnimations({ subtree: true }).length) {
+                        root.dataset.animatedPaper = 'true';
+                    }
+                    if (viewer && first && paper && !document.querySelector('.document-viewer-chassis__opening-page')) {
+                        const view = viewer.getBoundingClientRect();
+                        const left = Math.max(view.left + viewer.clientLeft, paper.left);
+                        const right = Math.min(view.left + viewer.clientLeft + viewer.clientWidth, paper.right);
+                        const top = Math.max(view.top + viewer.clientTop, paper.top);
+                        const bottom = Math.min(view.top + viewer.clientTop + viewer.clientHeight, paper.bottom);
+                        const canvases = Array.from(first.querySelectorAll<HTMLCanvasElement>('.page_canvas canvas')).filter((canvas) =>
+                            canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+                        );
+                        if (canvases.length && right > left && bottom > top) {
+                            const density = [];
+                            for (const y of [top + 2, bottom - 2]) {
+                                for (const x of [left + 2, right - 2]) {
+                                    let sharpness = 0;
+                                    for (const canvas of canvases) {
+                                        const rect = canvas.getBoundingClientRect();
+                                        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+                                            const scale = canvas.width / rect.width;
+                                            const pixel = canvas
+                                                .getContext('2d')!
+                                                .getImageData(
+                                                    (x - rect.left) * scale,
+                                                    ((y - rect.top) * canvas.height) / rect.height,
+                                                    1,
+                                                    1,
+                                                );
+                                            if (pixel.data[0] === 0 && pixel.data[3] === 255) {
+                                                sharpness = scale;
+                                            }
+                                        }
+                                    }
+                                    density.push(sharpness);
+                                }
+                            }
+                            root.dataset.firstDensity = String(Math.min(...density));
+                            return;
+                        }
+                    }
+                    requestAnimationFrame(sample);
+                }
+                requestAnimationFrame(sample);
+            });
+            await openPdfFromChooser(page, { name: 'tall-sheet.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+            await settleActiveOpen(page);
+            await page.locator('html[data-first-density]').waitFor({ state: 'attached' });
+            expect(await page.locator('html').getAttribute('data-animated-paper')).toBeNull();
+            expect(Number(await page.locator('html').getAttribute('data-first-density'))).toBeCloseTo(2, 2);
+            // Both endpoints must be included when a page edge reaches the
+            // scroll limit, even if the other axis has no scroll range.
+            const viewer = page.locator('#pdf-viewer');
+            for (const end of [true, false]) {
+                await viewer.evaluate((element, last) => {
+                    element.scrollTop = last ? element.scrollHeight : 0;
+                }, end);
+                await expect
+                    .poll(() =>
+                        viewer.evaluate((element, last) => {
+                            const paper = element.querySelector('.page_container[data-page="1"]')!.getBoundingClientRect();
+                            const y = last ? paper.bottom - 2 : paper.top + 2;
+                            return [...element.querySelectorAll<HTMLCanvasElement>('.page_canvas canvas')].some((canvas) => {
+                                const rect = canvas.getBoundingClientRect();
+                                return (
+                                    rect.top <= y &&
+                                    y < rect.bottom &&
+                                    canvas.width >= rect.width * devicePixelRatio &&
+                                    canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+                                );
+                            });
+                        }, end),
+                    )
+                    .toBe(true);
+            }
+        } finally {
+            await page.context().close();
+        }
+    });
+
+    it('returns from Fit Height to Fit Width without showing a magnified low-resolution frame', async () => {
+        // The entire Fit Width page fits the retained surface budget even on the lowest tier.
+        const page = await lifecycle.browser.newPage({ viewport: { width: 860, height: 620 }, deviceScaleFactor: 2 });
+        try {
+            const pdf = await PDFDocument.create();
+            const sheet = pdf.addPage([640, 904]);
+            for (let y = 860; y > 20; y -= 15) {
+                sheet.drawText('Small type stays sharp when changing reading size.', { x: 35, y, size: 10 });
+            }
+            await openPdfFromChooser(page, {
+                name: 'reading-size.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await pdf.save()),
+            });
+            await settleActiveOpen(page);
+            const current = page.locator('.page_container[data-page="1"][data-page-raster="current"] .page_canvas__render-layer canvas');
+            const width = (await current.boundingBox())!.width;
+            await page.keyboard.press('ControlOrMeta+2');
+            await expect.poll(async () => (await current.boundingBox())!.width).toBeLessThan(width / 2);
+            await page.evaluate((wide) => {
+                function sample() {
+                    const canvas = document.querySelector<HTMLCanvasElement>(
+                        '.page_container[data-page="1"] .page_canvas__render-layer canvas',
+                    );
+                    if (canvas && canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+                        const rect = canvas.getBoundingClientRect();
+                        if (rect.width >= wide - 1) {
+                            document.documentElement.dataset.firstWideDensity = String(canvas.width / rect.width);
+                            return;
+                        }
+                    }
+                    requestAnimationFrame(sample);
+                }
+                requestAnimationFrame(sample);
+            }, width);
+            await page.keyboard.press('ControlOrMeta+1');
+            await page.locator('html[data-first-wide-density]').waitFor({ state: 'attached' });
+            expect(Number(await page.locator('html').getAttribute('data-first-wide-density'))).toBeCloseTo(2, 2);
+            await expect.poll(async () => (await current.boundingBox())!.width).toBeCloseTo(width, 1);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('shows a prefetched scan at reading resolution on the first frame that scrolls it into view', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1900, height: 900 }, deviceScaleFactor: 2 });
         try {
@@ -643,6 +779,69 @@ it('keeps the PDF point between moving fingers through successive mobile pinches
         }
     } finally {
         await page.close();
+    }
+});
+
+it('keeps a different-height Fit Height neighbor aligned through pinch release', async () => {
+    const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 668 } });
+    try {
+        const pdf = await PDFDocument.create();
+        const tall = pdf.addPage([280, 800]);
+        tall.drawText('Anchor', { x: 20, y: 400 });
+        const short = pdf.addPage([280, 400]);
+        short.drawText('Back', { x: 20, y: 320 });
+        short.node.addAnnot(
+            pdf.context.register(
+                pdf.context.obj({
+                    Type: 'Annot',
+                    Subtype: 'Link',
+                    Rect: [20, 315, 100, 345],
+                    Dest: [tall.ref, PDFName.of('Fit')],
+                }),
+            ),
+        );
+        await openPdfFromChooser(page, { name: 'row-scales.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        await page.keyboard.press('ControlOrMeta+2');
+        const viewport = page.locator('[data-document-viewer-chassis-viewport]');
+        const first = viewport.locator('.page_container[data-page="1"]');
+        const second = viewport.locator('.page_container[data-page="2"]');
+        await expect.poll(async () => (await second.boundingBox())!.height / (await first.boundingBox())!.height).toBeCloseTo(1, 2);
+        const initial = (await first.boundingBox())!;
+        const { x, y } = await viewport.evaluate((element) => {
+            element.scrollTop = element.clientHeight * 0.4;
+            const box = element.getBoundingClientRect();
+            return { x: box.x + box.width / 2, y: box.y + box.height / 3 };
+        });
+        const text = second.locator('.text-layer span').first();
+        const link = second.locator('.linkAnnotation').first();
+        await Promise.all([text.waitFor(), link.waitFor()]);
+        const measure = () => Promise.all([first, second, text, link].map(async (node) => (await node.boundingBox())!));
+        const cdp = await page.context().newCDPSession(page);
+        for (const radius of [50, 45, 40]) {
+            await cdp.send('Input.dispatchTouchEvent', {
+                type: radius === 50 ? 'touchStart' : 'touchMove',
+                touchPoints: [
+                    { x: x - radius, y, id: 1 },
+                    { x: x + radius, y, id: 2 },
+                ],
+            });
+        }
+        await waitForAnimationFrames(page, 2);
+        const held = await measure();
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await waitForAnimationFrames(page, 3);
+        const final = await measure();
+        expect(held[0]!.height / initial.height).toBeCloseTo(0.8, 2);
+        expect(held[1]!.y).toBeLessThan(600);
+        expect(final[1]!.height / final[0]!.height).toBeCloseTo(0.5, 2);
+        for (const [index, box] of final.entries()) {
+            for (const axis of ['width', 'height', 'x', 'y'] as const) {
+                expect(Math.abs(held[index]![axis] - box[axis])).toBeLessThan(2);
+            }
+        }
+    } finally {
+        await page.context().close();
     }
 });
 

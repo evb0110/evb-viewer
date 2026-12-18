@@ -89,7 +89,6 @@ describe('buildRangeFromPageText', () => {
             {
                 kind: 'span',
                 span,
-                textNode: span.firstChild as Text,
                 text: 'Alpha beta',
                 startOffset: 0,
                 endOffset: 10,
