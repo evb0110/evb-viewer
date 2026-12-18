@@ -1,7 +1,7 @@
 // fallow-ignore-file unused-file -- bundled by browserPageOpsAcceptance.test.ts.
 
 import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import { blobToUint8Array, runBrowserPdfOperation, toPdfBlob } from '@app/platform/browser-api/browserPdfOperation';
+import { createBrowserDocumentsFileCapability } from '@app/platform/browser-api/createBrowserDocumentsFileCapability';
 import { PDFDocument, PDFDict, PDFHexString, PDFName, PDFNumber, PDFString } from 'pdf-lib';
 import type { PDFArray, PDFRef } from 'pdf-lib';
 import { createBrowserPageOpsCapability } from '@app/platform/browser-api/createBrowserPageOpsCapability';
@@ -16,7 +16,9 @@ import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createComb
 import { layoutPdfForPrint, preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
 import { readPdfCatalog } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { requireDocumentRef, type TLegacyDocumentRef } from '@contracts/documentRef';
 import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
+import { requirePdfDateString } from '@contracts/pdfDateString';
 import * as v from 'valibot';
 
 interface IBrowserPageOpsAcceptanceResult {
@@ -525,6 +527,7 @@ async function runBrowserPrintAppearancesAcceptance() {
     );
     const composedReport = (
         await layoutPdfForPrint(new Uint8Array(await unsupportedDoc.save()), {
+            pageNumbers: [1],
             viewMode: 'single',
             orientation: 'auto',
         })
@@ -547,75 +550,109 @@ Reflect.set(globalThis, '__evbRunBrowserPrintAppearancesAcceptance', runBrowserP
 
 // Read the writer's saved bytes independently, including every unchanged title.
 async function runBrowserBookmarkSaveAcceptance() {
+    const previousPicker = Reflect.get(window, 'showSaveFilePicker');
+    Reflect.set(window, 'showSaveFilePicker', undefined);
+    const capability = createBrowserDocumentsFileCapability({ clearSearchCaches: async () => undefined });
     const results = [];
-    for (const count of [3, 10_000]) {
-        const source = await PDFDocument.create();
-        const page = source.addPage([200, 100]);
-        const outline = source.context.nextRef();
-        const entries = Array.from({ length: count }, (_, index) =>
-            source.context.obj({
-                Title: PDFString.of(`Section${index + 1}`),
-                Parent: outline,
-                Dest: [page.ref, PDFName.of('Fit')],
-            }),
-        );
-        const refs = entries.map((entry) => source.context.register(entry));
-        entries.forEach((entry, index) => {
-            if (index > 0) {
-                entry.set(PDFName.of('Prev'), refs[index - 1]!);
-            }
-            if (index + 1 < count) {
-                entry.set(PDFName.of('Next'), refs[index + 1]!);
-            }
-        });
-        source.context.assign(
-            outline,
-            source.context.obj({
-                Type: PDFName.of('Outlines'),
-                First: refs[0],
-                Last: refs.at(-1),
-                Count: count,
-            }),
-        );
-        source.catalog.set(PDFName.of('Outlines'), outline);
-        const input = new Uint8Array(await source.save());
-        const catalog = await readPdfCatalog(new Blob([input]));
-        const items = v.parse(v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA), catalog.bookmarks);
-        items[items.length - 1] = {
-            ...items.at(-1)!,
-            title: 'Large web saved',
-        };
-        const saved = await runBrowserPdfOperation(
-            {
-                operation: 'saveMutationsReported',
-                afterPage: 0,
-                payload: {
-                    bookmarks: {
-                        items,
-                        totalPages: 1,
-                        untitledLabel: 'Untitled',
+    try {
+        for (const count of [3, 10_000]) {
+            const source = await PDFDocument.create();
+            const page = source.addPage([200, 100]);
+            const outline = source.context.nextRef();
+            const entries = Array.from({ length: count }, (_, index) =>
+                source.context.obj({
+                    Title: PDFString.of(`Section${index + 1}`),
+                    Parent: outline,
+                    Dest: [page.ref, PDFName.of('Fit')],
+                }),
+            );
+            const refs = entries.map((entry) => source.context.register(entry));
+            entries.forEach((entry, index) => {
+                if (index > 0) {
+                    entry.set(PDFName.of('Prev'), refs[index - 1]!);
+                }
+                if (index + 1 < count) {
+                    entry.set(PDFName.of('Next'), refs[index + 1]!);
+                }
+            });
+            source.context.assign(
+                outline,
+                source.context.obj({
+                    Type: PDFName.of('Outlines'),
+                    First: refs[0],
+                    Last: refs.at(-1),
+                    Count: count,
+                }),
+            );
+            source.catalog.set(PDFName.of('Outlines'), outline);
+            const input = new Uint8Array(await source.save());
+            const sourcePath = requireDocumentRef(
+                await browserDocumentStore.createStoredDocument(`bookmarks-${count}.pdf`, input, {
+                    mimeType: 'application/pdf',
+                    kind: 'source',
+                    retention: 'transient',
+                    saveKind: 'pdf',
+                }),
+            );
+            let workingPath: TLegacyDocumentRef | undefined;
+            try {
+                const opened = await capability.openDocumentDirect(sourcePath);
+                if (!opened || opened.kind !== 'pdf') {
+                    throw new Error(`Bookmark fixture (${count}) failed to open`);
+                }
+                workingPath = opened.workingPath;
+                const catalog = await readPdfCatalog(await browserDocumentStore.readableBlob(workingPath));
+                const items = v.parse(v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA), catalog.bookmarks);
+                items[items.length - 1] = {
+                    ...items.at(-1)!,
+                    title: 'Large web saved',
+                };
+                const revision = await browserDocumentStore.getDocumentRevision(workingPath);
+                const applied = await capability.applyPdfNativeMutationsToWorkingCopy!(
+                    workingPath,
+                    {
+                        bookmarks: {
+                            items,
+                            totalPages: 1,
+                            untitledLabel: 'Untitled',
+                        },
                     },
-                    modifiedAt: 'D:20261013000000Z',
-                },
-            },
-            [toPdfBlob(input)],
-        );
-        if (!saved.output) {
-            throw new Error(`Bookmark save produced no output: ${JSON.stringify(saved.report)}`);
+                    requirePdfDateString('D:20261013000000Z'),
+                    { expectedDocumentRevisionToken: revision.token },
+                );
+                if (!applied.applied || !applied.stagedOutput || !applied.nativeMutationPostconditionsVerified) {
+                    throw new Error(`Bookmark save failed: ${JSON.stringify(applied)}`);
+                }
+                const committed = await capability.commitStagedPdfNativeMutations!(workingPath, applied.stagedOutput, {
+                    expectedDocumentRevisionToken: revision.token,
+                    ...(applied.identityBindings ? { identityBindings: [...applied.identityBindings] } : {}),
+                });
+                if (!committed.applied || !committed.nativeMutationPostconditionsVerified) {
+                    throw new Error(`Bookmark commit failed: ${JSON.stringify(committed)}`);
+                }
+                browserDocumentStore.unload(sourcePath);
+                const reopened = await PDFDocument.load(await browserDocumentStore.read(sourcePath));
+                let row = reopened.catalog.lookup(PDFName.of('Outlines'), PDFDict).lookupMaybe(PDFName.of('First'), PDFDict);
+                const titles: string[] = [];
+                while (row) {
+                    titles.push(row.lookup(PDFName.of('Title'), PDFString, PDFHexString).decodeText());
+                    row = row.lookupMaybe(PDFName.of('Next'), PDFDict);
+                }
+                results.push({
+                    count,
+                    reopenedCount: titles.length,
+                    renamedTitle: titles.at(-1),
+                    unchangedTitles: titles.slice(0, -1).every((title, index) => title === `Section${index + 1}`),
+                });
+            } finally {
+                if (workingPath) {
+                    await browserDocumentStore.remove(workingPath).catch(() => undefined);
+                }
+                await browserDocumentStore.remove(sourcePath).catch(() => undefined);
+            }
         }
-        const reopened = await PDFDocument.load(await blobToUint8Array(saved.output));
-        let row = reopened.catalog.lookup(PDFName.of('Outlines'), PDFDict).lookupMaybe(PDFName.of('First'), PDFDict);
-        const titles: string[] = [];
-        while (row) {
-            titles.push(row.lookup(PDFName.of('Title'), PDFString, PDFHexString).decodeText());
-            row = row.lookupMaybe(PDFName.of('Next'), PDFDict);
-        }
-        results.push({
-            count,
-            reopenedCount: titles.length,
-            renamedTitle: titles.at(-1),
-            unchangedTitles: titles.slice(0, -1).every((title, index) => title === `Section${index + 1}`),
-        });
+    } finally {
+        Reflect.set(window, 'showSaveFilePicker', previousPicker);
     }
     return results;
 }
@@ -947,14 +984,14 @@ Reflect.set(globalThis, '__evbRunBrowserStructureAcceptance', async () => {
         { outputPath: 'structure/assembled.pdf' },
     );
     const assembled = await read(await staged('assembled.pdf'));
-    let refusal: string | undefined;
+    let refusal: { code: unknown; message: string } | undefined;
     try {
         await rewrite(oversized, 'structure/refused.pdf');
     } catch (error) {
         if (!(error instanceof Error)) {
             throw error;
         }
-        refusal = error.message;
+        refusal = { code: Reflect.get(error, 'code'), message: error.message };
     }
     const refusedSize = (await staged('refused.pdf')).size;
     const assembledAfterFailure = await read(await staged('assembled.pdf'));

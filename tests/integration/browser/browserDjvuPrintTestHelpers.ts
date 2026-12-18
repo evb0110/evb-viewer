@@ -322,17 +322,25 @@ export async function installDjvuPrintProbe(page: Page) {
                 if (!String(url).includes('opfsStore.worker')) {
                     return;
                 }
-                const requests = new Map<number, { op: string; args: [string | number, ...unknown[]] }>();
+                const requests = new Map<number, { op: string; arg: string | number | undefined; copyInTarget: string | undefined }>();
                 const files = new Map<number, string>();
                 const writes = new Set<number>();
                 const post = this.postMessage.bind(this) as (message: unknown, transfer?: Transferable[]) => void;
-                this.postMessage = ((
-                    message: { id?: number; op?: string; args?: [string | number, ...unknown[]] },
-                    transfer?: Transferable[],
-                ) => {
-                    if (message.id !== undefined && message.op && message.args) {
-                        requests.set(message.id, { op: message.op, args: message.args });
-                        if (armed && message.op === 'read' && message.args[0] === trace.snapshot?.path) {
+                this.postMessage = ((message: { id?: number; op?: string; args?: unknown[] }, transfer?: Transferable[]) => {
+                    if (message.id !== undefined && message.op && Array.isArray(message.args)) {
+                        const [first, second] = message.args;
+                        const copyInTarget =
+                            message.op === 'copyIn' &&
+                            typeof second === 'string' &&
+                            (typeof first === 'string' || (first instanceof Blob && first.size > 0))
+                                ? second
+                                : undefined;
+                        requests.set(message.id, {
+                            op: message.op,
+                            arg: typeof first === 'string' || typeof first === 'number' ? first : undefined,
+                            copyInTarget,
+                        });
+                        if (armed && message.op === 'read' && first === trace.snapshot?.path) {
                             trace.fullReads += 1;
                         }
                     }
@@ -340,13 +348,17 @@ export async function installDjvuPrintProbe(page: Page) {
                 }) as Worker['postMessage'];
                 this.addEventListener(
                     'message',
-                    ({ data }: MessageEvent<{ id: number; ok?: boolean; result?: number; error?: unknown }>) => {
+                    ({ data }: MessageEvent<{ id: number; ok?: boolean; result?: unknown; error?: unknown }>) => {
                         const request = requests.get(data.id);
                         requests.delete(data.id);
                         if (!request || data.error) {
                             return;
                         }
-                        const [arg] = request.args;
+                        if (request.copyInTarget) {
+                            // `opfsStore.worker` `copyIn` streams into a new file, flushes, and closes its sync handle before replying.
+                            writtenAndClosed.add(request.copyInTarget);
+                        }
+                        const { arg } = request;
                         if (request.op === 'open' && typeof arg === 'string' && typeof data.result === 'number') {
                             files.set(data.result, arg);
                         }

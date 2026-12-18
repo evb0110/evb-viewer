@@ -330,7 +330,7 @@ it('rewrites dense and sparse file-backed inputs through the real browser docume
             originalSize: number;
             optimized: string;
             signatures: boolean[];
-            refusal: string;
+            refusal: { code: string; message: string };
             refusedSize: number;
             denseFromBytes: string;
             denseFromBlob: string;
@@ -348,7 +348,10 @@ it('rewrites dense and sparse file-backed inputs through the real browser docume
         expect(evidence.boot).toEqual({ pageCount: 1, warnings: [] });
         expect(evidence.signatures).toEqual([false, true]);
         expect(evidence.validation).toMatchObject({ isValid: true, tool: 'native' });
-        expect(evidence.refusal).toMatch(/allocat|capacity|too large|address space/iu);
+        expect(evidence.refusal).toEqual({
+            code: 'too-large',
+            message: expect.stringMatching(/exceeds the \d+-byte admission ceiling/iu),
+        });
         expect(evidence.refusedSize).toBe(0);
         expect(evidence.assembledAfterFailure).toEqual(evidence.assembled);
 
