@@ -19,7 +19,7 @@ import {
     handlePdfNativePageSizes,
     parseNativePdfPageLabelRanges,
 } from '@electron/features/documents/main/nativePdfMetadata';
-import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import { engineError } from '@contracts/engine';
 import { readNativePdfCatalogPart } from '@electron/features/page-ops/main/readNativePdfCatalog';
 
 const mocks = vi.hoisted(() => ({
@@ -65,7 +65,7 @@ beforeEach(() => {
     mocks.runDesktopEngine.mockReset();
     mocks.readPdfNativePageGeometry
         .mockReset()
-        .mockRejectedValue(new PdfPageOpsNativeError('corrupt-xref', 'Exact native geometry unavailable'));
+        .mockRejectedValue(engineError({ type: 'error', code: 'corrupt-xref', message: 'Exact native geometry unavailable' }));
 });
 
 describe('native PDF metadata parsing', () => {
@@ -295,7 +295,7 @@ describe('PDF opening geometry typed page-ops outcomes without pdfinfo', () => {
             read: async <T>(reader: (physicalPath: string) => Promise<T>) => reader('/books/locked.pdf'),
         });
         mocks.readPdfNativePageGeometry.mockRejectedValue(
-            new PdfPageOpsNativeError('encrypted', 'Encrypted PDFs are not supported by native page ops'),
+            engineError({ type: 'error', code: 'encrypted', message: 'Encrypted PDFs are not supported by native page ops' }),
         );
 
         await expect(handlePdfOpeningGeometry({ senderId: 7 }, '/books/locked.pdf')).resolves.toBeNull();

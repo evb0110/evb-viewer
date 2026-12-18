@@ -13,7 +13,7 @@ import {
 } from '@electron/file-access/documentStore';
 import { mainJobBroker } from '@electron/resources/jobBroker';
 import { readingViewSourceOf } from '@electron/recentReadingViews';
-import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import { engineError } from '@contracts/engine';
 import type * as TAppTempDir from '@electron/utils/appTempDir';
 import type * as TRecentReadingViews from '@electron/recentReadingViews';
 
@@ -295,13 +295,17 @@ describe('single revision-bound opening geometry owner', () => {
         const context = { senderId: 15 };
         const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 15 });
 
-        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new PdfPageOpsNativeError('no-pages', 'PDF has no pages'));
+        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(
+            engineError({ type: 'error', code: 'no-pages', message: 'PDF has no pages' }),
+        );
         await expect(handleValidatePdfPath(context, entry.ref, { purpose: 'opening' })).rejects.toMatchObject({
             code: 'no-pages',
         });
         expect(mocks.validatePdfFileForOpening).not.toHaveBeenCalled();
 
-        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new PdfPageOpsNativeError('corrupt-xref', 'Damaged xref'));
+        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(
+            engineError({ type: 'error', code: 'corrupt-xref', message: 'Damaged xref' }),
+        );
         mocks.validatePdfFileForOpening.mockResolvedValueOnce({
             isValid: false,
             tool: 'native',

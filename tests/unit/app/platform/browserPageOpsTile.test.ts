@@ -277,6 +277,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
                 },
             },
             [source],
+            undefined,
         ]);
         expect(harness.fetchedUrls).toEqual([`https://viewer.test${TILE_WASM_PATH}`]);
         expect(renderSpy).toHaveBeenCalledTimes(2);

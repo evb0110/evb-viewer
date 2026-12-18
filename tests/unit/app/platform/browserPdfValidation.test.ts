@@ -125,9 +125,11 @@ describe('browserPdfValidation', () => {
 
         const { analyzeBrowserPdfConformance } = await import('@app/platform/browser-api/browserPdfValidation');
         await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf')).resolves.toMatchObject(expected);
-        expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 0 } }, [
-            expect.any(Blob),
-        ]);
+        expect(engineRun).toHaveBeenCalledWith(
+            { kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 0 } },
+            [expect.any(Blob)],
+            undefined,
+        );
     });
 
     it('reads an unsigned signature field as unsigned for Save and Optimize alike', async () => {

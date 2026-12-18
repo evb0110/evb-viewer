@@ -464,7 +464,7 @@ describe('stencil mask painting in Chromium', () => {
             const engineWasm = readFileSync(resolve(process.cwd(), 'public/wasm/evb-engine.wasm'));
             const tileWasm = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')));
             class SyncEngineBlob extends Blob {
-                public readonly bytes: Uint8Array<ArrayBuffer>;
+                public readonly dataBytes: Uint8Array<ArrayBuffer>;
 
                 public constructor(
                     parts: ReadonlyArray<BlobPart | Uint8Array | SyncEngineBlob> = [],
@@ -472,7 +472,7 @@ describe('stencil mask painting in Chromium', () => {
                 ) {
                     const chunks = parts.map((part) => {
                         if (part instanceof SyncEngineBlob) {
-                            return part.bytes;
+                            return part.dataBytes;
                         }
                         if (part instanceof Uint8Array) {
                             return part;
@@ -493,11 +493,11 @@ describe('stencil mask painting in Chromium', () => {
                         offset += chunk.byteLength;
                     }
                     super([combined], options);
-                    this.bytes = combined;
+                    this.dataBytes = combined;
                 }
 
                 public override slice(start?: number, end?: number, contentType?: string) {
-                    return new SyncEngineBlob([this.bytes.subarray(start, end)], contentType ? { type: contentType } : undefined);
+                    return new SyncEngineBlob([this.dataBytes.subarray(start, end)], contentType ? { type: contentType } : undefined);
                 }
             }
             const workerSelf: {
@@ -529,7 +529,7 @@ describe('stencil mask painting in Chromium', () => {
                 'FileReaderSync',
                 class {
                     readAsArrayBuffer(blob: SyncEngineBlob) {
-                        return blob.bytes.slice().buffer;
+                        return blob.dataBytes.slice().buffer;
                     }
                 },
             );

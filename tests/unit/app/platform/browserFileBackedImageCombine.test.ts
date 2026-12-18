@@ -1,17 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import { BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES } from '@contracts/browserPdfCombineWorker';
 import { PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS } from '@contracts/pdfCombineOutputPolicy';
 
-const GiB = 1024 ** 3;
-
-/** A store whose documents are OPFS files: a combine rewrite hands the writer a scratch path. */
+/** A store whose documents are OPFS files when `opfs` is true, or buffered writes when false. */
 const storeMock = vi.hoisted(() => {
-    const sizes = new Map<string, number>();
+    const writtenBytes = new Map<string, Uint8Array | undefined>();
     return {
-        sizes,
+        writtenBytes,
         created: 0,
-        stat: vi.fn(async (ref: string) => ({ size: sizes.get(ref) ?? 1_024 })),
         read: vi.fn(async () => new Uint8Array([1, 2, 3])),
         readableBlob: vi.fn(async (ref: string) => new Blob([ref])),
         getDocumentRevision: vi.fn(async (ref: string) => ({ token: `token-of-${ref}` })),
@@ -22,84 +18,104 @@ const storeMock = vi.hoisted(() => {
         rewrite: vi.fn(
             async (
                 ref: string,
-                _token: null,
+                _token: string,
                 write: (source: Blob, output: string | null) => Promise<Uint8Array | undefined>,
                 options: { imported?: boolean; combineScratch?: boolean },
             ) => {
                 const id = ref.split('/').at(-2);
-                const path = options.combineScratch ? `combine-scratch/${id}` : `docs/${id}/r1.pdf`;
-                await write(new Blob([]), storeMock.opfs ? path : null);
+                const stage = options.combineScratch ? `combine-scratch/${id}` : `docs/${id}/r1.pdf`;
+                const buffered = await write(new Blob([]), storeMock.opfs ? stage : null);
+                writtenBytes.set(ref, buffered);
             },
         ),
         remove: vi.fn(async () => {}),
         opfs: true,
     };
 });
-const combineMock = vi.hoisted(() => ({
-    fileBacked: vi.fn(),
-    inMemory: vi.fn(async () => ({ data: new TextEncoder().encode('%PDF-1.4 in memory') })),
+
+const engineMock = vi.hoisted(() => ({
+    run: vi.fn(),
 }));
-const mergeMock = vi.hoisted(() => vi.fn(async () => 2));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
-    BROWSER_DOCUMENT_CHUNK_SIZE: 4 * 1024 * 1024,
     getBrowserDocumentFileName: (ref: string) => ref.split('/').at(-1) ?? 'document.pdf',
     browserDocumentStore: storeMock,
 }));
-vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
-    BrowserPdfCombineWorkerUnavailableError: class BrowserPdfCombineWorkerUnavailableError extends Error {},
-    canUseBrowserPdfCombineWorker: () => true,
-    cloneCombineWorkerInput: (fileName: string, data: Uint8Array) => ({ fileName, data }),
-    combineBrowserImageFilesIntoStoreFile: combineMock.fileBacked,
-    runBrowserPdfCombineWorkerRequest: combineMock.inMemory,
+
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
+    runBrowserEngine: engineMock.run,
 }));
-vi.mock('@app/platform/browser-api/createBrowserPageOpsCapability', () => ({ writePageStructureDocument: mergeMock }));
 
 describe('browser image combine into a stored document', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        storeMock.sizes.clear();
+        storeMock.writtenBytes.clear();
         storeMock.created = 0;
         storeMock.opfs = true;
-        combineMock.fileBacked.mockResolvedValue({ status: 'written', outputLength: 4096, pageCount: 3, wasmMemoryBytes: 1 });
+        engineMock.run.mockResolvedValue({
+            output: null,
+            report: { pageCount: 2 },
+        });
     });
 
-    it('writes images past the in-memory request ceiling to store scratch, with page progress', async () => {
-        storeMock.sizes.set('browser://documents/a/scan-1.jpg', 1.2 * GiB);
-        storeMock.sizes.set('browser://documents/b/scan-2.tif', 1.2 * GiB);
-        combineMock.fileBacked.mockImplementation(async (_inputs, _output, options: { onProgress: (done: number, of: number) => void }) => {
-            options.onProgress(1, 2);
-            return { status: 'written', outputLength: 4096, pageCount: 3, wasmMemoryBytes: 1 };
-        });
-        const progress: number[] = [];
+    it('stages images and mixed PDFs to store scratch in one engine job with metadata and progress', async () => {
+        engineMock.run.mockImplementation(
+            async (_job: unknown, _inputs: readonly Blob[], options?: { onProgress?: (done: number, total: number) => void }) => {
+                options?.onProgress?.(1, 3);
+                options?.onProgress?.(3, 3);
+                return { output: null, report: { pageCount: 4 } };
+            },
+        );
+        const progress: Array<{ processed: number; total: number; percent: number }> = [];
 
         const ref = await createCombinedPdfFromPaths(
-            ['browser://documents/a/scan-1.jpg', 'browser://documents/b/scan-2.tif'],
-            { onProgress: ({ processed }) => progress.push(processed) },
+            ['browser://documents/a/first.pdf', 'browser://documents/b/scan-1.jpg', 'browser://documents/c/scan-2.tif'],
+            {
+                onProgress: ({ processed, total, percent }) => progress.push({ processed, total, percent }),
+            },
             { fileName: 'scans.pdf', kind: 'output', retention: 'transient' },
         );
 
         expect(ref).toBe('browser://documents/created-1/scans.pdf');
-        // One request for the JPEG and the TIFF together, by reference; nothing is read whole.
-        expect(combineMock.fileBacked).toHaveBeenCalledOnce();
-        expect(combineMock.fileBacked.mock.calls[0]![0]).toEqual([
-            { fileName: 'scan-1.jpg', blob: expect.any(Blob) },
-            { fileName: 'scan-2.tif', blob: expect.any(Blob) },
-        ]);
-        expect(combineMock.fileBacked.mock.calls[0]![1]).toBe('combine-scratch/created-1');
-        // The write names the new document's own revision, which a working copy requires.
+        expect(storeMock.createStoredDocument).toHaveBeenCalledOnce();
+        expect(storeMock.createStoredDocument).toHaveBeenCalledWith('scans.pdf', new Uint8Array(), {
+            kind: 'output',
+            retention: 'transient',
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+        });
         expect(storeMock.rewrite).toHaveBeenCalledWith(ref, `token-of-${ref}`, expect.any(Function), {
             imported: true,
             combineScratch: true,
         });
+        expect(engineMock.run).toHaveBeenCalledOnce();
+        expect(engineMock.run).toHaveBeenCalledWith(
+            {
+                kind: 'images-to-pdf',
+                options: { names: ['first.pdf', 'scan-1.jpg', 'scan-2.tif'] },
+            },
+            [expect.any(Blob), expect.any(Blob), expect.any(Blob)],
+            expect.objectContaining({
+                outputPath: 'combine-scratch/created-1',
+                onProgress: expect.any(Function),
+            }),
+        );
+        expect(storeMock.writtenBytes.get(ref)).toBeUndefined();
         expect(storeMock.read).not.toHaveBeenCalled();
-        expect(combineMock.inMemory).not.toHaveBeenCalled();
         expect(storeMock.remove).not.toHaveBeenCalled();
-        expect(progress).toEqual([1, 2]);
+        expect(progress).toEqual([
+            { processed: 1, total: 3, percent: (1 / 3) * 95 },
+            { processed: 3, total: 3, percent: 95 },
+        ]);
     });
 
-    it('combines in memory when the browser cannot run the file-backed engine, within the request ceiling', async () => {
-        combineMock.fileBacked.mockResolvedValue({ status: 'unavailable', reason: 'no synchronous store access' });
+    it('writes buffered PDF bytes when the document store has no OPFS scratch stage', async () => {
+        storeMock.opfs = false;
+        const expectedPdf = new TextEncoder().encode('%PDF-1.7 buffered output');
+        engineMock.run.mockResolvedValue({
+            output: new Blob([expectedPdf], { type: 'application/pdf' }),
+            report: { pageCount: 1 },
+        });
 
         const ref = await createCombinedPdfFromPaths(['browser://documents/a/page.png'], undefined, {
             fileName: 'page.pdf',
@@ -107,75 +123,72 @@ describe('browser image combine into a stored document', () => {
             retention: 'transient',
         });
 
-        expect(storeMock.remove).toHaveBeenCalledWith('browser://documents/created-1/page.pdf');
-        expect(combineMock.inMemory).toHaveBeenCalledWith(
-            'combinePdfs',
-            { inputs: [expect.objectContaining({ fileName: 'page.png' })] },
-            undefined,
+        expect(ref).toBe('browser://documents/created-1/page.pdf');
+        expect(engineMock.run).toHaveBeenCalledWith(
+            {
+                kind: 'images-to-pdf',
+                options: { names: ['page.png'] },
+            },
+            [expect.any(Blob)],
+            expect.objectContaining({ outputPath: undefined }),
         );
-        expect(ref).toBe('browser://documents/created-2/page.pdf');
-
-        storeMock.sizes.set('browser://documents/a/huge.png', BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES + 1);
-        await expect(createCombinedPdfFromPaths(['browser://documents/a/huge.png'])).rejects.toMatchObject({ code: 'browser-byte-limit' });
+        expect(storeMock.writtenBytes.get(ref)).toEqual(expectedPdf);
+        expect(storeMock.remove).not.toHaveBeenCalled();
     });
 
-    it('reports a full store as QuotaExceededError and removes the unfinished document', async () => {
-        combineMock.fileBacked.mockResolvedValue({ status: 'storage-full' });
-
-        await expect(createCombinedPdfFromPaths(['browser://documents/a/page.jpg'])).rejects.toMatchObject({ name: 'QuotaExceededError' });
-        expect(storeMock.remove).toHaveBeenCalledWith('browser://documents/created-1/combined.pdf');
-        expect(combineMock.inMemory).not.toHaveBeenCalled();
-    });
-
-    it('merges file-backed image runs with PDFs and removes the intermediate run documents', async () => {
-        const ref = await createCombinedPdfFromPaths(['browser://documents/a/first.pdf', 'browser://documents/a/scan.jpg']);
-
-        expect(combineMock.fileBacked).toHaveBeenCalledOnce();
-        expect(mergeMock).toHaveBeenCalledWith(ref, { kind: 'merge' }, [expect.any(Blob), expect.any(Blob)], undefined);
-        expect(storeMock.readableBlob).toHaveBeenCalledWith('browser://documents/created-1/combined-images.pdf');
-        expect(storeMock.remove).toHaveBeenCalledWith('browser://documents/created-1/combined-images.pdf');
-        expect(storeMock.remove).not.toHaveBeenCalledWith(ref);
-        expect(combineMock.inMemory).not.toHaveBeenCalled();
-    });
-
-    it('forwards imagePageWidthPoints on image-only and mixed routes when matchImagePageWidths is enabled', async () => {
+    it('forwards imagePageWidthPoints on image-only and mixed routes only when matchImagePageWidths is enabled', async () => {
+        const controller = new AbortController();
         await createCombinedPdfFromPaths(['browser://documents/a/scan-1.jpg', 'browser://documents/b/scan-2.png'], {
             matchImagePageWidths: true,
+            signal: controller.signal,
         });
-        expect(combineMock.fileBacked).toHaveBeenLastCalledWith(
-            expect.any(Array),
-            expect.any(String),
-            expect.objectContaining({ imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS }),
-        );
-
-        combineMock.fileBacked.mockResolvedValue({ status: 'unavailable', reason: 'no synchronous store access' });
-        await createCombinedPdfFromPaths(['browser://documents/a/page.png'], { matchImagePageWidths: true });
-        expect(combineMock.inMemory).toHaveBeenLastCalledWith(
-            'combinePdfs',
+        expect(engineMock.run).toHaveBeenLastCalledWith(
             {
-                inputs: [expect.objectContaining({ fileName: 'page.png' })],
-                imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS,
+                kind: 'images-to-pdf',
+                options: {
+                    names: ['scan-1.jpg', 'scan-2.png'],
+                    imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS,
+                },
             },
-            undefined,
+            [expect.any(Blob), expect.any(Blob)],
+            expect.objectContaining({ signal: controller.signal }),
         );
 
-        combineMock.fileBacked.mockClear();
-        combineMock.inMemory.mockClear();
         await createCombinedPdfFromPaths(['browser://documents/a/first.pdf', 'browser://documents/a/scan.jpg'], {
             matchImagePageWidths: true,
         });
-        expect(combineMock.fileBacked).toHaveBeenCalledWith(
-            [expect.objectContaining({ fileName: 'scan.jpg' })],
-            expect.any(String),
-            expect.objectContaining({ imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS }),
-        );
-        expect(combineMock.inMemory).toHaveBeenCalledWith(
-            'combinePdfs',
+        expect(engineMock.run).toHaveBeenLastCalledWith(
             {
-                inputs: [expect.objectContaining({ fileName: 'scan.jpg' })],
-                imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS,
+                kind: 'images-to-pdf',
+                options: {
+                    names: ['first.pdf', 'scan.jpg'],
+                    imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS,
+                },
             },
-            undefined,
+            [expect.any(Blob), expect.any(Blob)],
+            expect.any(Object),
         );
+
+        await createCombinedPdfFromPaths(['browser://documents/a/scan.jpg'], { matchImagePageWidths: false });
+        expect(engineMock.run.mock.calls.at(-1)?.[0]).toEqual({
+            kind: 'images-to-pdf',
+            options: { names: ['scan.jpg'] },
+        });
+    });
+
+    it('propagates QuotaExceededError and engine failures while removing the unfinished document', async () => {
+        engineMock.run.mockRejectedValueOnce(new DOMException('The document store is full', 'QuotaExceededError'));
+
+        await expect(createCombinedPdfFromPaths(['browser://documents/a/page.jpg'])).rejects.toMatchObject({
+            name: 'QuotaExceededError',
+        });
+        expect(storeMock.remove).toHaveBeenCalledWith('browser://documents/created-1/combined.pdf');
+
+        const engineFailure = Object.assign(new Error('Unsupported image extension'), { code: 'invalid-request' });
+        engineMock.run.mockRejectedValueOnce(engineFailure);
+        storeMock.remove.mockRejectedValueOnce(new Error('cleanup failed'));
+
+        await expect(createCombinedPdfFromPaths(['browser://documents/a/bad.bin'])).rejects.toBe(engineFailure);
+        expect(storeMock.remove).toHaveBeenCalledWith('browser://documents/created-2/combined.pdf');
     });
 });

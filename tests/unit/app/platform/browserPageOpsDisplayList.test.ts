@@ -34,6 +34,7 @@ describe('browserPageOps readPageDisplayList engine transport', () => {
         expect(engineRun).toHaveBeenCalledExactlyOnceWith(
             { kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [7], afterPage: 0 } },
             [source],
+            undefined,
         );
     });
 

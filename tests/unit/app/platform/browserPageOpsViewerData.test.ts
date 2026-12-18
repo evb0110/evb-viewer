@@ -96,6 +96,7 @@ describe('browserPageOps readViewerData engine transport', () => {
         expect(engineRun).toHaveBeenCalledExactlyOnceWith(
             { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: query } },
             [source],
+            undefined,
         );
     });
 
@@ -193,6 +194,7 @@ describe('browserPageOps readViewerData engine transport', () => {
         expect(engineRun).toHaveBeenCalledWith(
             { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: { kind: 'page', pageNumber: 2 } } },
             [blob],
+            undefined,
         );
         expect(assertDocumentRevisionCurrent).toHaveBeenCalledWith(docRef, token, {
             strict: true,

@@ -61,6 +61,7 @@ describe('browserPageOps decodePageImage engine transport', () => {
                 options: { operation: 'decodePageImageFile', afterPage: 0, payload: { pageNumber: 5, resource: 'Im0', maxPixels: 6 } },
             },
             [source],
+            undefined,
         );
     });
 

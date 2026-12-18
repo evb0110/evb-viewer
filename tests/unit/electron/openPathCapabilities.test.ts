@@ -311,7 +311,7 @@ describe('open path capabilities', () => {
             dialog: { showSaveDialog },
             webContents: { fromId: () => undefined },
         }));
-        vi.doMock('@electron/features/page-ops/main/qpdf', () => ({
+        vi.doMock('@electron/features/page-ops/main/pdfStructure', () => ({
             getPdfPageCount: async () => 2,
             verifyPdfStructureStrict: vi.fn(),
         }));
@@ -441,7 +441,7 @@ describe('open path capabilities', () => {
         } finally {
             await setDocumentStoreRootForTests(null);
             vi.doUnmock('electron');
-            vi.doUnmock('@electron/features/page-ops/main/qpdf');
+            vi.doUnmock('@electron/features/page-ops/main/pdfStructure');
             vi.doUnmock('@electron/features/page-ops/main/pageStructure');
         }
     });

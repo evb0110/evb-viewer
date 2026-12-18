@@ -1,6 +1,5 @@
 import type { BigIntStats } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -822,7 +821,6 @@ export async function validateOpeningPdfWithGeometry(
             );
         }
         if (
-            isWasmIntegrityError(error) ||
             error instanceof NativeToolBuildMismatchError ||
             error instanceof DocumentOpenRefusalError ||
             error instanceof WorkingCopyMaterializationError ||

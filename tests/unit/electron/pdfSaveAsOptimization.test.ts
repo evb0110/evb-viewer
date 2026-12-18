@@ -1,4 +1,3 @@
-import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { chmod, copyFile, stat, unlink, writeFile } from 'fs/promises';
@@ -9,7 +8,7 @@ import type { THostResourceTier } from '@contracts/hostResourceProfile';
 const mocks = vi.hoisted(() => ({
     analyzePdfConformanceFile: vi.fn(),
     validatePdfFile: vi.fn(),
-    runNativeToolCommand: vi.fn(),
+    runDesktopEngine: vi.fn(),
     atomicReplace: vi.fn(),
     makeSiblingTempPath: vi.fn((targetPath: string) => `${targetPath}.optimized`),
     hostTier: 'high' as THostResourceTier,
@@ -19,12 +18,7 @@ vi.mock('@electron/features/documents/main/pdfConformance', () => ({
     analyzePdfConformanceFile: (...args: unknown[]) => mocks.analyzePdfConformanceFile(...args),
     validatePdfFile: (...args: unknown[]) => mocks.validatePdfFile(...args),
 }));
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    runNativeToolCommand: (...args: unknown[]) => mocks.runNativeToolCommand(...args),
-}));
-vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runNativeToolCommand('/native/qpdf', command, options),
-}));
+vi.mock('@electron/engine', () => ({ runDesktopEngine: mocks.runDesktopEngine }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
         debug: vi.fn(),
@@ -75,33 +69,28 @@ describe('pdfSaveAsOptimization', () => {
         });
     });
 
-    it('keeps valid qpdf output and replaces the temp PDF', async () => {
+    it('keeps valid engine output and replaces the temp PDF', async () => {
         const tempPath = join(tempRoot, 'document.pdf');
         const optimizedPath = `${tempPath}.optimized`;
         writeFileSync(tempPath, 'original-pdf');
-        mocks.runNativeToolCommand.mockImplementation(async () => {
+        mocks.runDesktopEngine.mockImplementation(async () => {
             await writeFile(optimizedPath, 'small');
         });
         const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
         await expect(optimizePdfForSaveAs(tempPath, { optimizeLossless: true })).resolves.toMatchObject({ isValid: true });
 
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/native/qpdf',
-            { command: 'lossless-rewrite', inputPath: tempPath, outputPath: optimizedPath },
-            expect.objectContaining({ commandLabel: 'qpdf(save-as-optimize)' }),
-        );
         expect(mocks.validatePdfFile).toHaveBeenCalledWith(optimizedPath, {});
         expect(mocks.atomicReplace).toHaveBeenCalledWith(optimizedPath, tempPath);
         expect(readFileSyncUtf8(tempPath)).toBe('small');
         expect(existsSync(optimizedPath)).toBe(false);
     });
 
-    it('discards smaller qpdf output that fails its full check', async () => {
+    it('discards smaller engine output that fails its full check', async () => {
         const tempPath = join(tempRoot, 'document.pdf');
         const optimizedPath = `${tempPath}.optimized`;
         writeFileSync(tempPath, 'original-pdf');
-        mocks.runNativeToolCommand.mockImplementation(async () => {
+        mocks.runDesktopEngine.mockImplementation(async () => {
             await writeFile(optimizedPath, 'small');
         });
         mocks.validatePdfFile.mockResolvedValueOnce({
@@ -124,7 +113,7 @@ describe('pdfSaveAsOptimization', () => {
         const outputPath = join(tempRoot, 'staged-output.pdf');
         const optimizedPath = `${outputPath}.optimized`;
         writeFileSync(sourcePath, 'live-original-pdf-bytes');
-        mocks.runNativeToolCommand.mockImplementation(async () => {
+        mocks.runDesktopEngine.mockImplementation(async () => {
             await writeFile(optimizedPath, 'smaller');
         });
         const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
@@ -133,11 +122,6 @@ describe('pdfSaveAsOptimization', () => {
             isValid: true,
         });
 
-        expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
-            '/native/qpdf',
-            { command: 'lossless-rewrite', inputPath: sourcePath, outputPath: optimizedPath },
-            expect.objectContaining({ commandLabel: 'qpdf(save-as-optimize)' }),
-        );
         expect(mocks.atomicReplace).toHaveBeenCalledWith(optimizedPath, outputPath);
         expect(readFileSyncUtf8(sourcePath)).toBe('live-original-pdf-bytes');
         expect(readFileSyncUtf8(outputPath)).toBe('smaller');
@@ -160,27 +144,30 @@ describe('pdfSaveAsOptimization', () => {
 
         await expect(optimizePdfForSaveAs(tempPath, { optimizeLossless: true })).resolves.toBeNull();
 
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
+        expect(mocks.runDesktopEngine).not.toHaveBeenCalled();
         expect(readFileSyncUtf8(tempPath)).toBe('signed-pdf');
     });
 
-    it.runIf(process.platform !== 'win32')('clamps qpdf output mode to 0600 when optimizing from an owner-only working copy', async () => {
-        const sourcePath = join(tempRoot, 'owner-only-source.pdf');
-        const outputPath = join(tempRoot, 'optimized-target.pdf');
-        const optimizedPath = `${outputPath}.optimized`;
-        writeFileSync(sourcePath, 'original-owner-only-pdf');
-        await chmod(sourcePath, 0o600);
-        mocks.runNativeToolCommand.mockImplementation(async () => {
-            await writeFile(optimizedPath, 'small');
-            await chmod(optimizedPath, 0o644);
-        });
-        const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+    it.runIf(process.platform !== 'win32')(
+        'clamps engine output mode to 0600 when optimizing from an owner-only working copy',
+        async () => {
+            const sourcePath = join(tempRoot, 'owner-only-source.pdf');
+            const outputPath = join(tempRoot, 'optimized-target.pdf');
+            const optimizedPath = `${outputPath}.optimized`;
+            writeFileSync(sourcePath, 'original-owner-only-pdf');
+            await chmod(sourcePath, 0o600);
+            mocks.runDesktopEngine.mockImplementation(async () => {
+                await writeFile(optimizedPath, 'small');
+                await chmod(optimizedPath, 0o644);
+            });
+            const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
-        await expect(optimizePdfForSaveAs(sourcePath, { optimizeLossless: true }, { outputPath })).resolves.toMatchObject({
-            isValid: true,
-        });
-        expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
-    });
+            await expect(optimizePdfForSaveAs(sourcePath, { optimizeLossless: true }, { outputPath })).resolves.toMatchObject({
+                isValid: true,
+            });
+            expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
+        },
+    );
 });
 
 function readFileSyncUtf8(path: string) {
