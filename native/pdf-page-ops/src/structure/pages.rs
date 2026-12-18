@@ -315,10 +315,10 @@ fn import<S: ByteSource>(
                                 && ap.get(b"N").and_then(|n| doc.dereference(n)).is_ok_and(
                                     |(n_id, n_obj)| {
                                         n_obj.as_stream().is_ok_and(|stream| {
-                                            n_id.and_then(|id| input.stream_range(id)).map_or(
-                                                stream.content.is_empty(),
-                                                |(_, len)| len == 0,
-                                            )
+                                            n_id.and_then(|id| input.stream_range(id))
+                                                .map_or(stream.content.is_empty(), |(_, len)| {
+                                                    len == 0
+                                                })
                                         })
                                     },
                                 )
