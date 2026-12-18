@@ -666,7 +666,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 container.dataset.textLayerBaseHeight = String(bounds.pageHeight);
                 container.style.width = `${String(bounds.pageWidth)}px`;
                 container.style.height = `${String(bounds.pageHeight)}px`;
-                const parent = container.parentElement;
+                const parent = container.closest<HTMLElement>('.page_container') ?? container.parentElement;
                 const displayWidth = parsePositivePx(parent?.style.width) ?? viewport.width;
                 const displayHeight = parsePositivePx(parent?.style.height) ?? viewport.height;
                 syncPdfTextLayerTransform(container, displayWidth, displayHeight);

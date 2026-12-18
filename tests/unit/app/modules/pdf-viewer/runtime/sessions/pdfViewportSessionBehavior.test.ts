@@ -3649,7 +3649,8 @@ describe('PdfViewportSession layout placement receipt', () => {
                 const detailHost = document.createElement('div');
                 detailHost.className = 'page_canvas__detail-layer';
                 pageCanvas.append(canvasHost, detailHost);
-                pageCanvas.getBoundingClientRect = () => new DOMRect(0, top, 400 * zoom.value, 600 * zoom.value);
+                pageBox.getBoundingClientRect = () => new DOMRect(0, top, 400 * zoom.value, 600 * zoom.value);
+                pageCanvas.getBoundingClientRect = pageBox.getBoundingClientRect;
                 pageBox.append(pageCanvas);
                 fixture.viewport.markPageMounted(requirePageNumber(pageNumber));
                 return canvasHost;

@@ -193,7 +193,7 @@ export function createPdfDetailRaster(options: {
     getDocument: () => unknown;
     getAnnotationSignature: (pageNumber: TPageNumber) => string;
     canPaintFirst: (pageNumber: TPageNumber) => boolean;
-    onFirstPaint: (pageNumber: TPageNumber) => void;
+    onPresented: (pageNumber: TPageNumber, beforeBase: boolean) => void;
     getMountedTarget: (pageNumber: TPageNumber) => {
         container: HTMLElement;
         detailHost: HTMLElement | null;
@@ -454,8 +454,8 @@ export function createPdfDetailRaster(options: {
             retriedContextLostKeys.delete(job.demand.renderKey);
             clearPendingRestore(page);
             jobs.delete(page);
-            if (presented && !job.base) {
-                options.onFirstPaint(page);
+            if (presented) {
+                options.onPresented(page, !job.base);
             }
             options.requestReconcileFrame();
             return true;
@@ -539,7 +539,9 @@ export function createPdfDetailRaster(options: {
               height: number;
           })
         | null {
-        const surface = options.getMountedTarget(pageNumber)?.container.querySelector<HTMLElement>('.page_canvas');
+        // A discrete zoom may still show the previous reading frame inside
+        // this box. Paint for the already placed layout, never its preview.
+        const surface = options.getMountedTarget(pageNumber)?.container;
         const viewerClip = surface ? getViewerClipRect() : null;
         if (!surface || !viewerClip) {
             return null;

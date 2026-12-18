@@ -127,6 +127,50 @@ describe('browser document lifecycle UI', () => {
         }
     });
 
+    it('returns from Fit Height to Fit Width without showing a magnified low-resolution frame', async () => {
+        // The entire Fit Width page fits the retained surface budget even on the lowest tier.
+        const page = await lifecycle.browser.newPage({ viewport: { width: 860, height: 620 }, deviceScaleFactor: 2 });
+        try {
+            const pdf = await PDFDocument.create();
+            const sheet = pdf.addPage([640, 904]);
+            for (let y = 860; y > 20; y -= 15) {
+                sheet.drawText('Small type stays sharp when changing reading size.', { x: 35, y, size: 10 });
+            }
+            await openPdfFromChooser(page, {
+                name: 'reading-size.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await pdf.save()),
+            });
+            await settleActiveOpen(page);
+            const current = page.locator('.page_container[data-page="1"][data-page-raster="current"] .page_canvas__render-layer canvas');
+            const width = (await current.boundingBox())!.width;
+            await page.keyboard.press('ControlOrMeta+2');
+            await expect.poll(async () => (await current.boundingBox())!.width).toBeLessThan(width / 2);
+            await page.evaluate((wide) => {
+                function sample() {
+                    const canvas = document.querySelector<HTMLCanvasElement>(
+                        '.page_container[data-page="1"] .page_canvas__render-layer canvas',
+                    );
+                    if (canvas && canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+                        const rect = canvas.getBoundingClientRect();
+                        if (rect.width >= wide - 1) {
+                            document.documentElement.dataset.firstWideDensity = String(canvas.width / rect.width);
+                            return;
+                        }
+                    }
+                    requestAnimationFrame(sample);
+                }
+                requestAnimationFrame(sample);
+            }, width);
+            await page.keyboard.press('ControlOrMeta+1');
+            await page.locator('html[data-first-wide-density]').waitFor({ state: 'attached' });
+            expect(Number(await page.locator('html').getAttribute('data-first-wide-density'))).toBeCloseTo(2, 2);
+            await expect.poll(async () => (await current.boundingBox())!.width).toBeCloseTo(width, 1);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('shows a prefetched scan at reading resolution on the first frame that scrolls it into view', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1900, height: 900 }, deviceScaleFactor: 2 });
         try {

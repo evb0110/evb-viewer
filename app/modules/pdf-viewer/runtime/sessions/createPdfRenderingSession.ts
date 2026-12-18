@@ -892,6 +892,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     queueFrame();
                 }
                 clearPageRotationPreview(pageNumber, false);
+                if (!prepared.render.wasClamped) {
+                    viewport.zoomPresentation.painted(pageNumber);
+                }
                 reportMountedVisual(prepared.job);
                 return true;
             };
@@ -1711,9 +1714,10 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 !rasterCache.has(pageNumber, retainedRasterKey(pageNumber, job.targetScale, job.targetOutputScale))
             );
         },
-        onFirstPaint(pageNumber) {
+        onPresented(pageNumber, beforeBase) {
+            viewport.zoomPresentation.painted(pageNumber);
             const { job } = pageResources.get(pageNumber);
-            if (job && isRasterTargetCurrent(job, pageNumber)) {
+            if (beforeBase && job && isRasterTargetCurrent(job, pageNumber)) {
                 reportMountedVisual(job);
             }
         },
@@ -1738,6 +1742,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             queueDetailReconcileFrame();
         },
     });
+    function cancelReconcileFrame() {
+        if (frameId !== null) {
+            window.cancelAnimationFrame(frameId);
+            frameId = null;
+            pendingFrameKind = 'none';
+        }
+    }
     function scheduleReconcileFrame(kind: 'detail' | 'demand') {
         if (disposed) {
             return;
@@ -2139,15 +2150,23 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         },
         { flush: 'sync' },
     );
+    // A discrete zoom already has a post-layout flush. Start its paint
+    // there so a cache hit can be displayed in the same animation frame.
+    const stopScaleWatch = watch(
+        viewport.scale.layoutScaleKey,
+        () => {
+            if (viewport.zoomPresentation.pending && viewport.demand.value.operational && !viewport.demand.value.mandatoryRaster) {
+                cancelReconcileFrame();
+                reconcileDemand();
+            }
+        },
+        { flush: 'post' },
+    );
     const stopDemandWatch = watch(
         viewport.demand,
         (demand) => {
             if (demand.mandatoryRaster) {
-                if (frameId !== null) {
-                    window.cancelAnimationFrame(frameId);
-                    frameId = null;
-                    pendingFrameKind = 'none';
-                }
+                cancelReconcileFrame();
                 queueMandatoryDemandTask();
                 return;
             }
@@ -2397,6 +2416,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         unsubscribeDocumentTransitions();
         syncHeadroomSubscription(null);
         stopStretchSuspensionWatch();
+        stopScaleWatch();
         stopDemandWatch();
         stopPointerTextPromotionWatch();
         stopScrollClipWatch();
@@ -2406,9 +2426,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         stopAnnotationPaintWatch();
         stopPageSourceWatch();
         [...pendingLoadedDocumentWaits].forEach((giveUp) => giveUp());
-        if (frameId !== null) {
-            window.cancelAnimationFrame(frameId);
-        }
+        cancelReconcileFrame();
         if (mandatoryDemandTaskId !== null) {
             window.clearTimeout(mandatoryDemandTaskId);
         }

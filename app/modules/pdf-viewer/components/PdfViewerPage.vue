@@ -18,43 +18,45 @@
         :style="[placeholderStyle ?? undefined, pageScaleStyle]"
         @click="handlePageClick"
     >
-        <div
-            class="page_canvas"
-            :class="{ 'page_canvas--shell-owned': paintMode === 'shell-owned' }"
-        >
-            <DocumentPageSkeleton v-if="showSkeleton && raster === null && !renderFailed" />
+        <div class="page_presentation">
             <div
-                class="page_canvas__render-layer canvasWrapper"
-                :class="{ 'document-page-visual--committed': raster !== null }"
-            ></div>
-            <div class="page_canvas__detail-layer"></div>
-            <div
-                class="page_selection_layer"
-                aria-hidden="true"
-            ></div>
-            <div
-                v-if="renderFailed"
-                class="pdf-page-render-error"
-                role="alert"
+                class="page_canvas"
+                :class="{ 'page_canvas--shell-owned': paintMode === 'shell-owned' }"
             >
-                {{ renderErrorLabel }}
+                <DocumentPageSkeleton v-if="showSkeleton && raster === null && !renderFailed" />
+                <div
+                    class="page_canvas__render-layer canvasWrapper"
+                    :class="{ 'document-page-visual--committed': raster !== null }"
+                ></div>
+                <div class="page_canvas__detail-layer"></div>
+                <div
+                    class="page_selection_layer"
+                    aria-hidden="true"
+                ></div>
+                <div
+                    v-if="renderFailed"
+                    class="pdf-page-render-error"
+                    role="alert"
+                >
+                    {{ renderErrorLabel }}
+                </div>
             </div>
+            <div class="text-layer"></div>
+            <div class="annotation-layer"></div>
+            <PdfAnnotationEditorLayer
+                v-if="shouldMountAnnotationEditorLayer"
+                :page-index="page - 1"
+                :equalize-page-widths="equalizePageWidths"
+            />
+            <PdfImagePlacementOverlay
+                :placement="placedImage"
+                :busy="placedImageBusy"
+                :equalize-page-widths="equalizePageWidths"
+                @update-rect="emit('update-placed-image-rect', $event)"
+                @finalize="emit('finalize-placed-image')"
+                @cancel="emit('cancel-placed-image')"
+            />
         </div>
-        <div class="text-layer"></div>
-        <div class="annotation-layer"></div>
-        <PdfAnnotationEditorLayer
-            v-if="shouldMountAnnotationEditorLayer"
-            :page-index="page - 1"
-            :equalize-page-widths="equalizePageWidths"
-        />
-        <PdfImagePlacementOverlay
-            :placement="placedImage"
-            :busy="placedImageBusy"
-            :equalize-page-widths="equalizePageWidths"
-            @update-rect="emit('update-placed-image-rect', $event)"
-            @finalize="emit('finalize-placed-image')"
-            @cancel="emit('cancel-placed-image')"
-        />
     </div>
 </template>
 
@@ -185,6 +187,11 @@ onBeforeUnmount(() => {
    while keeping the page container laid out for measurement and overlays. */
 .page_canvas--shell-owned {
     visibility: hidden;
+}
+
+.page_presentation {
+    height: 100%;
+    transform-origin: 0 0;
 }
 
 .page_selection_layer {

@@ -330,7 +330,7 @@ describe('resolvePdfDetailArea', () => {
         const pageContainer = document.createElement('div');
         const pageCanvas = document.createElement('div');
         pageCanvas.className = 'page_canvas';
-        Object.defineProperty(pageCanvas, 'getBoundingClientRect', {
+        Object.defineProperty(pageContainer, 'getBoundingClientRect', {
             value: () => ({ left: 0, top: 0, right: 4_000, bottom: 10_000, width: 4_000, height: 10_000 }),
         });
         const detailHost = document.createElement('div');
@@ -402,7 +402,7 @@ describe('resolvePdfDetailArea', () => {
             getDocument: () => ({ id: 'doc' }),
             getAnnotationSignature: () => '',
             canPaintFirst: () => false,
-            onFirstPaint: vi.fn(),
+            onPresented: vi.fn(),
             getMountedTarget: () => ({ container: pageContainer, detailHost }),
             getScale: () => 4,
             getOutputScale: () => 1,
