@@ -240,6 +240,49 @@ describe('desktop document store', () => {
         expect(reopened.doc.snapshot().pendingPublish).toBeUndefined();
     });
 
+    describe.runIf(process.platform !== 'win32')('an open PDF that leaves its original path', () => {
+        it('serves the opened bytes, retains revision 1 on demand and refuses Save to the missing path', async () => {
+            const { pdf, entry } = await openPdf();
+            await rm(pdf);
+            expect(await readAll(entry)).toEqual(ORIGINAL);
+            expect(entry.doc.state()).toMatchObject({ current: null, dirty: false });
+
+            const opened = await Promise.all([1, 2].map(() => store.runWithWorkingCopyReadBacking(entry.ref, (path) => readFile(path))));
+            expect(opened).toEqual([Buffer.from(ORIGINAL), Buffer.from(ORIGINAL)]);
+            expect(entry.doc.state()).toMatchObject({ current: { id: 1 }, dirty: false });
+            expect(store.documentRevisionToken(entry)).toBe('1');
+
+            await store.commitDocumentMutation(entry, '1' as never, { kind: 'rewrite', source: editedFixture }, 'write');
+            const revision = store.documentRevisionToken(entry);
+            expect(await store.saveOpenDocument(entry, revision)).toMatchObject({ status: 'conflict' });
+            expect(existsSync(pdf)).toBe(false);
+            const saved = join(tempRoot, 'rescued.pdf');
+            expect(await store.saveOpenDocument(entry, revision, { saveAs: saved })).toMatchObject({ status: 'saved' });
+            expect(await readFile(saved)).toEqual(Buffer.from(EDITED));
+        });
+
+        it('can Save As before another page is read, even when the original has moved', async () => {
+            const { pdf, entry } = await openPdf();
+            const moved = join(tempRoot, 'moved.pdf');
+            await rename(pdf, moved);
+            const saved = join(tempRoot, 'saved.pdf');
+            expect(await store.saveOpenDocument(entry, '1' as never, { saveAs: saved })).toMatchObject({ status: 'saved' });
+            expect(await readFile(saved)).toEqual(Buffer.from(ORIGINAL));
+            expect(await readFile(moved)).toEqual(Buffer.from(ORIGINAL));
+            expect(existsSync(pdf)).toBe(false);
+        });
+
+        it('refuses the held file if its bytes changed after it moved', async () => {
+            const { pdf, entry } = await openPdf();
+            const moved = join(tempRoot, 'moved.pdf');
+            await rename(pdf, moved);
+            await appendFile(moved, EDITED);
+            expect(() => store.statOpenDocument(entry)).toThrow('original document changed');
+            await expect(store.requireDocumentFile(entry)).rejects.toMatchObject({ code: 'SOURCE_BACKING_CHANGED' });
+            expect(entry.doc.state().current).toBeNull();
+        });
+    });
+
     it('keeps an edit in the working copy and leaves the PDF alone until Save', async () => {
         const { pdf, entry } = await openPdf();
 
@@ -1470,6 +1513,15 @@ describe('pinned document revisions', () => {
         store.runWithWorkingCopyReadBacking(ref, (path) => readFile(path), { ownerWebContentsId: owner });
     const append = (entry: Awaited<ReturnType<typeof store.openDocumentFromFile>>, bytes: Uint8Array) =>
         store.appendToDocument(entry, async (_input, output) => fsPromises.appendFile(output, bytes), 'write');
+
+    it.runIf(process.platform !== 'win32')('retains a pinned appearance source when the open file moves before an edit', async () => {
+        const { pdf, entry } = await openPdf();
+        const pinned = await store.pinOpenDocumentRevision(entry.ref, store.documentRevisionToken(entry), 7);
+        await rename(pdf, join(tempRoot, 'moved.pdf'));
+        await append(entry, APPENDED);
+        expect(await readPin(pinned)).toEqual(Buffer.from(ORIGINAL));
+        expect(await readAll(entry)).toEqual(new Uint8Array([...ORIGINAL, ...APPENDED]));
+    });
 
     it('keeps the opened bytes when a Save replaces the PDF', async () => {
         const { pdf, entry } = await openPdf();

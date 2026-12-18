@@ -262,6 +262,7 @@ export class DocumentDirectory {
     private manifest: IManifest;
     /** The open handle on the current revision's file. */
     private file: IStoreFile | null;
+    private openedSource?: { baseline: string; write: TRevisionWriter; close: () => Promise<void> };
     private drafts: unknown;
     readonly damaged: boolean;
     private tail: Promise<unknown> = Promise.resolve();
@@ -671,11 +672,17 @@ export class DocumentDirectory {
     close() {
         const closed = this.tail.then(async () => {
             this.refusal ??= new Error(`Document ${this.id} is closed`);
-            await this.file?.close();
+            await Promise.all([this.file?.close(), this.openedSource?.close()]);
             this.file = null;
+            delete this.openedSource;
         });
         this.tail = closed.catch(() => undefined);
         return closed;
+    }
+
+    /** Keep a live reader for the admitted file without copying it. It can only supply that same baseline. */
+    holdOpenedSource(baseline: string, write: TRevisionWriter, close: () => Promise<void>) {
+        this.openedSource = { baseline, write, close };
     }
 
     // The members below are the steps `OpenDocument` composes inside `run`; application code uses the methods above.
@@ -1140,6 +1147,11 @@ export class DocumentDirectory {
         const { publication } = this.store;
         const { destination, baseline } = this.manifest;
         const before = await publication.witness(destination!);
+        // A rename or unlink need not invalidate an open file. The reader checks the file before and after
+        // copying. Keep the original baseline so a plain Save still conflicts with the missing destination.
+        if (before === null && this.openedSource && sameWitness(this.openedSource.baseline, baseline)) {
+            return { ...(await this.createRevisionFile(name, this.openedSource.write)), witness: baseline };
+        }
         if (!asItIs && !sameWitness(before, baseline)) {
             return null;
         }

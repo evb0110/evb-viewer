@@ -332,6 +332,10 @@ Commit this file as `docs/rust-migration.md` and link it from `docs/README.md`. 
 
 **Done when.** The page-ops, save and search e2e suites pass. The desktop WASM cohort contains only what the renderer's viewer needs. `app/platform/browser-api` holds host glue only.
 
+**An open PDF moves (reported 2026-12-18).** On macOS Nightly `0.1.620-nightly.20261217.1`, a 380-page PDF went blank on uncached pages after its original file moved. The next `pdf:pageImage` request failed with `ENOENT` in `statOpenDocument`. Elapsed time was incidental. On macOS and Linux the tab now keeps a read handle. If the path disappears, native readers can recover revision 1 from that handle. Ordinary opens still avoid a full copy, and Save still checks the destination. Windows keeps its existing behavior because a held handle can block file replacement.
+
+The hidden macOS regression moves a disposable 32-page PDF, renders the last page, changes zoom, returns to page 1 and adds a note. Save As and reopen preserve the note, leave the original path absent and keep the moved file byte-identical. A separate test verifies that Save refuses a replacement file.
+
 **Delete.** `packages/node-runtime`, `packages/wasm-runtime`, `electron/native-tools` worker pools, `electron/utils/desktopEngineHost*`, the orchestration in `electron/features/{documents,page-ops,search,image-export}`, the `evb-pdf-page-ops` and `evb-raster-io` WASM with their per-crate ABIs, most of `app/platform/browser-api`, and the contracts and tests that only served them.
 
 **Leave out.** The document store (A4). Moving the viewer's read path. Native interactive operations on Android.
