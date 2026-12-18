@@ -27,7 +27,6 @@ fn render_with(source: &GrayImage, options: &CleanupOptions, enlarge: bool) -> C
         0,
         CalibrationConfig::default(),
         None,
-        None,
         PageRenderPolicy {
             enlarge_bilevel: enlarge,
             ..PageRenderPolicy::COMPLETE
@@ -526,7 +525,6 @@ fn routes_the_enlargement_does_not_serve_stay_on_the_source_grid() {
         &base,
         0,
         CalibrationConfig::default(),
-        None,
         None,
         PageRenderPolicy::DETAIL_TILE,
         &mut PageStageTimings::default(),

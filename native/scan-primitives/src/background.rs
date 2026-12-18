@@ -89,21 +89,21 @@ pub fn normalize_illumination_with_masks(
     semantic_preservation_alpha: Option<&GrayImage>,
     photo_preservation_alpha: Option<&GrayImage>,
 ) -> GrayImage {
+    let model_exclusion_mask = non_empty_binary(model_exclusion_mask);
+    let semantic_preservation_alpha = non_empty_gray(semantic_preservation_alpha);
+    let photo_preservation_alpha = non_empty_gray(photo_preservation_alpha);
     let paper_model = paper_background_model(prepare_illumination(source), model_exclusion_mask);
     let mut normalized = normalize_with_model(source, &paper_model);
-    let semantic_corrected =
-        semantic_preservation_alpha.map(|_| normalize_semantic_luminance(source));
+    let semantic_lut = semantic_preservation_alpha.map(|_| semantic_gain_lut(source));
     calibrate_paper_field(&mut normalized, None, model_exclusion_mask, None);
-    if let (Some(alpha), Some(semantic)) =
-        (semantic_preservation_alpha, semantic_corrected.as_ref())
-    {
+    if let (Some(alpha), Some(lut)) = (semantic_preservation_alpha, semantic_lut.as_ref()) {
         // Semantic tone uses an exclusion-aware corrected endpoint while
         // ordinary paper keeps the reconstruction model that removes local
         // scanner clouds. Raw source remains photo-only.
-        blend_preserved_luminance(semantic, &mut normalized, alpha);
+        blend_preserved_luminance(source, Some(lut), &mut normalized, alpha);
     }
     if let Some(alpha) = photo_preservation_alpha {
-        blend_preserved_luminance(source, &mut normalized, alpha);
+        blend_preserved_luminance(source, None, &mut normalized, alpha);
     }
     normalized
 }
@@ -117,7 +117,9 @@ fn non_empty_binary(mask: Option<&BinaryImage>) -> Option<&BinaryImage> {
 }
 
 fn non_empty_gray(image: Option<&GrayImage>) -> Option<&GrayImage> {
-    image.filter(|image| image.width() > 0 && image.height() > 0)
+    image.filter(|image| {
+        image.width() > 0 && image.height() > 0 && image.data().iter().any(|&v| v != 0)
+    })
 }
 
 pub fn normalize_illumination_rgb_with_masks(
@@ -145,8 +147,7 @@ pub fn normalize_illumination_rgb_with_masks(
     } else {
         conservative_luminance_levels(luminance, source)
     };
-    let semantic_corrected =
-        semantic_preservation_alpha.map(|_| normalize_semantic_color(luminance, source));
+    let semantic_lut = semantic_preservation_alpha.map(|_| semantic_gain_lut(luminance));
     // A full-bleed photograph or colored cover has no paper field to white
     // balance. Treating its spatially dominant color as paper turns dark art
     // into a pale, noisy rectangle. Mixed output still calibrates outside its
@@ -163,13 +164,11 @@ pub fn normalize_illumination_rgb_with_masks(
             model_exclusion_mask,
         );
     }
-    if let (Some(alpha), Some(semantic)) =
-        (semantic_preservation_alpha, semantic_corrected.as_ref())
-    {
-        blend_preserved_color(semantic, &mut normalized, alpha);
+    if let (Some(alpha), Some(lut)) = (semantic_preservation_alpha, semantic_lut.as_ref()) {
+        blend_preserved_color(source, Some(lut), &mut normalized, alpha);
     }
     if let Some(alpha) = photo_preservation_alpha {
-        blend_preserved_color(source, &mut normalized, alpha);
+        blend_preserved_color(source, None, &mut normalized, alpha);
     }
     normalized
 }
@@ -229,12 +228,7 @@ pub fn normalize_illumination_pair_with_masks(
             }
         },
     );
-    let semantic_corrected = semantic_preservation_alpha.map(|_| {
-        parallel::join(
-            || normalize_semantic_luminance(luminance),
-            || normalize_semantic_color(luminance, source),
-        )
-    });
+    let semantic_lut = semantic_preservation_alpha.map(|_| semantic_gain_lut(luminance));
     if color_page_has_paper {
         calibrate_paper_field(
             &mut normalized_luminance,
@@ -243,15 +237,13 @@ pub fn normalize_illumination_pair_with_masks(
             None,
         );
     }
-    if let (Some(alpha), Some((semantic_luminance, semantic_color))) =
-        (semantic_preservation_alpha, semantic_corrected.as_ref())
-    {
-        blend_preserved_luminance(semantic_luminance, &mut normalized_luminance, alpha);
-        blend_preserved_color(semantic_color, &mut normalized_color, alpha);
+    if let (Some(alpha), Some(lut)) = (semantic_preservation_alpha, semantic_lut.as_ref()) {
+        blend_preserved_luminance(luminance, Some(lut), &mut normalized_luminance, alpha);
+        blend_preserved_color(source, Some(lut), &mut normalized_color, alpha);
     }
     if let Some(alpha) = photo_preservation_alpha {
-        blend_preserved_luminance(luminance, &mut normalized_luminance, alpha);
-        blend_preserved_color(source, &mut normalized_color, alpha);
+        blend_preserved_luminance(luminance, None, &mut normalized_luminance, alpha);
+        blend_preserved_color(source, None, &mut normalized_color, alpha);
     }
     (normalized_luminance, normalized_color)
 }
@@ -313,7 +305,12 @@ fn sample_preservation_weight(
     (top * inv_fy + bottom * fy) / 255.0
 }
 
-fn blend_preserved_luminance(source: &GrayImage, normalized: &mut GrayImage, alpha: &GrayImage) {
+fn blend_preserved_luminance(
+    source: &GrayImage,
+    source_lut: Option<&[u8; 256]>,
+    normalized: &mut GrayImage,
+    alpha: &GrayImage,
+) {
     let width = normalized.width();
     let height = normalized.height();
     if width == 0 || height == 0 {
@@ -340,7 +337,7 @@ fn blend_preserved_luminance(source: &GrayImage, normalized: &mut GrayImage, alp
             let top_alpha_row = alpha.row(y0);
             let bottom_alpha_row = alpha.row(y1);
             let source_row = source.row(y);
-            for ((target, &source_value), &(x0, x1, fx)) in
+            for ((target, &raw_source), &(x0, x1, fx)) in
                 row.iter_mut().zip(source_row).zip(&lookup.x_samples)
             {
                 let weight = sample_preservation_weight(
@@ -355,6 +352,8 @@ fn blend_preserved_luminance(source: &GrayImage, normalized: &mut GrayImage, alp
                 if weight == 0.0 {
                     continue;
                 }
+                let source_value =
+                    source_lut.map_or(raw_source, |lut| lut[usize::from(raw_source)]);
                 *target = (f64::from(*target) * (1.0 - weight) + f64::from(source_value) * weight)
                     .round()
                     .clamp(0.0, 255.0) as u8;
@@ -362,7 +361,12 @@ fn blend_preserved_luminance(source: &GrayImage, normalized: &mut GrayImage, alp
         });
 }
 
-fn blend_preserved_color(source: &RgbImage, normalized: &mut RgbImage, alpha: &GrayImage) {
+fn blend_preserved_color(
+    source: &RgbImage,
+    source_lut: Option<&[u8; 256]>,
+    normalized: &mut RgbImage,
+    alpha: &GrayImage,
+) {
     let width = normalized.width();
     let height = normalized.height();
     if width == 0 || height == 0 {
@@ -406,8 +410,11 @@ fn blend_preserved_color(source: &RgbImage, normalized: &mut RgbImage, alpha: &G
                 let inv_weight = 1.0 - weight;
                 let source_pixel = source.get(x, y);
                 for channel in 0..3 {
+                    let s = source_lut.map_or(source_pixel[channel], |lut| {
+                        lut[usize::from(source_pixel[channel])]
+                    });
                     target[channel] = (f64::from(target[channel]) * inv_weight
-                        + f64::from(source_pixel[channel]) * weight)
+                        + f64::from(s) * weight)
                         .round()
                         .clamp(0.0, 255.0) as u8;
                 }
@@ -715,21 +722,18 @@ pub fn normalize_illumination_prepared_with_masks(
     let paper_shoulder_protection_mask = non_empty_binary(paper_shoulder_protection_mask);
     let paper_model = paper_background_model(preparation, model_exclusion_mask);
     let mut normalized = normalize_with_model(source, &paper_model);
-    let semantic_corrected =
-        semantic_preservation_alpha.map(|_| normalize_semantic_luminance(source));
+    let semantic_lut = semantic_preservation_alpha.map(|_| semantic_gain_lut(source));
     calibrate_paper_field(
         &mut normalized,
         None,
         model_exclusion_mask,
         paper_shoulder_protection_mask,
     );
-    if let (Some(alpha), Some(semantic)) =
-        (semantic_preservation_alpha, semantic_corrected.as_ref())
-    {
-        blend_preserved_luminance(semantic, &mut normalized, alpha);
+    if let (Some(alpha), Some(lut)) = (semantic_preservation_alpha, semantic_lut.as_ref()) {
+        blend_preserved_luminance(source, Some(lut), &mut normalized, alpha);
     }
     if let Some(alpha) = photo_preservation_alpha {
-        blend_preserved_luminance(source, &mut normalized, alpha);
+        blend_preserved_luminance(source, None, &mut normalized, alpha);
     }
     normalized
 }
@@ -1059,23 +1063,41 @@ fn normalize_rgb_with_model(source: &RgbImage, model: &BackgroundModel) -> RgbIm
                 });
         }
         BackgroundModel::Reconstruction { image, floor } => {
-            let floor = *floor;
+            let bg_floor = floor.max(32.0);
+            let bg_w = image.width();
+            let bg_h = image.height();
+            let max_x = bg_w.saturating_sub(1);
+            let max_y = bg_h.saturating_sub(1);
+            let x_interp: Vec<(usize, usize, f64, f64)> = (0..width)
+                .map(|x| {
+                    let sx = source_coordinate(x, width, bg_w);
+                    let x0 = sx.floor().clamp(0.0, max_x as f64) as usize;
+                    let x1 = (x0 + 1).min(max_x);
+                    let fx = sx - x0 as f64;
+                    (x0, x1, 1.0 - fx, fx)
+                })
+                .collect();
             normalized
                 .data_mut()
                 .par_chunks_mut(width * 3)
                 .enumerate()
                 .for_each(|(y, output_row)| {
-                    let sy = source_coordinate(y, height, image.height());
+                    let sy = source_coordinate(y, height, bg_h);
+                    let y0 = sy.floor().clamp(0.0, max_y as f64) as usize;
+                    let y1 = (y0 + 1).min(max_y);
+                    let fy = sy - y0 as f64;
+                    let omfy = 1.0 - fy;
+                    let bg_row0 = image.row(y0);
+                    let bg_row1 = image.row(y1);
                     let source_row = source.row(y);
-                    for (x, (target, source_pixel)) in output_row
+                    for ((target, source_pixel), &(x0, x1, omfx, fx)) in output_row
                         .chunks_exact_mut(3)
                         .zip(source_row.chunks_exact(3))
-                        .enumerate()
+                        .zip(&x_interp)
                     {
-                        let background =
-                            sample_bilinear(image, source_coordinate(x, width, image.width()), sy)
-                                .max(floor)
-                                .clamp(32.0, 255.0);
+                        let top = f64::from(bg_row0[x0]) * omfx + f64::from(bg_row0[x1]) * fx;
+                        let bottom = f64::from(bg_row1[x0]) * omfx + f64::from(bg_row1[x1]) * fx;
+                        let background = (top * omfy + bottom * fy).clamp(bg_floor, 255.0);
                         let factor = PAPER_WHITE_TARGET / background;
                         target.copy_from_slice(&scale_rgb_pixel(
                             [source_pixel[0], source_pixel[1], source_pixel[2]],
@@ -1117,22 +1139,8 @@ fn gain_lut(gain: f64) -> [u8; 256] {
     std::array::from_fn(|value| (value as f64 * gain).round().clamp(0.0, 255.0) as u8)
 }
 
-fn normalize_semantic_luminance(source: &GrayImage) -> GrayImage {
-    let lut = gain_lut(PAPER_WHITE_TARGET / semantic_paper_anchor(source));
-    let mut normalized = source.clone();
-    normalized.data_mut().par_iter_mut().for_each(|value| {
-        *value = lut[usize::from(*value)];
-    });
-    normalized
-}
-
-fn normalize_semantic_color(luminance: &GrayImage, source: &RgbImage) -> RgbImage {
-    let lut = gain_lut(PAPER_WHITE_TARGET / semantic_paper_anchor(luminance));
-    let mut normalized = source.clone();
-    normalized.data_mut().par_iter_mut().for_each(|value| {
-        *value = lut[usize::from(*value)];
-    });
-    normalized
+fn semantic_gain_lut(luminance: &GrayImage) -> [u8; 256] {
+    gain_lut(PAPER_WHITE_TARGET / semantic_paper_anchor(luminance))
 }
 
 const PAPER_CALIBRATION_MAX_SAMPLES: usize = 200_000;
@@ -3824,7 +3832,7 @@ mod tests {
             ] {
                 let mut actual_gray = base_gray.clone();
                 let mut expected_gray = base_gray.clone();
-                blend_preserved_luminance(&src_gray, &mut actual_gray, alpha);
+                blend_preserved_luminance(&src_gray, None, &mut actual_gray, alpha);
                 ref_blend_gray(&src_gray, &mut expected_gray, alpha);
                 assert_eq!(
                     actual_gray, expected_gray,
@@ -3833,7 +3841,7 @@ mod tests {
 
                 let mut actual_rgb = base_rgb.clone();
                 let mut expected_rgb = base_rgb.clone();
-                blend_preserved_color(&src_rgb, &mut actual_rgb, alpha);
+                blend_preserved_color(&src_rgb, None, &mut actual_rgb, alpha);
                 ref_blend_rgb(&src_rgb, &mut expected_rgb, alpha);
                 assert_eq!(
                     actual_rgb, expected_rgb,

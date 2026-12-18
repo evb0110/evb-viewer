@@ -405,7 +405,7 @@ pub fn rasterize_inverse_area(
         |x| Some(x as f64 / width_f64),
         |y| Some(y as f64 / height_f64),
     );
-    rasterize_inverse_area_grid_impl(source, width, height, |x, y| table.map_corner(x, y))
+    rasterize_inverse_area_grid_with(source, width, height, |x, y| table.map_corner(x, y))
 }
 
 pub fn rasterize_inverse_area_with<F>(
@@ -417,7 +417,7 @@ pub fn rasterize_inverse_area_with<F>(
 where
     F: Fn(Point) -> Option<Point> + Sync,
 {
-    rasterize_inverse_area_grid_impl(source, width, height, |x, y| {
+    rasterize_inverse_area_grid_with(source, width, height, |x, y| {
         output_to_source(Point::new(x as f64, y as f64))
     })
 }
@@ -431,9 +431,71 @@ pub fn rasterize_inverse_area_rgb_with<F>(
 where
     F: Fn(Point) -> Option<Point> + Sync,
 {
-    rasterize_inverse_area_grid_impl(source, width, height, |x, y| {
+    rasterize_inverse_area_grid_rgb_with(source, width, height, |x, y| {
         output_to_source(Point::new(x as f64, y as f64))
     })
+}
+
+pub(crate) fn rasterize_inverse_area_with_fill<F>(
+    source: &GrayImage,
+    outside_fill: u8,
+    width: usize,
+    height: usize,
+    output_to_source: F,
+) -> GrayImage
+where
+    F: Fn(Point) -> Option<Point> + Sync,
+{
+    rasterize_gray_grid_with(source, outside_fill, width, height, |x, y| {
+        output_to_source(Point::new(x as f64, y as f64))
+    })
+}
+
+/// Rasterizes two same-sized grayscale planes (`source_a` with white=255 outside,
+/// `source_b` with `b_outside_fill` outside) in one shared grid + quad-integration pass.
+pub(crate) fn rasterize_inverse_area_grid_pair_with<F>(
+    source_a: &GrayImage,
+    source_b: &GrayImage,
+    b_outside_fill: u8,
+    width: usize,
+    height: usize,
+    map_corner: F,
+) -> (GrayImage, GrayImage)
+where
+    F: Fn(usize, usize) -> Option<Point> + Sync,
+{
+    assert_eq!(
+        (source_a.width(), source_a.height()),
+        (source_b.width(), source_b.height())
+    );
+    let mut out_a = GrayImage::new(width, height, 255);
+    let mut out_b = GrayImage::new(width, height, b_outside_fill);
+    let pair = GrayPairSource {
+        a: source_a,
+        b: source_b,
+        b_outside: b_outside_fill,
+    };
+    run_corner_batches(width, height, map_corner, |first_y, batch_rows, corners| {
+        let start = first_y * width;
+        let end = (first_y + batch_rows) * width;
+        out_a.data_mut()[start..end]
+            .par_chunks_mut(width)
+            .zip(out_b.data_mut()[start..end].par_chunks_mut(width))
+            .enumerate()
+            .for_each(|(row_offset, (row_a, row_b))| {
+                rasterize_row_quads(
+                    &pair,
+                    width,
+                    &corners[row_offset],
+                    &corners[row_offset + 1],
+                    |x, [pa, pb]| {
+                        row_a[x] = pa;
+                        row_b[x] = pb;
+                    },
+                );
+            });
+    });
+    (out_a, out_b)
 }
 
 pub(crate) fn rasterize_inverse_area_grid_with<F>(
@@ -445,7 +507,41 @@ pub(crate) fn rasterize_inverse_area_grid_with<F>(
 where
     F: Fn(usize, usize) -> Option<Point> + Sync,
 {
-    rasterize_inverse_area_grid_impl(source, width, height, map_corner)
+    rasterize_gray_grid_with(source, 255, width, height, map_corner)
+}
+
+fn rasterize_gray_grid_with<F>(
+    source: &GrayImage,
+    outside: u8,
+    width: usize,
+    height: usize,
+    map_corner: F,
+) -> GrayImage
+where
+    F: Fn(usize, usize) -> Option<Point> + Sync,
+{
+    let mut output = GrayImage::new(width, height, outside);
+    let wrapped = GrayWithFill {
+        image: source,
+        outside,
+    };
+    run_corner_batches(width, height, map_corner, |first_y, batch_rows, corners| {
+        let start = first_y * width;
+        let end = (first_y + batch_rows) * width;
+        output.data_mut()[start..end]
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each(|(row_offset, row)| {
+                rasterize_row_quads(
+                    &wrapped,
+                    width,
+                    &corners[row_offset],
+                    &corners[row_offset + 1],
+                    |x, pixel| row[x] = pixel,
+                );
+            });
+    });
+    output
 }
 
 pub(crate) fn rasterize_inverse_area_grid_rgb_with<F>(
@@ -457,7 +553,25 @@ pub(crate) fn rasterize_inverse_area_grid_rgb_with<F>(
 where
     F: Fn(usize, usize) -> Option<Point> + Sync,
 {
-    rasterize_inverse_area_grid_impl(source, width, height, map_corner)
+    let mut output = RgbImage::new(width, height, [255; 3]);
+    let row_len = width.saturating_mul(3);
+    run_corner_batches(width, height, map_corner, |first_y, batch_rows, corners| {
+        let start = first_y * row_len;
+        let end = (first_y + batch_rows) * row_len;
+        output.data_mut()[start..end]
+            .par_chunks_mut(row_len)
+            .enumerate()
+            .for_each(|(row_offset, row)| {
+                rasterize_row_quads(
+                    source,
+                    width,
+                    &corners[row_offset],
+                    &corners[row_offset + 1],
+                    |x, pixel| row[x * 3..x * 3 + 3].copy_from_slice(&pixel),
+                );
+            });
+    });
+    output
 }
 
 trait RasterPixel: Copy + PartialEq + Send {
@@ -471,145 +585,119 @@ trait RasterPixel: Copy + PartialEq + Send {
 
 impl RasterPixel for u8 {
     type Accumulator = f64;
-
     fn white() -> Self {
         255
     }
-
     fn accumulator() -> Self::Accumulator {
         0.0
     }
-
     fn add_weighted(accumulator: &mut Self::Accumulator, pixel: Self, weight: f64) {
         *accumulator += weight * f64::from(pixel);
     }
-
     fn resolve(accumulator: Self::Accumulator, area: f64) -> Self {
         (accumulator / area).round().clamp(0.0, 255.0) as u8
     }
 }
 
-impl RasterPixel for [u8; 3] {
-    type Accumulator = [f64; 3];
-
+impl<const N: usize> RasterPixel for [u8; N] {
+    type Accumulator = [f64; N];
     fn white() -> Self {
-        [255; 3]
+        [255; N]
     }
-
     fn accumulator() -> Self::Accumulator {
-        [0.0; 3]
+        [0.0; N]
     }
-
     fn add_weighted(accumulator: &mut Self::Accumulator, pixel: Self, weight: f64) {
-        for channel in 0..3 {
-            accumulator[channel] += weight * f64::from(pixel[channel]);
+        for c in 0..N {
+            accumulator[c] += weight * f64::from(pixel[c]);
         }
     }
-
     fn resolve(accumulator: Self::Accumulator, area: f64) -> Self {
         accumulator.map(|value| (value / area).round().clamp(0.0, 255.0) as u8)
     }
 }
 
-trait RasterImage: Sized + Sync {
+trait RasterImage: Sync {
     type Pixel: RasterPixel;
 
-    fn new_white(width: usize, height: usize) -> Self;
+    fn outside(&self) -> Self::Pixel {
+        Self::Pixel::white()
+    }
     fn width(&self) -> usize;
     fn height(&self) -> usize;
     fn get(&self, x: usize, y: usize) -> Self::Pixel;
-    fn data_mut(&mut self) -> &mut [u8];
-    fn row_len(width: usize) -> usize;
-    fn write_pixel(row: &mut [u8], x: usize, pixel: Self::Pixel);
 }
 
-impl RasterImage for GrayImage {
+struct GrayWithFill<'a> {
+    image: &'a GrayImage,
+    outside: u8,
+}
+
+impl RasterImage for GrayWithFill<'_> {
     type Pixel = u8;
-
-    fn new_white(width: usize, height: usize) -> Self {
-        Self::new(width, height, 255)
+    fn outside(&self) -> u8 {
+        self.outside
     }
-
     fn width(&self) -> usize {
-        GrayImage::width(self)
+        self.image.width()
     }
-
     fn height(&self) -> usize {
-        GrayImage::height(self)
+        self.image.height()
     }
-
-    fn get(&self, x: usize, y: usize) -> Self::Pixel {
-        GrayImage::get(self, x, y)
+    fn get(&self, x: usize, y: usize) -> u8 {
+        self.image.get(x, y)
     }
+}
 
-    fn data_mut(&mut self) -> &mut [u8] {
-        GrayImage::data_mut(self)
+struct GrayPairSource<'a> {
+    a: &'a GrayImage,
+    b: &'a GrayImage,
+    b_outside: u8,
+}
+
+impl RasterImage for GrayPairSource<'_> {
+    type Pixel = [u8; 2];
+    fn outside(&self) -> [u8; 2] {
+        [255, self.b_outside]
     }
-
-    fn row_len(width: usize) -> usize {
-        width
+    fn width(&self) -> usize {
+        self.a.width()
     }
-
-    fn write_pixel(row: &mut [u8], x: usize, pixel: Self::Pixel) {
-        row[x] = pixel;
+    fn height(&self) -> usize {
+        self.a.height()
+    }
+    fn get(&self, x: usize, y: usize) -> [u8; 2] {
+        [self.a.get(x, y), self.b.get(x, y)]
     }
 }
 
 impl RasterImage for RgbImage {
     type Pixel = [u8; 3];
-
-    fn new_white(width: usize, height: usize) -> Self {
-        Self::new(width, height, [255; 3])
-    }
-
     fn width(&self) -> usize {
         RgbImage::width(self)
     }
-
     fn height(&self) -> usize {
         RgbImage::height(self)
     }
-
     fn get(&self, x: usize, y: usize) -> Self::Pixel {
         RgbImage::get(self, x, y)
     }
-
-    fn data_mut(&mut self) -> &mut [u8] {
-        RgbImage::data_mut(self)
-    }
-
-    fn row_len(width: usize) -> usize {
-        width.saturating_mul(3)
-    }
-
-    fn write_pixel(row: &mut [u8], x: usize, pixel: Self::Pixel) {
-        row[x * 3..x * 3 + 3].copy_from_slice(&pixel);
-    }
 }
 
-fn rasterize_inverse_area_grid_impl<I, F>(
-    source: &I,
-    width: usize,
-    height: usize,
-    map_corner: F,
-) -> I
+/// Adjacent pixels share quad corners, and adjacent batches share their
+/// boundary corner row. Evaluates every corner row `0..=height` once.
+fn run_corner_batches<F, P>(width: usize, height: usize, map_corner: F, mut on_batch: P)
 where
-    I: RasterImage,
     F: Fn(usize, usize) -> Option<Point> + Sync,
+    P: FnMut(usize, usize, &[Vec<Option<Point>>]),
 {
-    let mut output = I::new_white(width, height);
     if width == 0 || height == 0 {
-        return output;
+        return;
     }
-    let row_len = I::row_len(width);
     let rows_per_batch = parallel::current_num_threads()
         .max(1)
         .saturating_mul(2)
         .min(height);
-    // Adjacent pixels share quad corners, and adjacent batches share their
-    // boundary corner row. Pre-allocate `rows_per_batch + 1` row buffers once
-    // and carry the previous batch's bottom corner row into `corner_rows[0]`
-    // so every corner row `0..=height` is evaluated exactly once.
     let fill_corner_row = |y: usize, row: &mut [Option<Point>]| {
         for (x, slot) in row.iter_mut().enumerate() {
             *slot = map_corner(x, y);
@@ -617,45 +705,38 @@ where
     };
     let mut corner_rows = vec![vec![None; width + 1]; rows_per_batch + 1];
     fill_corner_row(0, &mut corner_rows[0]);
+    let mut first_y = 0usize;
     let mut prev_batch_rows = 0usize;
-    for (batch_index, output_rows) in output
-        .data_mut()
-        .chunks_mut(row_len.saturating_mul(rows_per_batch))
-        .enumerate()
-    {
-        let first_y = batch_index * rows_per_batch;
-        let batch_rows = output_rows.len() / row_len;
-        if batch_index > 0 {
+    while first_y < height {
+        let batch_rows = (height - first_y).min(rows_per_batch);
+        if first_y > 0 {
             corner_rows.swap(0, prev_batch_rows);
         }
         corner_rows[1..=batch_rows]
             .par_iter_mut()
             .enumerate()
-            .for_each(|(offset, row)| {
-                fill_corner_row(first_y + 1 + offset, row);
-            });
-        output_rows
-            .par_chunks_mut(row_len)
-            .enumerate()
-            .for_each(|(row_offset, output_row)| {
-                let top = &corner_rows[row_offset];
-                let bottom = &corner_rows[row_offset + 1];
-                for x in 0..width {
-                    let quad = match (top[x], top[x + 1], bottom[x + 1], bottom[x]) {
-                        (
-                            Some(top_left),
-                            Some(top_right),
-                            Some(bottom_right),
-                            Some(bottom_left),
-                        ) => [top_left, top_right, bottom_right, bottom_left],
-                        _ => continue,
-                    };
-                    I::write_pixel(output_row, x, sample_quad(source, &quad));
-                }
-            });
+            .for_each(|(offset, row)| fill_corner_row(first_y + 1 + offset, row));
+        on_batch(first_y, batch_rows, &corner_rows);
         prev_batch_rows = batch_rows;
+        first_y += batch_rows;
     }
-    output
+}
+
+#[inline]
+fn rasterize_row_quads<I: RasterImage>(
+    source: &I,
+    width: usize,
+    top: &[Option<Point>],
+    bottom: &[Option<Point>],
+    mut write: impl FnMut(usize, I::Pixel),
+) {
+    for x in 0..width {
+        if let (Some(tl), Some(tr), Some(br), Some(bl)) =
+            (top[x], top[x + 1], bottom[x + 1], bottom[x])
+        {
+            write(x, sample_quad(source, &[tl, tr, br, bl]));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -717,7 +798,7 @@ fn sample_bilinear<I: RasterImage>(source: &I, point: Point, bounds: QuadBounds)
         || bounds.min_x >= source.width() as f64
         || bounds.min_y >= source.height() as f64
     {
-        return I::Pixel::white();
+        return source.outside();
     }
     let x = (point.x - 0.5).clamp(0.0, source.width().saturating_sub(1) as f64);
     let y = (point.y - 0.5).clamp(0.0, source.height().saturating_sub(1) as f64);
@@ -755,19 +836,19 @@ fn integrate_quad<I: RasterImage>(source: &I, quad: &[Point; 4], bounds: QuadBou
     let min_y = bounds.min_y.floor().max(0.0) as usize;
     let max_y = bounds.max_y.ceil().min(source.height() as f64) as usize;
     if min_x >= max_x || min_y >= max_y {
-        return I::Pixel::white();
+        return source.outside();
     }
 
     // Bit-exact uniform fast path:
-    // - When every pixel inside the bbox is white, both `area > 1e-12` and the
-    //   empty-area fallback return white.
-    // - When every pixel inside the bbox has the same non-white value `first`,
+    // - When every pixel inside the bbox equals `source.outside()`, both
+    //   `area > 1e-12` and the empty-area fallback return `outside`.
+    // - When every pixel inside the bbox has the same non-outside value `first`,
     //   returning `first` is bit-exact whenever the quad lies inside
     //   `[0, W] x [0, H]` and its area exceeds `1e-12 * cells`, which guarantees
     //   at least one clipped cell has `coverage > 1e-12` and `(area * v / area).round() == v`.
     let first = source.get(min_x, min_y);
-    let white = I::Pixel::white();
-    let uniform_allowed = first == white
+    let outside = source.outside();
+    let uniform_allowed = first == outside
         || (bounds.min_x >= 0.0
             && bounds.min_y >= 0.0
             && bounds.max_x <= source.width() as f64
@@ -876,7 +957,7 @@ fn integrate_quad<I: RasterImage>(source: &I, quad: &[Point; 4], bounds: QuadBou
     if area > 1e-12 {
         I::Pixel::resolve(weighted, area)
     } else {
-        I::Pixel::white()
+        source.outside()
     }
 }
 
@@ -1161,21 +1242,53 @@ mod tests {
         }
     }
 
+    impl RasterImage for GrayImage {
+        type Pixel = u8;
+        fn width(&self) -> usize {
+            GrayImage::width(self)
+        }
+        fn height(&self) -> usize {
+            GrayImage::height(self)
+        }
+        fn get(&self, x: usize, y: usize) -> u8 {
+            GrayImage::get(self, x, y)
+        }
+    }
+
+    trait TestRasterOutput: RasterImage + Sized {
+        fn new_white(width: usize, height: usize) -> Self;
+        fn set_pixel(&mut self, x: usize, y: usize, pixel: Self::Pixel);
+    }
+
+    impl TestRasterOutput for GrayImage {
+        fn new_white(width: usize, height: usize) -> Self {
+            GrayImage::new(width, height, 255)
+        }
+        fn set_pixel(&mut self, x: usize, y: usize, pixel: u8) {
+            self.set(x, y, pixel);
+        }
+    }
+
+    impl TestRasterOutput for RgbImage {
+        fn new_white(width: usize, height: usize) -> Self {
+            RgbImage::new(width, height, [255; 3])
+        }
+        fn set_pixel(&mut self, x: usize, y: usize, pixel: [u8; 3]) {
+            self.set(x, y, pixel);
+        }
+    }
+
     fn rasterize_serial<I, F>(source: &I, width: usize, height: usize, output_to_source: F) -> I
     where
-        I: RasterImage,
+        I: TestRasterOutput,
         F: Fn(Point) -> Option<Point>,
     {
         let mut output = I::new_white(width, height);
-        if width == 0 || height == 0 {
-            return output;
-        }
-        for (y, output_row) in output.data_mut().chunks_mut(I::row_len(width)).enumerate() {
+        for y in 0..height {
             for x in 0..width {
-                let Some(quad) = mapped_quad_with(&output_to_source, x, y) else {
-                    continue;
-                };
-                I::write_pixel(output_row, x, sample_quad(source, &quad));
+                if let Some(quad) = mapped_quad_with(&output_to_source, x, y) {
+                    output.set_pixel(x, y, sample_quad(source, &quad));
+                }
             }
         }
         output

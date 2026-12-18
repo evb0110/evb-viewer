@@ -36,7 +36,6 @@ use crate::{
         RawGradientBounds, SpreadBinarizationPlan, BLEED_CRISPNESS_FLOOR, BLEED_SHALLOW_DEPTH,
         RULE_RAW_DEPTH,
     },
-    cache::{PageCache, StageCacheKey},
     calibration::{CalibrationConfig, PageCalibration},
     content::{
         analyze_content_evidence_calibrated_with_wolf,
@@ -1238,7 +1237,6 @@ struct PreparedPage<'a> {
     text_vicinity_mask: Option<Arc<BinaryImage>>,
     trusted_foreground_mask: Option<BinaryImage>,
     split: SplitResult,
-    split_cache_key: Option<StageCacheKey>,
     source_effectively_blank: bool,
     output_mode_recommendation: Option<OutputModeRecommendation>,
     preserve_confirmed_photo_tones: bool,
@@ -1276,7 +1274,6 @@ struct PreparedAnalysis {
     tone_preservation_alpha: Option<Arc<GrayImage>>,
     text_mask: Option<Arc<BinaryImage>>,
     text_vicinity_mask: Option<Arc<BinaryImage>>,
-    split_cache_key: Option<StageCacheKey>,
     source_effectively_blank: bool,
     output_mode_recommendation: Option<OutputModeRecommendation>,
     preserve_confirmed_photo_tones: bool,
@@ -1287,6 +1284,7 @@ struct PreparedAnalysis {
 
 struct AnalysisArtifact {
     normalized: Arc<GrayImage>,
+    #[cfg(test)]
     layout_normalized: Arc<GrayImage>,
     canonical_routing_source: Arc<GrayImage>,
     scale_x: f64,
@@ -1798,14 +1796,13 @@ pub fn classify_page_with_document_prior(
     document_prior: Option<DocumentPrior>,
 ) -> Result<PageClassificationResult, String> {
     let mut timings = PageStageTimings::default();
-    classify_page_with_document_prior_impl(source, options, document_prior, None, &mut timings)
+    classify_page_with_document_prior_impl(source, options, document_prior, &mut timings)
 }
 
 fn classify_page_with_document_prior_impl(
     source: &GrayImage,
     options: &CleanupOptions,
     document_prior: Option<DocumentPrior>,
-    cache: Option<&PageCache>,
     timings: &mut PageStageTimings,
 ) -> Result<PageClassificationResult, String> {
     options.validate()?;
@@ -1827,7 +1824,6 @@ fn classify_page_with_document_prior_impl(
         },
         document_prior,
         calibration_config: CalibrationConfig::default(),
-        cache,
         trusted_mrc_background: None,
         timings,
     })
@@ -1879,46 +1875,20 @@ pub fn analyze_page_with_color_and_document_prior(
         document_prior,
         true,
         true,
-        None,
         &mut timings,
         None,
     )
     .map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
-pub(crate) fn analyze_page_with_color_and_document_prior_cached(
-    source: &GrayImage,
-    color_source: Option<&RgbImage>,
-    options: &CleanupOptions,
-    document_prior: Option<DocumentPrior>,
-    recommend_output_mode: bool,
-    plan_content: bool,
-    cache: &PageCache,
-    timings: &mut PageStageTimings,
-) -> Result<PageAnalysisResult, AnalysisError> {
-    analyze_page_with_color_and_document_prior_impl(
-        source,
-        color_source,
-        options,
-        document_prior,
-        recommend_output_mode,
-        plan_content,
-        Some(cache),
-        timings,
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn analyze_page_with_color_and_document_prior_cached_cancellable(
+pub(crate) fn analyze_page_with_color_and_document_prior_cancellable(
     source: &GrayImage,
     color_source: Option<&RgbImage>,
     options: &CleanupOptions,
     document_prior: Option<DocumentPrior>,
     recommend_output_mode: bool,
     plan_content: bool,
-    cache: &PageCache,
     timings: &mut PageStageTimings,
     is_canceled: &AtomicBool,
 ) -> Result<PageAnalysisResult, AnalysisError> {
@@ -1929,7 +1899,6 @@ pub(crate) fn analyze_page_with_color_and_document_prior_cached_cancellable(
         document_prior,
         recommend_output_mode,
         plan_content,
-        Some(cache),
         timings,
         Some(is_canceled),
     )
@@ -1942,7 +1911,6 @@ fn analyze_page_with_color_and_document_prior_impl(
     document_prior: Option<DocumentPrior>,
     recommend_output_mode: bool,
     plan_content: bool,
-    cache: Option<&PageCache>,
     timings: &mut PageStageTimings,
     cancellation: Option<&AtomicBool>,
 ) -> Result<PageAnalysisResult, AnalysisError> {
@@ -1953,7 +1921,6 @@ fn analyze_page_with_color_and_document_prior_impl(
         document_prior,
         recommend_output_mode,
         plan_content,
-        cache,
         timings,
         cancellation,
     })
@@ -2056,7 +2023,6 @@ pub fn clean_page(
         source_page_index,
         CalibrationConfig::default(),
         None,
-        None,
         PageRenderPolicy::COMPLETE,
         &mut timings,
     )
@@ -2081,7 +2047,6 @@ pub fn clean_page_with_calibration_config(
         source_page_index,
         calibration_config,
         None,
-        None,
         PageRenderPolicy::COMPLETE,
         &mut timings,
     )
@@ -2104,7 +2069,6 @@ pub fn clean_page_with_color(
         options,
         source_page_index,
         CalibrationConfig::default(),
-        None,
         None,
         PageRenderPolicy::COMPLETE,
         &mut timings,
@@ -2130,7 +2094,6 @@ pub fn clean_page_with_color_and_document_prior(
         source_page_index,
         CalibrationConfig::default(),
         document_prior,
-        None,
         PageRenderPolicy::COMPLETE,
         &mut timings,
     )
@@ -2157,7 +2120,6 @@ pub fn clean_page_with_canonical_analysis(
         source_page_index,
         CalibrationConfig::default(),
         None,
-        None,
         PageRenderPolicy::COMPLETE,
         &mut timings,
     )
@@ -2165,7 +2127,7 @@ pub fn clean_page_with_canonical_analysis(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn clean_page_with_color_and_document_prior_cached(
+pub(crate) fn clean_page_with_color_and_document_prior_cancellable(
     source: &GrayImage,
     color_source: Option<&RgbImage>,
     canonical_analysis: Option<CanonicalAnalysisPlane<'_>>,
@@ -2174,7 +2136,6 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
     options: &CleanupOptions,
     source_page_index: usize,
     document_prior: Option<DocumentPrior>,
-    cache: &PageCache,
     create_mixed_layers: bool,
     recommend_output_mode: bool,
     needs_text_axis: bool,
@@ -2193,7 +2154,6 @@ pub(crate) fn clean_page_with_color_and_document_prior_cached(
         source_page_index,
         CalibrationConfig::default(),
         document_prior,
-        Some(cache),
         PageRenderPolicy {
             create_mixed_layers,
             // The batch adapter can publish the cheaper separable representation
@@ -2223,7 +2183,6 @@ fn clean_page_with_color_and_calibration_config(
     source_page_index: usize,
     calibration_config: CalibrationConfig,
     document_prior: Option<DocumentPrior>,
-    cache: Option<&PageCache>,
     render_policy: PageRenderPolicy<'_>,
     timings: &mut PageStageTimings,
 ) -> Result<PageCleanupResult, AnalysisError> {
@@ -2237,7 +2196,6 @@ fn clean_page_with_color_and_calibration_config(
         source_page_index,
         calibration_config,
         document_prior,
-        cache,
         render_policy,
         timings,
     })
@@ -2472,7 +2430,6 @@ fn prepare_page<'a>(
     options: &CleanupOptions,
     calibration_config: CalibrationConfig,
     document_prior: Option<DocumentPrior>,
-    cache: Option<&PageCache>,
     render_policy: PageRenderPolicy<'_>,
     timings: &mut PageStageTimings,
 ) -> Result<PreparedPage<'a>, AnalysisError> {
@@ -2499,7 +2456,6 @@ fn prepare_page<'a>(
         render_policy,
         document_prior,
         calibration_config,
-        cache,
         trusted_mrc_background,
         timings,
     })?;
@@ -2580,7 +2536,6 @@ fn prepare_page<'a>(
         text_vicinity_mask: analysis_text_vicinity_mask,
         full_width,
         full_height,
-        split_cache_key,
         source_effectively_blank,
         output_mode_recommendation,
         preserve_confirmed_photo_tones,
@@ -2681,7 +2636,6 @@ fn prepare_page<'a>(
         text_vicinity_mask: analysis_text_vicinity_mask,
         trusted_foreground_mask,
         split,
-        split_cache_key,
         source_effectively_blank,
         output_mode_recommendation,
         preserve_confirmed_photo_tones,
@@ -2689,72 +2643,6 @@ fn prepare_page<'a>(
         resolved_output_mode,
         leaf_resolved_output_modes,
     })
-}
-
-fn analysis_artifact_bytes(artifact: &AnalysisArtifact) -> usize {
-    // Planes with identical pixels share one allocation; count it once.
-    let normalized = &artifact.normalized;
-    let layout = &artifact.layout_normalized;
-    let canonical = &artifact.canonical_routing_source;
-    let gray = normalized.data().len()
-        + if Arc::ptr_eq(layout, normalized) {
-            0
-        } else {
-            layout.data().len()
-        }
-        + if Arc::ptr_eq(canonical, normalized) || Arc::ptr_eq(canonical, layout) {
-            0
-        } else {
-            canonical.data().len()
-        };
-    let masks = [
-        &artifact.picture_mask,
-        &artifact.halftone_zone_mask,
-        &artifact.spatial_tone_mask,
-        &artifact.chroma_picture_mask,
-        &artifact.tonal_protection_mask,
-        &artifact.text_mask,
-        &artifact.text_vicinity_mask,
-        &artifact.acquisition_edge_mask,
-        &artifact.content_picture_mask,
-        &artifact.faint_stroke_masks[0],
-        &artifact.faint_stroke_masks[1],
-        &artifact.faint_core,
-    ]
-    .into_iter()
-    .flatten()
-    .fold(0usize, |bytes, mask| {
-        bytes.saturating_add(std::mem::size_of_val(mask.words()))
-    });
-    let alphas = [
-        &artifact.tone_preservation_alpha,
-        &artifact.semantic_preservation_alpha,
-        &artifact.photo_preservation_alpha,
-    ]
-    .into_iter()
-    .flatten()
-    .fold(0usize, |bytes, alpha| {
-        bytes.saturating_add(alpha.data().len())
-    });
-    gray.saturating_add(masks)
-        .saturating_add(alphas)
-        .saturating_add(split_result_bytes(&artifact.split))
-        .saturating_add(std::mem::size_of::<AnalysisArtifact>())
-}
-
-fn split_result_bytes(split: &SplitResult) -> usize {
-    let polygons = split
-        .pages
-        .iter()
-        .map(|polygon| polygon.points.len() * std::mem::size_of::<Point>())
-        .sum::<usize>();
-    let seam = split
-        .split_seam
-        .as_ref()
-        .map_or(0, |seam| seam.points.len() * std::mem::size_of::<Point>());
-    std::mem::size_of::<SplitResult>()
-        .saturating_add(polygons)
-        .saturating_add(seam)
 }
 
 /// A cohort-reconciled cut keeps the leaf edges classification verified
@@ -3124,34 +3012,37 @@ fn filter_soft_shallow_bleed_components_with_shared(
             &owned_gradient_bounds
         }
     };
-    let raw_max = &gradient_bounds.raw_max;
-    let raw_min = &gradient_bounds.raw_min;
+    let raw_gradient = &gradient_bounds.gradient;
     let components = ComponentMap::from_binary(binary);
-    let (raw_sums, raw_counts) = components.gray_sums_by_component(raw);
-    let mut gradient_sums = vec![0u64; components.components().len() + 1];
-    let mut gradient_counts = vec![0usize; components.components().len() + 1];
+    let comp_slots = components.components().len() + 1;
+    let mut raw_sums = vec![0u64; comp_slots];
+    let mut raw_counts = vec![0usize; comp_slots];
+    let mut gradient_sums = vec![0u64; comp_slots];
+    let mut gradient_counts = vec![0usize; comp_slots];
     let paper = match paper_reference_slot {
         Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
         None => paper_reference(raw),
     };
     let shallow_floor = paper.saturating_sub(shallow_depth);
-    let mut deep_pixels = vec![0usize; components.components().len() + 1];
-    let mut text_overlap = vec![0usize; components.components().len() + 1];
-    let mut protected = vec![false; components.components().len() + 1];
+    let mut deep_pixels = vec![0usize; comp_slots];
+    let mut text_overlap = vec![0usize; comp_slots];
+    let mut protected = vec![false; comp_slots];
     let protected_picture = precomputed_protected_picture
         .map(Cow::Borrowed)
         .or_else(|| picture_mask.map(|mask| Cow::Owned(protected_picture_mask(mask, dpi))));
     components.for_each_run(|y, x0, x1, label_u32| {
         let label = label_u32 as usize;
         let raw_row = raw.row(y);
-        let max_row = raw_max.row(y);
-        let min_row = raw_min.row(y);
+        let grad_row = raw_gradient.row(y);
+        let mut r_sum = 0u64;
         let mut deep = 0usize;
         let mut t_overlap = 0usize;
         let mut g_sum = 0u64;
         let mut g_count = 0usize;
         let mut is_prot = protected[label];
         for x in x0..x1 {
+            let sample = raw_row[x];
+            r_sum += u64::from(sample);
             if !is_prot
                 && protected_picture
                     .as_ref()
@@ -3159,17 +3050,19 @@ fn filter_soft_shallow_bleed_components_with_shared(
             {
                 is_prot = true;
             }
-            if raw_row[x] < shallow_floor {
+            if sample < shallow_floor {
                 deep += 1;
             }
             if text_mask.is_some_and(|mask| mask.get(x, y)) {
                 t_overlap += 1;
             }
             if !boundary.get(x, y) {
-                g_sum += u64::from(max_row[x].saturating_sub(min_row[x]));
+                g_sum += u64::from(grad_row[x]);
                 g_count += 1;
             }
         }
+        raw_sums[label] += r_sum;
+        raw_counts[label] += x1 - x0;
         protected[label] = is_prot;
         deep_pixels[label] += deep;
         text_overlap[label] += t_overlap;
@@ -3180,37 +3073,35 @@ fn filter_soft_shallow_bleed_components_with_shared(
     let underline_major_extent = (dpi.max(1.0) * 15.0 / 25.4).round().max(24.0) as usize;
     let underline_max_thickness = (dpi.max(1.0) * 2.0 / 25.4).round().max(2.0) as usize;
     let underline_max_gap = (dpi.max(1.0) * 14.0 / 25.4).round().max(8.0) as usize;
-    let underline_components = components.components().iter().fold(
-        vec![false; components.components().len() + 1],
-        |mut flags, component| {
-            let label = component.label as usize;
-            let width = component.right - component.left + 1;
-            let height = component.bottom - component.top + 1;
-            let text_row_above = {
-                let left = component.left;
-                let right = component.right.min(binary.width().saturating_sub(1));
-                let top = component.top.saturating_sub(underline_max_gap);
-                (top..component.top).any(|y| {
-                    (left..=right).any(|x| {
-                        text_mask.is_some_and(|mask| mask.get(x, y))
-                            || text_vicinity_mask.is_some_and(|mask| mask.get(x, y))
-                    })
-                })
-            };
-            let horizontal_rule = width >= underline_major_extent
-                && width >= height.saturating_mul(4)
-                && height <= underline_max_thickness;
-            let has_depth_or_crispness = deep_pixels[label].saturating_mul(4) >= component.area
-                || (gradient_counts[label] > 0
-                    && gradient_sums[label] as f64 / gradient_counts[label] as f64
-                        >= LARGE_CRISPNESS_FLOOR);
-            flags[label] = horizontal_rule
-                && text_overlap[label] == 0
-                && text_row_above
-                && has_depth_or_crispness;
-            flags
-        },
-    );
+    let mut underline_components = vec![false; comp_slots];
+    for component in components.components() {
+        let label = component.label as usize;
+        let width = component.right - component.left + 1;
+        let height = component.bottom - component.top + 1;
+        let horizontal_rule = width >= underline_major_extent
+            && width >= height.saturating_mul(4)
+            && height <= underline_max_thickness;
+        if !horizontal_rule || text_overlap[label] != 0 {
+            continue;
+        }
+        let has_depth_or_crispness = deep_pixels[label].saturating_mul(4) >= component.area
+            || (gradient_counts[label] > 0
+                && gradient_sums[label] as f64 / gradient_counts[label] as f64
+                    >= LARGE_CRISPNESS_FLOOR);
+        if !has_depth_or_crispness {
+            continue;
+        }
+        let left = component.left;
+        let right = component.right.min(binary.width().saturating_sub(1));
+        let top = component.top.saturating_sub(underline_max_gap);
+        let text_row_above = (top..component.top).any(|y| {
+            (left..=right).any(|x| {
+                text_mask.is_some_and(|mask| mask.get(x, y))
+                    || text_vicinity_mask.is_some_and(|mask| mask.get(x, y))
+            })
+        });
+        underline_components[label] = text_row_above;
+    }
     let mut keep_component = vec![false; components.components().len() + 1];
     for component in components.components() {
         let label = component.label as usize;
@@ -3243,18 +3134,33 @@ fn filter_soft_shallow_bleed_components_with_shared(
     if !local_route {
         return components.retain(|component| keep_component[component.label as usize]);
     }
-    BinaryImage::from_fn_parallel(binary.width(), binary.height(), |x, y| {
-        let label = components.label_at(x, y) as usize;
+    let crispness_u8 = crispness_floor.ceil().clamp(0.0, 255.0) as u8;
+    let mut output = BinaryImage::new(binary.width(), binary.height());
+    components.for_each_run(|y, x0, x1, label_u32| {
+        let label = label_u32 as usize;
         if !keep_component[label] {
-            return false;
+            return;
         }
-        raw.get(x, y) < shallow_floor
-            || f64::from(raw_max.get(x, y).saturating_sub(raw_min.get(x, y))) >= crispness_floor
-            || protected_picture
-                .as_ref()
-                .is_some_and(|mask| mask.get(x, y))
-            || underline_components[label]
-    })
+        if underline_components[label] {
+            for x in x0..x1 {
+                output.set(x, y, true);
+            }
+            return;
+        }
+        let raw_row = raw.row(y);
+        let grad_row = raw_gradient.row(y);
+        for x in x0..x1 {
+            if raw_row[x] < shallow_floor
+                || grad_row[x] >= crispness_u8
+                || protected_picture
+                    .as_ref()
+                    .is_some_and(|mask| mask.get(x, y))
+            {
+                output.set(x, y, true);
+            }
+        }
+    });
+    output
 }
 
 /// Reclaims only exact raw-dark pixels from a coherent horizontal rule that

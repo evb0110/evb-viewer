@@ -1,6 +1,6 @@
 mod tests {
-    use crate::deskew::detect_skew;
     use super::*;
+    use crate::deskew::detect_skew;
 
     use crate::bw::{
         binarize_normalized, rescue_component_scoped_faint_strokes, BinarizationInput,
@@ -8,10 +8,7 @@ mod tests {
     use crate::protocol::manifest_v3::CanvasScope;
     use crate::split::{FoldBand, FoldBandUnmeasuredReason};
     use jpeg_encoder::{ColorType, Encoder as JpegEncoder, SamplingFactor};
-    use std::{
-        io::Cursor,
-        sync::atomic::AtomicBool,
-    };
+    use std::{io::Cursor, sync::atomic::AtomicBool};
 
     #[test]
     fn canceled_render_policy_returns_a_typed_error_before_rendering() {
@@ -28,7 +25,6 @@ mod tests {
             0,
             CalibrationConfig::default(),
             None,
-            None,
             PageRenderPolicy::COMPLETE.with_cancellation(&canceled),
             &mut PageStageTimings::default(),
         ) {
@@ -36,7 +32,9 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(matches!(error, AnalysisError::Canceled(message) if message == crate::engine::CANCELLATION_MESSAGE));
+        assert!(
+            matches!(error, AnalysisError::Canceled(message) if message == crate::engine::CANCELLATION_MESSAGE)
+        );
     }
     use zune_jpeg::{
         zune_core::{colorspace::ColorSpace, options::DecoderOptions},
@@ -180,13 +178,31 @@ mod tests {
 
         assert!(output.effectively_blank);
         assert_eq!(output.metadata.canvas_scope, CanvasScope::Page);
-        assert_eq!(output.metadata.warnings, ["first warning", "second warning"]);
+        assert_eq!(
+            output.metadata.warnings,
+            ["first warning", "second warning"]
+        );
         assert_eq!(output.metadata.source_page_index, 4);
         assert_eq!(output.metadata.half, PageHalf::Right);
         assert_eq!(output.metadata.split_seam.unwrap().points.len(), 2);
-        assert_eq!(output.color_image.expect("mapped color plane").get(1, 0), [12, 34, 56]);
-        assert_eq!(output.picture_mask.expect("mapped picture mask").count_black(), 1);
-        assert_eq!(output.tone_preservation_alpha.expect("mapped alpha").get(0, 0), 7);
+        assert_eq!(
+            output.color_image.expect("mapped color plane").get(1, 0),
+            [12, 34, 56]
+        );
+        assert_eq!(
+            output
+                .picture_mask
+                .expect("mapped picture mask")
+                .count_black(),
+            1
+        );
+        assert_eq!(
+            output
+                .tone_preservation_alpha
+                .expect("mapped alpha")
+                .get(0, 0),
+            7
+        );
     }
 
     fn thin_stroke_fixture() -> (GrayImage, Vec<(usize, usize)>) {
@@ -358,9 +374,7 @@ mod tests {
         );
 
         assert!(
-            picture_mask
-                .as_ref()
-                .is_some_and(|mask| mask.get(2, 0)),
+            picture_mask.as_ref().is_some_and(|mask| mask.get(2, 0)),
             "a qualified flat-graphic tone field was discarded before Mixed composition"
         );
     }
@@ -908,7 +922,8 @@ mod tests {
             }
         }
 
-        let filtered = filter_soft_shallow_bleed_components(&binary, &raw, None, None, None, 360.0, true);
+        let filtered =
+            filter_soft_shallow_bleed_components(&binary, &raw, None, None, None, 360.0, true);
 
         assert_eq!(
             (12..168)
@@ -1060,7 +1075,9 @@ mod tests {
             None,
             Some(&text_mask),
             Some(&text_vicinity),
-            360.0, true);
+            360.0,
+            true,
+        );
 
         assert!((48..372).all(|x| (72..80).all(|y| filtered.get(x, y))));
         assert!([54, 112, 170, 228, 286]
@@ -1175,15 +1192,19 @@ mod tests {
             }
         }
 
-        let restored =
-            restore_genuine_horizontal_rules(&binary, &raw, None, None, Some(&text_vicinity), 360.0);
+        let restored = restore_genuine_horizontal_rules(
+            &binary,
+            &raw,
+            None,
+            None,
+            Some(&text_vicinity),
+            360.0,
+        );
 
         assert!(
-            (60..360)
-                .step_by(40)
-                .all(|left| (left..left + 30)
-                    .filter(|x| x % 2 == 1)
-                    .all(|x| (70..100).all(|y| !restored.get(x, y)))),
+            (60..360).step_by(40).all(|left| (left..left + 30)
+                .filter(|x| x % 2 == 1)
+                .all(|x| (70..100).all(|y| !restored.get(x, y)))),
             "a bridged text line was re-inked as a horizontal rule"
         );
         assert!(
@@ -1340,7 +1361,9 @@ mod tests {
             None,
             Some(&text_mask),
             None,
-            360.0, true);
+            360.0,
+            true,
+        );
 
         assert!((200..260).all(|x| (54..60).all(|y| !filtered.get(x, y))));
         assert!((64..98).all(|x| (42..70).all(|y| filtered.get(x, y))));
@@ -1394,7 +1417,9 @@ mod tests {
             None,
             Some(&text_mask),
             Some(&text_vicinity),
-            360.0, true);
+            360.0,
+            true,
+        );
 
         assert!((48..372).all(|x| (72..80).all(|y| !filtered.get(x, y))));
         assert!((64..94).all(|x| (36..58).all(|y| filtered.get(x, y))));
@@ -1498,7 +1523,6 @@ mod tests {
             .filter(|&(x, y)| output.image.get(x, y) < 224)
             .count()
     }
-
 
     /// Paper with just enough grain to be a scan and far too little local
     /// spread to read as tone itself.
@@ -1633,7 +1657,6 @@ mod tests {
             0,
             CalibrationConfig::default(),
             None,
-            None,
             PageRenderPolicy {
                 recommend_output_mode: false,
                 ..PageRenderPolicy::COMPLETE
@@ -1681,7 +1704,6 @@ mod tests {
             &options,
             0,
             CalibrationConfig::default(),
-            None,
             None,
             PageRenderPolicy {
                 recommend_output_mode: false,
@@ -2381,9 +2403,9 @@ mod tests {
             )
             .unwrap()
             .outputs[0]
-            .content_box
-            .unwrap()
-            .y
+                .content_box
+                .unwrap()
+                .y
         };
         assert_eq!(top(150.0), 32.0);
         assert_eq!(top(600.0), 31.5);
@@ -2490,8 +2512,14 @@ mod tests {
             );
             let projected = transform_rect_bounds(source, forward);
 
-            assert!(crop.x <= projected.x + 1e-9, "crop={crop:?} projected={projected:?}");
-            assert!(crop.y <= projected.y + 1e-9, "crop={crop:?} projected={projected:?}");
+            assert!(
+                crop.x <= projected.x + 1e-9,
+                "crop={crop:?} projected={projected:?}"
+            );
+            assert!(
+                crop.y <= projected.y + 1e-9,
+                "crop={crop:?} projected={projected:?}"
+            );
             assert!(
                 crop.right() + 1e-9 >= projected.right(),
                 "crop={crop:?} projected={projected:?}"
@@ -2501,14 +2529,25 @@ mod tests {
                 "crop={crop:?} projected={projected:?}"
             );
             assert!(source.x >= 0.0 && source.y >= 0.0, "source={source:?}");
-            assert!(source.right() <= region.width, "source={source:?} region={region:?}");
-            assert!(source.bottom() <= region.height, "source={source:?} region={region:?}");
+            assert!(
+                source.right() <= region.width,
+                "source={source:?} region={region:?}"
+            );
+            assert!(
+                source.bottom() <= region.height,
+                "source={source:?} region={region:?}"
+            );
             assert!(crop.x >= 0.0 && crop.y >= 0.0, "crop={crop:?}");
-            assert!(crop.right() <= region.width, "crop={crop:?} region={region:?}");
-            assert!(crop.bottom() <= region.height, "crop={crop:?} region={region:?}");
+            assert!(
+                crop.right() <= region.width,
+                "crop={crop:?} region={region:?}"
+            );
+            assert!(
+                crop.bottom() <= region.height,
+                "crop={crop:?} region={region:?}"
+            );
         }
     }
-
 
     #[test]
     fn cleanup_metadata_reports_despeckle_fallback_for_seedless_page() {
@@ -2692,10 +2731,22 @@ mod tests {
             .content_box
             .expect("manual corner photo is authored content");
 
-        assert!(content.x <= 364.0, "manual photo left was cropped: {content:?}");
-        assert!(content.y <= 440.0, "manual photo top was cropped: {content:?}");
-        assert!(content.right() >= 400.0, "manual photo right was cropped: {content:?}");
-        assert!(content.bottom() >= 600.0, "manual photo bottom was cropped: {content:?}");
+        assert!(
+            content.x <= 364.0,
+            "manual photo left was cropped: {content:?}"
+        );
+        assert!(
+            content.y <= 440.0,
+            "manual photo top was cropped: {content:?}"
+        );
+        assert!(
+            content.right() >= 400.0,
+            "manual photo right was cropped: {content:?}"
+        );
+        assert!(
+            content.bottom() >= 600.0,
+            "manual photo bottom was cropped: {content:?}"
+        );
     }
 
     #[test]
@@ -2846,10 +2897,7 @@ mod tests {
             ("x", automatic_content.x - replayed_content.x),
             ("y", automatic_content.y - replayed_content.y),
             ("width", automatic_content.width - replayed_content.width),
-            (
-                "height",
-                automatic_content.height - replayed_content.height,
-            ),
+            ("height", automatic_content.height - replayed_content.height),
         ] {
             assert!(
                 delta.abs() <= 1.0,
@@ -3167,10 +3215,16 @@ mod tests {
         assert_eq!(output.metadata.render_dpi, 150.0);
         assert_eq!(
             (gray.width(), gray.height()),
-            (pale_photo_plate_fixture().width(), pale_photo_plate_fixture().height()),
+            (
+                pale_photo_plate_fixture().width(),
+                pale_photo_plate_fixture().height()
+            ),
         );
         assert!(!output.effectively_blank);
-        assert!(output.mixed_layers.is_none(), "a gray plate must not be published as a low-resolution background");
+        assert!(
+            output.mixed_layers.is_none(),
+            "a gray plate must not be published as a low-resolution background"
+        );
         assert!(minimum <= 232, "pale plate was whitened: minimum={minimum}");
         assert!(output
             .metadata
@@ -3208,7 +3262,6 @@ mod tests {
             0,
             CalibrationConfig::default(),
             None,
-            None,
             PageRenderPolicy::COMPLETE,
             &mut timings,
         )
@@ -3221,7 +3274,17 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("grayscale rendition was emitted instead")));
-        assert!(output.image.to_gray().data().iter().copied().min().unwrap_or(255) <= 232);
+        assert!(
+            output
+                .image
+                .to_gray()
+                .data()
+                .iter()
+                .copied()
+                .min()
+                .unwrap_or(255)
+                <= 232
+        );
     }
 
     #[test]
@@ -3254,7 +3317,6 @@ mod tests {
             },
             0,
             CalibrationConfig::default(),
-            None,
             None,
             PageRenderPolicy::COMPLETE,
             &mut timings,
@@ -3300,14 +3362,18 @@ mod tests {
         .outputs
         .remove(0);
         assert!(output.effectively_blank);
-        assert!(output.image.to_gray().data().iter().all(|&value| value == 255));
+        assert!(output
+            .image
+            .to_gray()
+            .data()
+            .iter()
+            .all(|&value| value == 255));
         assert!(!output
             .metadata
             .warnings
             .iter()
             .any(|warning| warning.contains("grayscale rendition was emitted instead")));
     }
-
 
     #[test]
     fn blank_offwhite_leaf_with_dust_specks_stays_pure_white_bw() {
@@ -3360,7 +3426,12 @@ mod tests {
         let right = &result.outputs[1];
         assert_eq!(right.metadata.output_mode, OutputMode::Bw);
         assert!(
-            right.image.to_gray().data().iter().all(|&value| value == 255),
+            right
+                .image
+                .to_gray()
+                .data()
+                .iter()
+                .all(|&value| value == 255),
             "blank leaf in B&W mode must remain pure white without gray speckles"
         );
         assert!(!right
@@ -3443,7 +3514,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn small_text_on_gray_paper_is_never_erased_as_a_blank_page() {
         let background = 152u8;
@@ -3502,7 +3572,6 @@ mod tests {
             output.effectively_blank,
         );
     }
-
 
     #[test]
     fn auto_mode_retains_small_faint_text_on_tinted_paper() {
@@ -3656,7 +3725,6 @@ mod tests {
                 &options,
                 0,
                 CalibrationConfig::default(),
-                None,
                 None,
                 PageRenderPolicy {
                     recommend_output_mode: false,
@@ -3891,7 +3959,6 @@ mod tests {
                 options,
                 0,
                 CalibrationConfig::default(),
-                None,
                 None,
                 // Weigh both on one grid; Mixed never enlarges its leaf.
                 PageRenderPolicy {
@@ -4265,7 +4332,6 @@ mod tests {
                 None,
                 CalibrationConfig::default(),
                 None,
-                None,
                 &mut PageStageTimings::default(),
             )
         };
@@ -4275,15 +4341,14 @@ mod tests {
             .as_deref()
             .expect("the halftone plate must publish a vetted owner");
         assert!(owner.count_black() > 2_000);
-        assert_ne!(
-            prepared.resolved_output_mode,
-            crate::ResolvedOutputMode::Bw
-        );
+        assert_ne!(prepared.resolved_output_mode, crate::ResolvedOutputMode::Bw);
         assert!(
             prepared
                 .tonal_protection_mask
                 .as_deref()
-                .is_some_and(|protection| owner.and(protection).count_black() == owner.count_black()),
+                .is_some_and(
+                    |protection| owner.and(protection).count_black() == owner.count_black()
+                ),
             "the owner must also survive the illumination exclusion handoff"
         );
 
@@ -4297,10 +4362,7 @@ mod tests {
             .as_deref()
             .expect("rotation must not erase the tonal owner");
         assert!(rotated_owner.count_black() > 2_000);
-        assert_ne!(
-            rotated.resolved_output_mode,
-            crate::ResolvedOutputMode::Bw
-        );
+        assert_ne!(rotated.resolved_output_mode, crate::ResolvedOutputMode::Bw);
         let rotated_components = ComponentMap::from_binary(rotated_owner);
         let rotated_component = rotated_components
             .components()
@@ -4314,8 +4376,14 @@ mod tests {
                 && (270..=305).contains(&rotated_component.bottom),
             "rotated owner landed in the wrong bbox: {rotated_component:?}"
         );
-        assert!(rotated_owner.get(150, 220), "rotated plate center lost ownership");
-        assert!(!rotated_owner.get(25, 220), "owner was transposed into the margin");
+        assert!(
+            rotated_owner.get(150, 220),
+            "rotated plate center lost ownership"
+        );
+        assert!(
+            !rotated_owner.get(25, 220),
+            "owner was transposed into the margin"
+        );
 
         let output = clean_page(&source, &rotated_options, 0)
             .unwrap()
@@ -5310,7 +5378,6 @@ mod tests {
                 PageRenderPolicy::COMPLETE,
                 None,
                 CalibrationConfig::default(),
-                None,
                 Some(background),
                 &mut PageStageTimings::default(),
             )
@@ -5364,7 +5431,6 @@ mod tests {
                 PageRenderPolicy::COMPLETE,
                 None,
                 CalibrationConfig::default(),
-                None,
                 background,
                 &mut PageStageTimings::default(),
             )
@@ -5426,8 +5492,7 @@ mod tests {
                 text_vicinity.set(x, y, true);
             }
         }
-        let calibration =
-            PageCalibration::estimate(&source, 240.0, CalibrationConfig::default());
+        let calibration = PageCalibration::estimate(&source, 240.0, CalibrationConfig::default());
         assert!(calibration.valid, "caption fixture did not calibrate");
 
         let owner = carve_trusted_mrc_tone_owner(
@@ -5514,7 +5579,6 @@ mod tests {
                 PageRenderPolicy::COMPLETE,
                 None,
                 CalibrationConfig::default(),
-                None,
                 Some(&trusted_background),
                 &mut PageStageTimings::default(),
             )
@@ -5603,7 +5667,6 @@ mod tests {
             PageRenderPolicy::COMPLETE,
             None,
             CalibrationConfig::default(),
-            None,
             Some(&trusted_background),
             &mut PageStageTimings::default(),
         );
@@ -5611,8 +5674,8 @@ mod tests {
             .picture_mask
             .as_deref()
             .expect("trusted tone must publish the approved photo owner");
-        let owner_fraction = owner.count_black() as f64
-            / owner.width().saturating_mul(owner.height()).max(1) as f64;
+        let owner_fraction =
+            owner.count_black() as f64 / owner.width().saturating_mul(owner.height()).max(1) as f64;
         assert!(
             (0.005..0.012).contains(&owner_fraction),
             "fixture owner fraction escaped the regression band: {owner_fraction:.6}"
@@ -5700,7 +5763,11 @@ mod tests {
             alpha.get(35, 45) > 0,
             "line-art refinement was still unreachable outside a confirmed owner"
         );
-        assert_eq!(alpha.get(4, 4), 0, "paper outside semantic geometry was preserved");
+        assert_eq!(
+            alpha.get(4, 4),
+            0,
+            "paper outside semantic geometry was preserved"
+        );
     }
 
     #[test]
@@ -5746,7 +5813,6 @@ mod tests {
             &options,
             0,
             CalibrationConfig::default(),
-            None,
             None,
             PageRenderPolicy::COMPLETE,
             &mut timings,
@@ -5951,7 +6017,6 @@ mod tests {
             0,
             CalibrationConfig::default(),
             None,
-            None,
             PageRenderPolicy::COMPLETE,
             &mut timings,
         )
@@ -6014,7 +6079,6 @@ mod tests {
             &options,
             0,
             CalibrationConfig::default(),
-            None,
             None,
             PageRenderPolicy {
                 create_mixed_layers: false,
@@ -6107,7 +6171,15 @@ mod tests {
         }
         for value in [
             // Exact halves at three decimals — only `m/16` with odd `m`.
-            0.0625, 875.0625, 288.4375, 0.1875, 1199.9375, 875.0, 1_200.0, 288.5, 0.0005,
+            0.0625,
+            875.0625,
+            288.4375,
+            0.1875,
+            1199.9375,
+            875.0,
+            1_200.0,
+            288.5,
+            0.0005,
             600.123_456,
         ] {
             assert_eq!(
@@ -6631,7 +6703,6 @@ mod tests {
             0,
             CalibrationConfig::default(),
             None,
-            None,
             PageRenderPolicy {
                 enlarge_bilevel: false,
                 ..PageRenderPolicy::COMPLETE
@@ -6947,7 +7018,6 @@ mod tests {
                 None,
                 CalibrationConfig::default(),
                 None,
-                None,
                 &mut timings,
             );
             (prepared, timings)
@@ -7039,7 +7109,6 @@ mod tests {
             &options,
             0,
             CalibrationConfig::default(),
-            None,
             None,
             PageRenderPolicy::DETAIL_TILE,
             &mut timings,
@@ -7312,7 +7381,6 @@ mod tests {
             &options,
             CalibrationConfig::default(),
             None,
-            None,
             PageRenderPolicy {
                 create_mixed_layers: false,
                 create_mixed_composite: true,
@@ -7357,7 +7425,6 @@ mod tests {
                 None,
                 &options,
                 CalibrationConfig::default(),
-                None,
                 None,
                 PageRenderPolicy {
                     create_mixed_layers: false,
@@ -7990,7 +8057,11 @@ mod tests {
             false,
             300.0,
         );
-        assert_eq!(left_filtered.count_black(), 0, "left fold fragment survived");
+        assert_eq!(
+            left_filtered.count_black(),
+            0,
+            "left fold fragment survived"
+        );
 
         let right_region = Rect::new(100.0, 0.0, 100.0, height as f64);
         let right_plan = fold_test_plan(right_region);
@@ -8013,7 +8084,11 @@ mod tests {
             false,
             300.0,
         );
-        assert_eq!(right_filtered.count_black(), 0, "right fold fragment survived");
+        assert_eq!(
+            right_filtered.count_black(),
+            0,
+            "right fold fragment survived"
+        );
     }
 
     #[test]
@@ -8204,7 +8279,11 @@ mod tests {
             300.0,
         );
 
-        assert_eq!(kept.count_black(), 6, "the print stub beside the rail was removed");
+        assert_eq!(
+            kept.count_black(),
+            6,
+            "the print stub beside the rail was removed"
+        );
         assert!((30..33).all(|y| kept.get(4, y) && kept.get(5, y)));
     }
 
@@ -8235,7 +8314,11 @@ mod tests {
             300.0,
         );
 
-        assert_eq!(kept.count_black(), 0, "the right-edge rail survived a page overshoot");
+        assert_eq!(
+            kept.count_black(),
+            0,
+            "the right-edge rail survived a page overshoot"
+        );
     }
 
     #[test]
@@ -8586,7 +8669,6 @@ mod tests {
                 0,
                 CalibrationConfig::default(),
                 None,
-                None,
                 PageRenderPolicy::COMPLETE,
                 &mut timings,
             )
@@ -8824,7 +8906,10 @@ mod tests {
             (130.0 * bw_scale_y) as usize,
         );
         assert_eq!(bw_top_bar, 0, "B&W must remove top acquisition scanner bar");
-        assert_eq!(bw_left_bar, 0, "B&W must remove left acquisition scanner bar");
+        assert_eq!(
+            bw_left_bar, 0,
+            "B&W must remove left acquisition scanner bar"
+        );
         assert!(bw_folio > 0, "B&W must preserve detached folio");
     }
 
@@ -8870,8 +8955,14 @@ mod tests {
         let mut cropped_folio_dark = 0usize;
         for sy in 100..118 {
             for sx in 135..155 {
-                let ox = (cropped_fwd[0][0] * sx as f64 + cropped_fwd[0][1] * sy as f64 + cropped_fwd[0][2]).round();
-                let oy = (cropped_fwd[1][0] * sx as f64 + cropped_fwd[1][1] * sy as f64 + cropped_fwd[1][2]).round();
+                let ox = (cropped_fwd[0][0] * sx as f64
+                    + cropped_fwd[0][1] * sy as f64
+                    + cropped_fwd[0][2])
+                    .round();
+                let oy = (cropped_fwd[1][0] * sx as f64
+                    + cropped_fwd[1][1] * sy as f64
+                    + cropped_fwd[1][2])
+                    .round();
                 if ox >= 0.0
                     && oy >= 0.0
                     && (ox as usize) < cropped_out.image.width()
@@ -9039,7 +9130,8 @@ mod tests {
         let mut trusted_fg = BinaryImage::new(w, h);
         for y in 0..h {
             for x in 0..w {
-                if page.get(x, y) < 60 && !(180..620).contains(&x) || (y < 24 && page.get(x, y) < 60)
+                if page.get(x, y) < 60 && !(180..620).contains(&x)
+                    || (y < 24 && page.get(x, y) < 60)
                 {
                     trusted_fg.set(x, y, true);
                 }
@@ -9066,7 +9158,6 @@ mod tests {
             0,
             CalibrationConfig::default(),
             None,
-            None,
             PageRenderPolicy::COMPLETE,
             &mut PageStageTimings::default(),
         )
@@ -9088,7 +9179,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(top_bar_ink, 0, "removed acquisition bar must not remain in foreground layer");
+        assert_eq!(
+            top_bar_ink, 0,
+            "removed acquisition bar must not remain in foreground layer"
+        );
     }
 
     #[test]
@@ -9315,7 +9409,10 @@ mod tests {
             "bar-only blank page should not invent a content box"
         );
         assert_eq!(
-            (out.metadata.crop_rect.width as usize, out.metadata.crop_rect.height as usize),
+            (
+                out.metadata.crop_rect.width as usize,
+                out.metadata.crop_rect.height as usize
+            ),
             (w, h),
             "no-content page keeps the deliberate full-leaf canvas"
         );
@@ -9415,7 +9512,9 @@ mod tests {
             "crop should tighten past the removed left and top acquisition bars (got {:?})",
             cb
         );
-        let sample_rule = |image: &CleanupRaster, fwd: [[f64; 3]; 3], rows: std::ops::RangeInclusive<usize>| {
+        let sample_rule = |image: &CleanupRaster,
+                           fwd: [[f64; 3]; 3],
+                           rows: std::ops::RangeInclusive<usize>| {
             let mut dark_samples = 0usize;
             for sy in rows {
                 for sx in 162..858 {
@@ -9539,7 +9638,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(bar_ink, 0, "acquisition bar must be removed in cropped Mixed output");
+        assert_eq!(
+            bar_ink, 0,
+            "acquisition bar must be removed in cropped Mixed output"
+        );
         let mut rule_core_dark = 0usize;
         let total_rule_core = (858 - 162) * 2;
         for sy in 251..=252 {

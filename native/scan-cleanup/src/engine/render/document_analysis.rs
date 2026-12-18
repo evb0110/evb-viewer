@@ -14,7 +14,6 @@ pub(crate) struct PageAnalysisInput<'a, 'p> {
     pub document_prior: Option<DocumentPrior>,
     pub recommend_output_mode: bool,
     pub plan_content: bool,
-    pub cache: Option<&'a PageCache>,
     pub timings: &'a mut PageStageTimings,
     pub cancellation: Option<&'p AtomicBool>,
 }
@@ -29,7 +28,6 @@ pub(crate) fn analyze_page(
         document_prior,
         recommend_output_mode,
         plan_content,
-        cache,
         timings,
         cancellation,
     } = input;
@@ -83,7 +81,6 @@ pub(crate) fn analyze_page(
         },
         document_prior,
         calibration_config: CalibrationConfig::default(),
-        cache,
         trusted_mrc_background: None,
         timings,
     })?;
@@ -343,7 +340,6 @@ pub(crate) struct Input<'a, 'p> {
     pub render_policy: PageRenderPolicy<'p>,
     pub document_prior: Option<DocumentPrior>,
     pub calibration_config: CalibrationConfig,
-    pub cache: Option<&'a PageCache>,
     pub trusted_mrc_background: Option<&'a GrayImage>,
     pub timings: &'a mut PageStageTimings,
 }
@@ -357,7 +353,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         render_policy,
         document_prior,
         calibration_config,
-        cache,
         trusted_mrc_background,
         timings,
     } = input;
@@ -367,39 +362,16 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
             || matches!(options.layout, crate::LayoutMode::Single) && !options.has_split_evidence(),
         "skipping layout analysis requires an already-resolved single-region layout",
     );
-    // Leaf evidence is read from the split's output rectangles, so the
-    // artifact lives under the split key. That key nests the analysis key, so
-    // a cutter or prior change invalidates the evidence with the split.
-    let split_key = cache.map(|cache| {
-        let analysis_key = StageCacheKey::analysis(
-            &cache.source,
-            options,
-            prepare_quality_raster,
-            render_policy.recommend_output_mode,
-            render_policy.analyze_layout,
-            render_policy.create_mixed_layers,
-            render_policy.needs_text_axis,
-            calibration_config,
-        );
-        StageCacheKey::split(options, &analysis_key, document_prior)
-    });
-    let cached_analysis = cache
-        .zip(split_key.as_ref())
-        .and_then(|(cache, key)| cache.shared.lock().ok()?.get::<AnalysisArtifact>(key));
-    let analysis = cached_analysis.unwrap_or_else(|| {
-        build_analysis_artifact(ArtifactInput {
-            cache_key: split_key.clone(),
-            source,
-            color_source,
-            options,
-            prepare_quality_raster,
-            render_policy,
-            document_prior,
-            calibration_config,
-            cache,
-            trusted_mrc_background,
-            timings,
-        })
+    let analysis = build_analysis_artifact(ArtifactInput {
+        source,
+        color_source,
+        options,
+        prepare_quality_raster,
+        render_policy,
+        document_prior,
+        calibration_config,
+        trusted_mrc_background,
+        timings,
     });
     render_policy.check_canceled()?;
     let split = analysis.split.clone();
@@ -443,7 +415,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
         tone_preservation_alpha: analysis.tone_preservation_alpha.clone(),
         text_mask: analysis.text_mask.clone(),
         text_vicinity_mask: analysis.text_vicinity_mask.clone(),
-        split_cache_key: split_key,
         source_effectively_blank: analysis.source_effectively_blank,
         output_mode_recommendation: analysis.output_mode_recommendation,
         preserve_confirmed_photo_tones: analysis.preserve_confirmed_photo_tones,
@@ -454,7 +425,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<PreparedAnalysis, super::Analy
 }
 
 struct ArtifactInput<'a, 'p> {
-    cache_key: Option<StageCacheKey>,
     source: &'a GrayImage,
     color_source: Option<&'a RgbImage>,
     options: &'a CleanupOptions,
@@ -462,7 +432,6 @@ struct ArtifactInput<'a, 'p> {
     render_policy: PageRenderPolicy<'p>,
     document_prior: Option<DocumentPrior>,
     calibration_config: CalibrationConfig,
-    cache: Option<&'a PageCache>,
     trusted_mrc_background: Option<&'a GrayImage>,
     timings: &'a mut PageStageTimings,
 }
@@ -565,6 +534,41 @@ struct LayoutEvidenceOutput {
     content_evidence_complete: bool,
 }
 
+fn is_content_evidence_complete(
+    options: &CleanupOptions,
+    full_width: usize,
+    full_height: usize,
+) -> bool {
+    match options.layout {
+        crate::LayoutMode::Single => options
+            .resolved_content_for(PageHalf::Full, full_width, full_height)
+            .is_some(),
+        crate::LayoutMode::TwoPage => {
+            options
+                .resolved_content_for(PageHalf::Left, full_width, full_height)
+                .is_some()
+                && options
+                    .resolved_content_for(PageHalf::Right, full_width, full_height)
+                    .is_some()
+        }
+        crate::LayoutMode::KeepLeft => options
+            .resolved_content_for(PageHalf::Left, full_width, full_height)
+            .is_some(),
+        crate::LayoutMode::KeepRight => options
+            .resolved_content_for(PageHalf::Right, full_width, full_height)
+            .is_some(),
+        crate::LayoutMode::Auto | crate::LayoutMode::PageWithOffcut => {
+            [PageHalf::Full, PageHalf::Left, PageHalf::Right]
+                .into_iter()
+                .all(|half| {
+                    options
+                        .resolved_content_for(half, full_width, full_height)
+                        .is_some()
+                })
+        }
+    }
+}
+
 fn needs_picture_mask(
     options: &CleanupOptions,
     render_policy: PageRenderPolicy<'_>,
@@ -612,34 +616,7 @@ fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidence
         calibration_config,
     );
     timings.calibration_ms += calibration_started.elapsed().as_secs_f64() * 1_000.0;
-    let content_evidence_complete = match options.layout {
-        crate::LayoutMode::Single => options
-            .resolved_content_for(PageHalf::Full, full_width, full_height)
-            .is_some(),
-        crate::LayoutMode::TwoPage => {
-            options
-                .resolved_content_for(PageHalf::Left, full_width, full_height)
-                .is_some()
-                && options
-                    .resolved_content_for(PageHalf::Right, full_width, full_height)
-                    .is_some()
-        }
-        crate::LayoutMode::KeepLeft => options
-            .resolved_content_for(PageHalf::Left, full_width, full_height)
-            .is_some(),
-        crate::LayoutMode::KeepRight => options
-            .resolved_content_for(PageHalf::Right, full_width, full_height)
-            .is_some(),
-        crate::LayoutMode::Auto | crate::LayoutMode::PageWithOffcut => {
-            [PageHalf::Full, PageHalf::Left, PageHalf::Right]
-                .into_iter()
-                .all(|half| {
-                    options
-                        .resolved_content_for(half, full_width, full_height)
-                        .is_some()
-                })
-        }
-    };
+    let content_evidence_complete = is_content_evidence_complete(options, full_width, full_height);
     let compute_picture_mask =
         needs_picture_mask(options, render_policy, content_evidence_complete);
     let trusted_mrc_tone_mask = trusted_mrc_background
@@ -937,6 +914,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         content_evidence_complete,
         content_picture_mask,
         compute_picture_mask,
+        compute_soft_edge_ratio: render_policy.recommend_output_mode,
     });
     let mode_masks = ModeMaskRequest {
         // Concrete tonal modes discard faint-stroke masks in `resolve_mode_and_preservation`.
@@ -959,6 +937,9 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
                 outside_tone,
                 mode_masks,
             );
+        if !render_policy.recommend_output_mode {
+            return (recommendation, faint_strokes, chroma_mask);
+        }
         let recommendation = veto_contradictory_mixed_ownership(
             recommendation,
             options.output_mode == OutputMode::Auto,
@@ -1228,6 +1209,7 @@ struct TonalEvidenceInput<'a> {
     content_evidence_complete: bool,
     content_picture_mask: Option<Arc<BinaryImage>>,
     compute_picture_mask: bool,
+    compute_soft_edge_ratio: bool,
 }
 
 struct TonalEvidenceOutput {
@@ -1417,6 +1399,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         content_evidence_complete,
         content_picture_mask,
         compute_picture_mask,
+        compute_soft_edge_ratio,
     } = input;
     let TonalCandidateOutput {
         outside_tone,
@@ -1508,21 +1491,24 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         flat_graphic_preservation_alpha.as_ref(),
     );
     let source_effectively_blank = blank_scan_candidate;
-    let text_soft_edge_ratio =
-        text_vicinity_mask
-            .zip(permissive_tone_mask)
-            .and_then(|(mask, tone)| {
-                // Permissive tonal evidence serves strictly as an EXCLUSION for
-                // glyph-topology measurement: a spread gutter shadow rightly
-                // earns no output zone from the halftone classifier, yet its
-                // soft tone must not read as antialiased glyph edges and veto
-                // a crisp bilevel page.
-                let exclusion = match picture_mask.as_deref() {
-                    Some(zones) => zones.or(&tone),
-                    None => tone,
-                };
-                text_soft_edge_to_ink_ratio(rotated, mask, Some(&exclusion))
-            });
+    let text_soft_edge_ratio = compute_soft_edge_ratio
+        .then(|| {
+            text_vicinity_mask
+                .zip(permissive_tone_mask)
+                .and_then(|(mask, tone)| {
+                    // Permissive tonal evidence serves strictly as an EXCLUSION for
+                    // glyph-topology measurement: a spread gutter shadow rightly
+                    // earns no output zone from the halftone classifier, yet its
+                    // soft tone must not read as antialiased glyph edges and veto
+                    // a crisp bilevel page.
+                    let exclusion = match picture_mask.as_deref() {
+                        Some(zones) => zones.or(&tone),
+                        None => tone,
+                    };
+                    text_soft_edge_to_ink_ratio(rotated, mask, Some(&exclusion))
+                })
+        })
+        .flatten();
 
     TonalEvidenceOutput {
         outside_tone,
@@ -1831,7 +1817,6 @@ fn manual_protected_mask(
 
 fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact> {
     let ArtifactInput {
-        cache_key,
         source,
         color_source,
         options,
@@ -1839,7 +1824,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         render_policy,
         document_prior,
         calibration_config,
-        cache,
         trusted_mrc_background,
         timings,
     } = input;
@@ -1859,22 +1843,41 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     });
     // Run lightweight 512px semantic perception once per upright raw-scan page
     // (bypassed on OCR mode, producer-authored compact MRC sources, or tiny
-    // synthetic rasters < 128px). Keep `rotated` intact for acquisition-bar and
-    // vertical-track detectors, while feeding outside-masked paper to illumination fitting.
-    let perception = (!options.ocr_mode
+    // synthetic rasters < 128px). When neither `tone_mask` nor spread promotion
+    // is needed, resolve `outside_mask` via the exact pre-screen path that
+    // skips the 512px CNN on ordinary clean/white-canvas pages.
+    let need_perception = !options.ocr_mode
         && !options.trusted_mrc_source_available
         && trusted_mrc_background.is_none()
-        && render_policy.analyze_layout)
-        .then(|| crate::perception::run_page_perception(&rotated, analysis_rgb.as_ref()))
-        .flatten();
-    let perception_outside_mask = perception.as_ref().and_then(|p| {
-        if p.outside_mask.count_black() == 0 {
-            return None;
-        }
+        && render_policy.analyze_layout;
+    let content_evidence_complete_early =
+        is_content_evidence_complete(options, full_width, full_height);
+    let compute_picture_mask_early =
+        needs_picture_mask(options, render_policy, content_evidence_complete_early);
+    let auto_unpinned_early =
+        matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence();
+    let is_landscape_early = rotated.width() * 100 >= rotated.height() * 108;
+    let need_perception_full =
+        compute_picture_mask_early || (auto_unpinned_early && is_landscape_early);
+    let (perception, raw_perception_outside) = if !need_perception {
+        (None, None)
+    } else if need_perception_full {
+        let p = crate::perception::run_page_perception(&rotated, analysis_rgb.as_ref());
+        let outside = p
+            .as_ref()
+            .and_then(|p| (p.outside_mask.count_black() > 0).then(|| p.outside_mask.clone()));
+        (p, outside)
+    } else {
+        let outside =
+            crate::perception::run_page_perception_outside_only(&rotated, analysis_rgb.as_ref())
+                .filter(|m| m.count_black() > 0);
+        (None, outside)
+    };
+    let perception_outside_mask = raw_perception_outside.and_then(|outside| {
         let manual = manual_picture_crop_authority(options, rotated.width(), rotated.height());
         let cleaned = match manual {
-            Some(ref m) => p.outside_mask.subtract(m),
-            None => p.outside_mask.clone(),
+            Some(ref m) => outside.subtract(m),
+            None => outside,
         };
         (cleaned.count_black() > 0).then(|| Arc::new(cleaned))
     });
@@ -2436,6 +2439,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .map(|mask| Arc::new(crate::faint_core::printed_core(mask, &layout_normalized)));
     let artifact = Arc::new(AnalysisArtifact {
         normalized,
+        #[cfg(test)]
         layout_normalized,
         canonical_routing_source,
         scale_x,
@@ -2474,12 +2478,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         split,
     });
     timings.normalization_ms += normalization_started.elapsed().as_secs_f64() * 1_000.0;
-    if let (Some(cache), Some(key)) = (cache, cache_key) {
-        let bytes = analysis_artifact_bytes(&artifact);
-        if let Ok(mut shared) = cache.shared.lock() {
-            shared.insert(key, Arc::clone(&artifact), bytes);
-        }
-    }
     artifact
 }
 

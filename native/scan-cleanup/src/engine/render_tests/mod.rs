@@ -16,7 +16,6 @@ fn prepare_analysis_page(
     render_policy: PageRenderPolicy<'_>,
     document_prior: Option<DocumentPrior>,
     calibration_config: CalibrationConfig,
-    cache: Option<&PageCache>,
     trusted_mrc_background: Option<&GrayImage>,
     timings: &mut PageStageTimings,
 ) -> PreparedAnalysis {
@@ -28,7 +27,6 @@ fn prepare_analysis_page(
         render_policy,
         document_prior,
         calibration_config,
-        cache,
         trusted_mrc_background,
         timings,
     })

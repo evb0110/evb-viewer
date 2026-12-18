@@ -16,16 +16,288 @@ pub fn dilate_gray(source: &GrayImage, radius_x: usize, radius_y: usize) -> Gray
     rectangular_gray(source, radius_x, radius_y, false)
 }
 
+/// Rectangular grayscale morphological gradient (`erode_gray - dilate_gray`,
+/// i.e. local maximum minus local minimum) computed in a single band-fused pass.
+pub fn morphological_gradient_gray(
+    source: &GrayImage,
+    radius_x: usize,
+    radius_y: usize,
+) -> GrayImage {
+    let width = source.width();
+    let height = source.height();
+    if width == 0 || height == 0 {
+        return GrayImage::new(width, height, 0);
+    }
+    let radius_x = radius_x.min(width - 1);
+    let radius_y = radius_y.min(height - 1);
+    if radius_x == 0 && radius_y == 0 {
+        return GrayImage::new(width, height, 0);
+    }
+    let parallel = width.saturating_mul(height) >= PARALLEL_PIXELS;
+    if radius_x == 1 && radius_y == 1 && width >= 3 && height >= 3 {
+        return morphological_gradient_3x3(source, parallel);
+    }
+    let band_rows = default_band_rows(height, radius_y, parallel);
+    let mut output = GrayImage::new(width, height, 0);
+    for_each_chunk(
+        output.data_mut(),
+        width * band_rows,
+        parallel,
+        |scratch: &mut GradientBandScratch, (band, out_rows)| {
+            let first_y = band * band_rows;
+            let count = out_rows.len() / width;
+            let end_y = first_y + count;
+            scratch.max_band.resize(count * width, 0);
+            scratch.min_band.resize(count * width, 0);
+            compute_band_extreme(
+                source,
+                first_y,
+                end_y,
+                radius_x,
+                radius_y,
+                true,
+                &mut scratch.max_band,
+                &mut scratch.band,
+            );
+            compute_band_extreme(
+                source,
+                first_y,
+                end_y,
+                radius_x,
+                radius_y,
+                false,
+                &mut scratch.min_band,
+                &mut scratch.band,
+            );
+            for ((d, &mx), &mn) in out_rows
+                .iter_mut()
+                .zip(&scratch.max_band)
+                .zip(&scratch.min_band)
+            {
+                *d = mx.saturating_sub(mn);
+            }
+        },
+    );
+    output
+}
+
+fn default_band_rows(height: usize, radius_y: usize, parallel: bool) -> usize {
+    if !parallel {
+        return height;
+    }
+    let block_len = radius_y * 2 + 1;
+    height
+        .div_ceil(parallel::current_num_threads().saturating_mul(2).max(1))
+        .max(block_len.saturating_mul(2))
+        .max(MINIMUM_BAND_ROWS)
+        .min(height)
+}
+
+fn for_each_chunk<S: Default>(
+    data: &mut [u8],
+    chunk_len: usize,
+    parallel: bool,
+    f: impl Fn(&mut S, (usize, &mut [u8])) + Sync + Send,
+) {
+    if parallel {
+        data.par_chunks_mut(chunk_len)
+            .enumerate()
+            .for_each_init(S::default, f);
+    } else {
+        let mut scratch = S::default();
+        data.chunks_mut(chunk_len)
+            .enumerate()
+            .for_each(|item| f(&mut scratch, item));
+    }
+}
+
+#[derive(Default)]
+struct GradientBandScratch {
+    band: BandedGrayScratch,
+    max_band: Vec<u8>,
+    min_band: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct BandedGrayScratch {
+    horiz_scratch: HorizontalGrayScratch,
+    horiz_rows: Vec<u8>,
+    vert: VerticalGrayScratch,
+}
+
+/// Computes rectangular grayscale erosion (`maximum = true`) or dilation
+/// (`maximum = false`) for output rows `first_y..end_y` into `out_rows`
+/// (length `(end_y - first_y) * source.width()`), keeping all intermediate
+/// state inside `scratch` with zero full-image allocations.
+#[allow(clippy::too_many_arguments)]
+pub fn rectangular_gray_band_into(
+    source: &GrayImage,
+    first_y: usize,
+    end_y: usize,
+    radius_x: usize,
+    radius_y: usize,
+    maximum: bool,
+    out_rows: &mut [u8],
+    scratch: &mut BandedGrayScratch,
+) {
+    let width = source.width();
+    let height = source.height();
+    debug_assert_eq!(out_rows.len(), (end_y - first_y) * width);
+    if width == 0 || height == 0 || first_y >= end_y {
+        return;
+    }
+    let rx = radius_x.min(width - 1);
+    let ry = radius_y.min(height - 1);
+    compute_band_extreme(source, first_y, end_y, rx, ry, maximum, out_rows, scratch);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_band_extreme(
+    source: &GrayImage,
+    first_y: usize,
+    end_y: usize,
+    radius_x: usize,
+    radius_y: usize,
+    maximum: bool,
+    out_rows: &mut [u8],
+    scratch: &mut BandedGrayScratch,
+) {
+    let width = source.width();
+    let height = source.height();
+    if radius_y == 0 {
+        for y in first_y..end_y {
+            let dst = &mut out_rows[(y - first_y) * width..(y - first_y + 1) * width];
+            if radius_x == 0 {
+                dst.copy_from_slice(source.row(y));
+            } else {
+                horizontal_gray_line(
+                    source.row(y),
+                    radius_x,
+                    maximum,
+                    dst,
+                    &mut scratch.horiz_scratch,
+                );
+            }
+        }
+        return;
+    }
+    if radius_y >= height - 1 {
+        let mut combined = vec![0u8; width];
+        if radius_x == 0 {
+            combined.copy_from_slice(source.row(0));
+            for y in 1..height {
+                combine_gray_in_place(&mut combined, source.row(y), maximum);
+            }
+        } else {
+            let mut row_tmp = vec![0u8; width];
+            horizontal_gray_line(
+                source.row(0),
+                radius_x,
+                maximum,
+                &mut combined,
+                &mut scratch.horiz_scratch,
+            );
+            for y in 1..height {
+                horizontal_gray_line(
+                    source.row(y),
+                    radius_x,
+                    maximum,
+                    &mut row_tmp,
+                    &mut scratch.horiz_scratch,
+                );
+                combine_gray_in_place(&mut combined, &row_tmp, maximum);
+            }
+        }
+        for row in out_rows.chunks_exact_mut(width) {
+            row.copy_from_slice(&combined);
+        }
+        return;
+    }
+    if radius_x == 0 {
+        vertical_gray_band_with(
+            width,
+            height,
+            |r| source.row(r),
+            first_y,
+            out_rows,
+            radius_y,
+            maximum,
+            &mut scratch.vert,
+        );
+        return;
+    }
+    let block_len = radius_y * 2 + 1;
+    let min_src = (first_y.saturating_sub(radius_y) / block_len) * block_len;
+    let last_low_block_end = (((end_y - 1).saturating_sub(radius_y) / block_len) + 1) * block_len;
+    let last_high_end = (end_y - 1).saturating_add(radius_y) + 1;
+    let max_src = last_low_block_end.max(last_high_end).min(height);
+    let src_count = max_src - min_src;
+    scratch.horiz_rows.resize(src_count * width, 0);
+    for (idx, r) in (min_src..max_src).enumerate() {
+        let dst = &mut scratch.horiz_rows[idx * width..(idx + 1) * width];
+        horizontal_gray_line(
+            source.row(r),
+            radius_x,
+            maximum,
+            dst,
+            &mut scratch.horiz_scratch,
+        );
+    }
+    let horiz = &scratch.horiz_rows;
+    vertical_gray_band_with(
+        width,
+        height,
+        |r| {
+            let off = (r - min_src) * width;
+            &horiz[off..off + width]
+        },
+        first_y,
+        out_rows,
+        radius_y,
+        maximum,
+        &mut scratch.vert,
+    );
+}
+
+fn morphological_gradient_3x3(source: &GrayImage, parallel: bool) -> GrayImage {
+    let width = source.width();
+    let height = source.height();
+    let mut output = GrayImage::new(width, height, 0);
+    for_each_chunk(
+        output.data_mut(),
+        width,
+        parallel,
+        |(v_max, v_min): &mut (Vec<u8>, Vec<u8>), (y, dst)| {
+            v_max.resize(width, 0);
+            v_min.resize(width, 0);
+            let top = source.row(y.saturating_sub(1));
+            let mid = source.row(y);
+            let bot = source.row((y + 1).min(height - 1));
+            combine_gray_into(v_max, top, mid, true);
+            combine_gray_in_place(v_max, bot, true);
+            combine_gray_into(v_min, top, mid, false);
+            combine_gray_in_place(v_min, bot, false);
+            let (vx, vn) = (v_max.as_slice(), v_min.as_slice());
+            dst[0] = vx[0].max(vx[1]).saturating_sub(vn[0].min(vn[1]));
+            for x in 1..width - 1 {
+                dst[x] = vx[x - 1]
+                    .max(vx[x])
+                    .max(vx[x + 1])
+                    .saturating_sub(vn[x - 1].min(vn[x]).min(vn[x + 1]));
+            }
+            dst[width - 1] = vx[width - 2]
+                .max(vx[width - 1])
+                .saturating_sub(vn[width - 2].min(vn[width - 1]));
+        },
+    );
+    output
+}
+
 const PARALLEL_PIXELS: usize = 65_536;
 const MINIMUM_BAND_ROWS: usize = 64;
 
-/// Separable sliding-window extreme.
-///
-/// The horizontal pass uses logarithmic doubling over a clamped scratch row
-/// (`O(log radius)` passes of contiguous slice min/max, vectorized via
-/// `wasm32` `simd128` and native auto-vectorization). The vertical pass runs
-/// row-major van Herk / Gil-Werman prefix/suffix blocks across disjoint output
-/// row bands, matching `vertical_binary_words` without transposing columns.
+/// Separable sliding-window extreme using band-fused horizontal logarithmic
+/// doubling + vertical van Herk / Gil-Werman prefix/suffix blocks.
 /// Min and max on `u8` are associative and idempotent, so every pass is
 /// bit-identical to the direct rectangular window.
 fn rectangular_gray(
@@ -41,16 +313,7 @@ fn rectangular_gray(
     }
     let parallel = width.saturating_mul(height) >= PARALLEL_PIXELS;
     let clamped_y = radius_y.min(height - 1);
-    let block_len = clamped_y * 2 + 1;
-    let band_rows = if parallel {
-        height
-            .div_ceil(parallel::current_num_threads().saturating_mul(2).max(1))
-            .max(block_len.saturating_mul(2))
-            .max(MINIMUM_BAND_ROWS)
-            .min(height)
-    } else {
-        height
-    };
+    let band_rows = default_band_rows(height, clamped_y, parallel);
     rectangular_gray_banded(source, radius_x, clamped_y, maximum, band_rows, parallel)
 }
 
@@ -88,72 +351,20 @@ fn rectangular_gray_banded(
     if radius_x == 1 && radius_y == 1 && width >= 3 && height >= 3 {
         return rectangular_gray_3x3(source, maximum, parallel);
     }
-
-    let horizontal_owned;
-    let horizontal: &GrayImage = if radius_x == 0 {
-        source
-    } else {
-        let mut temp = GrayImage::new(width, height, 0);
-        let horizontal_row = |scratch: &mut HorizontalGrayScratch, (y, row): (usize, &mut [u8])| {
-            horizontal_gray_line(source.row(y), radius_x, maximum, row, scratch);
-        };
-        if parallel {
-            temp.data_mut()
-                .par_chunks_mut(width)
-                .enumerate()
-                .for_each_init(HorizontalGrayScratch::default, horizontal_row);
-        } else {
-            let mut scratch = HorizontalGrayScratch::default();
-            temp.data_mut()
-                .chunks_mut(width)
-                .enumerate()
-                .for_each(|item| horizontal_row(&mut scratch, item));
-        }
-        if radius_y == 0 {
-            return temp;
-        }
-        horizontal_owned = temp;
-        &horizontal_owned
-    };
-
-    if radius_y >= height - 1 {
-        let mut combined = horizontal.row(0).to_vec();
-        for y in 1..height {
-            combine_gray_in_place(&mut combined, horizontal.row(y), maximum);
-        }
-        let mut output = GrayImage::new(width, height, 0);
-        for row in output.data_mut().chunks_exact_mut(width) {
-            row.copy_from_slice(&combined);
-        }
-        return output;
-    }
-
-    let mut output = GrayImage::new(width, height, 0);
     let band_rows = band_rows.clamp(1, height);
-    let vertical_band = |scratch: &mut VerticalGrayScratch, (band, rows): (usize, &mut [u8])| {
-        vertical_gray_band(
-            horizontal,
-            band * band_rows,
-            rows,
-            radius_y,
-            maximum,
-            scratch,
-        );
-    };
-    if parallel {
-        output
-            .data_mut()
-            .par_chunks_mut(width * band_rows)
-            .enumerate()
-            .for_each_init(VerticalGrayScratch::default, vertical_band);
-    } else {
-        let mut scratch = VerticalGrayScratch::default();
-        output
-            .data_mut()
-            .chunks_mut(width * band_rows)
-            .enumerate()
-            .for_each(|item| vertical_band(&mut scratch, item));
-    }
+    let mut output = GrayImage::new(width, height, 0);
+    for_each_chunk(
+        output.data_mut(),
+        width * band_rows,
+        parallel,
+        |scratch: &mut BandedGrayScratch, (band, rows)| {
+            let first_y = band * band_rows;
+            let end_y = first_y + rows.len() / width;
+            compute_band_extreme(
+                source, first_y, end_y, radius_x, radius_y, maximum, rows, scratch,
+            );
+        },
+    );
     output
 }
 
@@ -163,50 +374,30 @@ fn rectangular_gray_3x3(source: &GrayImage, maximum: bool, parallel: bool) -> Gr
     let width = source.width();
     let height = source.height();
     let mut output = GrayImage::new(width, height, 0);
-    let process_row = |v_row: &mut Vec<u8>, (y, dst): (usize, &mut [u8])| {
-        v_row.resize(width, 0);
-        let top = source.row(y.saturating_sub(1));
-        let mid = source.row(y);
-        let bot = source.row((y + 1).min(height - 1));
-        combine_gray_into(v_row, top, mid, maximum);
-        combine_gray_in_place(v_row, bot, maximum);
-        let v = v_row.as_slice();
-        if maximum {
-            dst[0] = v[0].max(v[1]);
+    let extreme = |a: u8, b: u8| if maximum { a.max(b) } else { a.min(b) };
+    for_each_chunk(
+        output.data_mut(),
+        width,
+        parallel,
+        |v_row: &mut Vec<u8>, (y, dst)| {
+            v_row.resize(width, 0);
+            let top = source.row(y.saturating_sub(1));
+            let mid = source.row(y);
+            let bot = source.row((y + 1).min(height - 1));
+            combine_gray_into(v_row, top, mid, maximum);
+            combine_gray_in_place(v_row, bot, maximum);
+            let v = v_row.as_slice();
+            dst[0] = extreme(v[0], v[1]);
             combine_gray_into(
                 &mut dst[1..width - 1],
                 &v[..width - 2],
                 &v[1..width - 1],
-                true,
+                maximum,
             );
-            combine_gray_in_place(&mut dst[1..width - 1], &v[2..width], true);
-            dst[width - 1] = v[width - 2].max(v[width - 1]);
-        } else {
-            dst[0] = v[0].min(v[1]);
-            combine_gray_into(
-                &mut dst[1..width - 1],
-                &v[..width - 2],
-                &v[1..width - 1],
-                false,
-            );
-            combine_gray_in_place(&mut dst[1..width - 1], &v[2..width], false);
-            dst[width - 1] = v[width - 2].min(v[width - 1]);
-        }
-    };
-    if parallel {
-        output
-            .data_mut()
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each_init(|| Vec::with_capacity(width), process_row);
-    } else {
-        let mut v_row = Vec::with_capacity(width);
-        output
-            .data_mut()
-            .chunks_mut(width)
-            .enumerate()
-            .for_each(|item| process_row(&mut v_row, item));
-    }
+            combine_gray_in_place(&mut dst[1..width - 1], &v[2..width], maximum);
+            dst[width - 1] = extreme(v[width - 2], v[width - 1]);
+        },
+    );
     output
 }
 
@@ -284,18 +475,17 @@ struct VerticalGrayScratch {
     suffix_buf: Vec<u8>,
 }
 
-/// Writes output rows `first_y..first_y + rows.len() / width` from the
-/// horizontal intermediate using row-major van Herk / Gil-Werman blocks.
-fn vertical_gray_band(
-    horizontal: &GrayImage,
+#[allow(clippy::too_many_arguments)]
+fn vertical_gray_band_with<'a>(
+    width: usize,
+    height: usize,
+    row_at: impl Fn(usize) -> &'a [u8],
     first_y: usize,
     rows: &mut [u8],
     radius_y: usize,
     maximum: bool,
     scratch: &mut VerticalGrayScratch,
 ) {
-    let width = horizontal.width();
-    let height = horizontal.height();
     let end_y = first_y + rows.len() / width;
     let block_len = radius_y * 2 + 1;
 
@@ -314,15 +504,13 @@ fn vertical_gray_band(
             Some(prev_high) if prev_high == high => {}
             Some(prev_high) if prev_high / block_len == high_block && prev_high < high => {
                 for r in (prev_high + 1)..=high {
-                    combine_gray_in_place(&mut scratch.prefix_row, horizontal.row(r), maximum);
+                    combine_gray_in_place(&mut scratch.prefix_row, row_at(r), maximum);
                 }
             }
             _ => {
-                scratch
-                    .prefix_row
-                    .copy_from_slice(horizontal.row(high_block_start));
+                scratch.prefix_row.copy_from_slice(row_at(high_block_start));
                 for r in (high_block_start + 1)..=high {
-                    combine_gray_in_place(&mut scratch.prefix_row, horizontal.row(r), maximum);
+                    combine_gray_in_place(&mut scratch.prefix_row, row_at(r), maximum);
                 }
             }
         }
@@ -342,9 +530,9 @@ fn vertical_gray_band(
             let b_len = b_end - b_start;
             scratch.suffix_buf.resize(b_len * width, 0);
             scratch.suffix_buf[(b_len - 1) * width..b_len * width]
-                .copy_from_slice(horizontal.row(b_end - 1));
+                .copy_from_slice(row_at(b_end - 1));
             for i in (0..b_len - 1).rev() {
-                let src_row = horizontal.row(b_start + i);
+                let src_row = row_at(b_start + i);
                 let (left_part, right_part) = scratch.suffix_buf.split_at_mut((i + 1) * width);
                 let dst_suffix = &mut left_part[i * width..];
                 let next_suffix = &right_part[..width];

@@ -1,11 +1,10 @@
 //! Page decoding, analysis, rendering, and output publication.
-use crate::cache::{PageCache, StageCacheKey};
 use crate::clock::Instant;
 use crate::engine::output_geometry::*;
 use crate::engine::page_statistics::trusted_selection_is_incomplete;
 use crate::engine::render::{
-    analyze_page_with_color_and_document_prior_cached_cancellable,
-    clean_detail_page_with_color_cancellable, clean_page_with_color_and_document_prior_cached,
+    analyze_page_with_color_and_document_prior_cancellable,
+    clean_detail_page_with_color_cancellable, clean_page_with_color_and_document_prior_cancellable,
     may_fail_closed_blank, ocr_polarity_only_passthrough_result, CanonicalAnalysisPlane,
     CleanupMetadata, CleanupResult, DetailRenderSources, LayeredForegroundKind, MixedLayers,
     PageCleanupResult,
@@ -178,6 +177,7 @@ pub(crate) struct PageRenderRequest<'a> {
     /// Every output can take a background and a foreground layer, so a final
     /// render may publish the separable layers instead of the composite.
     pub(crate) layer_destinations: bool,
+    pub(crate) tone_alpha_destination: bool,
     pub(crate) page_ink_consistency: Option<PageInkConsistencyContext>,
 }
 
@@ -206,69 +206,15 @@ pub(crate) fn map_analysis_error(error: crate::engine::render::AnalysisError) ->
 pub(crate) fn decode_page_inputs(
     source: &impl PageRasterSource,
     options: &CleanupOptions,
-    cache: &PageCache,
-    retain_decoded: bool,
     decode_color: bool,
 ) -> Result<DecodedPageInputs, Box<dyn Error>> {
-    let color_input = if decode_color {
-        let key = StageCacheKey::decoded(&cache.source, true, options);
-        let cached = retain_decoded
-            .then(|| {
-                cache
-                    .shared
-                    .lock()
-                    .ok()
-                    .and_then(|mut shared| shared.get::<raster::DecodedRaster>(&key))
-            })
-            .flatten();
-        Some(if let Some(cached) = cached {
-            cached
-        } else {
-            let decoded = Arc::new(source.read_image(PageRaster::Input, options)?);
-            if retain_decoded {
-                let bytes = decoded.gray.data().len().saturating_add(
-                    decoded
-                        .rgb
-                        .width()
-                        .saturating_mul(decoded.rgb.height())
-                        .saturating_mul(3),
-                );
-                if let Ok(mut shared) = cache.shared.lock() {
-                    shared.insert(key, Arc::clone(&decoded), bytes);
-                }
-            }
-            decoded
-        })
+    if decode_color {
+        let decoded = Arc::new(source.read_image(PageRaster::Input, options)?);
+        Ok((Some(decoded), None))
     } else {
-        None
-    };
-    let gray_input = if color_input.is_none() {
-        let key = StageCacheKey::decoded(&cache.source, false, options);
-        let cached = retain_decoded
-            .then(|| {
-                cache
-                    .shared
-                    .lock()
-                    .ok()
-                    .and_then(|mut shared| shared.get::<GrayImage>(&key))
-            })
-            .flatten();
-        Some(if let Some(cached) = cached {
-            cached
-        } else {
-            let decoded = Arc::new(source.read_gray(PageRaster::Input, options)?);
-            if retain_decoded {
-                let bytes = decoded.data().len();
-                if let Ok(mut shared) = cache.shared.lock() {
-                    shared.insert(key, Arc::clone(&decoded), bytes);
-                }
-            }
-            decoded
-        })
-    } else {
-        None
-    };
-    Ok((color_input, gray_input))
+        let decoded = Arc::new(source.read_gray(PageRaster::Input, options)?);
+        Ok((None, Some(decoded)))
+    }
 }
 
 /// Cleans one page in memory: decode, analysis, render and the page's result
@@ -277,10 +223,9 @@ pub(crate) fn decode_page_inputs(
 pub(crate) fn render_page(
     source: &impl PageRasterSource,
     request: PageRenderRequest<'_>,
-    cache: &PageCache,
     is_canceled: &AtomicBool,
 ) -> Result<RenderedPage, Box<dyn Error>> {
-    render_page_with_fast_path(source, request, cache, is_canceled, true)
+    render_page_with_fast_path(source, request, is_canceled, true)
 }
 
 fn is_ocr_polarity_only_fast_path_eligible(
@@ -311,7 +256,6 @@ fn is_ocr_polarity_only_fast_path_eligible(
 fn render_page_with_fast_path(
     source: &impl PageRasterSource,
     request: PageRenderRequest<'_>,
-    cache: &PageCache,
     is_canceled: &AtomicBool,
     allow_ocr_polarity_fast_path: bool,
 ) -> Result<RenderedPage, Box<dyn Error>> {
@@ -324,6 +268,7 @@ fn render_page_with_fast_path(
         canvas_scope,
         final_render,
         layer_destinations,
+        tone_alpha_destination,
         page_ink_consistency,
     } = request;
     if is_canceled.load(Ordering::Acquire) {
@@ -381,32 +326,33 @@ fn render_page_with_fast_path(
         // Release the gray-only buffer before re-decoding full RGB on fallback.
         drop(gray);
     }
-    // Render pages retain reusable analysis-stage artifacts, but decoded
-    // source rasters are intentionally scoped to this invocation. Analyze's
-    // classification path opts into decoded memoization below because its
-    // document-prior reconciliation may replay a page.
     // Unsealed source cleanup needs chroma to distinguish rules from rails, and
     // a shared canonical analysis plane needs chroma for the blank-page veto.
-    // Keep RGB scoped to canonical analysis when the renderer itself only needs
-    // grayscale or bilevel pixels.
+    // When a separate canonical analysis raster is supplied, source cleanup
+    // runs on that lower-resolution plane, so the full-resolution input stays
+    // grayscale-only for B&W and Grayscale renders.
     let mode_needs_color = matches!(
         options.output_mode,
         OutputMode::Color | OutputMode::Mixed | OutputMode::Auto
     );
+    let has_separate_canonical_analysis =
+        source.has(PageRaster::CanonicalAnalysis) && !source.analysis_is_input();
     let shared_canonical_analysis =
         source.has(PageRaster::CanonicalAnalysis) && source.analysis_is_input();
     let input_may_have_chroma = if !mode_needs_color
-        && (options.source_cleanup_geometry.is_none() || shared_canonical_analysis)
+        && ((!has_separate_canonical_analysis && options.source_cleanup_geometry.is_none())
+            || shared_canonical_analysis)
     {
         source.input_may_have_chroma(&options)?
     } else {
         false
     };
-    let renderer_needs_color =
-        mode_needs_color || (options.source_cleanup_geometry.is_none() && input_may_have_chroma);
+    let renderer_needs_color = mode_needs_color
+        || (!has_separate_canonical_analysis
+            && options.source_cleanup_geometry.is_none()
+            && input_may_have_chroma);
     let decode_color = renderer_needs_color || (shared_canonical_analysis && input_may_have_chroma);
-    let (color_input, gray_input) =
-        decode_page_inputs(source, &options, cache, false, decode_color)?;
+    let (color_input, gray_input) = decode_page_inputs(source, &options, decode_color)?;
     if is_canceled.load(Ordering::Acquire) {
         return Err(crate::engine::cancellation_error().into());
     }
@@ -566,7 +512,7 @@ fn render_page_with_fast_path(
         )
         .map_err(map_analysis_error)?
     } else {
-        clean_page_with_color_and_document_prior_cached(
+        clean_page_with_color_and_document_prior_cancellable(
             input_gray,
             render_color,
             canonical_analysis,
@@ -575,7 +521,6 @@ fn render_page_with_fast_path(
             &options,
             source_page_index,
             document_prior,
-            cache,
             create_mixed_layers,
             // A concrete mode may have come from the user's setting or from
             // the already-completed document detector. In either case the
@@ -586,9 +531,10 @@ fn render_page_with_fast_path(
             false,
             !final_render,
             // Resolved B&W derives no text-tone curve; tone alpha is only read
-            // when a final render may publish it or matched document-canvas
+            // when a final render publishes it or matched document-canvas
             // geometry may inspect a collapsed gray leaf.
-            final_render || (options.match_page_size && !options.ocr_mode),
+            (final_render && tone_alpha_destination)
+                || (options.match_page_size && !options.ocr_mode),
             &mut timings,
             is_canceled,
         )
@@ -727,6 +673,8 @@ pub enum BackgroundFile {
     Png,
     Ppm,
     Pgm,
+    /// PPM P6 for RGB backgrounds, PGM P5 for grayscale backgrounds.
+    Netpbm,
 }
 
 /// The planes one output's destination takes besides its composite and metadata,
@@ -750,6 +698,10 @@ pub struct OutputPlanes {
     pub picture_mask: bool,
     #[serde(default)]
     pub tone_preservation_alpha: bool,
+    /// Publish composite planes as raw Netpbm (P5 PGM / P6 PPM) instead of PNG
+    /// when the consumer immediately re-encodes them (e.g. PDF JPEG assembly).
+    #[serde(default)]
+    pub raw_composite: bool,
 }
 
 impl OutputPlanes {
@@ -857,7 +809,7 @@ impl LayerPlan {
                 Cow::Borrowed(color)
             };
             let file = match self.background_file {
-                BackgroundFile::Ppm => PlaneFile::Ppm,
+                BackgroundFile::Ppm | BackgroundFile::Netpbm => PlaneFile::Ppm,
                 BackgroundFile::Pgm => PlaneFile::Pgm,
                 BackgroundFile::Png => PlaneFile::Png,
             };
@@ -871,7 +823,7 @@ impl LayerPlan {
                 };
             let file = match self.background_file {
                 BackgroundFile::Ppm => PlaneFile::Ppm,
-                BackgroundFile::Pgm => PlaneFile::Pgm,
+                BackgroundFile::Pgm | BackgroundFile::Netpbm => PlaneFile::Pgm,
                 BackgroundFile::Png => PlaneFile::Png,
             };
             (PlanePixels::Gray(pixels), file)
@@ -1143,14 +1095,28 @@ impl FinishedOutput {
         // Deflating and fsyncing a full-resolution copy beside a published
         // PBM or layer pair buys insurance nobody collects.
         if !bilevel_published && !layers_published {
-            let pixels = match &result.color_image {
-                Some(color) => PlanePixels::Rgb(Cow::Borrowed(color)),
-                None => PlanePixels::Gray(result.image.to_gray()),
+            let (pixels, file) = match &result.color_image {
+                Some(color) => (
+                    PlanePixels::Rgb(Cow::Borrowed(color)),
+                    if self.planes.raw_composite {
+                        PlaneFile::Ppm
+                    } else {
+                        PlaneFile::Png
+                    },
+                ),
+                None => (
+                    PlanePixels::Gray(result.image.to_gray()),
+                    if self.planes.raw_composite {
+                        PlaneFile::Pgm
+                    } else {
+                        PlaneFile::Png
+                    },
+                ),
             };
             sink.publish(&OutputPlane {
                 role: PlaneRole::Composite,
                 pixels,
-                file: PlaneFile::Png,
+                file,
             })
             .map_err(io)?;
         }
@@ -1167,7 +1133,6 @@ pub(crate) fn classify_page(
     document_prior: Option<crate::split::DocumentPrior>,
     recommend_output_mode: bool,
     plan_content: bool,
-    cache: &PageCache,
     is_canceled: &AtomicBool,
 ) -> Result<(PageResultMetadata, PageStageTimings), Box<dyn Error>> {
     if is_canceled.load(Ordering::Acquire) {
@@ -1180,8 +1145,7 @@ pub(crate) fn classify_page(
     // Analyze produces mode-independent diagnostics even when a concrete mode
     // is selected. A concrete final render does not publish or consume those
     // recommendations, so keep that lane grayscale-only.
-    let (color_input, gray_input) =
-        decode_page_inputs(source, &options, cache, true, recommend_output_mode)?;
+    let (color_input, gray_input) = decode_page_inputs(source, &options, recommend_output_mode)?;
     if is_canceled.load(Ordering::Acquire) {
         return Err(crate::engine::cancellation_error().into());
     }
@@ -1192,14 +1156,13 @@ pub(crate) fn classify_page(
         .or(gray_input.as_deref())
         .expect("classification input is initialized");
     let options = options.at_scan_resolution(input.width(), input.height());
-    let result = analyze_page_with_color_and_document_prior_cached_cancellable(
+    let result = analyze_page_with_color_and_document_prior_cancellable(
         input,
         color_input.as_ref().map(|decoded| &decoded.rgb),
         &options,
         document_prior,
         recommend_output_mode,
         plan_content,
-        cache,
         &mut timings,
         is_canceled,
     )
@@ -1341,11 +1304,9 @@ pub(crate) fn normalize_trusted_foreground_selection(
 #[cfg(test)]
 mod moved_tests {
     use super::*;
-    use crate::cache::SourceFingerprint;
-    use crate::engine::resource_planning::request_cache;
     use crate::engine::staged_input::map_raster_error;
     use crate::io::raster::RasterReadError;
-    use crate::job::{page_cache, AnalysisRaster, RequestRasters};
+    use crate::job::{AnalysisRaster, RequestRasters};
     use crate::{CleanupOptions, OutputMode};
     use scan_primitives::GrayImage;
     use std::path::Path;
@@ -1412,9 +1373,9 @@ mod moved_tests {
                 canvas_scope: CanvasScope::Page,
                 final_render: true,
                 layer_destinations: false,
+                tone_alpha_destination: false,
                 page_ink_consistency: None,
             },
-            &page_cache(0),
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -1456,9 +1417,9 @@ mod moved_tests {
                     canvas_scope: CanvasScope::Page,
                     final_render: true,
                     layer_destinations: false,
+                    tone_alpha_destination: false,
                     page_ink_consistency: None,
                 },
-                &page_cache(0),
                 &AtomicBool::new(false),
             )
             .unwrap();
@@ -1468,37 +1429,6 @@ mod moved_tests {
             assert!(raster.get(x(13), y) > 230, "{mode:?} kept the black rail");
             assert!(raster.get(x(561), y) < 128, "{mode:?} erased the blue rule");
         }
-    }
-
-    #[test]
-    fn render_decode_bypasses_input_cache_while_analyze_retains_it() {
-        let bytes = crate::io::png::encode_gray(&GrayImage::new(32, 24, 240)).unwrap();
-        let source = in_memory_rasters(&bytes);
-        let options = CleanupOptions {
-            output_mode: OutputMode::Color,
-            ..CleanupOptions::default()
-        };
-        let render_cache = request_cache();
-        let render_page_cache =
-            PageCache::new(Arc::clone(&render_cache), SourceFingerprint::in_memory(0));
-        decode_page_inputs(&source, &options, &render_page_cache, false, true).unwrap();
-        let render_key =
-            crate::cache::StageCacheKey::decoded(&render_page_cache.source, true, &options);
-        assert!(render_cache
-            .lock()
-            .unwrap()
-            .get::<crate::io::raster::DecodedRaster>(&render_key)
-            .is_none());
-
-        let analyze_cache = request_cache();
-        let analyze_page_cache =
-            PageCache::new(Arc::clone(&analyze_cache), SourceFingerprint::in_memory(0));
-        decode_page_inputs(&source, &options, &analyze_page_cache, true, true).unwrap();
-        assert!(analyze_cache
-            .lock()
-            .unwrap()
-            .get::<crate::io::raster::DecodedRaster>(&render_key)
-            .is_some());
     }
 
     #[test]
@@ -1877,21 +1807,13 @@ mod moved_tests {
                 canvas_scope: CanvasScope::Page,
                 final_render: false,
                 layer_destinations: false,
+                tone_alpha_destination: false,
                 page_ink_consistency: None,
             };
 
-            let fast_cache = PageCache::new(
-                request_cache(),
-                crate::cache::SourceFingerprint::in_memory(0),
-            );
-            let fast = render_page_with_fast_path(
-                &source,
-                make_request(),
-                &fast_cache,
-                &AtomicBool::new(false),
-                true,
-            )
-            .unwrap_or_else(|error| panic!("fast path failed for {label}: {error}"));
+            let fast =
+                render_page_with_fast_path(&source, make_request(), &AtomicBool::new(false), true)
+                    .unwrap_or_else(|error| panic!("fast path failed for {label}: {error}"));
             let fast_gray_reads = source.read_gray_calls.load(Ordering::SeqCst);
             let fast_image_reads = source.read_image_calls.load(Ordering::SeqCst);
             assert_eq!(
@@ -1905,18 +1827,9 @@ mod moved_tests {
             );
 
             source.reset_counts();
-            let incumbent_cache = PageCache::new(
-                request_cache(),
-                crate::cache::SourceFingerprint::in_memory(0),
-            );
-            let incumbent = render_page_with_fast_path(
-                &source,
-                make_request(),
-                &incumbent_cache,
-                &AtomicBool::new(false),
-                false,
-            )
-            .unwrap_or_else(|error| panic!("incumbent path failed for {label}: {error}"));
+            let incumbent =
+                render_page_with_fast_path(&source, make_request(), &AtomicBool::new(false), false)
+                    .unwrap_or_else(|error| panic!("incumbent path failed for {label}: {error}"));
 
             assert_eq!(fast.outputs.len(), 1, "{label} output count");
             assert_eq!(incumbent.outputs.len(), 1, "{label} incumbent output count");
@@ -2065,10 +1978,6 @@ mod moved_tests {
 
         // PNG input stays on the incumbent path.
         let png_source = CountingBytesSource::new(png_bytes);
-        let cache = PageCache::new(
-            request_cache(),
-            crate::cache::SourceFingerprint::in_memory(0),
-        );
         render_page(
             &png_source,
             PageRenderRequest {
@@ -2080,9 +1989,9 @@ mod moved_tests {
                 canvas_scope: CanvasScope::Page,
                 final_render: false,
                 layer_destinations: false,
+                tone_alpha_destination: false,
                 page_ink_consistency: None,
             },
-            &cache,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -2175,32 +2084,17 @@ mod moved_tests {
                 canvas_scope: CanvasScope::Page,
                 final_render: false,
                 layer_destinations: false,
+                tone_alpha_destination: false,
                 page_ink_consistency: None,
             };
-            let fast_err = render_page_with_fast_path(
-                &source,
-                make_req(),
-                &PageCache::new(
-                    request_cache(),
-                    crate::cache::SourceFingerprint::in_memory(0),
-                ),
-                &AtomicBool::new(false),
-                true,
-            )
-            .err()
-            .unwrap_or_else(|| panic!("{label} must error on fast path"));
-            let inc_err = render_page_with_fast_path(
-                &source,
-                make_req(),
-                &PageCache::new(
-                    request_cache(),
-                    crate::cache::SourceFingerprint::in_memory(0),
-                ),
-                &AtomicBool::new(false),
-                false,
-            )
-            .err()
-            .unwrap_or_else(|| panic!("{label} must error on incumbent path"));
+            let fast_err =
+                render_page_with_fast_path(&source, make_req(), &AtomicBool::new(false), true)
+                    .err()
+                    .unwrap_or_else(|| panic!("{label} must error on fast path"));
+            let inc_err =
+                render_page_with_fast_path(&source, make_req(), &AtomicBool::new(false), false)
+                    .err()
+                    .unwrap_or_else(|| panic!("{label} must error on incumbent path"));
 
             let fast_code = fast_err
                 .downcast_ref::<NativeError>()

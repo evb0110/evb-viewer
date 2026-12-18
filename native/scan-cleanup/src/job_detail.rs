@@ -209,9 +209,9 @@ pub fn detail(
                 canvas_scope: CanvasScope::Document,
                 final_render: false,
                 layer_destinations: false,
+                tone_alpha_destination: false,
                 page_ink_consistency: None,
             },
-            &page_cache(page.index),
             &RUNNING,
         )?;
         let planes = vec![OutputPlanes::default(); rendered.outputs.len()];

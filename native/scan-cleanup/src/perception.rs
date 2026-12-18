@@ -622,54 +622,7 @@ pub(crate) fn run_page_perception(
         }
     };
 
-    let outside_mask = if verified_outside.count_black() > 0 {
-        let mut dilated = scan_primitives::morphology::dilate(&verified_outside, 3, 3);
-        // Compute interior paper reference so 3-px halo expansion across a white
-        // canvas step never erases dark authored ink sitting right at the sheet rim.
-        let mut sheet_hist = [0u32; 256];
-        let mut sheet_cnt = 0u64;
-        for y in (0..h).step_by(2) {
-            let row = gray.row(y);
-            for x in (0..w).step_by(2) {
-                if !verified_outside.get(x, y) {
-                    sheet_hist[usize::from(row[x])] += 1;
-                    sheet_cnt += 1;
-                }
-            }
-        }
-        let sheet_p80 = if sheet_cnt > 0 {
-            let target = (sheet_cnt * 80) / 100;
-            let mut acc = 0u64;
-            let mut p80 = 235u8;
-            for (v, &c) in sheet_hist.iter().enumerate() {
-                acc += u64::from(c);
-                if acc >= target {
-                    p80 = v as u8;
-                    break;
-                }
-            }
-            p80
-        } else {
-            235u8
-        };
-        let white_frame_ink_guard = sheet_p80.saturating_sub(28);
-        // Preserve full-bleed raster edges and dark authored pixels inside the sheet.
-        for y in 0..h {
-            let row = gray.row(y);
-            for (x, &px) in row.iter().enumerate().take(w) {
-                if !dilated.get(x, y) || verified_outside.get(x, y) {
-                    continue;
-                }
-                let on_edge = x < 4 || x + 4 >= w || y < 4 || y + 4 >= h;
-                if on_edge || (has_white_canvas && px < white_frame_ink_guard) {
-                    dilated.set(x, y, false);
-                }
-            }
-        }
-        dilated
-    } else {
-        verified_outside
-    };
+    let outside_mask = finalize_outside_mask(gray, verified_outside, has_white_canvas);
     let final_sheet = outside_mask.invert();
 
     // Unletterbox tone mask
@@ -690,6 +643,142 @@ pub(crate) fn run_page_perception(
         gutter_profile,
         is_spread_prob,
     })
+}
+
+/// Exact `outside_mask`-only perception path when neither `tone_mask` nor spread
+/// promotion is needed. Produces the exact same `outside_mask` as
+/// `run_page_perception`, bypassing the 512px CNN whenever a white canvas
+/// border is present or no border-connected dark achromatic bed can reach the
+/// 4.5% area floor.
+pub(crate) fn run_page_perception_outside_only(
+    gray: &GrayImage,
+    color: Option<&RgbImage>,
+) -> Option<BinaryImage> {
+    let (w, h) = (gray.width(), gray.height());
+    if w.min(h) < MIN_PERCEPTION_DIM {
+        return None;
+    }
+    let white_canvas = detect_white_canvas_border(gray);
+    if white_canvas.count_black() > 0 {
+        return Some(finalize_outside_mask(gray, white_canvas, true));
+    }
+    // Any non-white-canvas `outside_mask` is a subset of border-connected
+    // achromatic pixels with `gray <= dark_bed_ceiling <= 110` covering >= 4.5%
+    // of the page. Verify that necessary condition before invoking the CNN.
+    let total_pixels = (w as u64) * (h as u64);
+    let min_pixels = (total_pixels * 45).div_ceil(1000);
+    let rgb_opt = color.filter(|rgb| rgb.width() == w && rgb.height() == h);
+    let mut dark_count = 0u64;
+    let mut has_border_dark = false;
+    for y in 0..h {
+        let row = gray.row(y);
+        let on_y_border = y == 0 || y + 1 == h;
+        for (x, &g) in row.iter().enumerate() {
+            if g <= 110 {
+                if let Some(rgb) = rgb_opt {
+                    let [r, gg, b] = rgb.get(x, y);
+                    if r.max(gg).max(b) - r.min(gg).min(b) > 28 {
+                        continue;
+                    }
+                }
+                dark_count += 1;
+                if on_y_border || x == 0 || x + 1 == w {
+                    has_border_dark = true;
+                }
+            }
+        }
+    }
+    if !has_border_dark || dark_count < min_pixels {
+        return None;
+    }
+    let possible_dark = BinaryImage::from_fn_parallel(w, h, |x, y| {
+        if gray.get(x, y) > 110 {
+            return false;
+        }
+        if let Some(rgb) = rgb_opt {
+            let [r, gg, b] = rgb.get(x, y);
+            if r.max(gg).max(b) - r.min(gg).min(b) > 28 {
+                return false;
+            }
+        }
+        true
+    });
+    let p_comps = ComponentMap::from_binary(&possible_dark);
+    let mut edge_dark = vec![false; p_comps.components().len() + 1];
+    for x in 0..w {
+        edge_dark[p_comps.label_at(x, 0) as usize] = true;
+        edge_dark[p_comps.label_at(x, h - 1) as usize] = true;
+    }
+    for y in 0..h {
+        edge_dark[p_comps.label_at(0, y) as usize] = true;
+        edge_dark[p_comps.label_at(w - 1, y) as usize] = true;
+    }
+    edge_dark[0] = false;
+    let border_dark_cnt: u64 = p_comps
+        .components()
+        .iter()
+        .filter(|c| edge_dark[c.label as usize])
+        .map(|c| c.area as u64)
+        .sum();
+    if (border_dark_cnt * 1000) < total_pixels * 45 {
+        return None;
+    }
+    run_page_perception(gray, color).map(|p| p.outside_mask)
+}
+
+fn finalize_outside_mask(
+    gray: &GrayImage,
+    verified_outside: BinaryImage,
+    has_white_canvas: bool,
+) -> BinaryImage {
+    let (w, h) = (gray.width(), gray.height());
+    if verified_outside.count_black() == 0 {
+        return verified_outside;
+    }
+    let mut dilated = scan_primitives::morphology::dilate(&verified_outside, 3, 3);
+    // Compute interior paper reference so 3-px halo expansion across a white
+    // canvas step never erases dark authored ink sitting right at the sheet rim.
+    let mut sheet_hist = [0u32; 256];
+    let mut sheet_cnt = 0u64;
+    for y in (0..h).step_by(2) {
+        let row = gray.row(y);
+        for x in (0..w).step_by(2) {
+            if !verified_outside.get(x, y) {
+                sheet_hist[usize::from(row[x])] += 1;
+                sheet_cnt += 1;
+            }
+        }
+    }
+    let sheet_p80 = if sheet_cnt > 0 {
+        let target = (sheet_cnt * 80) / 100;
+        let mut acc = 0u64;
+        let mut p80 = 235u8;
+        for (v, &c) in sheet_hist.iter().enumerate() {
+            acc += u64::from(c);
+            if acc >= target {
+                p80 = v as u8;
+                break;
+            }
+        }
+        p80
+    } else {
+        235u8
+    };
+    let white_frame_ink_guard = sheet_p80.saturating_sub(28);
+    // Preserve full-bleed raster edges and dark authored pixels inside the sheet.
+    for y in 0..h {
+        let row = gray.row(y);
+        for (x, &px) in row.iter().enumerate().take(w) {
+            if !dilated.get(x, y) || verified_outside.get(x, y) {
+                continue;
+            }
+            let on_edge = x < 4 || x + 4 >= w || y < 4 || y + 4 >= h;
+            if on_edge || (has_white_canvas && px < white_frame_ink_guard) {
+                dilated.set(x, y, false);
+            }
+        }
+    }
+    dilated
 }
 
 /// Refine the 1D ML gutter peak to the exact minimum-ink column in a narrow band.

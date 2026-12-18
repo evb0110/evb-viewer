@@ -1,6 +1,5 @@
 //! Direct typed OCR preprocessing over `evb-scan-cleanup`'s page rendering
 //! internals, without JSON serialization, PNM re-encoding, or binary framing.
-use crate::cache::{ByteLru, PageCache, SourceFingerprint};
 use crate::domain::options::{CleanupOptions, LayoutMode, MarginsMm};
 use crate::engine::page_workflow::{
     finish_page, render_page, DetailSourceRasters, OutputPlane, OutputPlanes, PageRaster,
@@ -11,12 +10,8 @@ use crate::io::raster::DecodedRaster;
 use crate::protocol::manifest_v3::CanvasScope;
 use evb_native_support::NativeError;
 use scan_primitives::{GrayImage, RgbImage};
-use std::{
-    error::Error,
-    sync::{atomic::AtomicBool, Arc, Mutex},
-};
+use std::{error::Error, sync::atomic::AtomicBool};
 
-const REQUEST_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MIN_INVERSE_DETERMINANT: f64 = 1e-12;
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 
@@ -249,10 +244,6 @@ pub fn preprocess_ocr_rgb(
 
     let options = ocr_cleanup_options(mode, dpi);
     let source = InMemoryRgbSource { width, height, rgb };
-    let cache = PageCache::new(
-        Arc::new(Mutex::new(ByteLru::new(REQUEST_CACHE_BYTES))),
-        SourceFingerprint::in_memory(0),
-    );
     let rendered = render_page(
         &source,
         PageRenderRequest {
@@ -264,9 +255,9 @@ pub fn preprocess_ocr_rgb(
             canvas_scope: CanvasScope::Page,
             final_render: false,
             layer_destinations: false,
+            tone_alpha_destination: false,
             page_ink_consistency: None,
         },
-        &cache,
         &NEVER_CANCELED,
     )?;
 

@@ -197,7 +197,6 @@ pub(crate) fn render_detail_page(
         source_page_index,
         CalibrationConfig::default(),
         None,
-        None,
         render_policy,
         timings,
     )?;
@@ -383,7 +382,6 @@ pub(crate) struct PageRenderInput<'a, 'b, 'p> {
     pub source_page_index: usize,
     pub calibration_config: CalibrationConfig,
     pub document_prior: Option<DocumentPrior>,
-    pub cache: Option<&'a PageCache>,
     pub render_policy: PageRenderPolicy<'p>,
     pub timings: &'a mut PageStageTimings,
 }
@@ -401,7 +399,6 @@ pub(crate) fn render_page(
         source_page_index,
         calibration_config,
         document_prior,
-        cache,
         render_policy,
         timings,
     } = input;
@@ -438,7 +435,6 @@ pub(crate) fn render_page(
         options,
         calibration_config,
         document_prior,
-        cache,
         render_policy,
         timings,
     )?;
@@ -492,7 +488,6 @@ pub(crate) fn render_page(
         text_vicinity_mask,
         trusted_foreground_mask,
         split,
-        split_cache_key,
         source_effectively_blank,
         output_mode_recommendation,
         preserve_confirmed_photo_tones,
@@ -798,8 +793,6 @@ pub(crate) fn render_page(
             spread_plan_at_dpi: &spread_plan_at_dpi,
             region,
             half,
-            cache,
-            split_cache_key: split_cache_key.as_ref(),
             source_effectively_blank,
             create_mixed_layers: render_policy.create_mixed_layers,
             create_mixed_composite: render_policy.create_mixed_composite,
@@ -1667,13 +1660,10 @@ pub(crate) struct TransformPreparationInput<'a, 'b> {
     pub local_scale_x: f64,
     pub local_scale_y: f64,
     pub calibration: PageCalibration,
-    pub cache: Option<&'a PageCache>,
-    pub split_cache_key: Option<&'a StageCacheKey>,
     pub timings: &'a mut PageStageTimings,
 }
 
 pub(crate) struct TransformPreparationOutput<'b> {
-    pub deskew_key: Option<StageCacheKey>,
     pub deskew: DeskewResult,
     pub local_deskew_forward: Affine,
     pub local_deskew_inverse: Affine,
@@ -1705,12 +1695,8 @@ fn prepare_region_transforms<'b>(
         local_scale_x,
         local_scale_y,
         calibration,
-        cache,
-        split_cache_key,
         timings,
     } = input;
-    let deskew_key =
-        split_cache_key.map(|split_key| StageCacheKey::deskew(options, split_key, region));
     let deskew_started = Instant::now();
     let deskew = if options.ocr_polarity_only {
         // Polarity-only OCR must not quietly become scan cleanup through
@@ -1731,38 +1717,20 @@ fn prepare_region_transforms<'b>(
             accepted: true,
         }
     } else {
-        cache
-            .zip(deskew_key.as_ref())
-            .and_then(|(cache, key)| cache.shared.lock().ok()?.get::<DeskewResult>(key))
-            .map_or_else(
-                || {
-                    let deskew_exclusion = match (
-                        deskew_picture_working.as_ref(),
-                        analysis_acquisition_working.as_ref(),
-                    ) {
-                        (Some(pic), Some(acq)) => Some(std::borrow::Cow::Owned(pic.or(acq))),
-                        (Some(pic), None) => Some(std::borrow::Cow::Borrowed(pic)),
-                        (None, Some(acq)) => Some(std::borrow::Cow::Borrowed(acq)),
-                        (None, None) => None,
-                    };
-                    let result = crate::deskew::detect_skew_excluding(
-                        &analysis_working,
-                        calibration.effective_dpi,
-                        deskew_exclusion.as_deref(),
-                    );
-                    if let (Some(cache), Some(key)) = (cache, deskew_key.clone()) {
-                        if let Ok(mut shared) = cache.shared.lock() {
-                            shared.insert(
-                                key,
-                                Arc::new(result),
-                                std::mem::size_of::<DeskewResult>(),
-                            );
-                        }
-                    }
-                    result
-                },
-                |cached| *cached,
-            )
+        let deskew_exclusion = match (
+            deskew_picture_working.as_ref(),
+            analysis_acquisition_working.as_ref(),
+        ) {
+            (Some(pic), Some(acq)) => Some(std::borrow::Cow::Owned(pic.or(acq))),
+            (Some(pic), None) => Some(std::borrow::Cow::Borrowed(pic)),
+            (None, Some(acq)) => Some(std::borrow::Cow::Borrowed(acq)),
+            (None, None) => None,
+        };
+        crate::deskew::detect_skew_excluding(
+            &analysis_working,
+            calibration.effective_dpi,
+            deskew_exclusion.as_deref(),
+        )
     };
     timings.deskew_ms += deskew_started.elapsed().as_secs_f64() * 1_000.0;
     let local_deskew_forward = deskew_transform(working_width, working_height, deskew);
@@ -1894,7 +1862,6 @@ fn prepare_region_transforms<'b>(
     };
 
     Ok(TransformPreparationOutput {
-        deskew_key,
         deskew,
         local_deskew_forward,
         local_deskew_inverse,
@@ -1923,8 +1890,6 @@ struct ContentDetectionInput<'a> {
     normalized: &'a GrayImage,
     options: &'a CleanupOptions,
     source_effectively_blank: bool,
-    cache: Option<&'a PageCache>,
-    deskew_key: Option<&'a StageCacheKey>,
     calibration: PageCalibration,
     local_scale_x: f64,
     local_scale_y: f64,
@@ -1954,8 +1919,6 @@ fn detect_region_content(
         normalized,
         options,
         source_effectively_blank,
-        cache,
-        deskew_key,
         calibration,
         local_scale_x,
         local_scale_y,
@@ -1969,13 +1932,7 @@ fn detect_region_content(
         half,
         timings,
     } = input;
-    let content_key = deskew_key
-        .as_ref()
-        .map(|deskew_key| StageCacheKey::content(options, deskew_key, half));
     let content_started = Instant::now();
-    let cached_content = cache
-        .zip(content_key.as_ref())
-        .and_then(|(cache, key)| cache.shared.lock().ok()?.get::<CachedContentDetection>(key));
     // A source-level blank verdict is deliberately independent of the
     // selected output encoding. Auto mode may already have been resolved by
     // document detection (for example to grayscale) before final rendering.
@@ -1990,108 +1947,94 @@ fn detect_region_content(
             source_content_box: None,
             diagnostics: None,
         }
-    } else if let Some(cached) = cached_content {
-        cached.as_ref().clone()
-    } else {
-        let detected = if let Some(manual) =
-            options.resolved_content_for(half, normalized.width(), normalized.height())
-        {
-            let left = manual.x.clamp(0.0, working_width.saturating_sub(1) as f64);
-            let top = manual.y.clamp(0.0, working_height.saturating_sub(1) as f64);
-            let right = manual.right().clamp(left + 1.0, working_width as f64);
-            let bottom = manual.bottom().clamp(top + 1.0, working_height as f64);
-            let source_content = Rect::new(left, top, right - left, bottom - top);
-            let deskewed_content = transform_rect_bounds(source_content, local_deskew_forward);
-            let output_content = if let Some(model) = &dewarp_model {
-                map_rect_bounds(deskewed_content, |point| {
-                    model.map_source_to_unit_approx(point).map(|unit| {
-                        Point::new(
-                            unit.x * working_width as f64,
-                            unit.y * working_height as f64,
-                        )
-                    })
+    } else if let Some(manual) =
+        options.resolved_content_for(half, normalized.width(), normalized.height())
+    {
+        let left = manual.x.clamp(0.0, working_width.saturating_sub(1) as f64);
+        let top = manual.y.clamp(0.0, working_height.saturating_sub(1) as f64);
+        let right = manual.right().clamp(left + 1.0, working_width as f64);
+        let bottom = manual.bottom().clamp(top + 1.0, working_height as f64);
+        let source_content = Rect::new(left, top, right - left, bottom - top);
+        let deskewed_content = transform_rect_bounds(source_content, local_deskew_forward);
+        let output_content = if let Some(model) = &dewarp_model {
+            map_rect_bounds(deskewed_content, |point| {
+                model.map_source_to_unit_approx(point).map(|unit| {
+                    Point::new(
+                        unit.x * working_width as f64,
+                        unit.y * working_height as f64,
+                    )
                 })
-                .ok_or("Manual content box cannot be mapped through the dewarp model")?
-            } else {
-                deskewed_content
-            };
-            CachedContentDetection {
-                detected_content: Some(output_content),
-                source_content_box: Some(source_content),
-                diagnostics: None,
-            }
+            })
+            .ok_or("Manual content box cannot be mapped through the dewarp model")?
         } else {
-            let detected_result = detect_content_and_margins_calibrated_with_crop_authority(
-                content_analysis,
-                content_picture_mask,
-                manual_picture_crop_authority,
-                faint_stroke_masks,
-                content_acquisition_mask,
-                calibration.effective_dpi,
-                None,
-                Some([0.0; 4]),
-                calibration,
-            );
-            let detected_content = detected_result.content.map(|rect| {
-                map_analysis_rect_to_source_support(
-                    rect,
-                    local_scale_x,
-                    local_scale_y,
-                    working_width as f64,
-                    working_height as f64,
-                    if dewarp_model.is_some() {
-                        SourceContentSupport::DewarpWithoutRectilinearPlane
-                    } else {
-                        SourceContentSupport::Rectilinear {
-                            image: routing_source,
-                            sample_scale: options.dpi / options.source_dpi(),
-                            to_source: local_deskew_inverse
-                                .then(Affine::translation(region.x, region.y)),
-                            acquisition_excluded: source_acquisition_mask
-                                .map(|mask| (mask, analysis_scale_x, analysis_scale_y)),
-                        }
-                    },
-                )
-            });
-            let source_content_box = detected_content.and_then(|rect| {
-                let source = if let Some(model) = &dewarp_model {
-                    map_rect_bounds(rect, |point| {
-                        model
-                            .map_unit_to_source(
-                                point.x / working_width as f64,
-                                point.y / working_height as f64,
-                            )
-                            .map(|deskewed| local_deskew_inverse.apply(deskewed))
-                    })
-                } else {
-                    Some(transform_rect_bounds(rect, local_deskew_inverse))
-                }?;
-                let left = source.x.clamp(0.0, working_width.saturating_sub(1) as f64);
-                let top = source.y.clamp(0.0, working_height.saturating_sub(1) as f64);
-                let right = source.right().clamp(left + 1.0, working_width as f64);
-                let bottom = source.bottom().clamp(top + 1.0, working_height as f64);
-                Some(Rect::new(left, top, right - left, bottom - top))
-            });
-            let detected_content = match (dewarp_model.as_ref(), source_content_box) {
-                (None, Some(source)) => Some(transform_rect_bounds(source, local_deskew_forward)),
-                _ => detected_content,
-            };
-            CachedContentDetection {
-                detected_content,
-                source_content_box,
-                diagnostics: detected_result.diagnostics,
-            }
+            deskewed_content
         };
-        if let (Some(cache), Some(key)) = (cache, content_key) {
-            if let Ok(mut shared) = cache.shared.lock() {
-                shared.insert(
-                    key,
-                    Arc::new(detected.clone()),
-                    std::mem::size_of::<CachedContentDetection>(),
-                );
-            }
+        CachedContentDetection {
+            detected_content: Some(output_content),
+            source_content_box: Some(source_content),
+            diagnostics: None,
         }
-        detected
+    } else {
+        let detected_result = detect_content_and_margins_calibrated_with_crop_authority(
+            content_analysis,
+            content_picture_mask,
+            manual_picture_crop_authority,
+            faint_stroke_masks,
+            content_acquisition_mask,
+            calibration.effective_dpi,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        );
+        let detected_content = detected_result.content.map(|rect| {
+            map_analysis_rect_to_source_support(
+                rect,
+                local_scale_x,
+                local_scale_y,
+                working_width as f64,
+                working_height as f64,
+                if dewarp_model.is_some() {
+                    SourceContentSupport::DewarpWithoutRectilinearPlane
+                } else {
+                    SourceContentSupport::Rectilinear {
+                        image: routing_source,
+                        sample_scale: options.dpi / options.source_dpi(),
+                        to_source: local_deskew_inverse
+                            .then(Affine::translation(region.x, region.y)),
+                        acquisition_excluded: source_acquisition_mask
+                            .map(|mask| (mask, analysis_scale_x, analysis_scale_y)),
+                    }
+                },
+            )
+        });
+        let source_content_box = detected_content.and_then(|rect| {
+            let source = if let Some(model) = &dewarp_model {
+                map_rect_bounds(rect, |point| {
+                    model
+                        .map_unit_to_source(
+                            point.x / working_width as f64,
+                            point.y / working_height as f64,
+                        )
+                        .map(|deskewed| local_deskew_inverse.apply(deskewed))
+                })
+            } else {
+                Some(transform_rect_bounds(rect, local_deskew_inverse))
+            }?;
+            let left = source.x.clamp(0.0, working_width.saturating_sub(1) as f64);
+            let top = source.y.clamp(0.0, working_height.saturating_sub(1) as f64);
+            let right = source.right().clamp(left + 1.0, working_width as f64);
+            let bottom = source.bottom().clamp(top + 1.0, working_height as f64);
+            Some(Rect::new(left, top, right - left, bottom - top))
+        });
+        let detected_content = match (dewarp_model.as_ref(), source_content_box) {
+            (None, Some(source)) => Some(transform_rect_bounds(source, local_deskew_forward)),
+            _ => detected_content,
+        };
+        CachedContentDetection {
+            detected_content,
+            source_content_box,
+            diagnostics: detected_result.diagnostics,
+        }
     };
     timings.content_ms += content_started.elapsed().as_secs_f64() * 1_000.0;
 
@@ -2140,8 +2083,6 @@ pub(crate) struct Input<'a, 'p> {
     pub spread_plan_at_dpi: &'a (dyn Fn(f64) -> Option<SpreadBinarizationPlan> + Sync),
     pub region: Rect,
     pub half: PageHalf,
-    pub cache: Option<&'a PageCache>,
-    pub split_cache_key: Option<&'a StageCacheKey>,
     pub source_effectively_blank: bool,
     pub create_mixed_layers: bool,
     pub create_mixed_composite: bool,
@@ -2401,7 +2342,7 @@ fn prepare_render_planes(
         inverse_transform,
         dewarp_mapping,
     ) = if render_plan.has_dewarp() {
-        let (gray, color) = if let Some(model) =
+        let (gray, source_gray, color) = if let Some(model) =
             dewarp_model.as_ref().filter(|_| !render_plan.is_enlarged())
         {
             let render_rect = render_plan.output_rect();
@@ -2426,12 +2367,41 @@ fn prepare_render_planes(
                 let local = local_deskew_inverse.apply(deskewed);
                 Some(Point::new(local.x + region.x, local.y + region.y))
             };
-            let gray = crate::dewarp::rasterize_inverse_area_grid_with(
-                tonal_render_source,
-                rendered_width,
-                rendered_height,
-                map_corner,
-            );
+            let (gray, source_gray) = if uses_source_gray
+                && tonal_render_source.width() == routing_source.width()
+                && tonal_render_source.height() == routing_source.height()
+            {
+                let cached_paper =
+                    *routing_paper_reference.get_or_init(|| paper_reference(routing_source));
+                let (g, sg) = crate::dewarp::rasterize_inverse_area_grid_pair_with(
+                    tonal_render_source,
+                    routing_source,
+                    cached_paper,
+                    rendered_width,
+                    rendered_height,
+                    map_corner,
+                );
+                (g, Some(sg))
+            } else {
+                let g = crate::dewarp::rasterize_inverse_area_grid_with(
+                    tonal_render_source,
+                    rendered_width,
+                    rendered_height,
+                    map_corner,
+                );
+                let sg = uses_source_gray.then(|| {
+                    let cached_paper =
+                        *routing_paper_reference.get_or_init(|| paper_reference(routing_source));
+                    crate::dewarp::rasterize_inverse_area_with_fill(
+                        routing_source,
+                        cached_paper,
+                        rendered_width,
+                        rendered_height,
+                        |point| render_plan.output_to_source(point),
+                    )
+                });
+                (g, sg)
+            };
             let color = color_source.map(|source| {
                 crate::dewarp::rasterize_inverse_area_grid_rgb_with(
                     source,
@@ -2440,7 +2410,7 @@ fn prepare_render_planes(
                     map_corner,
                 )
             });
-            (gray, color)
+            (gray, source_gray, color)
         } else {
             let gray = rasterize_inverse_area_with(
                 tonal_render_source,
@@ -2448,12 +2418,15 @@ fn prepare_render_planes(
                 rendered_height,
                 |point| render_plan.output_to_source(point),
             );
+            let source_gray = uses_source_gray.then(|| {
+                render_source_gray(routing_source, render_plan, rendered_width, rendered_height)
+            });
             let color = color_source.map(|source| {
                 rasterize_inverse_area_rgb_with(source, rendered_width, rendered_height, |point| {
                     render_plan.output_to_source(point)
                 })
             });
-            (gray, color)
+            (gray, source_gray, color)
         };
         let metadata_plan = render_region.map_or_else(
             || render_plan.clone(),
@@ -2475,9 +2448,6 @@ fn prepare_render_planes(
             },
         );
         let grid = sampled_dewarp_grid(&metadata_plan, region);
-        let source_gray = uses_source_gray.then(|| {
-            render_source_gray(routing_source, render_plan, rendered_width, rendered_height)
-        });
         (gray, source_gray, color, None, None, Some(grid))
     } else {
         let inverse = render_plan
@@ -4541,8 +4511,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         spread_plan_at_dpi,
         region,
         half,
-        cache,
-        split_cache_key,
         source_effectively_blank,
         create_mixed_layers,
         create_mixed_composite,
@@ -4581,7 +4549,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         local_scale_y,
     } = region_preparation;
     let TransformPreparationOutput {
-        deskew_key,
         deskew,
         local_deskew_forward,
         local_deskew_inverse,
@@ -4608,8 +4575,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         local_scale_x,
         local_scale_y,
         calibration,
-        cache,
-        split_cache_key,
         timings,
     })?;
     render_policy.check_canceled()?;
@@ -4625,8 +4590,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         normalized,
         options,
         source_effectively_blank,
-        cache,
-        deskew_key: deskew_key.as_ref(),
         calibration,
         local_scale_x,
         local_scale_y,

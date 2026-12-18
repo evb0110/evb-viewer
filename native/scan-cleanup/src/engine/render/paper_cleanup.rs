@@ -4,7 +4,7 @@
 use super::*;
 use crate::engine::edge_band::whiten_unkept;
 use crate::engine::scanner_strip::scanner_strip;
-use scan_primitives::{morphology::reconstruct_binary, Component};
+use scan_primitives::morphology::reconstruct_binary;
 
 /// Ink contrast against nearby paper, excluding slow paper gradients.
 const MARK_CONTRAST: u8 = 24;
@@ -131,6 +131,7 @@ pub(crate) fn whiten_unmarked_paper(
                 && opposed_contrast(paper_radius, 0).max(opposed_contrast(0, paper_radius))
                     >= MARK_CONTRAST)
     });
+    drop(paper);
     let speck_area = (stroke * stroke).round().max(4.0) as usize;
     let reach = ((2.0 * x_height).round() as usize).max(4);
     let components = ComponentMap::from_binary(&marks);
@@ -139,25 +140,32 @@ pub(crate) fn whiten_unmarked_paper(
     // larger than a speck. Specks within reach meet after growing by half of it.
     let near_large = dilate(&marks.subtract(&specks), reach, reach);
     let groups = ComponentMap::from_binary(&dilate(&specks, reach.div_ceil(2), reach.div_ceil(2)));
+    let comp_slots = components.components().len() + 1;
+    let mut group_of = vec![0usize; comp_slots];
+    let mut touches_near_large = vec![false; comp_slots];
+    components.for_each_run(|y, x0, x1, label_u32| {
+        let label = label_u32 as usize;
+        if components.components()[label - 1].area > speck_area {
+            return;
+        }
+        if group_of[label] == 0 {
+            group_of[label] = groups.label_at(x0, y) as usize;
+        }
+        if !touches_near_large[label] && (x0..x1).any(|x| near_large.get(x, y)) {
+            touches_near_large[label] = true;
+        }
+    });
     let mut speck_area_per_group = vec![0usize; groups.components().len() + 1];
-    let group_of = |component: &Component| {
-        (component.top..=component.bottom)
-            .flat_map(|y| (component.left..=component.right).map(move |x| (x, y)))
-            .find(|&(x, y)| components.label_at(x, y) == component.label)
-            .map_or(0, |(x, y)| groups.label_at(x, y) as usize)
-    };
     for component in components.components() {
         if component.area <= speck_area {
-            speck_area_per_group[group_of(component)] += component.area;
+            speck_area_per_group[group_of[component.label as usize]] += component.area;
         }
     }
     let kept = components.retain(|component| {
+        let label = component.label as usize;
         component.area > speck_area
-            || speck_area_per_group[group_of(component)] > speck_area
-            || (component.top..=component.bottom).any(|y| {
-                (component.left..=component.right)
-                    .any(|x| components.label_at(x, y) == component.label && near_large.get(x, y))
-            })
+            || speck_area_per_group[group_of[label]] > speck_area
+            || touches_near_large[label]
     });
     // Follow admitted ink through its core, including filled interiors.
     let cores = BinaryImage::from_fn_parallel(width, height, |x, y| {
