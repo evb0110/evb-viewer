@@ -1,6 +1,6 @@
 //! A job owns an immutable set of inputs and produces files in private scratch.
 //! Only the caller can publish them into a document store.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 mod android;
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod djvu_read;
@@ -105,22 +105,25 @@ fn worker_count(request: &Request) -> usize {
         .clamp(1, MAX_WORKER_THREADS)
 }
 
-fn identity(host: &impl Host, request: &Request) -> Result<String> {
+fn identity(host: &impl Host, request: &Request, control: &Control) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(option_env!("EVB_NATIVE_BUILD_ID_EVB_ENGINE").unwrap_or(env!("CARGO_PKG_VERSION")));
     hash.update(serde_json::to_vec(&request.job)?);
     for index in 0..request.inputs.len() {
         hash.update(host.input_len(index)?.to_le_bytes());
-        hash_input(host, index, &mut hash)?;
+        hash_input(host, index, &mut hash, control)?;
     }
     hex(hash)
 }
 
-fn hash_input(host: &impl Host, index: usize, hash: &mut Sha256) -> Result<u64> {
+fn hash_input(host: &impl Host, index: usize, hash: &mut Sha256, control: &Control) -> Result<u64> {
     let len = host.input_len(index)?;
     let mut buffer = vec![0; len.min(1 << 20) as usize];
     let mut offset = 0;
     while offset < len {
+        if control.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
         let size = (len - offset).min(buffer.len() as u64) as usize;
         host.read_at(index, offset, &mut buffer[..size])?;
         hash.update(&buffer[..size]);
@@ -139,6 +142,9 @@ fn hex(hash: Sha256) -> Result<String> {
 }
 
 fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> Result<JobResult> {
+    if control.cancelled.load(Ordering::Relaxed) {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+    }
     let mut host = Context {
         files: Files::new(&request.inputs, &request.scratch),
         control,
@@ -176,7 +182,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         | Job::ScanConvert(_)
         | Job::DjvuToPdf(_)
         | Job::ImagesToPdf(_)
-        | Job::ImageExport(_) => identity(&host, request)?,
+        | Job::ImageExport(_) => identity(&host, request, control)?,
     };
     host.files.prepare(&id)?;
     let outcome = match &request.job {
@@ -213,7 +219,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(u32, u32)) -> R
         }
         Job::Fingerprint => {
             let mut hash = Sha256::new();
-            let bytes = hash_input(&host, 0, &mut hash)?;
+            let bytes = hash_input(&host, 0, &mut hash, control)?;
             Outcome::Fingerprint(protocol::Fingerprint {
                 bytes,
                 sha256: hex(hash)?,

@@ -11,6 +11,13 @@ declare global {
     }
 }
 
+export interface IAndroidEngineOptions extends IEngineOptions {
+    /** Consumes the native output before the foreground service releases it. */
+    accept?: (output: Blob) => Promise<void>;
+}
+
+const PDF_OUTPUT_KINDS: ReadonlySet<string> = new Set(['images-to-pdf', 'optimize', 'scan-convert', 'djvu-to-pdf', 'ocr']);
+
 interface IEngineResult {
     output: Blob | null;
     report: unknown;
@@ -23,7 +30,7 @@ let submitting = false;
 let active:
     | {
           id: string;
-          options: IEngineOptions;
+          options: IAndroidEngineOptions;
           resolve: (result: IEngineResult) => void;
           reject: (error: unknown) => void;
       }
@@ -35,7 +42,7 @@ function cancelled() {
 }
 
 async function readOutput(job: TJob, signal?: AbortSignal) {
-    if (job.size === 0) {
+    if (!job.size) {
         return null;
     }
     const response = await fetch('/_evb/engine/out/' + job.id + '/output', {
@@ -50,7 +57,7 @@ async function readOutput(job: TJob, signal?: AbortSignal) {
     if (output.size !== job.size) {
         throw new Error('Incomplete document output');
     }
-    return output.slice(0, output.size, 'application/pdf');
+    return output.slice(0, output.size, PDF_OUTPUT_KINDS.has(job.kind) ? 'application/pdf' : 'application/octet-stream');
 }
 
 async function refresh() {
@@ -105,23 +112,39 @@ async function refresh() {
             caller?.reject(Object.assign(new Error(job.message ?? 'Document processing failed'), { code: job.code }));
             return;
         case 'complete': {
-            const output = await readOutput(job, caller?.options.signal).catch(async (error: unknown) => {
-                if (caller?.options.signal?.aborted) {
+            if (!caller) {
+                // A replacement renderer has no authority to edit the current
+                // tab. Only PDF-producing jobs can be imported as a new
+                // document; scan-detect produces internal page records, not a PDF.
+                if (PDF_OUTPUT_KINDS.has(job.kind) && job.size && recover) {
+                    const output = await readOutput(job);
+                    if (output) {
+                        await recover(output);
+                    }
+                } else if ((await evbShell.promptEngine(job.kind === 'scan-detect' ? 'review' : 'complete')).action === 'later') {
+                    return;
+                }
+                await evbShell.acknowledgeEngine(id);
+                return;
+            }
+            const output = await readOutput(job, caller.options.signal).catch(async (error: unknown) => {
+                if (caller.options.signal?.aborted) {
                     await evbShell.acknowledgeEngine(id);
                 }
                 throw error;
             });
-            if (!caller) {
-                // A replacement renderer has no authority to edit the current
-                // tab. Import a new document, never overwrite a working copy.
-                if (output && recover) {
-                    await recover(output);
-                } else if ((await evbShell.promptEngine(job.kind === 'scan-detect' ? 'review' : 'complete')).action === 'later') {
-                    return;
+            if (output && caller.options.accept) {
+                try {
+                    await caller.options.accept(output);
+                } catch (error) {
+                    if (caller.options.signal?.aborted) {
+                        await evbShell.acknowledgeEngine(id);
+                    }
+                    throw error;
                 }
             }
             await evbShell.acknowledgeEngine(id);
-            caller?.resolve({ output, report });
+            caller.resolve({ output: output && caller.options.accept ? null : output, report });
             return;
         }
         default:
@@ -195,7 +218,7 @@ export async function installOcrModel(code: TOcrModelCode, bytes: Uint8Array<Arr
 export async function runAndroidEngine(
     job: { kind: string; options: unknown },
     inputs: readonly Blob[],
-    options: IEngineOptions = {},
+    options: IAndroidEngineOptions = {},
 ): Promise<IEngineResult> {
     if (submitting || active) {
         throw new Error('Document processing is busy');
