@@ -44,9 +44,9 @@ import { resolvePdfRasterResidencyPlan } from '@app/modules/pdf-viewer/runtime/r
 import type { IRenderVisiblePagesOptions } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import { usePdfScale } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
 import { usePdfScroll } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
-import { usePdfSkeletonInsets } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import { usePdfViewerReloadTransition } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerReloadTransition';
 import { summarizeViewerMetrics } from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
+import { createPdfZoomPresentation } from '@app/modules/pdf-viewer/runtime/viewport/createPdfZoomPresentation';
 import { createPdfPinchPreview } from '@app/modules/pdf-viewer/runtime/viewport/createPdfPinchPreview';
 import { usePdfViewportViewModel } from '@app/modules/pdf-viewer/runtime/viewport/usePdfViewportViewModel';
 import { usePdfOpenVirtualSurfaceGeometry } from '@app/modules/pdf-viewer/runtime/viewport/usePdfOpenVirtualSurfaceGeometry';
@@ -220,12 +220,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         equalizePageWidths,
     );
     const reloadTransition = usePdfViewerReloadTransition({ summarizeViewerStateForLog: options.summarizeViewerStateForLog });
-    const skeletonInsets = usePdfSkeletonInsets(
-        basePageWidth,
-        basePageHeight,
-        scale.effectiveScale,
-        () => pageLayoutOwner.value?.value ?? null,
-    );
     const currentPage = scroll.currentPage;
     // A measurement describes the document it was taken in; a deleted page or
     // shorter replacement publishes its page count before the next measurement.
@@ -243,6 +237,8 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         },
     });
     const isZoomGestureActive = ref(false);
+    const zoomPresentation = createPdfZoomPresentation();
+    watch(viewportWritePort.interactionEpochSignal, zoomPresentation.clear, { flush: 'sync' });
     let pinchPreview: ReturnType<typeof createPdfPinchPreview> = null;
     function clearPinchPreview() {
         pinchPreview?.clear();
@@ -1105,9 +1101,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             } else {
                 scale.resetScale();
             }
-            if (!preserveOpeningLayout) {
-                skeletonInsets.resetInsets();
-            }
             commitVisibleRange(
                 {
                     start: pageToRestore,
@@ -1354,6 +1347,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     // Wheel packets and mousedown reach here after the chassis reported
     // them to the write port, which counts the interaction.
     function markUserViewportInteraction(scrollDeltaY = 0) {
+        zoomPresentation.clear();
         cancelSupersededRaster();
         singlePageScroll.cancelProgrammaticNavigation('user-viewport-interaction', undefined, { observeWritePort: false });
         // Start reading in the new direction on the first wheel packet. The
@@ -1579,8 +1573,22 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             if (rotation !== previousRotation || equalize !== previousEqualize || !acceptingZoomGestureStep) {
                 endZoomGesture();
             }
+            const container = options.viewerContainer.value;
+            const discrete =
+                container &&
+                options.isActive.value &&
+                !options.isResizing.value &&
+                !isLoading.value &&
+                !acceptingZoomGestureStep &&
+                rotation === previousRotation &&
+                equalize === previousEqualize;
             acceptingZoomGestureStep = false;
-            return relayoutRotation(fitToViewport, rotation - previousRotation);
+            const present = zoomPresentation.capture(discrete ? container : null);
+            const placement = relayoutRotation(fitToViewport, rotation - previousRotation);
+            if (present) {
+                void placement.then(({ outcome }) => present(outcome === 'placed'));
+            }
+            return placement;
         },
         { flush: 'sync' },
     );
@@ -1588,6 +1596,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     watch(
         [options.viewMode, options.continuousScroll],
         () => {
+            zoomPresentation.clear();
             clearResizePreview();
             endZoomGesture();
             singlePageScroll.relayout(fitToViewport, pageTopAnchor());
@@ -1598,6 +1607,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         viewportAuthority.activeWorkKind,
         (workKind) => {
             if (workKind === 'navigation' || workKind === 'reload') {
+                zoomPresentation.clear();
                 clearResizePreview();
                 endZoomGesture();
             }
@@ -1613,6 +1623,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     watch(
         [options.isActive, options.isResizing],
         ([active, resizing], [wasActive]) => {
+            zoomPresentation.clear();
             if (!active) {
                 clearResizePreview();
                 endZoomGesture();
@@ -1860,6 +1871,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     });
     documentSession.registerDisposable(() => {
         sessionDisposed = true;
+        zoomPresentation.clear();
         physicalScrollTransitionSequence += 1;
         clearResizePreview();
         endZoomGesture();
@@ -1876,6 +1888,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     return {
         currentPage,
         visibleRange,
+        zoomPresentation,
         isZoomGestureActive: readonly(isZoomGestureActive),
         demand: shallowReadonly(demand),
         scrollClipRevision: shallowReadonly(scrollClipRevision),
@@ -1888,7 +1901,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         resolveReferenceZoomScale,
         relayoutRotation,
         whenLayoutPlaced,
-        skeletonInsets,
         reloadTransition,
         viewModel,
         openVirtualSurfaceGeometry,

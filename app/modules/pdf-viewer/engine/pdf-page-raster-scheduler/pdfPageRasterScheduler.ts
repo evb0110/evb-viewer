@@ -87,7 +87,9 @@ export interface IPdfRasterRenderTarget<TPrepared> {
     onRenderStall?: ((payload: IPageRenderStallPayload) => void) | undefined;
     /** A still-current demand ended without a raster: its render failed or the target declined it. */
     onRenderUncommitted?: ((outcome: TPdfRasterOutcome) => void) | undefined;
-    release(pageNumber: TPageNumber, reason: string): void;
+    release(pageNumber: TPageNumber, reason: string, renderKey: string): void;
+    /** Independent regions of one page can survive another region's commit. */
+    regionRetention?(demand: IPdfRasterDemand): 'visible' | 'cached' | undefined;
     /** The target still shows this page, so its resident stays charged. */
     retains?(pageNumber: TPageNumber): boolean;
 }
@@ -135,6 +137,7 @@ export interface IPdfRasterSchedulerSnapshot {
 }
 
 export interface IPdfPageRasterScheduler {
+    readonly surfaceBudget?: IWorkspaceSurfaceBudgetController;
     readonly documentFence: IPdfRasterDocumentFence;
     setDemand<TInput, TPrepared>(request: {
         sourceId: string;
@@ -198,7 +201,7 @@ interface IResidentRaster {
 const LANE_ORDER: Record<TPdfRasterLane, number> = {
     'navigation-target': 600,
     'viewport-visible': 500,
-    'viewport-detail': 400,
+    'viewport-detail': 610,
     'viewport-nearby': 300,
     'thumbnail-current': 200,
     'thumbnail-visible': 200,
@@ -207,7 +210,7 @@ const LANE_ORDER: Record<TPdfRasterLane, number> = {
 const LANE_CONTINUATION_PRIORITY: Record<TPdfRasterLane, TPdfRenderContinuationPriority> = {
     'navigation-target': 'navigation-target',
     'viewport-visible': 'visible',
-    'viewport-detail': 'nearby',
+    'viewport-detail': 'visible',
     'viewport-nearby': 'nearby',
     'thumbnail-current': 'thumbnail',
     'thumbnail-visible': 'thumbnail',
@@ -307,6 +310,9 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             currentDemandByIdentity.get(createDemandIdentity(work.sourceId, work.target.id, work.demand.pageNumber)) ??
             residents.get(work.key)?.demand
         )?.lane;
+        if (work.target.regionRetention) {
+            return lane !== 'prefetch' && work.target.regionRetention(work.demand) === 'visible';
+        }
         return lane === 'navigation-target' || lane === 'viewport-visible';
     }
 
@@ -330,7 +336,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
         if (hasCommittedResidentForPage(work.target.id, work.demand.pageNumber)) {
             return;
         }
-        work.target.release(work.demand.pageNumber, reason);
+        work.target.release(work.demand.pageNumber, reason, work.demand.renderKey);
     }
 
     function discardPrepared(work: IRasterWork) {
@@ -393,7 +399,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             residents.delete(resident.key);
         }
         resident.reservation.release();
-        resident.target.release(resident.demand.pageNumber, reason);
+        resident.target.release(resident.demand.pageNumber, reason, resident.demand.renderKey);
     }
 
     function compareWork(left: IRasterWork, right: IRasterWork) {
@@ -505,7 +511,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             };
             const pagePrefix = `${work.target.id}\0${String(work.demand.pageNumber)}\0`;
             for (const [key, previous] of [...residents]) {
-                if (key.startsWith(pagePrefix)) {
+                if (key.startsWith(pagePrefix) && !previous.target.regionRetention?.(previous.demand)) {
                     releaseResident(previous, 'raster-replaced');
                 }
             }
@@ -1096,6 +1102,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
 
     return {
         documentFence: options.documentFence,
+        surfaceBudget,
         setDemand,
         request,
         invalidate,

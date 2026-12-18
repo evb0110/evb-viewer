@@ -10,10 +10,7 @@
         data-document-page-visual="skeleton"
         aria-hidden="true"
     >
-        <DocumentPageSkeleton
-            :deferred="deferSkeleton"
-            :content-height="contentHeight"
-        />
+        <DocumentPageSkeleton />
     </div>
     <div
         v-if="visual === 'error'"
@@ -62,9 +59,7 @@ import DocumentPageSourceSearchLayer from '@app/modules/document-viewer/page-sou
 import type { TDocumentPageSourceVisual } from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
 
 const {
-    contentHeight,
     currentSearchResultIndex,
-    deferSkeleton = false,
     documentLoadGeneration,
     errorMessage,
     errorPresentation = null,
@@ -76,9 +71,7 @@ const {
     surface,
     visual,
 } = defineProps<{
-    contentHeight: number;
     currentSearchResultIndex: number;
-    deferSkeleton?: boolean;
     documentLoadGeneration: number;
     errorMessage: string;
     errorPresentation?: IFailurePresentation | null;

@@ -584,15 +584,14 @@ export const usePdfTextLayerRenderer = (deps: {
             return;
         }
 
-        const signature = buildPageHighlightSignature(pageMatchData, hasGeometryHighlights ? currentMatchValue : null);
+        const signature = buildPageHighlightSignature(pageMatchData, currentMatchValue);
         const previousSignature = pageHighlightState.signatureByPage.get(mountedPageNumber);
         if (
             previousSignature === signature &&
-            (!hasGeometryHighlights || hasRenderedSearchGeometry(container, currentMatchValue, pageIndex))
+            (hasGeometryHighlights
+                ? hasRenderedSearchGeometry(container, currentMatchValue, pageIndex)
+                : !pageMatchData || pageMatchData.signatureToken)
         ) {
-            if (!hasGeometryHighlights) {
-                highlightPage(textLayerDiv, pageMatchData, currentMatchValue);
-            }
             return;
         }
 
@@ -1366,7 +1365,7 @@ export const usePdfTextLayerRenderer = (deps: {
             return;
         }
 
-        const signature = buildPageHighlightSignature(pageMatchData, hasGeometryHighlights ? currentMatch : null);
+        const signature = buildPageHighlightSignature(pageMatchData, currentMatch);
         if (hasGeometryHighlights) {
             clearHighlights(textLayerDiv);
             renderWordBoxesForPageMatch(container, pageMatchData, currentMatch, pageIndex, viewport);

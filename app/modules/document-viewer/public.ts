@@ -27,7 +27,6 @@ export { createPdfPageSource } from '@app/modules/document-viewer/source/createP
 export { createWheelFlipGate } from '@app/modules/document-viewer/single-page-wheel/createWheelFlipGate';
 export { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
 export { readDocumentNavigationTopInset } from '@app/modules/document-viewer/layout/readDocumentNavigationTopInset';
-export { readScrollbarGutterThickness } from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
 export { formatDocumentSearchResultsSummary } from '@app/modules/document-viewer/providers/formatDocumentSearchResultsSummary';
 export * from '@app/modules/document-viewer/public/bookmarks';
 export { type IPagePreviewOutlineItem, type IPagePreviewSource } from '@app/modules/document-viewer/pagePreviewSource';

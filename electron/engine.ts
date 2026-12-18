@@ -27,6 +27,7 @@ function start(mode: 'run' | 'serve') {
     }
     const child = spawnNativeChildProcess(executable, [mode], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const closed = Promise.withResolvers<void>();
+    let idle: NodeJS.Timeout | undefined;
     let pending: PromiseWithResolvers<JobResult> | undefined;
     let progress: IEngineOptions['onProgress'];
     let stderr = '';
@@ -38,6 +39,10 @@ function start(mode: 'run' | 'serve') {
     function stop(reason: unknown = new Error('Document engine stopped')) {
         if (!stopped) {
             stopped = true;
+            clearTimeout(idle);
+            if (warm === engine) {
+                warm = undefined;
+            }
             pending?.reject(reason);
             void terminateDetachedChildProcess(child, 0).catch(() => child.kill());
         }
@@ -68,6 +73,7 @@ function start(mode: 'run' | 'serve') {
             return !pending && !stopped;
         },
         async execute(request: Request, options: IEngineOptions) {
+            clearTimeout(idle);
             const abort = () => void stop(options.signal?.reason);
             progress = options.onProgress;
             pending = Promise.withResolvers<JobResult>();
@@ -86,12 +92,17 @@ function start(mode: 'run' | 'serve') {
                 options.signal?.removeEventListener('abort', abort);
                 if (mode === 'run' || stopped) {
                     await closed.promise;
+                } else if (warm === engine) {
+                    // Release the parsed page, image caches and rasterizer high-water
+                    // allocations once the desktop has stopped submitting work.
+                    idle = setTimeout(() => void stop(), 30_000).unref();
                 }
             }
         },
     };
     child.once('close', (code, signal) => {
         stopped = true;
+        clearTimeout(idle);
         pending?.reject(new Error(stderr.trim() || `Document engine exited (${signal ?? code})`));
         processes.delete(engine);
         if (warm === engine) {

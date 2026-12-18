@@ -38,8 +38,6 @@ export type TDocumentViewportVisualOwner =
           readonly pageNumber: number;
           readonly presentation: 'skeleton' | 'canvas' | 'error';
           readonly error: string | null;
-          /** The skeleton waits briefly before it shows; see navigationRequested. */
-          readonly deferSkeleton?: true;
       }
     | {
           readonly kind: 'failed';
@@ -99,7 +97,6 @@ export type TDocumentViewportSessionEvent =
           readonly type: 'navigation-requested';
           readonly pageNumber: number | null;
           readonly viewportIntentId: string;
-          readonly deferSkeleton?: boolean;
       }
     | {
           readonly type: 'navigation-resolved';
@@ -352,7 +349,6 @@ function settleIfComplete(state: IDocumentViewportSessionState) {
             pageNumber: render.pageNumber,
             presentation: 'canvas' as const,
             error: null,
-            ...(state.visual.kind === 'page' && state.visual.deferSkeleton ? { deferSkeleton: true as const } : {}),
         },
         failure: null,
     };
@@ -383,7 +379,6 @@ function openRequested(state: IDocumentViewportSessionState, event: Extract<TDoc
             pageNumber: requestedPage,
             presentation: 'skeleton',
             error: null,
-            deferSkeleton: true,
         },
         viewportIntent: {
             generation,
@@ -458,17 +453,12 @@ function navigationRequested(
         return reject(state);
     }
     const pageNumber = event.pageNumber === null ? state.requestedPage : clampPage(event.pageNumber, state.pageCount);
-    // Leaving a painted page, the skeleton waits a moment so a page that
-    // renders quickly replaces the old one without a placeholder flash. A
-    // command that lands mid-transition shows it at once, so rapid Next clicks
-    // keep the skeleton instead of flashing bare pages.
     const visual: TDocumentViewportVisualOwner = {
         kind: 'page',
         generation: state.generation,
         pageNumber,
         presentation: 'skeleton',
         error: null,
-        ...(state.lifecycle === 'ready' && event.deferSkeleton !== false ? { deferSkeleton: true } : {}),
     };
     const next: IDocumentViewportSessionState = {
         ...state,
@@ -662,7 +652,6 @@ export function reduceDocumentViewportSession(
                     pageNumber,
                     presentation: 'skeleton',
                     error: null,
-                    ...(state.visual.kind === 'page' && state.visual.deferSkeleton ? { deferSkeleton: true } : {}),
                 },
             });
         }

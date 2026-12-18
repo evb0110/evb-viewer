@@ -475,6 +475,98 @@ it('downloads the Android APK through the same-origin redirect without shifting 
     }
 });
 
+it.each([
+    { width: 360, platform: 'Android', extension: '.apk' },
+    { width: 1440, platform: 'macOS', extension: '.dmg' },
+])('exposes current Nightly builds only on demand at $width px', async ({ width, platform, extension }) => {
+    const context = await browser.newContext({
+        ...(width === 360
+            ? { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36' }
+            : {}),
+        viewport: { width, height: 850 },
+        isMobile: width === 360,
+        hasTouch: width === 360,
+    });
+    try {
+        const page = await context.newPage();
+        const tag = 'v0.1.535-nightly.20261202.1';
+        const repo = 'https://github.com/evb0110/evb-viewer';
+        const releaseUrl = repo + '/releases/tag/' + tag;
+        const assets = [
+            { id: 101, platform: 'android', extension: 'apk', file: 'android-arm64.apk' },
+            { id: 102, platform: 'macos', extension: 'dmg', file: 'arm64.dmg' },
+        ].map(({ file, ...asset }) => {
+            const name = 'EVB-Viewer-' + tag.slice(1) + '-' + file;
+            return { ...asset, name, arch: 'arm64', size: 1_000_000, downloadUrl: repo + '/releases/download/' + tag + '/' + name };
+        });
+        let requests = 0;
+        await page.route('**/api/releases/latest?channel=nightly', async (route) => {
+            requests++;
+            if (requests === 1) {
+                await route.fulfill({ status: 503, body: 'No active Nightly' });
+            } else {
+                await route.fulfill({ json: { release: { tag, htmlUrl: releaseUrl }, assets } });
+            }
+        });
+        await page.goto(width === 360 ? origin + '/ru' : origin);
+        const panel = page.locator('#installers');
+        const platformButton = panel.getByRole('button', { name: platform, exact: true });
+        if (width === 360) {
+            await panel.getByRole('link', { name: 'Скачать для Android', exact: true }).waitFor();
+            expect(await platformButton.getAttribute('aria-pressed')).toBe('true');
+        } else {
+            await platformButton.click();
+        }
+        const stable = panel.locator('.installer-list a[download]').first();
+        const stableHref = await stable.getAttribute('href');
+        expect(stableHref).toContain('/v0.1.534/');
+        const details = panel.locator('.nightly-downloads');
+        const summary = details.locator('summary');
+        const github = panel.getByRole('link', { name: width === 360 ? 'Стабильная версия на GitHub' : 'Stable release on GitHub' });
+        expect(await github.getAttribute('href')).toContain('/releases/tag/v0.1.534');
+        expect(await summary.textContent()).toBe(width === 360 ? 'Ночные сборки' : 'Nightly downloads');
+        expect(
+            await summary.evaluate(
+                (element) =>
+                    element.compareDocumentPosition(document.querySelector('.installer-browse')!) & Node.DOCUMENT_POSITION_FOLLOWING,
+            ),
+        ).toBeTruthy();
+        expect(await details.getAttribute('open')).toBeNull();
+        expect(requests).toBe(0);
+
+        if (width === 360) {
+            await summary.tap();
+        } else {
+            await summary.focus();
+            await page.keyboard.press('Enter');
+        }
+        const retry = details.getByRole('button', { name: width === 360 ? 'Повторить' : 'Retry' });
+        await retry.waitFor();
+        expect(await details.getByRole('link').count()).toBe(0);
+        await retry.click();
+        const installer = details.locator('a[download]');
+        await installer.waitFor();
+        expect(await installer.getAttribute('href')).toMatch(new RegExp('/api/releases/download/' + tag + '/[^/]+$'));
+        expect((await installer.getAttribute('href'))?.endsWith(extension)).toBe(true);
+        expect(await details.getByRole('link', { name: /GitHub/u }).getAttribute('href')).toBe(releaseUrl);
+        await page.route('**/api/releases/download/' + tag + '/**', (route) =>
+            route.fulfill({ contentType: 'application/octet-stream', body: 'nightly fixture' }),
+        );
+        const [file] = await Promise.all([page.waitForEvent('download'), width === 360 ? installer.tap() : installer.click()]);
+        expect(file.suggestedFilename()).toBe(await installer.getAttribute('download'));
+        expect(new URL(page.url()).origin).toBe(origin);
+        expect(await stable.getAttribute('href')).toBe(stableHref);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+        await panel.getByRole('button', { name: 'Chrome', exact: true }).click();
+        expect(await details.locator('a[download]').count()).toBe(0);
+        expect(await details.getByRole('link', { name: /GitHub/u }).getAttribute('href')).toBe(releaseUrl);
+        expect(requests).toBe(2);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps a localized preview without fetching the movie for reduced-motion visitors', async () => {
     const context = await browser.newContext({
         colorScheme: 'dark',

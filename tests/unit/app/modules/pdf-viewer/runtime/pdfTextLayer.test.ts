@@ -984,6 +984,46 @@ describe('createPdfTextLayer', () => {
         layer.cancel();
     });
 
+    it('shares an OCR span only while the metrics font places every word at its PDF position', async () => {
+        const { container } = createTextLayerContainer();
+        const font = vi.spyOn(pdfMetricsFontModule, 'ensurePdfMetricsFont').mockResolvedValue({
+            familyName: 'metrics',
+            ascender: 1000,
+            descender: -50,
+            charWidths: new Map([[97, 500]]),
+            spaceAdvance: 250,
+            release: () => undefined,
+        });
+        const item = (str: string, x: number, width: number, hasEOL = false) => ({
+            str,
+            width,
+            hasEOL,
+            transform: [10, 0, 0, 10, x, 90],
+            height: 10,
+            fontName: 'scan',
+            dir: 'ltr',
+        });
+        const layer = createPdfTextLayer({
+            textContentSource: {
+                lang: 'en',
+                styles: { scan: { fontFamily: 'monospace', ascent: 1, descent: -0.001, charWidths: { a: 500 } } },
+                items: [item('aa', 10, 10), item(' ', 20, 3), item('a', 23, 5), item(' ', 28, 3), item('aa', 31, 18, true)],
+            },
+            container,
+            viewport: createViewport({ viewBox: [0, 0, 100, 100] }),
+        });
+        try {
+            await layer.render();
+            expect(container.textContent).toBe('aa a aa');
+            expect(layer.textDivs.filter((span) => span.textContent.trim()).map((span) => span.textContent.trim())).toEqual(['aa a', 'aa']);
+            expect(layer.textDivs.at(-1)?.style.left).toBe('31%');
+            expect(container.querySelectorAll('br')).toHaveLength(1);
+        } finally {
+            layer.cancel();
+            font.mockRestore();
+        }
+    });
+
     it('uses proportional sub-word charWidths for uniform-500 GlyphlessFont OCR layers without altering real monospace fonts', async () => {
         const { container } = createTextLayerContainer();
         const seenSpecs: Array<{ ascent: number; descent: number; charWidths: Readonly<Record<string, number>> }> = [];

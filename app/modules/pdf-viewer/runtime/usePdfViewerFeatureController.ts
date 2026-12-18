@@ -287,7 +287,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         getPage: (pageNumber) => documentSession.getPage(requirePageNumber(pageNumber, documentSession.numPages.value)),
         openSurface: chassisAuthority.openSurface,
         isVisualReloadTransitionActive: viewportSession.reloadTransition.isVisualReloadTransitionActive,
-        skeletonContentInsets: viewportSession.skeletonInsets.skeletonContentInsets,
+        hasPageDimensions: computed(() => Boolean(documentSession.basePageWidth.value && documentSession.basePageHeight.value)),
         isPageBuffered,
         isPageRenderedForClass,
         isPageRenderFailed,
@@ -461,7 +461,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         isPageRendered: isPageRenderedForClass,
         // Pixels only; a painted page may still lack its text.
         pageRaster: (pageNumber: TPageNumber) =>
-            !isPagePainted(pageNumber) ? null : renderingSession.isPageVisualReady(pageNumber) ? ('current' as const) : ('stale' as const),
+            renderingSession.isPageVisualReady(pageNumber) ? ('current' as const) : isPagePainted(pageNumber) ? ('stale' as const) : null,
         getPageScale: viewportSession.viewModel.getPageScale,
         getPagePlaceholderStyle: viewportSession.viewModel.getPagePlaceholderStyle,
         getExactPagePlaceholderStyle: viewportSession.openVirtualSurfaceGeometry.getExactPagePlaceholderStyle,
