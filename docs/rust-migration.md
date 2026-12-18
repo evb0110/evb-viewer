@@ -1,4 +1,4 @@
-# EVB Viewer: Rust migration ledger
+# EVB Viewer Rust migration ledger
 
 Baseline revision: `37025e0508` (main, 2026-12-18). Origin: issue #2438 and the discussion that followed it.
 Optional background: `EVB-Viewer-Android-Background-Jobs-Raw-Research.md` (15 reports, R01 to R15). This ledger is self-sufficient. Open a report only when a stage points to it. When a report says something is "unmeasured" or "not established", that is a limit of the report, not a task.
@@ -11,10 +11,10 @@ One Rust engine owns every operation that reads or writes document bytes or pixe
 - **TypeScript/Vue:** what is on screen (`app/modules`, `app/components`), and the engine client.
 - **Electron main:** windows, menus, dialogs, updates, sender and path authorization.
 - **Kotlin:** Activity, SAF, OTA, the foreground service and its notifications.
-- **No C or C++ ships:** qpdf, DjVuLibre, Tesseract, Leptonica, libjpeg-turbo and OpenJPEG are gone.
+- **Document libraries.** The application no longer ships the qpdf, DjVuLibre, Tesseract, Leptonica, libjpeg-turbo or OpenJPEG binaries. The Rust recognizer reads the same trained models.
 - **Android** runs long jobs in the background with notifications (closes #2438).
 
-Today the same orchestration exists three times: `packages/*-core`, `electron/features/*`, `app/platform/browser-api`. After the migration it exists once.
+The three hosts call the same engine. Hosts still own working copies, source permissions, notifications and publication of a finished result.
 
 Boundary test for any file: does it touch document bytes, pixels or job state? Then it becomes Rust or disappears. Does it draw, handle input or talk to the OS shell? Then it stays.
 
@@ -34,28 +34,32 @@ Measured with `git ls-files` at the baseline revision, physical lines.
 
 In the engine's path: `packages/{scan-cleanup 27.9k, pdf-core 11.8k, node-runtime 10.2k, ocr-core 8.6k, djvu-core 1.9k, wasm-runtime 0.7k}`, `electron/features/{scan-cleanup 20.9k, documents 12.6k, djvu 10.1k, ocr 9.8k, search 7.3k, image-export 3.7k, page-ops 2.3k}`, `electron/{native-tools 6.7k, pdf 5.3k, image 1.3k}`, `app/platform/browser-api 44.8k`, plus the parts of `packages/contracts` (35.7k) and `electron/utils` (9.8k) that only serve them.
 
-The owner wants fewer lines. Deleting unnecessary code and tests is a goal of this migration, equal in standing to the port itself.
+The table measures the net change from the merged main baseline `7e71da1424` to `08c4daab0c` in a single `git diff --no-renames --numstat` pass. Positive numbers add lines. Negative numbers remove them.
 
-Fill one row per stage when it lands (`git diff --numstat START..END`, summed for `native/` and for everything else). The "expect" columns are estimates from directory sizes. They exist to show the intended scale, not to be hit exactly.
+Each file counts once, grouped by its primary operation. A shared file can cover several stages, so individual rows are estimates of each stage's contribution. The column totals are exact. Rust includes tests, forks and generated code under `native/`. Product includes TypeScript and Vue under `app/`, `electron/` and `packages/`. The Tests column covers the same extensions under `tests/`. Kotlin includes the service and Android tests. The table excludes other files, including build scripts, lockfiles, documentation and binary assets.
 
-| Stage | Status | Rust added (expect) | TS removed (expect) | Tests removed (expect) | Actual: Rust + / TS − / tests − |
-|---|---|---:|---:|---:|---|
-| S0 Land the ledger | complete | 0 | 0 | 0 | 0 / 0 / 0 |
-| S1 qpdf in Rust | todo | 4k | 6k | 4k | |
-| S2 Engine and bindings | todo | 3k | 8k | 8k | |
-| S3 Optimize PDF | todo | 2k | 5k | 9k | |
-| S4 Scan Cleanup | todo | 15k | 60k | 60k | |
-| S5 Android background jobs | todo | 1.5k Kotlin/TS | 2k | 2k | |
-| S6 DjVu decoder | todo | 1k | 3k incl. C++ | 0 | |
-| S7 DjVu to PDF job | todo | 2k | 13k | 27k | |
-| S8 OCR recognizer | todo | fork + 2k | 1k | 0 | |
-| S9 OCR job | todo | 8k | 27k | 30k | |
-| S10 Remaining document operations | todo | 5k | 50k | 40k | |
-| S11 Last C codecs | todo | 0 | 0 | 0 | |
-| S12 Sweep and close | todo | 0 | 5k | 5k | |
-| **Total** | | **~45k** | **~180k** | **~185k** | |
+| Stage | Rust | Product | Tests | Kotlin |
+|---|---:|---:|---:|---:|
+| S0 Record the plan | 0 | 0 | 0 | 0 |
+| S1 Replace qpdf | +1,345 | -3,802 | -3,657 | 0 |
+| S2 Engine and bindings | -3,403 | -7,702 | -4,095 | 0 |
+| S3 Optimize PDF | +813 | -2,054 | -1,549 | 0 |
+| S4 Scan Cleanup | -1,918 | -56,011 | -59,442 | 0 |
+| S5 Android background jobs | +69 | +273 | -24 | +784 |
+| S6 DjVu decoder | +12,311 | -3,969 | -1,824 | 0 |
+| S7 DjVu to PDF | +1,113 | -3,985 | -2,491 | 0 |
+| S8 OCR recognizer | +70,312 | -302 | -130 | 0 |
+| S9 Searchable PDF and OCR policy | +8,467 | -17,903 | -13,180 | 0 |
+| S10 Other document operations | +494 | -33,762 | -35,777 | 0 |
+| S11 JPEG and JPEG 2000 | +10,247 | 0 | 0 | 0 |
+| S12 Remove unused code and update distribution | 0 | -316 | +420 | 0 |
+| **Total** | +99,850 | -129,533 | -121,749 | +784 |
 
-## 3. Decisions already made
+Across all 1,473 text files the change adds 170,200 lines and removes 323,505, a net reduction of **153,305 lines**. This includes a net reduction of 2,657 lines outside the four columns. Six binary files have no line counts.
+
+## 3. Original design decisions
+
+Sections 3 through 6 describe the design and acceptance criteria. Section 7 records the implementation choices and measured results.
 
 These are settled. Build on them. If one proves wrong in practice, say so in the decisions log (section 7) with the evidence and continue with the smallest correction.
 
@@ -354,7 +358,18 @@ Remove what no longer has a caller: contract files, generated wire types, `scrip
 
 ## 7. Decisions log
 
-Add one line per decision taken during implementation: date, stage, decision, reason.
+Recorded on 2026-12-18. [PR #2450](https://github.com/evb0110/evb-viewer/pull/2450) tracks the hosted checks and links the implementation. The release workflow checks the packaged builds. The physical phone check in S5 remains an owner action.
 
-| Date | Stage | Decision | Reason |
-|---|---|---|---|
+| Stage | Decision and evidence |
+|---|---|
+| S1 | Use the Rust structure reader and writer. Keep system qpdf and Poppler as independent test tools. Seven operations on 89 inputs produced 623 PDFs with matching page counts, clean checks and identical rendered pixels at a 768-pixel long edge. Save As no longer requests linearization. |
+| S2 | One Rust request type serves the CLI, a supervised desktop process, the browser worker and Android JNI. The desktop process stays warm across requests. The browser writes to a private OPFS stage before publication so cancellation cannot leave the destination locked. |
+| S3 | Keep a lossless rewrite only if validation succeeds and it saves space. The 15 reference outputs preserved page counts and extracted text and were 77 to 152 bytes smaller than their predecessors. |
+| S4 | Keep indexed detection data and page checkpoints in the engine. The host retains one preview base per source and owner. Both scan oracles passed, with zero catastrophic regressions. |
+| S5 | Bridge ABI 8 adds native engine jobs and verified model transfer alongside ABI 7 Downloads saves. The API 35 emulator passed all six job kinds in the background, notification cancellation and Recents cleanup. Screen-off was tested without a secure keyguard. A physical phone was outside this run. |
+| S6–S7 | Use a patched Rust IW44 decoder and stream selected pages into PDF. Native and WASM output matched all 606 reference RGB page hashes. Seven scaled fixtures were reviewed separately. |
+| S8 | The Rust recognizer uses a tesseroxide fork with the existing float32 models. The 36-language quality comparison passed on native and SIMD WASM. Summed warm median times were 0.532× and 1.145× the previous single-lane WASM time, respectively. |
+| S9 | Check the saved text layer separately from search, which joins hyphenated lines. On 832 identical page images across 36 languages, the maximum 20-page increase in character and word error rates was zero for recognition and viewer text. Poppler increases peaked at 0.349 and 0.304 percentage points. No new critical token was lost. Confidence comparisons use page and language means. Only the S8 recognizer benchmark measured per-word confidence. |
+| S10 | Keep desktop PDFs path-backed at every size. Preserve access to a moved source on macOS and Linux without copying it at open. Large viewer tiles stream in overlapping strips from one Rust page. Desktop ships only the four viewer WASM modules. The 722 MB PDF passed save and restart. All seven hidden macOS save cases passed, including Save As after a permission refusal. |
+| S11 | Retire both C decoders. The Rust WASM JPEG and JPEG 2000 runs took 0.764× and 0.906× the previous wall time. All 15 JPEG 2000 comparisons matched across 11,365,632 decoded bytes. |
+| S12 | Remove retired workers, contracts, packaging entries, translations and licenses. Keep external tools in tests, generated Rust protocol types at the host boundary and the ABI 7 compatibility lock for older APKs. |
